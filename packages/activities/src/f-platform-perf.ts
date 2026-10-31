@@ -10,7 +10,9 @@
 //     `reservations` lignes (toutes acceptées : voir la répartition dans
 //     `@bench/scenario#planPlatformVolume`), mesuré contre le plafond d'import ;
 //     puis, pour chaque opération active, `warmup` requêtes non comptées et
-//     `samples` échantillons, UNE requête en vol à la fois. Un échantillon est
+//     `samples` échantillons, UNE requête en vol à la fois (erase_member vise des
+//     membres du profil qui détiennent des réservations importées, après le
+//     début des créneaux : bloc `erase_member` du profil, précision Q68). Un échantillon est
 //     la durée côté banc (`performance.now()`), de l'instant qui précède
 //     l'écriture de la requête à celui où sa réponse complète est lue ; p95 au
 //     rang le plus proche ; plafond de l'opération lu dans la clause (P20.R3).

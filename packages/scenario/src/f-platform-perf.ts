@@ -16,15 +16,21 @@
 // (`periodes.P20.volume`, `periodes.P21.concurrence`) : le banc les lit et les
 // passe ici ; ce module ne recopie aucune de ces valeurs.
 //
-// RÉPARTITION DU VOLUME. Le profil dit « membre i mod membres, créneau i mod
-// créneaux » ; à la lettre (1000 membres, 500 créneaux) il ne donne que
-// ppcm(1000, 500) = 1000 couples (membre, créneau) distincts : les 49 000 autres
-// lignes seraient ALREADY_BOOKED (P1.R2) et il n'y aurait que 1000
-// réservations, contre P20.R3 (« après import de 50 000 réservations »). On
-// suit la répartition fixée par acceptance/T75.spec.ts (II) : ligne i (0-base)
-// -> créneau i mod créneaux, membre (i + floor(i / membres)) mod membres ; le
-// plan vérifie que les couples sont distincts et que chaque créneau tient dans
-// sa capacité, et lève sinon (aucun volume silencieusement réduit).
+// RÉPARTITION DU VOLUME (précision Q67 de P20.R3, décision du mandant du
+// 31/10/2026, bloc `periodes.P20.volume.repartition` de la racine) : ligne i
+// (0-base) -> créneau i mod créneaux, membre (i + floor(i / membres)) mod
+// membres (répartition DÉCALÉE ; la lecture littérale « membre i mod membres »
+// ne donnait que ppcm(1000, 500) = 1000 couples distincts). Le plan vérifie que
+// les couples sont distincts, que chaque créneau tient dans sa capacité et que
+// les comptes déclarés par le bloc `repartition` (couples, par créneau, par
+// membre) sont ceux obtenus, et lève sinon (aucun volume silencieusement réduit).
+//
+// CIBLES D'erase_member (précision Q68 de P20.R3, bloc
+// `periodes.P20.volume.erase_member` : `cibles`, `instant`) : des membres du
+// profil qui DÉTIENNENT des réservations de l'import (chemin d'effacement
+// coûteux, RGPD), jamais des membres sans réservation ; effacés APRÈS le début
+// de tous les créneaux du profil (P18.R1). Le plan lève si le profil ne porte
+// pas ce bloc alors qu'erase_member est active.
 // ─────────────────────────────────────────────────────────────────────────────
 import { PLATFORM_CLAUSES, type PlatformClause } from '@bench/oracle'
 
@@ -153,6 +159,15 @@ export interface PlatformVolumeProfile {
   readonly membres: number
   readonly reservations: number
   readonly places_par_ligne?: number
+  /** Bloc `repartition` (précision Q67) : comptes déclarés, vérifiés contre la répartition. */
+  readonly repartition?: {
+    readonly couples_membre_creneau_distincts?: number
+    readonly reservations_par_creneau?: number
+    readonly reservations_par_membre?: number
+    readonly acceptees?: number
+  }
+  /** Bloc `erase_member` (précision Q68) : cibles (membres détenant des réservations importées) et instant. */
+  readonly erase_member?: { readonly cibles?: string; readonly instant?: string }
 }
 
 export interface PlatformVolumeOperationPlan {
@@ -183,7 +198,7 @@ export interface PlanPlatformVolumeInput {
   readonly samples?: number
 }
 
-/** Ligne i -> (créneau, membre) : répartition fixée par acceptance/T75.spec.ts II (voir l'en-tête). */
+/** Ligne i -> (créneau, membre) : répartition décalée de `periodes.P20.volume.repartition` (Q67, voir l'en-tête). */
 export function platformVolumeRowAssignment(i: number, profile: PlatformVolumeProfile): { slot: number; member: number } {
   return { slot: i % profile.creneaux, member: (i + Math.floor(i / profile.membres)) % profile.membres }
 }
@@ -195,16 +210,34 @@ function verifierProfil(pr: PlatformVolumeProfile): void {
   if (typeof pr.tenant_id !== 'string' || pr.tenant_id === '') throw new Error('F-PLATFORM : profil de volume sans tenant_id')
   const seats = pr.places_par_ligne ?? 1
   const parCreneau = new Array<number>(pr.creneaux).fill(0)
+  const lignesCreneau = new Array<number>(pr.creneaux).fill(0)
+  const lignesMembre = new Array<number>(pr.membres).fill(0)
   const couples = new Set<number>()
   for (let i = 0; i < pr.reservations; i += 1) {
     const a = platformVolumeRowAssignment(i, pr)
     couples.add(a.slot * pr.membres + a.member)
     parCreneau[a.slot] = (parCreneau[a.slot] as number) + seats
+    lignesCreneau[a.slot] = (lignesCreneau[a.slot] as number) + 1
+    lignesMembre[a.member] = (lignesMembre[a.member] as number) + 1
   }
   if (couples.size !== pr.reservations) {
     throw new Error(`F-PLATFORM : profil de volume : ${String(couples.size)} couples (membre, creneau) distincts pour ${String(pr.reservations)} lignes`)
   }
   if (parCreneau.some((x) => x > pr.capacite)) throw new Error('F-PLATFORM : profil de volume : un creneau depasse sa capacite')
+  // Comptes déclarés par le bloc `repartition` de la racine (Q67), quand il les porte.
+  const rp = pr.repartition
+  if (rp !== undefined) {
+    const uniforme = (xs: readonly number[]): number | null => (xs.every((x) => x === xs[0]) ? (xs[0] as number) : null)
+    const obtenus: [string, unknown, number | null][] = [
+      ['couples_membre_creneau_distincts', rp.couples_membre_creneau_distincts, couples.size],
+      ['reservations_par_creneau', rp.reservations_par_creneau, uniforme(lignesCreneau)],
+      ['reservations_par_membre', rp.reservations_par_membre, uniforme(lignesMembre)],
+      ['acceptees', rp.acceptees, couples.size],
+    ]
+    for (const [k, declare, obtenu] of obtenus) {
+      if (declare !== undefined && declare !== obtenu) throw new Error(`F-PLATFORM : profil de volume : repartition.${k} = ${String(declare)}, la repartition donne ${String(obtenu)}`)
+    }
+  }
 }
 
 /**
@@ -262,6 +295,15 @@ export function planPlatformVolume(input: PlanPlatformVolumeInput): PlatformVolu
   const tranche = (base: number, k: number): number => (base + k * Math.floor(pr.reservations / total)) % pr.reservations
   const actives = new Set(platformActiveOperations(n))
   actives.delete('import_bookings')
+  if (actives.has('erase_member') && (pr.erase_member === undefined || typeof pr.erase_member.cibles !== 'string')) {
+    throw new Error('F-PLATFORM : profil de volume sans bloc erase_member { cibles } (precision Q68 de P20.R3)')
+  }
+  // Réservations importées détenues par chaque membre du profil (index de membre -> lignes).
+  const importeesDe = new Array<number>(pr.membres).fill(0)
+  for (let i = 0; i < pr.reservations; i += 1) {
+    const m = platformVolumeRowAssignment(i, pr).member
+    importeesDe[m] = (importeesDe[m] as number) + 1
+  }
 
   type Generateur = (k: number) => PlatformCheckStep
   // Phase A : tous les créneaux sont à venir.
@@ -311,16 +353,33 @@ export function planPlatformVolume(input: PlanPlatformVolumeInput): PlatformVolu
   const phaseB: [string, Generateur][] = [
     ['mark_no_show', (k) => etape('mark_no_show', { booking_id: reservation(tranche(13, k)) })],
     ['close_slot', (k) => etape('close_slot', { slot_id: creneau(Math.floor((3 * pr.creneaux) / 5) + k) })],
-    // Cibles : les membres ajoutés par la mesure d'add_member (phase A), sans réservation ; le
-    // locataire est celui du volume (50 000 réservations), que l'effacement parcourt. Un membre
-    // importé ferait aussi réécrire, dans le candidat de référence, les 50 000 lignes mémorisées
-    // de l'import (P21.R2) : coût d'une représentation, pas de la règle (voir le rapport de T75).
-    ['erase_member', (k) => etape('erase_member', { member_id: `${T}-n${String(k)}` })],
+    // Cibles (bloc `erase_member` du profil, précision Q68) : des membres du profil qui détiennent
+    // des réservations de l'import, qu'aucune autre requête du plan ne vise ; phase B, donc après
+    // le début de tous les créneaux du profil (P18.R1, `instant`).
+    ['erase_member', (k) => etape('erase_member', { member_id: cibleEffacement(k) })],
     ['issue_invoices', (k) => etape('issue_invoices', { month: moisAvant(k) })],
     ['report_revenue', (k) => etape('report_revenue', { from_month: moisAvant(0), to_month: moisAvant(total - 1), page_size: 100 })],
   ]
 
   const operations: PlatformVolumeOperationPlan[] = []
+  // Membres déjà visés par les requêtes du plan (phase A, puis phase B jusqu'ici) : exclus des
+  // cibles d'effacement ; le plan complet est revérifié plus bas (aucune autre requête ne vise
+  // un membre effacé).
+  let cibles: string[] | null = null
+  const cibleEffacement = (k: number): string => {
+    if (cibles === null) {
+      const vises = new Set<string>()
+      for (const o of operations) for (const st of [...o.warmup, ...o.samples]) if (typeof st.args['member_id'] === 'string') vises.add(st.args['member_id'])
+      cibles = []
+      // Membres du profil pris en partant du dernier (la phase A vise surtout les premiers).
+      for (let j = pr.membres - 1; j >= 0 && cibles.length < total; j -= 1) {
+        if ((importeesDe[j] as number) >= 1 && !vises.has(membre(j))) cibles.push(membre(j))
+      }
+      if (cibles.length < total) throw new Error(`F-PLATFORM : profil de volume : ${String(cibles.length)} membre(s) importe(s) disponible(s) pour ${String(total)} effacements (precision Q68)`)
+    }
+    return cibles[k] as string
+  }
+
   const jouer = (liste: readonly [string, Generateur][]): void => {
     for (const [op, g] of liste) {
       if (!actives.has(op)) continue
@@ -333,6 +392,21 @@ export function planPlatformVolume(input: PlanPlatformVolumeInput): PlatformVolu
   h.sauterA(debutB)
   jouer(phaseB)
   if (actives.size > 0) throw new Error(`F-PLATFORM : aucune requete de mesure pour l'operation active ${[...actives].join(', ')}`)
+  if (cibles !== null) {
+    // Précision Q68 : chaque cible détient des réservations importées, est effacée une seule fois,
+    // après le début de tous les créneaux du profil, et aucune autre requête du plan ne la vise.
+    const effaces = new Set<string>(cibles)
+    for (const o of operations) {
+      for (const st of [...o.warmup, ...o.samples]) {
+        const m = st.args['member_id']
+        if (o.op === 'erase_member') {
+          if (Date.parse(st.at) <= finCreneaux) throw new Error(`F-PLATFORM : erase_member a ${st.at}, avant le debut des creneaux du profil (precision Q68)`)
+        } else if (typeof m === 'string' && effaces.has(m)) {
+          throw new Error(`F-PLATFORM : ${o.op} vise ${m}, membre efface par la mesure d'erase_member`)
+        }
+      }
+    }
+  }
   return { period: `P${String(n)}`, tenant: T, owner, setup, import: imp, rows: rows.length, operations }
 }
 

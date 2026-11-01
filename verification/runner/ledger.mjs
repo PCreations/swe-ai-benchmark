@@ -69,6 +69,73 @@ function readLedger(ref, path) {
 }
 
 /**
+ * LES RANGS DE TOUS LES FICHIERS D'UN REPERTOIRE DU LEDGER, EN TROIS APPELS GIT.
+ *
+ * Meme valeur que `ledgerOrder(ref, f)` pour chaque fichier, mais sans deux
+ * processus git par fichier : a 2 258 attestations, l'appel fichier par
+ * fichier coutait plus de quatre minutes a chaque `bench resume` et a chaque
+ * demarrage de Jest (jest-global-setup -> handoff.mjs), et faisait echouer
+ * T42.A3 sur le plafond de 300 s de ses sous-processus.
+ *
+ * L'equivalence tient sur une histoire LINEAIRE (le ledger est append-only et
+ * le hook pre-push refuse tout non fast-forward) : le commit le plus recent
+ * qui touche f est sa premiere apparition dans `git log --name-only`, et sa
+ * profondeur depuis la racine vaut N - i, ou i est son rang dans `rev-list`.
+ * Si l'histoire porte un merge, on retombe sur `ledgerOrder` fichier par
+ * fichier, dont la definition fait foi.
+ */
+export function ledgerOrders(ref, dir, files, opts = {}) {
+  const out = new Map()
+  const merges = gitOrNull(['rev-list', '--merges', '--count', ref], opts)
+  if (merges !== '0') {
+    for (const f of files) out.set(f, ledgerOrder(ref, f, opts))
+    return out
+  }
+  const revs = (gitOrNull(['rev-list', ref], opts) ?? '').split('\n').filter(Boolean)
+  const depth = new Map(revs.map((sha, i) => [sha, revs.length - i]))
+  const log = gitOrNull(['log', '--format=%x00%H', '--name-only', '--no-renames', ref, '--', dir], opts) ?? ''
+  const last = new Map()
+  let current = null
+  for (const line of log.split('\n')) {
+    if (line.startsWith('\0')) current = line.slice(1)
+    else if (line && current && !last.has(line)) last.set(line, current)
+  }
+  for (const f of files) {
+    const sha = last.get(f)
+    out.set(f, sha ? (depth.get(sha) ?? 0) : 0)
+  }
+  return out
+}
+
+/** Lit plusieurs fichiers JSON du ledger en un seul `git cat-file --batch`. */
+function readLedgerBatch(ref, files) {
+  const out = new Map()
+  if (files.length === 0) return out
+  const buf = execFileSync('git', ['cat-file', '--batch'], {
+    cwd: repoRoot(),
+    input: files.map((f) => `${ref}:${f}`).join('\n') + '\n',
+    maxBuffer: 1024 * 1024 * 1024,
+  })
+  let pos = 0
+  for (const f of files) {
+    const nl = buf.indexOf(10, pos)
+    const header = buf.subarray(pos, nl).toString('utf8')
+    pos = nl + 1
+    const parts = header.split(' ')
+    if (parts[1] === 'missing' || parts.length < 3) continue
+    const size = Number(parts[2])
+    const raw = buf.subarray(pos, pos + size).toString('utf8')
+    pos += size + 1
+    try {
+      out.set(f, JSON.parse(raw))
+    } catch {
+      /* illisible : ignore, comme readLedger */
+    }
+  }
+  return out
+}
+
+/**
  * Toutes les attestations par tâche, ordonnées du plus ancien au plus récent
  * selon l'ORDRE DES COMMITS DU LEDGER — pas « une attestation qui a réussi ».
  * Deux attestations en désaccord sur le même input_digest rendent la tâche
@@ -81,13 +148,15 @@ export function attestationsByTask() {
   const map = new Map()
   if (!ref || scope === 'absent') return map
 
-  for (const f of lsLedger(ref, 'attestations')) {
+  const files = lsLedger(ref, 'attestations').filter((f) => /^attestations\/T\d{2}\//.test(f))
+  const orders = ledgerOrders(ref, 'attestations', files)
+  const docs = readLedgerBatch(ref, files)
+  for (const f of files) {
     const m = f.match(/^attestations\/(T\d{2})\//)
-    if (!m) continue
-    const doc = readLedger(ref, f)
+    const doc = docs.get(f)
     if (!doc) continue
     if (!map.has(m[1])) map.set(m[1], [])
-    map.get(m[1]).push({ path: f, order: ledgerOrder(ref, f), doc })
+    map.get(m[1]).push({ path: f, order: orders.get(f), doc })
   }
   // Départage par chemin : deux attestations écrites dans le MÊME commit de
   // ledger ont le même rang, et un ordre non déterministe ici rendrait `PROVEN`

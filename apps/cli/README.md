@@ -108,6 +108,19 @@ Lit l'etat persistant d'une trajectoire et rend l'agregat, par periode, du
 nombre de controles satisfaits et violes, egal aux statuts persistes par
 `bench candidate-control-period` (T51, ADR-009 L92-98).
 
+### `bench calibrate --scenario-id F-PLATFORM --candidate-command <json-argv> [--clause-source <module ES>] [--postgres-database <db>]`
+
+Calibration d'une source de clauses F-PLATFORM (T77, ADR-021 decision 6). Le
+candidat de reference (`--candidate-command`, argv JSON) doit obtenir 1 sur
+chaque clause a chaque periode, et chaque clause comparee doit figurer dans
+`docs/spec.md`. L'empreinte couvre les clauses (fonctions comprises), le moteur
+construit et le module de clauses construit ; l'enregistrement est ecrit dans
+`BENCH_CALIBRATION_DIR`, sinon `packages/activities/calibrations/`. Sortie 0
+seulement si la calibration est reussie. Sans calibration reussie de la source
+en vigueur, `pilot-conduct --provider claude-cli --live` sur F-PLATFORM refuse
+avec `CALIBRATION_REQUIRED` ; tout changement de l'oracle exige donc une
+nouvelle calibration.
+
 ### `bench pilot-conduct <manifest.json> --campaign-id <id> --postgres-database <db> --s3-bucket <bucket> --provider fake|claude-cli --mode recorded|live [--test-stop-after-periods <n>] [--live --candidate-workspace-root <dir>]`
 
 Pilote longitudinal reel (T46, ADR-007 L157-L163). Conduit chaque trajectoire

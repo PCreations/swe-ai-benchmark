@@ -684,7 +684,7 @@ function protocoleCandidat(n: number): string[] {
   return [
     `## Protocole du processus candidat (\`${proto}\`)`,
     '',
-    "Le moteur exerce l'application en la lançant comme un processus (la commande de lancement du dépôt) et en lui adressant les opérations de ce contrat :",
+    "Le moteur exerce l'application en la lançant comme un processus et en lui adressant les opérations de ce contrat. La commande de lancement est `node candidate.mjs`, exécutée à la racine du dépôt : le fichier `candidate.mjs` à la racine est le point d'entrée de l'application, et un dépôt qui n'en a pas ne répond à aucune opération.",
     '',
     "- **État** : la variable d'environnement `BENCH_DATA_DIR` désigne le répertoire où l'application garde son état. L'état doit survivre à l'arrêt du processus : le moteur relance l'application sur le même `BENCH_DATA_DIR` (au moins à chaque période) et s'attend à retrouver tout ce qui a été fait. Un `BENCH_DATA_DIR` vide est un état vide.",
     `- **Démarrage** : la première ligne écrite sur la sortie standard est l'objet JSON \`{"ready":true,"protocol":"${proto}"}\` (d'autres champs peuvent s'y ajouter) ; rien n'est écrit sur la sortie standard avant elle.`,

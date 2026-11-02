@@ -22,6 +22,7 @@ import { loadRegistry } from './registry.mjs'
 import { inputDigest } from './input-digest.mjs'
 import { ledgerRef, appendToLedger } from './ledger.mjs'
 import { runAcceptance, TEST_STATUS, caseMatcher } from './chains.mjs'
+import { runInCleanRoom, FROZEN_PREPARE } from './cleanroom.mjs'
 
 const R = repoRoot()
 
@@ -68,6 +69,90 @@ export function observeSuite(taskId) {
     cases.push({ id, green: mine.every((t) => t.status === TEST_STATUS.PASS) })
   }
   return { suite_loaded: true, exit_code: run.exit_code, cases, raw_tail: (run.stderr_tail ?? '').slice(-4000) }
+}
+
+/**
+ * L'ARBRE DE TRAVAIL EST-IL PROPRE ? (T80.A1, ADR-022 decision 3)
+ *
+ * Rend les chemins qui le salissent : modification suivie (indexee ou non,
+ * suppression comprise) ou fichier NON SUIVI et NON IGNORE. Un fichier ignore
+ * (node_modules/, dist/, .bench/) n'est PAS une salete : il ne peut de toute
+ * facon plus atteindre la suite, qui tourne sur un checkout neuf (plus bas).
+ * Le tenir pour sale rendrait la porte inutilisable sur tout arbre installe.
+ *
+ * `-uall` : un repertoire non suivi est detaille fichier par fichier, pour que
+ * le refus NOMME les chemins au lieu d'un repertoire opaque. `-z` : aucun
+ * chemin n'est cite ni echappe ; un renommage porte deux chemins, les deux
+ * sont nommes.
+ */
+export function dirtyPaths() {
+  const raw = git(['status', '--porcelain=v1', '-z', '--untracked-files=all'])
+  const tokens = raw.split('\0').filter((t) => t !== '')
+  const paths = []
+  for (let i = 0; i < tokens.length; i += 1) {
+    const t = tokens[i]
+    const xy = t.slice(0, 2)
+    paths.push({ status: xy, path: t.slice(3) })
+    // Renommage / copie : le chemin d'origine suit, comme une entree a part.
+    if (xy[0] === 'R' || xy[0] === 'C') {
+      i += 1
+      if (tokens[i] !== undefined) paths.push({ status: 'origine', path: tokens[i] })
+    }
+  }
+  return paths
+}
+
+/** Prefixe de la ligne qui porte l'observation, imprimee depuis le checkout neuf. */
+export const OBSERVED_MARK = 'BENCH_RED_OBSERVED '
+
+/**
+ * Observe la suite sur un CHECKOUT NEUF du commit courant (T80.A2, ADR-022
+ * constat 3) — jamais dans l'arbre de travail.
+ *
+ * POURQUOI. Pendant T75, un `dist/` reconstruit depuis une implementation non
+ * commise a fait juger VIDE DE SENS un cas qui etait rouge au commit des
+ * tests. Un fichier ignore est invisible a `git status --porcelain` : le
+ * controle d'arbre propre ne le voit pas. Seul un checkout neuf l'ecarte,
+ * sans pour autant toucher a l'etat de l'operateur (on n'efface rien).
+ *
+ * Le checkout recoit EXACTEMENT la preparation figee de `bench accept`
+ * (FROZEN_PREPARE) et rien d'autre : surtout pas une copie des fichiers
+ * ignores de l'arbre de travail pour economiser un build — ce serait
+ * reintroduire le `dist/` que l'on vient d'ecarter.
+ *
+ * L'observation est produite PAR LE CODE DU COMMIT (`node tools/bench
+ * red:observe`, dans le checkout), puis relue ici sur une ligne marquee : le
+ * resultat consomme est celui que ce run vient de produire, jamais un fichier
+ * trouve sur le disque. Un clean-room en echec (preparation, borne, signal)
+ * rend une suite NON CHARGEE, donc INVALID_RED — jamais un rouge.
+ */
+export function observeSuiteInCleanRoom(taskId) {
+  const run = runInCleanRoom({
+    rev: 'HEAD',
+    tag: `red-${taskId}`,
+    prepare: FROZEN_PREPARE,
+    command: `node tools/bench red:observe ${taskId}`,
+  })
+  const room = { clean_room: true, nonce: run.nonce, rev: run.rev }
+  const fail = (why) => ({ suite_loaded: false, exit_code: run.exit_code ?? 1, cases: [], raw_tail: why.slice(-2000), ...room })
+
+  if (run.verdict) {
+    const prep = (run.prepare ?? []).map((p) => `${p.command} -> ${p.exit_code}\n${p.tail}`).join('\n')
+    return fail(`clean-room ${run.verdict} : ${run.reason ?? ''}\n${prep}`)
+  }
+  const line = (run.stdout ?? '')
+    .split('\n')
+    .reverse()
+    .find((l) => l.startsWith(OBSERVED_MARK))
+  if (!line)
+    return fail(`le checkout neuf n'a produit aucune observation lisible (code ${run.exit_code})\n${(run.stderr ?? '').slice(-1500)}`)
+  let obs
+  try {
+    obs = JSON.parse(line.slice(OBSERVED_MARK.length))
+  } catch {
+    return fail(`observation illisible depuis le checkout neuf : ${line.slice(0, 200)}`)
+  }
+  return { ...obs, ...room }
 }
 
 /**
@@ -119,6 +204,8 @@ export function record(taskId, observed, adjudication, mutationProof) {
     task: taskId,
     subject_commit: headSha(),
     dirty: !isClean(),
+    // Lieu d'execution de la suite (T80) : un checkout neuf de subject_commit.
+    clean_room: observed.clean_room ? { nonce: observed.nonce, rev: observed.rev } : false,
     input_digest: inputDigest(task, 'HEAD'),
     suite_loaded: observed.suite_loaded,
     suite_exit_code: observed.exit_code,

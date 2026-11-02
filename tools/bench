@@ -11,7 +11,7 @@ import { runProbes, writeEvidence, readEvidence } from '../verification/runner/d
 import { loadRegistry } from '../verification/runner/registry.mjs'
 import { inputDigest } from '../verification/runner/input-digest.mjs'
 import { run as runSelftest } from '../verification/runner/selftest.mjs'
-import { observeSuite, adjudicate, record } from '../verification/runner/red.mjs'
+import { observeSuite, observeSuiteInCleanRoom, dirtyPaths, OBSERVED_MARK, adjudicate, record } from '../verification/runner/red.mjs'
 import { verifyTask, render as renderResult } from '../verification/runner/verify-task.mjs'
 import { accept, render as renderAccept } from '../verification/runner/accept.mjs'
 import { materializeHandoffPackage } from '../verification/runner/handoff.mjs'
@@ -229,8 +229,26 @@ switch (cmd) {
     // Contre-epreuves de mutation deja observees, passees par --proof (JSON).
     const proofArg = rest.find((r) => r.startsWith('--proof='))
     const proof = proofArg ? JSON.parse(proofArg.slice('--proof='.length)) : {}
-    process.stderr.write(`execution de la suite pour ${id}...\n`)
-    const observed = observeSuite(id)
+    // ARBRE PROPRE D'ABORD (T80.A1, ADR-022 decision 3) : AVANT toute suite,
+    // et sans rien ecrire au ledger. Une porte rouge certifie un COMMIT ; un
+    // arbre sale ferait croire que ce qui est sous les yeux est ce qui est juge.
+    const dirty = dirtyPaths()
+    if (dirty.length)
+      out(
+        [
+          `PORTE ROUGE ${id} — REFUSEE : arbre de travail sale`,
+          '',
+          ...dirty.map((d) => `  ${d.status.padEnd(7)} ${d.path}`),
+          '',
+          'committer (ou retirer) ces chemins puis relancer : la porte rouge juge le commit, pas l arbre de travail.',
+          'aucune suite lancee, rien enregistre sur le ledger.',
+        ].join('\n'),
+        1
+      )
+    process.stderr.write(`execution de la suite pour ${id} sur un checkout neuf de HEAD...\n`)
+    // Checkout neuf (T80.A2) : un dist/ ou tout autre fichier ignore de
+    // l'arbre de travail ne peut pas atteindre la suite.
+    const observed = observeSuiteInCleanRoom(id)
     const adj = adjudicate(id, observed, proof)
     const L = [`PORTE ROUGE ${id} — ${adj.verdict}`, '']
     for (const r of adj.rows ?? []) {
@@ -239,12 +257,22 @@ switch (cmd) {
     }
     if (adj.verdict !== 'RED_RECORDED') {
       L.push('', `REFUSE : ${adj.reason ?? ''} ${adj.detail ?? ''}`)
+      if (!observed.suite_loaded && observed.raw_tail) L.push('', observed.raw_tail)
       if (adj.vacuous?.length) L.push(`  cas vides de sens : ${adj.vacuous.join(', ')}`)
       out(L.join('\n'), 1)
     }
     const { path } = record(id, observed, adj, proof)
     L.push('', `enregistre : ${path}`)
     out(L.join('\n'), 0)
+    break
+  }
+
+  // INTERNE a `bench red` : execute DANS le checkout neuf, imprime l'observation
+  // brute (non adjugee) sur une ligne marquee. Ni ledger, ni verdict.
+  case 'red:observe': {
+    const id = rest[0]
+    if (!id) out('usage: bench red:observe <Txx>', 1)
+    out(OBSERVED_MARK + JSON.stringify(observeSuite(id)), 0)
     break
   }
 

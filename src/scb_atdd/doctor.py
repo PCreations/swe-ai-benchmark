@@ -140,6 +140,29 @@ def check_toolchain(cfg: StudyConfig, env: Mapping[str, str]) -> list[Check]:
     return out
 
 
+def check_evaluator(cfg: StudyConfig, env: Mapping[str, str]) -> list[Check]:
+    import yaml
+    out = []
+    exe = cfg.runner_dir / ".venv" / "bin" / "slop-code"
+    out.append(Check(PASS if exe.exists() else FAIL, "eval.installed",
+                     str(exe) if exe.exists() else f"official evaluator missing: run `uv sync` in {cfg.runner_dir}"))
+    env_yaml = cfg.eval_environment
+    if not env_yaml.is_file():
+        return out + [Check(FAIL, "eval.environment", f"not found: {env_yaml}")]
+    kind = (yaml.safe_load(env_yaml.read_text()) or {}).get("type")
+    out.append(Check(PASS, "eval.environment", f"{env_yaml.name} (type={kind})"))
+    if kind == "docker":
+        r = _run(["docker", "info", "--format", "{{.ServerVersion}}"], env)
+        ok = r is not None and r.returncode == 0
+        out.append(Check(PASS if ok else FAIL, "eval.docker_daemon",
+                         f"Docker daemon {r.stdout.strip()}" if ok else
+                         "Docker daemon unreachable; start it, or set evaluation.environment to local-py.yaml "
+                         "(documented deviation)"))
+    else:
+        out.append(Check(WARN, "eval.isolation", "non-Docker evaluation: submitted code runs on the host"))
+    return out
+
+
 def _within(child: Path, parent: Path) -> bool:
     try:
         child.resolve().relative_to(parent.resolve())
@@ -188,7 +211,8 @@ def run_offline_checks(cfg: StudyConfig, parent_env: Mapping[str, str] | None = 
     home = home or Path.home()
     child_env = auth.build_child_env(parent_env, cfg.claude.env_passthrough)
     return (check_auth(cfg, parent_env, home) + check_cli(cfg, child_env) + check_sandbox(cfg, child_env)
-            + check_toolchain(cfg, child_env) + check_repository(cfg) + check_safeguards(cfg))
+            + check_toolchain(cfg, child_env) + check_repository(cfg) + check_evaluator(cfg, parent_env)
+            + check_safeguards(cfg))
 
 
 # ------------------------------------------------------------------ probes (consume quota)

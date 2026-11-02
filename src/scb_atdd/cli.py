@@ -1,4 +1,4 @@
-"""scb-atdd command line. P0/P1 commands: doctor, inspect. Others land in P2+."""
+"""scb-atdd command line: doctor, inspect, run, resume, eval (report lands in P4)."""
 
 from __future__ import annotations
 
@@ -68,8 +68,60 @@ def cmd_inspect(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_run(args: argparse.Namespace) -> int:
+    from scb_atdd import study
+    from scb_atdd.trajectory import IsolationBreach, ManifestMismatch, StopRun, study_dir
+    cfg = _load(args.config)
+    if args.command == "resume" and not (study_dir(cfg) / "study-manifest.json").exists():
+        print(f"nothing to resume: study {cfg.study_id} has not started", file=sys.stderr)
+        return 2
+    p = study.plan(cfg)
+    print(study.format_plan(p))
+    issues = study.preflight(cfg)
+    if issues:
+        print("\nPREFLIGHT FAILED (no model call made):\n  - " + "\n  - ".join(issues))
+        return 1
+    if args.dry_run:
+        print("\n--dry-run: no model call made.")
+        return 0
+    remaining = p["planned_calls"]
+    cap = cfg.safeguards.max_total_calls
+    if cap < p["calls_already_used"] + 1:
+        print(f"\nREFUSED: safeguards.max_total_calls={cap} allows no further call. "
+              "Raise it in the config only after explicit approval.")
+        return 1
+    if cap < remaining:
+        print(f"\nNOTE: max_total_calls={cap} is below the planned {remaining} calls; the run will stop at the cap.")
+    if not args.yes:
+        print("\nREFUSED: launching model calls requires --yes (explicit authorization).")
+        return 1
+    try:
+        outcomes = study.run_study(cfg)
+    except StopRun as exc:
+        print(f"\nSTOPPED cleanly: {exc}\nResume later with `scb-atdd resume --config {args.config} --yes`.")
+        return 3
+    except (IsolationBreach, ManifestMismatch, study.StudyError) as exc:
+        print(f"\nBLOCKED: {exc}")
+        return 1
+    print("\n" + json.dumps(outcomes, indent=2))
+    return 0
+
+
+def cmd_eval(args: argparse.Namespace) -> int:
+    from scb_atdd import study
+    from scb_atdd.trajectory import StopRun
+    cfg = _load(args.config)
+    try:
+        n = study.evaluate_pending(cfg)
+    except StopRun as exc:
+        print(f"evaluation stopped: {exc}")
+        return 3
+    print(f"evaluated {n} checkpoint(s); no model call made.")
+    return 0
+
+
 def cmd_not_yet(args: argparse.Namespace) -> int:
-    print(f"`{args.command}` is not implemented yet (milestone P2+). No model call was made.", file=sys.stderr)
+    print(f"`{args.command}` is not implemented yet (milestone P4). No model call was made.", file=sys.stderr)
     return 2
 
 
@@ -91,12 +143,19 @@ def build_parser() -> argparse.ArgumentParser:
     i.add_argument("--problems", action="store_true")
     i.set_defaults(func=cmd_inspect)
 
-    for name in ("run", "resume", "eval", "report"):
-        p = sub.add_parser(name, help="not implemented yet (P2+)")
+    for name, helptext in (("run", "show the plan (--dry-run) or launch it (--yes)"),
+                           ("resume", "continue a started study without re-running completed checkpoints")):
+        p = sub.add_parser(name, help=helptext)
         p.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
-        p.add_argument("--study-id")
-        p.add_argument("--dry-run", action="store_true")
-        p.set_defaults(func=cmd_not_yet)
+        p.add_argument("--dry-run", action="store_true", help="print the plan; never calls a model")
+        p.add_argument("--yes", action="store_true", help="explicitly authorize model calls")
+        p.set_defaults(func=cmd_run)
+    e = sub.add_parser("eval", help="official evaluation of submitted snapshots (no model call)")
+    e.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    e.set_defaults(func=cmd_eval)
+    r = sub.add_parser("report", help="not implemented yet (P4)")
+    r.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    r.set_defaults(func=cmd_not_yet)
     return parser
 
 

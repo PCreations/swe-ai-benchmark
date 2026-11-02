@@ -1,0 +1,261 @@
+"""Study driver: invariants, execution plan, preflight, run/resume, evaluation-only pass."""
+
+from __future__ import annotations
+
+import errno
+import hashlib
+import json
+import os
+from collections.abc import Callable, Mapping
+from contextlib import contextmanager
+from dataclasses import asdict
+from pathlib import Path
+
+from scb_atdd import prompts
+from scb_atdd.claude_print import ClaudePrintSubscriptionAgent
+from scb_atdd.config import StudyConfig
+from scb_atdd.experiments import TrajectoryKey, build_schedule
+from scb_atdd.official_eval import OfficialEvaluator
+from scb_atdd.sandbox import default_protected_paths
+from scb_atdd.telemetry import UsageLedger
+from scb_atdd.trajectory import (
+    COMPLETE, METRICS_RECORDED, OFFICIAL_EVALUATING, SUBMITTED, AgentBackend, StateStore, TrajectoryContext,
+    TrajectoryRunner, export_results, other_workspace_paths, study_dir, trajectory_dir,
+)
+from scb_atdd.upstream import ProblemInfo, load_lock, load_problem_by_name, verify_pins
+
+CALLS_PER_CHECKPOINT = {"baseline": 1, "atdd": 2}
+IMPLEMENTED_ARMS = {"baseline"}  # atdd lands in P3
+
+AgentFactory = Callable[[UsageLedger, tuple[Path, ...]], AgentBackend]
+
+
+class StudyError(RuntimeError):
+    pass
+
+
+def _sha_json(obj) -> str:
+    return hashlib.sha256(json.dumps(obj, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def invariants(cfg: StudyConfig) -> dict:
+    """Everything that must be identical across all trajectories of a study."""
+    lock = load_lock(cfg.upstream_lock)
+    frozen = {k: asdict(getattr(cfg, k)) for k in ("design", "evaluation", "claude", "limits", "sandbox")}
+    env_yaml = cfg.eval_environment
+    return {
+        "study_id": cfg.study_id,
+        "protocol_version": cfg.protocol_version,
+        "runner_git_sha": lock["runner"].commit,
+        "problems_git_sha": lock["problems"].commit,
+        "model": cfg.claude.model,
+        "claude_cli_version": cfg.claude.cli_version,
+        "effort": cfg.claude.effort,
+        "prompt_set_sha256": prompts.protocol_prompt_hash(prompts.template_hashes(cfg.prompts_dir)),
+        "config_sha256": _sha_json(frozen),
+        "eval_environment_sha256": hashlib.sha256(env_yaml.read_bytes()).hexdigest() if env_yaml.exists() else None,
+        "run_order_seed": cfg.design.run_order_seed,
+        "auth_mode": "claude_subscription",
+        "allow_api_fallback": False,
+        "hidden_evaluator_visible_to_agent": False,
+        "claude_bare_mode": False,
+        "max_parallel_agent_calls": 1,
+    }
+
+
+def load_problems(cfg: StudyConfig) -> dict[str, ProblemInfo]:
+    return {name: load_problem_by_name(cfg.problems_dir, name) for name in cfg.design.problems}
+
+
+def schedule(cfg: StudyConfig) -> list[TrajectoryKey]:
+    d = cfg.design
+    return build_schedule(d.problems, d.arms, d.repetitions, d.run_order_seed)
+
+
+def plan(cfg: StudyConfig) -> dict:
+    problems = load_problems(cfg)
+    limit = cfg.design.checkpoints_limit
+    rows, planned = [], 0
+    for i, key in enumerate(schedule(cfg)):
+        n_cp = len(problems[key.problem].checkpoints[:limit] if limit else problems[key.problem].checkpoints)
+        calls = n_cp * CALLS_PER_CHECKPOINT[key.arm]
+        planned += calls
+        rows.append({"order": i + 1, **key.as_dict(), "checkpoints": n_cp, "planned_calls": calls,
+                     "status": StateStore(trajectory_dir(cfg, key) / "state.json").data.get("status", "pending")})
+    ledger_path = study_dir(cfg) / "ledger.json"
+    used = json.loads(ledger_path.read_text())["total_calls"] if ledger_path.exists() else 0
+    return {
+        "study_id": cfg.study_id, "protocol_version": cfg.protocol_version, "model": cfg.claude.model,
+        "claude_cli_version": cfg.claude.cli_version, "effort": cfg.claude.effort, "arms": cfg.design.arms,
+        "problems": cfg.design.problems, "repetitions": cfg.design.repetitions,
+        "checkpoints_limit": limit, "trajectories": rows, "planned_calls": planned,
+        "max_calls_including_retries": planned * cfg.design.max_attempts_per_checkpoint,
+        "calls_already_used": used,
+        "per_checkpoint_budget": {"max_turns": cfg.limits.max_turns,
+                                  "wall_timeout_seconds": cfg.limits.invocation_timeout_seconds},
+        "safeguards": asdict(cfg.safeguards),
+        "evaluation_environment": str(cfg.evaluation.environment),
+    }
+
+
+def format_plan(p: dict) -> str:
+    lines = [
+        f"study {p['study_id']} (protocol {p['protocol_version']})",
+        f"model={p['model']} cli={p['claude_cli_version']} effort={p['effort']}",
+        f"arms={p['arms']} problems={p['problems']} repetitions={p['repetitions']} "
+        f"checkpoints_limit={p['checkpoints_limit']}",
+        f"per-checkpoint budget: {p['per_checkpoint_budget']['max_turns']} turns, "
+        f"{p['per_checkpoint_budget']['wall_timeout_seconds']:.0f}s wall clock",
+        f"evaluation environment: {p['evaluation_environment']}", "",
+        "order  problem                        arm       rep  checkpoints  calls  status",
+    ]
+    for r in p["trajectories"]:
+        lines.append(f"{r['order']:>5}  {r['problem']:<30} {r['arm']:<9} {r['repetition']:>3}  "
+                     f"{r['checkpoints']:>11}  {r['planned_calls']:>5}  {r['status']}")
+    lines += ["", f"planned claude -p calls: {p['planned_calls']} "
+                  f"(at most {p['max_calls_including_retries']} with retries); already used: {p['calls_already_used']}",
+              f"safeguards: {p['safeguards']}"]
+    return "\n".join(lines)
+
+
+def preflight(cfg: StudyConfig) -> list[str]:
+    """Study-level blockers (no model call). Complements `scb-atdd doctor`."""
+    issues = list(verify_pins(cfg.upstream_dir, cfg.upstream_lock))
+    issues += [f"prompts: {x}" for x in prompts.verify_lock(cfg.prompts_dir)]
+    if not cfg.claude.model or not cfg.claude.cli_version:
+        issues.append("claude.model and claude.cli_version must be pinned")
+    missing_arms = [a for a in cfg.design.arms if a not in IMPLEMENTED_ARMS]
+    if missing_arms:
+        issues.append(f"arms {missing_arms} are not implemented yet (P3)")
+    if not cfg.eval_environment.is_file():
+        issues.append(f"evaluation environment not found: {cfg.eval_environment}")
+    if not (cfg.runner_dir / ".venv" / "bin" / "slop-code").exists():
+        issues.append(f"official evaluator not installed (run `uv sync` in {cfg.runner_dir})")
+    try:
+        load_problems(cfg)
+    except (KeyError, OSError) as exc:
+        issues.append(str(exc))
+    return issues
+
+
+@contextmanager
+def study_lock(cfg: StudyConfig):
+    """One run per study at a time (sequential execution, concurrency=1)."""
+    path = study_dir(cfg) / ".run.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except OSError as exc:
+        if exc.errno != errno.EEXIST:
+            raise
+        pid = int(path.read_text().strip() or 0)
+        try:
+            os.kill(pid, 0)
+            raise StudyError(f"study {cfg.study_id} is already running (pid {pid})")
+        except ProcessLookupError:  # stale lock from a crashed run
+            path.unlink()
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    os.write(fd, str(os.getpid()).encode())
+    os.close(fd)
+    try:
+        yield
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def make_ledger(cfg: StudyConfig) -> UsageLedger:
+    s = cfg.safeguards
+    return UsageLedger(study_dir(cfg) / "ledger.json", max_total_calls=s.max_total_calls,
+                       max_total_usd=s.max_total_estimated_api_equivalent_usd, daily_call_limit=s.daily_call_limit)
+
+
+def make_evaluator(cfg: StudyConfig, parent_env: Mapping[str, str] | None = None) -> OfficialEvaluator:
+    return OfficialEvaluator(cfg.runner_dir, cfg.problems_dir, cfg.eval_environment,
+                             timeout_seconds=cfg.evaluation.timeout_seconds, parent_env=parent_env)
+
+
+def _contexts(cfg, problems, agent_for, evaluator, parent_env):
+    inv = invariants(cfg)
+    for key in schedule(cfg):
+        problem = problems[key.problem]
+        entry = prompts.entry_point(cfg.eval_environment, problem.entry_file)
+        yield key, lambda key=key, problem=problem, entry=entry: TrajectoryContext(
+            cfg=cfg, key=key, problem=problem, invariants=inv, agent=agent_for(), evaluator=evaluator,
+            entry=entry, parent_env=parent_env)
+
+
+def run_study(cfg: StudyConfig, *, agent_factory: AgentFactory | None = None,
+              evaluator: OfficialEvaluator | None = None, parent_env: Mapping[str, str] | None = None) -> dict:
+    """Run (or resume) every scheduled trajectory in order. Idempotent."""
+    issues = preflight(cfg)
+    if issues:
+        raise StudyError("preflight failed: " + "; ".join(issues))
+    parent_env = dict(os.environ if parent_env is None else parent_env)
+    problems = load_problems(cfg)
+    ledger = make_ledger(cfg)
+    evaluator = evaluator or make_evaluator(cfg, parent_env)
+    home = Path(parent_env.get("HOME") or Path.home())
+
+    def agent_for() -> AgentBackend:
+        protected = (*default_protected_paths(cfg.project_root, home, cfg.sandbox.extra_deny_read),
+                     *other_workspace_paths(cfg))
+        if agent_factory is not None:
+            return agent_factory(ledger, protected)
+        return ClaudePrintSubscriptionAgent(cfg, ledger, protected_paths=protected, parent_env=parent_env)
+
+    outcomes: dict[str, str] = {}
+    with study_lock(cfg):
+        atomic_manifest(cfg)
+        try:
+            for key, make_ctx in _contexts(cfg, problems, agent_for, evaluator, parent_env):
+                outcomes[f"{key.problem}/{key.arm}/{key.rep_dir}"] = TrajectoryRunner(make_ctx()).run()
+        finally:
+            export_results(cfg)
+    return outcomes
+
+
+def atomic_manifest(cfg: StudyConfig) -> None:
+    from scb_atdd.trajectory import ManifestMismatch
+    from scb_atdd.telemetry import atomic_write_text
+    path = study_dir(cfg) / "study-manifest.json"
+    inv = invariants(cfg)
+    if path.exists():
+        old = json.loads(path.read_text())
+        diffs = sorted(k for k in set(old) | set(inv) if old.get(k) != inv.get(k))
+        if diffs:
+            raise ManifestMismatch(f"study invariants changed: {diffs}; start a new study_id/protocol_version")
+        return
+    atomic_write_text(path, json.dumps(inv, indent=2, sort_keys=True))
+
+
+class _NoAgent:
+    def run(self, *args, **kwargs):  # pragma: no cover - guarded by evaluate_pending
+        raise AssertionError("evaluation-only pass must never invoke the agent")
+
+
+def evaluate_pending(cfg: StudyConfig, evaluator: OfficialEvaluator | None = None) -> int:
+    """Run official evaluation for submitted-but-unevaluated checkpoints. Never calls a model."""
+    problems = load_problems(cfg)
+    evaluator = evaluator or make_evaluator(cfg)
+    done = 0
+    inv = invariants(cfg)
+    for key in schedule(cfg):
+        if not (trajectory_dir(cfg, key) / "state.json").exists():
+            continue
+        problem = problems[key.problem]
+        ctx = TrajectoryContext(cfg, key, problem, inv, _NoAgent(), evaluator,
+                                prompts.entry_point(cfg.eval_environment, problem.entry_file), dict(os.environ))
+        runner = TrajectoryRunner(ctx)
+        for index, name in enumerate(runner.checkpoints):
+            entry = runner.state.cp(name)
+            if entry["state"] == COMPLETE:
+                continue
+            if entry["state"] in (SUBMITTED, OFFICIAL_EVALUATING) or entry.get("resume_from") == "evaluation":
+                runner._evaluation_phase(index, name)
+                done += 1
+            if runner.state.cp(name)["state"] == METRICS_RECORDED:
+                runner._record(index, name)
+                continue
+            break  # a pre-submission checkpoint needs the agent: stop here
+    export_results(cfg)
+    return done

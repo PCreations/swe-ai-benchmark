@@ -135,9 +135,11 @@ def verify_isolation(policy: SandboxPolicy, settings_path: Path | None = None) -
         for name in dirs + files:
             entry = Path(root) / name
             if entry.is_symlink():
+                # Outward links are normal (a .venv links to the system python);
+                # only links into protected material are refused.
                 target = entry.resolve()
-                if not _is_within(target, ws):
-                    problems.append(f"symlink {entry.relative_to(ws)} points outside the workspace")
+                if any(_is_within(target, p) for p in policy.protected_paths):
+                    problems.append(f"symlink {entry.relative_to(ws)} points into a protected path")
     return problems
 
 
@@ -149,17 +151,38 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def find_leaked_content(workspace: Path, hidden_files: Sequence[Path]) -> list[str]:
-    """Return workspace files whose bytes equal any hidden file (tests, solutions, future specs)."""
+LEAK_MIN_BYTES = 128  # smaller hidden files (e.g. "pyyaml\n") are too generic to signal a leak
+
+
+def _digests(paths: Sequence[Path]) -> set[str]:
+    out = set()
+    for f in paths:
+        if f.is_dir():
+            out |= {sha256_file(x) for x in f.rglob("*") if x.is_file() and not x.is_symlink()}
+        elif f.is_file():
+            out.add(sha256_file(f))
+    return out
+
+
+def find_leaked_content(workspace: Path, hidden_files: Sequence[Path], *, public: Sequence[Path] = (),
+                        min_bytes: int = LEAK_MIN_BYTES) -> list[str]:
+    """Workspace files byte-identical to a hidden file (tests, solutions, future specs).
+
+    Hidden content that is also public (identical to a static asset), and hidden
+    files smaller than ``min_bytes``, are excluded to avoid false alarms.
+    """
+    allowed = _digests(public)
     hidden = {}
     for f in hidden_files:
-        if f.is_file() and f.stat().st_size > 0:
-            hidden[sha256_file(f)] = f
+        if f.is_file() and f.stat().st_size >= min_bytes:
+            digest = sha256_file(f)
+            if digest not in allowed:
+                hidden[digest] = f
     leaks = []
     for root, _dirs, files in os.walk(workspace):
         for name in files:
             p = Path(root) / name
-            if p.is_symlink() or not p.is_file():
+            if p.is_symlink() or not p.is_file() or p.stat().st_size < min_bytes:
                 continue
             digest = sha256_file(p)
             if digest in hidden:

@@ -55,8 +55,11 @@ CLI_ERROR = "cli_error"
 FATAL_STATUSES = frozenset({QUOTA_EXHAUSTED, PAID_CREDIT_OFFERED, AUTH_FAILURE, API_KEY_DETECTED,
                             MODEL_MISMATCH, CLI_MISSING})
 # Infrastructure censoring: not a programming failure of the agent.
-INFRA_STATUSES = frozenset({QUOTA_EXHAUSTED, PAID_CREDIT_OFFERED, AUTH_FAILURE, TIMEOUT, INTERRUPTED,
+# TIMEOUT is deliberately absent: the wall-clock limit is part of the per-checkpoint
+# budget (plan §4.4), like MAX_TURNS, so the code is submitted and evaluated.
+INFRA_STATUSES = frozenset({QUOTA_EXHAUSTED, PAID_CREDIT_OFFERED, AUTH_FAILURE, INTERRUPTED,
                             MALFORMED_OUTPUT, API_OVERLOADED, CLI_MISSING, CLI_ERROR})
+BUDGET_EXHAUSTED_STATUSES = frozenset({MAX_TURNS, TIMEOUT})
 
 _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     (PAID_CREDIT_OFFERED, re.compile(r"(?i)credit balance is too low|extra usage|purchase (more )?credits|buy credits")),

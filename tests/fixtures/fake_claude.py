@@ -54,6 +54,11 @@ def _assistant_tool(name, inp):
 def run_print(sc: dict, argv: list[str]) -> int:
     stdin = sys.stdin.read() if not sys.stdin.isatty() else ""
     rec = Path(sc["record_path"])
+    call_index = len(rec.read_text().splitlines()) if rec.exists() else 0
+    copy_dirs = sc.get("copy_dirs") or []
+    if call_index < len(copy_dirs):  # play an agent that writes code: copy a tree into cwd
+        import shutil
+        shutil.copytree(copy_dirs[call_index], os.getcwd(), dirs_exist_ok=True)
     with rec.open("a") as fh:
         fh.write(json.dumps({"argv": argv, "env": dict(os.environ), "cwd": os.getcwd(), "stdin": stdin}) + "\n")
     for rel, content in (sc.get("write_files") or {}).items():

@@ -77,7 +77,8 @@ class ProblemInfo:
     entry_file: str
     difficulty: str | None
     checkpoints: tuple[str, ...]  # ordered
-    static_assets: dict[str, str]
+    # name -> (absolute source path, workspace-relative save path)
+    static_assets: dict[str, tuple[Path, Path]]
 
 
 def _checkpoint_order(item: tuple[str, dict]) -> tuple[int, str]:
@@ -92,10 +93,14 @@ def load_problem(problem_dir: Path) -> ProblemInfo:
         names = [c if isinstance(c, str) else c.get("name") for c in cps]
     else:
         names = [n for n, _ in sorted(cps.items(), key=_checkpoint_order)]
-    assets = {
-        name: (spec or {}).get("path", name)
-        for name, spec in (cfg.get("static_assets") or {}).items()
-    }
+    assets = {}
+    for name, spec in (cfg.get("static_assets") or {}).items():
+        spec = spec or {}
+        rel = Path(spec.get("path", name))
+        save = Path(spec.get("save_path") or rel)
+        if save.is_absolute() or ".." in save.parts or ".." in rel.parts:
+            raise ValueError(f"{problem_dir.name}: static asset {name!r} escapes the problem/workspace")
+        assets[name] = (problem_dir / rel, save)
     return ProblemInfo(
         name=cfg.get("name", problem_dir.name),
         path=problem_dir,
@@ -104,6 +109,13 @@ def load_problem(problem_dir: Path) -> ProblemInfo:
         checkpoints=tuple(names),
         static_assets=assets,
     )
+
+
+def load_problem_by_name(problems_root: Path, name: str) -> ProblemInfo:
+    d = problems_root / name
+    if not (d / "config.yaml").is_file():
+        raise KeyError(f"unknown problem {name!r} in {problems_root}")
+    return load_problem(d)
 
 
 def list_problems(problems_root: Path) -> list[ProblemInfo]:

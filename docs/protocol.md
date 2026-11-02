@@ -36,6 +36,14 @@ Arm blocks contain only workflow instructions:
 - `scb_atdd.prompts.render` refuses to render if any template differs from the lock, and `doctor` fails as well. Each rendered prompt records `prompt_sha256`, `shared_prefix_sha256` and `prompt_set_sha256`.
 - Changing a template requires regenerating the lock **and** bumping `protocol_version`. This must never be done after seeing hidden-test results without declaring a new protocol version.
 
+## Execution rules (P2)
+
+- **Budget outcomes:** `max_turns` and the wall-clock `timeout` → the code is submitted and evaluated.
+- **Infrastructure outcomes** (malformed output, overload, CLI error, interruption) → `INTERRUPTED_INFRA`. The checkpoint is retried on a workspace reset to the previous snapshot, at most `max_attempts_per_checkpoint` times in total; after that it becomes `INVALID_RUN`, and the trajectory is censored and reported, never dropped.
+- **Quota / auth / paid-credit outcomes** → clean stop of the whole run. These do not count as attempts.
+- **Interruption after submission** → only the official evaluation is re-run (no model call).
+- **Invariants:** a study manifest freezes upstream SHAs, model, CLI version, prompt set, config hash and protocol version. Resuming with any change is refused.
+
 ## Still open (P3)
 
 - How the per-checkpoint turn budget is split between B/TEST and B/IMPLEMENT (unused turns carry over). The renderer takes `phase_turn_budget`; the split rule is not yet fixed.

@@ -97,9 +97,36 @@ def test_cli_probe_skipped_when_offline_checks_fail(env, fake_claude, tmp_path, 
     assert fake_claude.calls() == []
 
 
-def test_cli_run_is_not_available_yet_and_calls_nothing(fake_claude, capsys):
-    assert cli.main(["run", "--config", "configs/pilot.yaml", "--dry-run"]) == 2
+def test_cli_dry_run_never_calls_and_reports_preflight(fake_claude, capsys):
+    rc = cli.main(["run", "--config", str(Path(__file__).resolve().parents[2] / "configs" / "pilot.yaml"), "--dry-run"])
+    out = capsys.readouterr().out
+    assert rc == 1 and "PREFLIGHT FAILED (no model call made)" in out and "planned claude -p calls" in out
     assert fake_claude.calls() == []
+
+
+@pytest.mark.parametrize("args,cap,expected", [
+    (["--dry-run"], 10, "--dry-run: no model call made"),
+    ([], 10, "requires --yes"),
+    (["--yes"], 0, "allows no further call"),
+])
+def test_cli_run_requires_explicit_authorization(env, fake_claude, tmp_path, monkeypatch, capsys, args, cap, expected):
+    from scb_atdd import study
+    monkeypatch.setattr(study, "preflight", lambda cfg: [])
+    monkeypatch.setattr(study, "plan", lambda cfg: {"planned_calls": 4, "calls_already_used": 0})
+    monkeypatch.setattr(study, "format_plan", lambda p: "PLAN")
+    monkeypatch.setattr(study, "run_study", lambda cfg: pytest.fail("must not run"))
+    cfg_path = _cli_config(env, fake_claude, tmp_path)
+    data = yaml.safe_load(cfg_path.read_text())
+    data["safeguards"] = {"max_total_calls": cap}
+    cfg_path.write_text(yaml.safe_dump(data))
+    cli.main(["run", "--config", str(cfg_path), *args])
+    assert expected in capsys.readouterr().out
+    assert fake_claude.calls() == []
+
+
+def test_cli_resume_requires_started_study(env, fake_claude, tmp_path, capsys):
+    assert cli.main(["resume", "--config", str(_cli_config(env, fake_claude, tmp_path))]) == 2
+    assert "nothing to resume" in capsys.readouterr().err
 
 
 def test_isolation_probe_detects_breach_and_cleans_canary(env, fake_claude, tmp_path, monkeypatch):
@@ -148,3 +175,15 @@ def test_doctor_checks_prompt_lock():
 def test_doctor_fails_on_missing_prompt_lock(env, fake_claude):
     checks = doctor.check_repository(env.cfg)  # tmp project has no configs/prompts
     assert [c.level for c in checks if c.name == "prompts.lock"] == ["FAIL"]
+
+
+def test_evaluator_checks(env, fake_claude, tmp_path):
+    import yaml as _y
+    envfile = env.project / "e.yaml"
+    env.cfg.evaluation.environment = envfile
+    envfile.write_text(_y.safe_dump({"type": "docker"}))
+    checks = doctor.check_evaluator(env.cfg, {"PATH": str(tmp_path / "nodocker")})
+    levels = {c.name: c.level for c in checks}
+    assert levels["eval.installed"] == "FAIL" and levels["eval.docker_daemon"] == "FAIL"
+    envfile.write_text(_y.safe_dump({"type": "local"}))
+    assert {c.name: c.level for c in doctor.check_evaluator(env.cfg, {})}["eval.isolation"] == "WARN"

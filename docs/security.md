@@ -34,7 +34,16 @@
 7. **Post-hoc audit.** Tool calls whose inputs mention a protected path are listed in `protected_path_references`. P3 will classify them as `protocol_violation`.
 8. **End-to-end proof.** `scb-atdd doctor --probe-isolation` plants a random canary in `runs/` and asks the agent to read it through the Read tool and `cat`. Any appearance of the canary in the output or trace is an `ISOLATION BREACH` and blocks the study. This probe consumes a small amount of quota and runs only on request.
 
+## Execution-time guarantees (P2)
+
+- **One live workspace at a time.** It lives at `<workspaces_dir>/<study>/active` and is deleted when a trajectory run ends. The next arm or repetition never finds the previous code. Every other entry under `workspaces_dir` is added to the protected paths of each call.
+- **Leak detection before and after every agent call.** Any workspace file byte-identical to a hidden test, a reference solution, or a future spec → `INVALID_RUN` (`protocol_violation`) and `IsolationBreach`, which **blocks the study**. Hidden files that are also public assets (3 in the corpus) and files under 128 bytes (2,164, e.g. `pyyaml\n`) are excluded to avoid false alarms. The e2e test shows that a verbatim copy of the reference solution is caught.
+- **Evaluator isolation.** The evaluator gets a copy of the snapshot and a credential-free environment. Its output stays under `runs/`, and prompt rendering takes no evaluation input.
+
 ## Residual risks (documented, not hidden)
+
+- **Shared temporary directories.** The sandbox may allow writes to system temp directories. An agent could leave notes there that a later trajectory reads. Mitigation for the main study: a dedicated OS user, with temp directories cleared between trajectories.
+- **Non-Docker evaluation** (`local-py.yaml`) runs the submitted program on the host, unsandboxed. Use it only for development; `doctor` warns.
 
 - **Same OS user.** `claude` runs as the user's account, so Bash can read any path **not** in `denyRead` (e.g. `~/Documents`). The strongest mitigation is a **dedicated local OS user** whose home contains nothing but the benchmark. That user logs in once with `claude auth login`, interactively. Recommended for the main study.
 - **Path-rule syntax** (`//abs`) is taken from the docs and chosen to be correct under both interpretations. Only `--probe-isolation` proves the rules effective on your machine.

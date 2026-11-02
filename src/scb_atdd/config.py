@@ -103,10 +103,38 @@ class Paths:
     upstream_lock: Path = Path("configs/upstream.lock.yaml")
 
 
+ARMS = ("baseline", "atdd")
+
+
+@dataclass
+class Design:
+    """Experimental design. Fix before any comparative run (preregistration)."""
+
+    problems: list[str] = field(default_factory=lambda: ["file_backup"])
+    arms: list[str] = field(default_factory=lambda: ["baseline"])
+    repetitions: int = 1
+    run_order_seed: int = 20261102  # randomizes run order, NOT the model's RNG
+    # Truncate every trajectory to its first N checkpoints (smoke tests only).
+    checkpoints_limit: int | None = None
+    # A crashed/interrupted invocation is retried on a reset workspace at most
+    # this many times in total; afterwards the checkpoint is INVALID_RUN.
+    max_attempts_per_checkpoint: int = 2
+
+
+@dataclass
+class Evaluation:
+    # Official SCBench environment (relative to the project root). Docker is the
+    # study default; local-py is the fallback when no Docker daemon exists.
+    environment: Path = Path("upstream/slop-code-bench/configs/environments/docker-python3.12-uv.yaml")
+    timeout_seconds: float = 1800.0
+
+
 @dataclass
 class StudyConfig:
     study_id: str = "scb-atdd-dev"
     protocol_version: str = "0.1.0"
+    design: Design = field(default_factory=Design)
+    evaluation: Evaluation = field(default_factory=Evaluation)
     claude: ClaudeSettings = field(default_factory=ClaudeSettings)
     limits: Limits = field(default_factory=Limits)
     safeguards: Safeguards = field(default_factory=Safeguards)
@@ -133,6 +161,22 @@ class StudyConfig:
     @property
     def upstream_lock(self) -> Path:
         return self.resolve(self.paths.upstream_lock)
+
+    @property
+    def problems_dir(self) -> Path:
+        return self.upstream_dir / "scb-problems"
+
+    @property
+    def runner_dir(self) -> Path:
+        return self.upstream_dir / "slop-code-bench"
+
+    @property
+    def prompts_dir(self) -> Path:
+        return self.project_root / "configs" / "prompts"
+
+    @property
+    def eval_environment(self) -> Path:
+        return self.resolve(self.evaluation.environment)
 
 
 def _build(cls: type, data: dict[str, Any] | None, where: str) -> Any:
@@ -174,6 +218,14 @@ def validate(cfg: StudyConfig) -> None:
         raise ConfigError("limits.max_turns and limits.invocation_timeout_seconds must be > 0")
     if cfg.safeguards.max_total_calls < 0:
         raise ConfigError("safeguards.max_total_calls must be >= 0")
+    d = cfg.design
+    bad_arms = [a for a in d.arms if a not in ARMS]
+    if bad_arms or not d.arms or len(set(d.arms)) != len(d.arms):
+        raise ConfigError(f"design.arms must be distinct values from {ARMS}, got {d.arms}")
+    if d.repetitions < 1 or d.max_attempts_per_checkpoint < 1:
+        raise ConfigError("design.repetitions and design.max_attempts_per_checkpoint must be >= 1")
+    if d.checkpoints_limit is not None and d.checkpoints_limit < 1:
+        raise ConfigError("design.checkpoints_limit must be >= 1 or null")
     if not cfg.sandbox.enabled:
         raise ConfigError("sandbox.enabled=false is not supported (hidden tests must stay unreadable)")
 

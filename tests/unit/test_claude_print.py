@@ -196,7 +196,7 @@ def test_timeout_kills_whole_process_group(env, fake_claude, tmp_path):
     fake_claude.set(mode="sleep", child_pid_path=str(pid_file))
     env.cfg.limits.invocation_timeout_seconds = 1.5
     res, ledger = _run(env)
-    assert res.status == cp.TIMEOUT and res.is_infra_censored
+    assert res.status == cp.TIMEOUT and not res.is_infra_censored and not res.is_fatal  # budget outcome
     assert _wait_dead(int(pid_file.read_text()))
     assert ledger.state.total_calls == 1
 

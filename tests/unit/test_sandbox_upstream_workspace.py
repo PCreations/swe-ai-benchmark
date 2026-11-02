@@ -25,7 +25,7 @@ def problem(tmp_path) -> Path:
         "checkpoints:\n  checkpoint_2: {order: 2}\n  checkpoint_1: {order: 1}\n  checkpoint_3: {order: 3}\n")
     for i in (1, 2, 3):
         (p / f"checkpoint_{i}.md").write_text(f"spec {i}")
-        (p / "tests" / f"test_checkpoint_{i}.py").write_text(f"def test_{i}(): assert HIDDEN_{i}\n")
+        (p / "tests" / f"test_checkpoint_{i}.py").write_text(f"def test_{i}(): assert HIDDEN_{i}\n" + "# pad\n" * 30)
     (p / "tests" / "conftest.py").write_text("HIDDEN_CONFTEST = 1\n")
     (p / "solutions" / "checkpoint_1" / "toy.py").write_text("REFERENCE = 'secret solution'\n")
     (p / "files" / "data.txt").write_text("public asset")
@@ -35,7 +35,7 @@ def problem(tmp_path) -> Path:
 def test_problem_metadata_and_checkpoint_order(problem):
     info = upstream.load_problem(problem)
     assert info.checkpoints == ("checkpoint_1", "checkpoint_2", "checkpoint_3")
-    assert info.static_assets == {"files": "files"} and info.entry_file == "toy"
+    assert info.static_assets == {"files": (problem / "files", Path("files"))} and info.entry_file == "toy"
 
 
 def test_hidden_files_cover_tests_solutions_and_future_specs(problem):
@@ -57,6 +57,21 @@ def test_leak_detection_finds_renamed_hidden_content(problem, tmp_path):
     info = upstream.load_problem(problem)
     leaks = sandbox.find_leaked_content(ws, upstream.hidden_files(info, "checkpoint_1"))
     assert leaks == ["innocent_name.py == test_checkpoint_3.py"]
+
+
+def test_leak_detection_ignores_public_duplicates_and_tiny_files(problem, tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    big_public = "public data " * 20
+    (problem / "files" / "big.txt").write_text(big_public)
+    (problem / "tests" / "data.txt").write_text(big_public)  # hidden copy of a public asset
+    (problem / "solutions" / "checkpoint_1" / "requirements.txt").write_text("pyyaml\n")
+    (ws / "copy_of_public.txt").write_text(big_public)
+    (ws / "requirements.txt").write_text("pyyaml\n")
+    info = upstream.load_problem(problem)
+    hidden = upstream.hidden_files(info, "checkpoint_1")
+    assert sandbox.find_leaked_content(ws, hidden, public=[problem / "files"]) == []
+    assert sandbox.find_leaked_content(ws, hidden) == ["copy_of_public.txt == data.txt"]
 
 
 @pytest.mark.skipif(not PROBLEMS.exists(), reason="pinned upstream not cloned")
@@ -207,3 +222,10 @@ def test_ledger_persists_and_enforces_caps(tmp_path):
     reloaded.reserve(); reloaded.settle(status="success", estimated_usd=0.7)
     with pytest.raises(BudgetExceeded, match="usd"):
         reloaded.reserve()
+
+
+def test_outward_symlinks_like_venv_python_are_allowed(tmp_path):
+    policy, _, _ = _policy(tmp_path)
+    (policy.workspace / ".venv" / "bin").mkdir(parents=True)
+    (policy.workspace / ".venv" / "bin" / "python").symlink_to("/usr/bin/env")
+    assert sandbox.verify_isolation(policy) == []

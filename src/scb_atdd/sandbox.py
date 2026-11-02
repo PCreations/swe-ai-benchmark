@@ -22,7 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -48,10 +48,36 @@ class SandboxPolicy:
     permission_mode: str = "dontAsk"
 
 
-def default_protected_paths(project_root: Path, home: Path, extra: Iterable[str | Path] = ()) -> tuple[Path, ...]:
-    """Project tree (upstream clones, runs, evaluator output) + credential stores."""
+SECRET_ENV_MARKERS = ("TOKEN", "SECRET", "CREDENTIAL", "PASSWORD", "SOCK")
+
+
+def host_secret_paths(env: Mapping[str, str], homes_root: Path = Path("/home")) -> list[Path]:
+    """Secrets a hosting environment may leave on disk (e.g. a hosted Claude Code session's
+    ingress-token file or messaging socket) + credential dirs of every local home.
+
+    Any env var whose NAME contains a secret marker and whose value is an existing
+    absolute path is protected together with its parent directory. Values are
+    never read or printed.
+    """
+    out: list[Path] = []
+    for name, value in env.items():
+        if any(m in name.upper() for m in SECRET_ENV_MARKERS) and value.startswith("/"):
+            path = Path(value)
+            if path.exists():
+                out += [path, path.parent]
+    if homes_root.is_dir():
+        for home in sorted(homes_root.iterdir()):
+            if home.is_dir():
+                out += [home / p for p in SENSITIVE_HOME_PATHS if (home / p).exists()]
+    return out
+
+
+def default_protected_paths(project_root: Path, home: Path, extra: Iterable[str | Path] = (),
+                            env: Mapping[str, str] | None = None) -> tuple[Path, ...]:
+    """Project tree (upstream clones, runs, evaluator output) + credential stores + host secrets."""
     paths = [project_root.resolve()]
     paths += [home / p for p in SENSITIVE_HOME_PATHS]
+    paths += host_secret_paths(os.environ if env is None else env)
     paths += [Path(p).expanduser().resolve() for p in extra]
     seen: dict[str, Path] = {}
     for p in paths:

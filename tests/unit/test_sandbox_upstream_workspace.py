@@ -229,3 +229,27 @@ def test_outward_symlinks_like_venv_python_are_allowed(tmp_path):
     (policy.workspace / ".venv" / "bin").mkdir(parents=True)
     (policy.workspace / ".venv" / "bin" / "python").symlink_to("/usr/bin/env")
     assert sandbox.verify_isolation(policy) == []
+
+
+def test_host_secret_files_and_sockets_are_protected(tmp_path):
+    token_dir = tmp_path / "other" / ".claude" / "remote"
+    token_dir.mkdir(parents=True)
+    (token_dir / ".session_ingress_token").write_text("secret")
+    sock_dir = tmp_path / "socks"
+    sock_dir.mkdir()
+    (sock_dir / "1.sock").write_text("")
+    ca = tmp_path / "ca.crt"
+    ca.write_text("public")
+    homes = tmp_path / "homes"
+    (homes / "alice" / ".ssh").mkdir(parents=True)
+    env = {"CLAUDE_SESSION_INGRESS_TOKEN_FILE": str(token_dir / ".session_ingress_token"),
+           "CLAUDE_CODE_MESSAGING_SOCKET": str(sock_dir / "1.sock"), "SSL_CERT_FILE": str(ca),
+           "SOME_TOKEN_VALUE": "not-a-path"}
+    paths = set(sandbox.host_secret_paths(env, homes_root=homes))
+    assert {token_dir / ".session_ingress_token", token_dir, sock_dir / "1.sock", sock_dir,
+            homes / "alice" / ".ssh"} <= paths
+    assert ca not in paths  # public CA bundles stay readable (pip needs them)
+    prot = sandbox.default_protected_paths(tmp_path / "p", tmp_path / "h", env=env)
+    s = sandbox.build_settings(sandbox.SandboxPolicy(tmp_path / "ws", prot, ("Read",), ("WebFetch", "WebSearch"), ()))
+    assert "/" + str(token_dir.resolve()) in s["sandbox"]["filesystem"]["denyRead"]
+    assert f"Read(/{token_dir.resolve()}/**)" in s["permissions"]["deny"]

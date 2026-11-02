@@ -167,6 +167,15 @@ def check_evaluator(cfg: StudyConfig, env: Mapping[str, str]) -> list[Check]:
     return out
 
 
+def check_host_secrets(parent_env: Mapping[str, str]) -> list[Check]:
+    from scb_atdd.sandbox import host_secret_paths
+    found = sorted({str(p) for p in host_secret_paths(parent_env)})
+    if not found:
+        return [Check(PASS, "sandbox.host_secrets", "no host secret files/sockets detected")]
+    return [Check(WARN, "sandbox.host_secrets", f"{len(found)} host secret path(s) detected and added to the agent's "
+                  f"protected paths (hosted environment?): {found}")]
+
+
 def check_atdd_isolation(cfg: StudyConfig, env: Mapping[str, str]) -> list[Check]:
     """Agent-written tests are untrusted code run by the harness: they need an OS sandbox."""
     if "atdd" not in cfg.design.arms:
@@ -234,7 +243,7 @@ def run_offline_checks(cfg: StudyConfig, parent_env: Mapping[str, str] | None = 
     child_env = auth.build_child_env(parent_env, cfg.claude.env_passthrough)
     return (check_auth(cfg, parent_env, home) + check_cli(cfg, child_env) + check_sandbox(cfg, child_env)
             + check_toolchain(cfg, child_env) + check_repository(cfg) + check_evaluator(cfg, parent_env)
-            + check_atdd_isolation(cfg, child_env) + check_safeguards(cfg))
+            + check_atdd_isolation(cfg, child_env) + check_host_secrets(parent_env) + check_safeguards(cfg))
 
 
 # ------------------------------------------------------------------ probes (consume quota)

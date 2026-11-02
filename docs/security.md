@@ -54,6 +54,12 @@ RED/GREEN verification executes untrusted agent code outside Claude's sandbox. A
   - loopback works.
 - **`isolation: none`** is for development only and makes `doctor` fail. Even then, the leak check before IMPLEMENT catches a byte-identical copy (tested).
 
+## Hosted environments: host secrets (fixed 2026-11-02)
+
+A hosted Claude Code session leaves its own secrets on disk: a session ingress-token file under **another user's** home (`/home/claude/.claude/remote/`), plus messaging and telemetry sockets. The protected list only covered `~/.claude` of `$HOME=/root`, so during the cloud smoke test the agent's Bash *could* have read that token.
+
+An audit of all 22 tool calls of the smoke test found no access. The fix is generic: `host_secret_paths()` protects every path named by an environment variable containing TOKEN/SECRET/CREDENTIAL/PASSWORD/SOCK (and its directory), and the credential directories of every `/home/*`. Public CA bundles stay readable. `doctor` lists what it found (`sandbox.host_secrets`).
+
 ## Residual risks (documented, not hidden)
 
 - **Shared temporary directories.** The sandbox may allow writes to system temp directories. An agent could leave notes there that a later trajectory reads. Mitigation for the main study: a dedicated OS user, with temp directories cleared between trajectories.

@@ -55,6 +55,7 @@ import { execFileSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import { openBudget, reserveBudget } from '@bench/billing'
 import { applyMigrations, closeStore, openStore } from '@bench/storage'
@@ -476,6 +477,71 @@ export interface ConductPilotInput {
   readonly candidateWorkspaceRoot?: string | undefined
 }
 
+/* ═══════════ T78 — racine d'espaces de travail hors du depot du banc ═════ */
+
+/** Chemin REEL d'un chemin peut-etre inexistant : `realpath` du plus proche
+ *  ancetre existant, suivi des composants qui n'existent pas encore. Un lien
+ *  symbolique hors du depot qui pointe dans le depot se resout donc DANS le
+ *  depot (ADR-022, point 1 : c'est l'emplacement physique qui compte). */
+function realPathOfDeepestExistingAncestor(p: string): string {
+  let head = path.resolve(p)
+  const rest: string[] = []
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync(head), ...rest.reverse())
+    } catch {
+      const parent = path.dirname(head)
+      if (parent === head) return path.join(head, ...rest.reverse())
+      rest.push(path.basename(head))
+      head = parent
+    }
+  }
+}
+
+/** Racine du depot du banc : le premier ancetre de CE module (sa source ou
+ *  son `dist/`) qui porte `pnpm-workspace.yaml`. `null` hors d'un depot (le
+ *  module serait alors installe ailleurs, et aucun depot n'est a proteger). */
+function benchRepoRoot(): string | null {
+  let dir: string
+  try {
+    dir = path.dirname(fileURLToPath(import.meta.url))
+  } catch {
+    return null
+  }
+  for (;;) {
+    if (fs.existsSync(path.join(dir, 'pnpm-workspace.yaml'))) return dir
+    const parent = path.dirname(dir)
+    if (parent === dir) return null
+    dir = parent
+  }
+}
+
+/** `child` est-il `parent` ou sous lui ? (chemins deja reels) */
+function isSameOrInside(child: string, parent: string): boolean {
+  const rel = path.relative(parent, child)
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
+}
+
+/**
+ * T78.A3 (ADR-022 decision 1) -- refuse une racine `--candidate-workspace-root`
+ * egale au depot du banc ou situee dans l'un de ses sous-repertoires, en
+ * comparant les chemins REELS (liens resolus) : un espace de travail dans le
+ * depot donnerait au candidat le `CLAUDE.md` du banc et ses racines de
+ * reference. Le refus nomme le chemin donne ET son chemin reel. N'ecrit rien.
+ */
+function assertWorkspaceRootOutsideBenchRepo(root: string): void {
+  const repo = benchRepoRoot()
+  if (repo === null) return
+  const repoReal = realPathOfDeepestExistingAncestor(repo)
+  const rootReal = realPathOfDeepestExistingAncestor(root)
+  if (isSameOrInside(rootReal, repoReal)) {
+    throw new Error(
+      `bench pilot-conduct refusé : --candidate-workspace-root ${root} (chemin réel ${rootReal}) ` +
+        `est dans le dépôt du banc ${repoReal} — l'espace de travail du candidat doit se trouver hors du dépôt (ADR-022)`,
+    )
+  }
+}
+
 /**
  * Branche `--provider claude-cli` de `conductPilot` (T49, ADR-008
  * L149/L151). Conduit chaque trajectoire compilee du manifeste, PERIODE PAR
@@ -722,6 +788,13 @@ export async function conductPilot(input: ConductPilotInput): Promise<Readonly<J
   }
   if (input.provider !== 'fake' && input.provider !== 'claude-cli') {
     throw new Error(`bench pilot-conduct exige --provider fake|claude-cli (reçu ${JSON.stringify(input.provider)})`)
+  }
+
+  // T78 (ADR-022 decision 1) : une racine d'espaces de travail situee dans
+  // le depot du banc (ou l'un de ses sous-repertoires, liens resolus) est
+  // refusee AVANT toute ecriture, tout espace de travail et toute session.
+  if (input.provider === 'claude-cli' && input.live === true && input.candidateWorkspaceRoot !== undefined) {
+    assertWorkspaceRootOutsideBenchRepo(input.candidateWorkspaceRoot)
   }
 
   // T76 : les bras declares sont valides AVANT toute ecriture et tout appel.

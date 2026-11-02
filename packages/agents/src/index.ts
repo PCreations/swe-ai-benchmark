@@ -1240,11 +1240,14 @@ export async function dispatchAnthropicModelCall(
  * `launchClaudeCliPeriod` ne leve JAMAIS pour les quatre conditions d'echec
  * de A4 ni pour le refus de A5 (ce sont des RESULTATS, pas des pannes) : la
  * promesse resout toujours vers `ClaudeCliPeriodResult`. Deroulement :
- *   1. Purge ANTHROPIC_API_KEY/ANTHROPIC_AUTH_TOKEN de l'environnement
- *      AMBIANT recu (absence TOTALE, pas une valeur vide, meme quand
- *      l'appelant les a definies -- A1).
+ *   1. Construit l'environnement de la session A PARTIR de la liste blanche
+ *      `CANDIDATE_SESSION_ENV_ALLOWLIST` (T78, ADR-022 decision 1) : seules
+ *      les variables admises de l'environnement AMBIANT recu sont copiees,
+ *      et `CLAUDE_CONFIG_DIR` vaut celui de la trajectoire. ANTHROPIC_API_KEY
+ *      et ANTHROPIC_AUTH_TOKEN y sont donc ABSENTES (pas une valeur vide,
+ *      meme quand l'appelant les a definies -- T47.A1).
  *   2. Invoque `claude auth status` (meme executable resolu via le PATH de
- *      cet environnement purge) AVANT toute session ; si `authMethod` vaut
+ *      cet environnement construit) AVANT toute session ; si `authMethod` vaut
  *      `'api_key'`, rend un echec nomme SANS JAMAIS invoquer la session `-p`
  *      (A5).
  *   3. Sinon, lance `claude -p --output-format json
@@ -1255,10 +1258,13 @@ export async function dispatchAnthropicModelCall(
  *      sinon, construit l'usage par modele depuis `modelUsage` (A2/A3).
  * ═══════════════════════════════════════════════════════════════════════════ */
 
-/** Les deux cles d'authentification par API, retirees avant tout lancement
+/** Les deux cles d'authentification par API, jamais transmises a la session
  * (A1) -- memes noms que ceux que `acceptance/T47.spec.ts` compare. */
 const ENV_KEY_ANTHROPIC_API_KEY = 'ANTHROPIC_API_KEY'
 const ENV_KEY_ANTHROPIC_AUTH_TOKEN = 'ANTHROPIC_AUTH_TOKEN'
+/** T78 (ADR-022 decision 1) -- repertoire de configuration de la CLI, propre
+ * a chaque trajectoire et fixe par le banc, jamais herite de l'appelant. */
+const ENV_KEY_CLAUDE_CONFIG_DIR = 'CLAUDE_CONFIG_DIR'
 
 /** Les quatre drapeaux et le nom d'option fixes par ADR-008 L135 (les trois
  * premiers) et par acceptance/T47.spec.ts (section III.1, `--model`). */
@@ -1298,17 +1304,121 @@ const REASON_UNKNOWN_OUTPUT_SHAPE =
 const REASON_SESSION_REPORTED_ERROR =
   "echec : session claude -p terminee en erreur (is_error ou subtype != 'success')"
 
-/** Purge ANTHROPIC_API_KEY/ANTHROPIC_AUTH_TOKEN de l'environnement AMBIANT
- * recu -- les cles sont ABSENTES du resultat (pas presentes avec une valeur
- * vide), meme lorsque l'appelant les a definies. Les entrees `undefined` de
- * la source sont egalement omises : le resultat est un `ProcessEnv` passable
- * directement a `spawn`. */
-function purgeAnthropicCredentials(src: Record<string, string | undefined>): NodeJS.ProcessEnv {
-  const out: NodeJS.ProcessEnv = {}
-  for (const [k, v] of Object.entries(src)) {
-    if (k === ENV_KEY_ANTHROPIC_API_KEY || k === ENV_KEY_ANTHROPIC_AUTH_TOKEN) continue
-    if (v !== undefined) out[k] = v
+/**
+ * T78 (ADR-022 decision 1) -- LA LISTE BLANCHE DECLAREE de l'environnement
+ * d'une session `claude` du candidat. L'environnement de la session est
+ * CONSTRUIT a partir de cette liste, jamais par soustraction de
+ * l'environnement ambiant : au passage court (ADR-022, point 1), le candidat
+ * heritait de tout l'environnement de la session qui l'orchestre
+ * (identifiant de session, en-tetes de commit, jetons GitHub).
+ *
+ * Chaque element est soit un NOM EXACT, soit un PREFIXE termine par une
+ * seule `*` finale (`FOO_*` admet tout nom qui commence par `FOO_`) -- forme
+ * fixee par acceptance/T78.spec.ts (II.1). Ce qu'elle couvre :
+ *   - le strict necessaire d'un processus et de ses outils (PATH, HOME,
+ *     USER/LOGNAME, SHELL, TERM, TMPDIR, TZ, LANG/LC_ALL) ;
+ *   - l'acces a l'API a travers le mandataire de l'environnement
+ *     (HTTPS_PROXY/HTTP_PROXY/NO_PROXY et leurs formes minuscules,
+ *     NODE_EXTRA_CA_CERTS, SSL_CERT_FILE, NODE_OPTIONS) ;
+ *   - CLAUDE_CONFIG_DIR, que le banc FIXE lui-meme pour chaque trajectoire
+ *     (`claudeConfigDir` de `launchClaudeCliPeriod`) -- jamais celui de
+ *     l'appelant ;
+ *   - `BENCH_FAKE_CLAUDE_*`, les points d'injection du faux executable des
+ *     verifications (acceptance/fixtures/claude-cli/bin/claude) -- et RIEN
+ *     d'autre de la configuration `BENCH_*`, qui est celle de
+ *     l'orchestrateur, pas celle du candidat.
+ * Elle n'admet AUCUN `CLAUDECODE`, `CLAUDE_CODE_*`, `GH_TOKEN`,
+ * `GITHUB_TOKEN` ni `ANTHROPIC_*` (garde `assertAllowlistExcludesForbidden`
+ * ci-dessous, evaluee au chargement du module).
+ */
+export const CANDIDATE_SESSION_ENV_ALLOWLIST: readonly string[] = Object.freeze([
+  'PATH',
+  'HOME',
+  'USER',
+  'LOGNAME',
+  'SHELL',
+  'TERM',
+  'TMPDIR',
+  'TZ',
+  'LANG',
+  'LC_ALL',
+  'HTTPS_PROXY',
+  'HTTP_PROXY',
+  'NO_PROXY',
+  'https_proxy',
+  'http_proxy',
+  'no_proxy',
+  'NODE_EXTRA_CA_CERTS',
+  'SSL_CERT_FILE',
+  'NODE_OPTIONS',
+  ENV_KEY_CLAUDE_CONFIG_DIR,
+  'BENCH_FAKE_CLAUDE_*',
+])
+
+/** Un nom de variable est-il admis par un element de la liste blanche ? */
+function isAllowlistedEnvName(name: string): boolean {
+  return CANDIDATE_SESSION_ENV_ALLOWLIST.some((e) => (e.endsWith('*') ? name.startsWith(e.slice(0, -1)) : name === e))
+}
+
+/** Noms qu'aucune session du candidat ne doit JAMAIS recevoir (T78.A1,
+ * T47.A1). */
+function isForbiddenCandidateEnvName(name: string): boolean {
+  return (
+    name === 'CLAUDECODE' ||
+    name.startsWith('CLAUDE_CODE_') ||
+    name === 'GH_TOKEN' ||
+    name === 'GITHUB_TOKEN' ||
+    name.startsWith('ANTHROPIC_')
+  )
+}
+
+/** Garde de coherence, au chargement du module : un element de la liste qui
+ * admettrait un nom interdit est une erreur de programmation, jamais une
+ * configuration. Les prefixes sont confrontes a des temoins representatifs. */
+function assertAllowlistExcludesForbidden(): void {
+  const temoins = [
+    'CLAUDECODE',
+    'CLAUDE_CODE_SESSION_ID',
+    'CLAUDE_CODE_OAUTH_TOKEN',
+    'GH_TOKEN',
+    'GITHUB_TOKEN',
+    ENV_KEY_ANTHROPIC_API_KEY,
+    ENV_KEY_ANTHROPIC_AUTH_TOKEN,
+  ]
+  for (const e of CANDIDATE_SESSION_ENV_ALLOWLIST) {
+    const admetUnTemoin = e.endsWith('*')
+      ? temoins.some((t) => t.startsWith(e.slice(0, -1)))
+      : isForbiddenCandidateEnvName(e)
+    if (admetUnTemoin) {
+      throw new Error(`CANDIDATE_SESSION_ENV_ALLOWLIST : l'element ${JSON.stringify(e)} admet un nom interdit`)
+    }
   }
+}
+assertAllowlistExcludesForbidden()
+
+/**
+ * Construit l'environnement d'une session `claude` A PARTIR de la liste
+ * blanche (T78, ADR-022 decision 1) : seules les variables de `src` que la
+ * liste admet sont copiees ; les entrees `undefined` sont omises (le resultat
+ * est un `ProcessEnv` passable directement a `spawn`). `CLAUDE_CONFIG_DIR`
+ * n'est JAMAIS copie de `src` -- ce serait la configuration de
+ * l'orchestrateur, partagee entre trajectoires : il vaut `claudeConfigDir`
+ * quand le banc en fournit un, et est absent sinon. ANTHROPIC_API_KEY et
+ * ANTHROPIC_AUTH_TOKEN (T47.A1) restent ABSENTES par construction : aucun
+ * element de la liste ne les admet.
+ */
+export function buildCandidateSessionEnv(
+  src: Record<string, string | undefined>,
+  claudeConfigDir?: string | undefined,
+): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = {}
+  for (const name of Object.keys(src)) {
+    if (name === ENV_KEY_CLAUDE_CONFIG_DIR) continue
+    if (!isAllowlistedEnvName(name) || isForbiddenCandidateEnvName(name)) continue
+    const v = src[name]
+    if (v !== undefined) out[name] = v
+  }
+  if (claudeConfigDir !== undefined) out[ENV_KEY_CLAUDE_CONFIG_DIR] = claudeConfigDir
   return out
 }
 
@@ -1496,6 +1606,10 @@ export interface LaunchClaudeCliPeriodOptions {
    *  de T47/T50 inchange dans ce cas, meme convention que `prompt` ci-dessus). */
   readonly effort?: string | undefined
   readonly env: Record<string, string | undefined>
+  /** T78 (ADR-022 decision 1) -- `CLAUDE_CONFIG_DIR` de la session, propre a
+   *  la trajectoire et fixe par l'appelant (le banc). Absent : la session ne
+   *  recoit AUCUN `CLAUDE_CONFIG_DIR` (jamais celui de `env`). */
+  readonly claudeConfigDir?: string | undefined
 }
 
 /** Usage par modele declare par `modelUsage` (acceptance/T47.spec.ts, section III.1). */
@@ -1540,7 +1654,9 @@ export async function launchClaudeCliPeriod(
   options: LaunchClaudeCliPeriodOptions,
 ): Promise<ClaudeCliPeriodResult> {
   const { workspaceDir, model, prompt, effort } = options
-  const env = purgeAnthropicCredentials(options.env)
+  // T78 : environnement CONSTRUIT depuis la liste blanche declaree, jamais
+  // par soustraction de l'environnement ambiant (`options.env`).
+  const env = buildCandidateSessionEnv(options.env, options.claudeConfigDir)
 
   const authStatus = await runClaudeProcess(['auth', 'status'], workspaceDir, env)
   const authMethod = extractAuthMethod(authStatus.stdout)

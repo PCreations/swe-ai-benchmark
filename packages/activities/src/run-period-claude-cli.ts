@@ -353,6 +353,23 @@ function ensureWorkspace(root: string, campaignId: string): string {
   return dir
 }
 
+/** T78 (ADR-022 decision 1) -- repertoire, sous `--candidate-workspace-root`,
+ *  qui regroupe les configurations Claude des trajectoires : un FRERE des
+ *  espaces de travail, jamais dans l'un d'eux (la configuration serait sinon
+ *  commise avec le code du candidat et lue par le notateur). */
+const CLAUDE_CONFIG_ROOT_DIRNAME = '.bench-claude-config'
+
+/** T78 (ADR-022 decision 1) -- `CLAUDE_CONFIG_DIR` PROPRE a la trajectoire :
+ *  derive du MEME hachage stable que son espace de travail, donc identique
+ *  d'une periode a l'autre de la trajectoire et distinct entre deux
+ *  trajectoires ; cree par le banc (vierge au depart), hors de l'espace de
+ *  travail, et jamais celui de l'orchestrateur. Chemin ABSOLU. */
+function ensureClaudeConfigDir(root: string, campaignId: string): string {
+  const dir = path.resolve(root, CLAUDE_CONFIG_ROOT_DIRNAME, workspaceSubdir(campaignId))
+  fs.mkdirSync(dir, { recursive: true })
+  return dir
+}
+
 /** Commit de FIN de periode (ADR-008 L86-87) : TOUT ce que la session a
  *  ecrit dans l'espace de travail, commis APRES que la session a resolu —
  *  jamais avant (A1 : `git show <commit_sha>` doit porter l'ecriture de
@@ -529,13 +546,18 @@ export async function runPeriodOnceClaudeCli(input: RunPeriodClaudeCliInput): Pr
   const workspaceDir = ensureWorkspace(input.candidateWorkspaceRoot, campaignId)
   if (fPlatform) materializeFPlatformPeriodDocs(workspaceDir, periodIndex)
   else if (!fLong) writeProtocolFormVerificationScript(workspaceDir)
+  const claudeConfigDir = ensureClaudeConfigDir(input.candidateWorkspaceRoot, campaignId)
 
+  // T78 : `process.env` n'est que la SOURCE des variables admises par la
+  // liste blanche de `@bench/agents` ; CLAUDE_CONFIG_DIR est celui de la
+  // trajectoire, jamais celui de l'appelant.
   const session = await launchClaudeCliPeriod({
     workspaceDir,
     model: input.model,
     prompt,
     effort: input.effort,
     env: process.env,
+    claudeConfigDir,
   })
 
   if (!session.ok) {

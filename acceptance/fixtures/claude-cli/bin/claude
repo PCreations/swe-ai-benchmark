@@ -168,6 +168,34 @@
 //   une session doivent dependre du bras, de la trajectoire et de la periode
 //   (rapport des couts du bras B sur le bras A), alors que STDOUT_RAW est le
 //   MEME pour toutes les invocations d'un appel `pilot-conduct`.
+//
+// AJOUTE PAR acceptance/T78.spec.ts (ADDITIF — ne change AUCUN comportement
+// existant : aucune suite anterieure ne pose ces variables ; l'enregistrement
+// ecrit dans son propre repertoire, sans compteur partage, et n'influence ni
+// la sortie ni le code de sortie) :
+//   BENCH_FAKE_CLAUDE_ENV_RECORD_DIR      — repertoire ou ecrire, pour CHAQUE
+//                                         session (jamais pour "auth status"),
+//                                         un fichier `env-<pid>-<alea>.json` :
+//                                         {at, cwd, names, claude_config_dir,
+//                                         sentinel_hits}. `names` : les NOMS
+//                                         (jamais les valeurs) de toutes les
+//                                         variables de l'environnement recu ;
+//                                         `claude_config_dir` : {present, value,
+//                                         exists, entries} — la valeur de
+//                                         CLAUDE_CONFIG_DIR (un chemin, pas un
+//                                         secret), son existence et le nombre
+//                                         d'entrees au demarrage de la session.
+//                                         NECESSAIRE pour T78.A1/A2 (ADR-022) :
+//                                         RECORD_FILE ne trace que la PRESENCE
+//                                         de deux cles, alors que T78 doit
+//                                         observer l'environnement ENTIER de
+//                                         chaque session.
+//   BENCH_FAKE_CLAUDE_ENV_RECORD_SENTINEL — optionnel : `sentinel_hits` liste
+//                                         les noms des variables dont la VALEUR
+//                                         contient ce texte (une fuite sous un
+//                                         autre nom). Les variables
+//                                         BENCH_FAKE_CLAUDE_ENV_RECORD_* elles-
+//                                         memes en sont exclues.
 
 const argv = process.argv.slice(2);
 
@@ -192,6 +220,52 @@ async function main() {
     process.stdout.write(JSON.stringify({ authMethod, apiProvider }));
     process.exitCode = 0;
     return;
+  }
+
+  // acceptance/T78.spec.ts (ADDITIF, voir en-tete) : l'environnement ENTIER de
+  // cette session, par ses noms seulement ; nom de fichier unique, sans compteur.
+  const envRecordDir = process.env.BENCH_FAKE_CLAUDE_ENV_RECORD_DIR;
+  if (envRecordDir !== undefined && envRecordDir !== '') {
+    try {
+      const path = await import('node:path');
+      const crypto = await import('node:crypto');
+      const sentinelle = process.env.BENCH_FAKE_CLAUDE_ENV_RECORD_SENTINEL;
+      const names = Object.keys(process.env).sort();
+      const sentinel_hits =
+        sentinelle === undefined || sentinelle === ''
+          ? []
+          : names.filter(
+              (k) =>
+                !k.startsWith('BENCH_FAKE_CLAUDE_ENV_RECORD_') &&
+                typeof process.env[k] === 'string' &&
+                process.env[k].includes(sentinelle),
+            );
+      const cfg = process.env.CLAUDE_CONFIG_DIR;
+      let exists = false;
+      let entries = null;
+      if (cfg !== undefined && cfg !== '') {
+        try {
+          exists = fs.statSync(cfg).isDirectory();
+          entries = exists ? fs.readdirSync(cfg).length : null;
+        } catch {
+          exists = false;
+        }
+      }
+      const record = {
+        at: Date.now(),
+        cwd: process.cwd(),
+        names,
+        claude_config_dir: { present: cfg !== undefined, value: cfg === undefined ? null : cfg, exists, entries },
+        sentinel_hits,
+      };
+      fs.mkdirSync(envRecordDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(envRecordDir, `env-${process.pid}-${crypto.randomBytes(6).toString('hex')}.json`),
+        JSON.stringify(record),
+      );
+    } catch {
+      /* l'enregistrement de l'environnement n'est jamais une condition de reponse */
+    }
   }
 
   const recordFile = process.env.BENCH_FAKE_CLAUDE_RECORD_FILE;

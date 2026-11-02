@@ -107,3 +107,14 @@ champs du manifeste (`model`, `price`, `exposure`, `corpus`, `configurations`,
   le pilote démarre. T77.A1 le lance sans calibration réussie de l'empreinte
   en vigueur (refus attendu avant toute session), puis après une calibration
   réussie (démarrage attendu), avec le module de dérivation de T76.
+
+- `manifest-t78-claude-cli-f-platform-isolation.json` — fixture de
+  `acceptance/T78.spec.ts` (ADR-022 décision 1, T78.A1 à A3) : copie de
+  `manifest-t77-claude-cli-f-platform-calibration.json` (F-PLATFORM, deux bras)
+  à ces seules différences près : le projet `PRJ-PILOT-T78-F-PLATFORM`, les
+  configurations `cfg-t78-bras-a`/`cfg-t78-bras-b` et
+  `periods_per_trajectory: 2` — soit 2 trajectoires (une par bras) de 2
+  périodes, 4 sessions : le plus petit pilote où une trajectoire a deux
+  sessions (A2 : `CLAUDE_CONFIG_DIR` identique d'une période à l'autre) et où
+  deux trajectoires coexistent (A2 : distinct entre trajectoires). Lancé avec
+  le module de dérivation de T76 et le registre de calibrations par défaut.

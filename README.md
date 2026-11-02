@@ -6,6 +6,7 @@ This is an experimental extension of [SlopCodeBench](https://github.com/Sprocket
 
 - Audit of the upstream code and the integration decision: [`docs/architecture-audit.md`](docs/architecture-audit.md)
 - Threat model and isolation layers: [`docs/security.md`](docs/security.md)
+- Prompt protocol (shared preamble + arm blocks, hash lock): [`docs/protocol.md`](docs/protocol.md)
 
 ## Setup (on your own machine, in a normal terminal — not inside Claude Code)
 
@@ -31,7 +32,7 @@ Then pin the CLI version and model in `configs/pilot.yaml` (`claude.cli_version`
 | `uv run scb-atdd doctor --probe` | **Yes, 1 short call.** Connectivity and JSON-output check, then auth re-check. Only after your approval. |
 | `uv run scb-atdd doctor --probe-isolation` | **Yes, 1 short call.** Canary test proving protected paths are unreadable. Only after your approval. |
 | `uv run scb-atdd inspect --upstream --problems` | No. Shows pinned SHAs and the 36 problems / 196 checkpoints. |
-| `uv run pytest` | No. 133 model-free tests using a fake `claude` executable. |
+| `uv run pytest` | No. 161 model-free tests using a fake `claude` executable. |
 
 The probes run only if every offline check passes. They use a separate ledger (`runs/_probes/ledger.json`, max 5 per day).
 
@@ -40,6 +41,8 @@ The probes run only if every offline check passes. They use a separate ledger (`
 ```text
 configs/pilot.yaml            study config (max_total_calls: 0 by default)
 configs/upstream.lock.yaml    pinned runner/problems commits
+configs/prompts/              preregistered templates + prompts.lock.json
+src/scb_atdd/prompts.py       upstream-faithful spec preparation, rendering, hash lock
 src/scb_atdd/auth.py          subscription-only guard (env allowlist, settings scan, auth status)
 src/scb_atdd/claude_print.py  ClaudePrintSubscriptionAgent: claude -p wrapper
 src/scb_atdd/sandbox.py       per-call permissions + OS sandbox settings, isolation checks

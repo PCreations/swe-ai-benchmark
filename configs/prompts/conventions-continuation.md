@@ -1,0 +1,2 @@
+- Keep using the same virtual environment you started with, and update `requirements.txt` with any new dependencies you need.
+- Behavior implemented for previous checkpoints must keep working, unless this specification explicitly changes it.

@@ -1,0 +1,12 @@
+
+## Your task: test-first phase
+
+This checkpoint is done in two phases. In this first phase you write acceptance tests only. The implementation is done in the next phase.
+
+- Read the specification above and the existing code.
+- Write executable, deterministic acceptance tests for the new or changed externally observable behavior. Use only the program's public interface (`$entry_command`), not internal functions.
+- Put the tests in `tests/acceptance/` and use pytest. Data files needed by these tests also go in `tests/acceptance/`.
+- Do not edit production source code, dependency files, or anything outside `tests/acceptance/`. Changes outside that directory are detected automatically and rejected.
+- Keep the acceptance tests from earlier checkpoints. Change them only where this specification explicitly changes the public behavior.
+- Run the new tests against the current, unchanged code with `$acceptance_test_command`. For each new test, state whether it fails for the expected behavioral reason or whether the behavior is already satisfied.
+- This phase may use at most $phase_turn_budget turns of the checkpoint budget.

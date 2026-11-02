@@ -22,6 +22,7 @@ from scb_atdd.claude_print import ClaudePrintSubscriptionAgent, StopStudy, read_
 from scb_atdd.config import StudyConfig
 from scb_atdd.sandbox import default_protected_paths
 from scb_atdd.telemetry import UsageLedger
+from scb_atdd.prompts import verify_lock as verify_prompt_lock
 from scb_atdd.upstream import verify_pins
 
 PASS, WARN, FAIL, INFO = "PASS", "WARN", "FAIL", "INFO"
@@ -152,6 +153,9 @@ def check_repository(cfg: StudyConfig) -> list[Check]:
     pins = verify_pins(cfg.upstream_dir, cfg.upstream_lock)
     out.append(Check(FAIL if pins else PASS, "upstream.pins", "; ".join(pins) or "runner + problems at pinned commits"))
     root = cfg.project_root
+    prompt_issues = verify_prompt_lock(root / "configs" / "prompts")
+    out.append(Check(FAIL if prompt_issues else PASS, "prompts.lock",
+                     "; ".join(prompt_issues) or "prompt templates match configs/prompts/prompts.lock.json"))
     for p in (cfg.runs_dir, cfg.upstream_dir):
         r = _run(["git", "-C", str(root), "check-ignore", "-q", str(p) + "/"])  # dir pattern
         ignored = r is not None and r.returncode == 0

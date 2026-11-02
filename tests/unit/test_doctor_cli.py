@@ -137,3 +137,14 @@ def test_gitignore_check_works_before_dirs_exist():
     from scb_atdd.config import load_config
     cfg = load_config(Path(__file__).resolve().parents[2] / "configs" / "pilot.yaml")
     assert all(c.level == "PASS" for c in doctor.check_repository(cfg) if c.name == "repo.gitignore")
+
+
+def test_doctor_checks_prompt_lock():
+    from scb_atdd.config import load_config
+    cfg = load_config(Path(__file__).resolve().parents[2] / "configs" / "pilot.yaml")
+    assert [c.level for c in doctor.check_repository(cfg) if c.name == "prompts.lock"] == ["PASS"]
+
+
+def test_doctor_fails_on_missing_prompt_lock(env, fake_claude):
+    checks = doctor.check_repository(env.cfg)  # tmp project has no configs/prompts
+    assert [c.level for c in checks if c.name == "prompts.lock"] == ["FAIL"]

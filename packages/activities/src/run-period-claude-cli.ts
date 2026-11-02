@@ -684,4 +684,14 @@ export function aggregateClaudeCliUsage(
   return Object.fromEntries(byModel)
 }
 
-export { countClaudeCliPeriods }
+/** T79 (ADR-022 decision 2) -- sessions persistees d'UNE trajectoire, par
+ *  ordre de periode, relues telles que la base les porte (commit, sortie
+ *  brute, usage, espace) : la reprise de `./pilot-conduct.ts` note sur ces
+ *  seules valeurs une session dont la notation n'a pas ete persistee. */
+function readPersistedClaudeCliSessions(db: string, campaignId: string): PersistedClaudeCliPeriod[] {
+  ensureTable(db)
+  return readAllClaudeCliPeriods(db, [campaignId])
+}
+
+export { countClaudeCliPeriods, readPersistedClaudeCliSessions }
+export type { PersistedClaudeCliPeriod }

@@ -63,11 +63,16 @@ import { createFakeProvider, dispatchModelCall, getModelCall } from '@bench/gate
 import type { ModelCallRecord } from '@bench/gateway'
 
 import { runPeriodOnce } from './run-period.js'
-import { aggregateClaudeCliUsage, countClaudeCliPeriods, runPeriodOnceClaudeCli } from './run-period-claude-cli.js'
+import {
+  aggregateClaudeCliUsage,
+  countClaudeCliPeriods,
+  readPersistedClaudeCliSessions,
+  runPeriodOnceClaudeCli,
+} from './run-period-claude-cli.js'
 import { candidateControlReport, controlCandidateCommitOnce } from './candidate-control-period.js'
 import { controlFLongPilotPeriod, fLongPilotReport, F_LONG_PERIOD_COUNT, F_LONG_SCENARIO_ID } from './f-long-pilot.js'
 import { F_PLATFORM_PERIOD_COUNT, F_PLATFORM_SCENARIO_ID } from './f-platform-pilot.js'
-import { controlFPlatformPilotPeriod, fPlatformPilotReport } from './f-platform-pilot-run.js'
+import { controlFPlatformPilotPeriod, fPlatformPilotReport, hasFPlatformPilotPeriod } from './f-platform-pilot-run.js'
 import { armOfConfiguration, parsePilotArms, type PilotArm } from './pilot-arms.js'
 import { assertPlatformSourceCalibrated } from './f-platform-calibration.js'
 
@@ -542,6 +547,91 @@ function assertWorkspaceRootOutsideBenchRepo(root: string): void {
   }
 }
 
+/* ═══════════ T79 — reprise F-PLATFORM sans periode non notee ═════════════ */
+
+/** `git` dans l'espace d'un candidat, sans heriter d'un GIT_DIR / GIT_WORK_TREE
+ *  ambiant (un crochet git de l'appelant ne doit jamais rediriger ces
+ *  commandes vers un autre depot). */
+function gitInWorkspace(workspaceDir: string, args: readonly string[]): void {
+  const env = { ...process.env }
+  for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR']) delete env[k]
+  execFileSync('git', [...args], { cwd: workspaceDir, env, stdio: ['ignore', 'ignore', 'pipe'] })
+}
+
+/**
+ * T79.A2 (ADR-022 decision 2) -- remet l'espace de travail EXACTEMENT sur
+ * `commitSha` : `git reset --hard` (fichiers suivis modifies retires, HEAD sur
+ * ce commit) puis `git clean -fdx` (fichiers et repertoires non suivis, ignores
+ * compris : rien de ce qu'a laisse une session tuee, ou une execution du
+ * candidat, ne survit a la reprise). `docs/` est suivi : le moteur le reecrit
+ * de toute facon pour la periode avant la session (T73).
+ */
+function resetWorkspaceToCommit(workspaceDir: string, commitSha: string): void {
+  gitInWorkspace(workspaceDir, ['reset', '--quiet', '--hard', commitSha])
+  gitInWorkspace(workspaceDir, ['clean', '-q', '-f', '-d', '-x'])
+}
+
+/** Session persistee exploitable a la reprise : son espace et son commit existent. */
+function assertResumable(trajectoryKey: string, periodIndex: number, workspaceDir: string, commitSha: string): void {
+  if (workspaceDir === '' || commitSha === '' || !fs.existsSync(workspaceDir)) {
+    throw new Error(
+      `bench pilot-conduct : reprise impossible pour ${trajectoryKey} période ${String(periodIndex)} : ` +
+        `espace ${workspaceDir || '(absent)'} ou commit ${commitSha || '(absent)'} introuvable`,
+    )
+  }
+}
+
+/**
+ * T79.A1 (ADR-022 decision 2) -- avant TOUTE nouvelle session de la campagne :
+ * chaque session persistee (`bench_claude_cli_periods`) d'une trajectoire
+ * F-PLATFORM sans ligne notee (`bench_f_platform_pilot_periods`) est notee, par
+ * ordre de periode, sur SON commit persiste, avec l'usage et la sortie brute
+ * persistes -- jamais une nouvelle session pour elle. La notation execute le
+ * `candidate.mjs` de l'arbre de travail : l'espace est donc d'abord remis sur
+ * ce commit.
+ */
+async function scorePersistedUnscoredFPlatformSessions(
+  db: string,
+  plans: readonly ConductTrajectoryPlan[],
+  arms: readonly PilotArm[],
+): Promise<void> {
+  for (const plan of plans) {
+    if (plan.scenario_id !== F_PLATFORM_SCENARIO_ID) continue
+    for (const session of readPersistedClaudeCliSessions(db, plan.trajectory_key)) {
+      if (hasFPlatformPilotPeriod(db, plan.trajectory_key, session.period_index)) continue
+      assertResumable(plan.trajectory_key, session.period_index, session.workspace_dir, session.commit_sha)
+      resetWorkspaceToCommit(session.workspace_dir, session.commit_sha)
+      const arm = armOfConfiguration(arms, plan.configuration_id)
+      await controlFPlatformPilotPeriod({
+        postgresDatabase: db,
+        trajectoryKey: plan.trajectory_key,
+        configurationId: plan.configuration_id,
+        arm: arm?.arm ?? null,
+        periodIndex: session.period_index,
+        workspaceDir: session.workspace_dir,
+        commitSha: session.commit_sha,
+        usage: session.usage,
+        rawOutput: session.raw_output,
+        pairingKey: plan.pairing_key,
+      })
+    }
+  }
+}
+
+/**
+ * T79.A2 -- avant la PREMIERE nouvelle session d'une trajectoire F-PLATFORM
+ * dans cette execution : l'espace est remis sur le commit de sa derniere
+ * session persistee (fichiers modifies ou non suivis d'une session interrompue
+ * retires). Sans session persistee, rien a remettre.
+ */
+function resetFPlatformWorkspaceToLastSession(db: string, trajectoryKey: string): void {
+  const sessions = readPersistedClaudeCliSessions(db, trajectoryKey)
+  const last = sessions[sessions.length - 1]
+  if (last === undefined) return
+  assertResumable(trajectoryKey, last.period_index, last.workspace_dir, last.commit_sha)
+  resetWorkspaceToCommit(last.workspace_dir, last.commit_sha)
+}
+
 /**
  * Branche `--provider claude-cli` de `conductPilot` (T49, ADR-008
  * L149/L151). Conduit chaque trajectoire compilee du manifeste, PERIODE PAR
@@ -592,12 +682,22 @@ async function conductPilotClaudeCli(
   let interrupted = false
   let totalSoFar = plans.reduce((sum, p) => sum + countClaudeCliPeriods(db, p.trajectory_key), 0)
 
+  // T79.A1 (ADR-022 decision 2) : une session persistee sans notation est
+  // notee sur son commit AVANT toute nouvelle session de la campagne.
+  await scorePersistedUnscoredFPlatformSessions(db, plans, arms)
+
   outer: for (const plan of plans) {
     const already = countClaudeCliPeriods(db, plan.trajectory_key)
     for (let i = already + 1; i <= periodsPerTrajectory; i += 1) {
       if (input.testStopAfterPeriods !== undefined && totalSoFar >= input.testStopAfterPeriods) {
         interrupted = true
         break outer
+      }
+      // T79.A2 : a la reprise d'une trajectoire F-PLATFORM deja commencee, sa
+      // premiere session de cette execution part du commit de sa derniere
+      // session persistee, sur un espace sans fichier modifie ni non suivi.
+      if (i === already + 1 && already > 0 && plan.scenario_id === F_PLATFORM_SCENARIO_ID) {
+        resetFPlatformWorkspaceToLastSession(db, plan.trajectory_key)
       }
       // T76 (ADR-021 decision 5) : la consigne de methode du bras de CETTE
       // configuration, lue dans le manifeste, ajoutee au prompt commun.

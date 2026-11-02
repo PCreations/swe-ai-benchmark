@@ -87,7 +87,7 @@ class FakeAgent:
         self.calls = []
         self.script = script or {}
 
-    def run(self, prompt, cwd, artifacts_dir, identity):
+    def run(self, prompt, cwd, artifacts_dir, identity, **limits):
         i = len(self.calls)
         work_root = cwd.parent.parent
         self.calls.append({"prompt": prompt, "cwd": cwd, "identity": dict(identity),
@@ -366,7 +366,7 @@ def test_plan_counts_calls_and_never_calls_a_model(study):
     assert p["planned_calls"] == 2 * (3 * 1 + 3 * 2)
     assert p["max_calls_including_retries"] == p["planned_calls"] * 2
     assert "atdd" in st.format_plan(p)
-    assert any("not implemented" in x for x in st.preflight(study.cfg))
+    assert not any("not implemented" in x for x in st.preflight(study.cfg))
 
 
 def test_schedule_is_deterministic_and_counterbalanced():

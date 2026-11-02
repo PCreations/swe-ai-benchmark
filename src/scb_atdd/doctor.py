@@ -163,6 +163,24 @@ def check_evaluator(cfg: StudyConfig, env: Mapping[str, str]) -> list[Check]:
     return out
 
 
+def check_atdd_isolation(cfg: StudyConfig, env: Mapping[str, str]) -> list[Check]:
+    """Agent-written tests are untrusted code run by the harness: they need an OS sandbox."""
+    if "atdd" not in cfg.design.arms:
+        return [Check(INFO, "atdd.isolation", "atdd arm not scheduled")]
+    iso = cfg.atdd.isolation
+    if iso == "auto":
+        iso = "bwrap" if sys.platform.startswith("linux") else "sandbox-exec" if sys.platform == "darwin" else "none"
+    if iso == "none":
+        return [Check(FAIL, "atdd.isolation", "agent tests would run unsandboxed on the host (dev only)")]
+    if iso == "bwrap":
+        r = _run(["bwrap", "--ro-bind", "/", "/", "--unshare-net", "--die-with-parent", "--", "true"], env)
+        ok = r is not None and r.returncode == 0
+        return [Check(PASS if ok else FAIL, "atdd.isolation",
+                      "bubblewrap sandbox works" if ok else "bwrap missing or not permitted (user namespaces?)")]
+    ok = shutil.which("sandbox-exec", path=env.get("PATH")) is not None
+    return [Check(PASS if ok else FAIL, "atdd.isolation", "sandbox-exec available" if ok else "sandbox-exec missing")]
+
+
 def _within(child: Path, parent: Path) -> bool:
     try:
         child.resolve().relative_to(parent.resolve())
@@ -212,7 +230,7 @@ def run_offline_checks(cfg: StudyConfig, parent_env: Mapping[str, str] | None = 
     child_env = auth.build_child_env(parent_env, cfg.claude.env_passthrough)
     return (check_auth(cfg, parent_env, home) + check_cli(cfg, child_env) + check_sandbox(cfg, child_env)
             + check_toolchain(cfg, child_env) + check_repository(cfg) + check_evaluator(cfg, parent_env)
-            + check_safeguards(cfg))
+            + check_atdd_isolation(cfg, child_env) + check_safeguards(cfg))
 
 
 # ------------------------------------------------------------------ probes (consume quota)

@@ -40,6 +40,20 @@
 - **Leak detection before and after every agent call.** Any workspace file byte-identical to a hidden test, a reference solution, or a future spec → `INVALID_RUN` (`protocol_violation`) and `IsolationBreach`, which **blocks the study**. Hidden files that are also public assets (3 in the corpus) and files under 128 bytes (2,164, e.g. `pyyaml\n`) are excluded to avoid false alarms. The e2e test shows that a verbatim copy of the reference solution is caught.
 - **Evaluator isolation.** The evaluator gets a copy of the snapshot and a credential-free environment. Its output stays under `runs/`, and prompt rendering takes no evaluation input.
 
+## Agent-written tests run by the harness (P3)
+
+RED/GREEN verification executes untrusted agent code outside Claude's sandbox. A malicious test could otherwise read `upstream/` and copy hidden tests into the workspace for the IMPLEMENT phase. Hence:
+
+- **Execution on a throw-away copy.** Side effects never reach the agent's workspace or the submitted snapshot.
+- **Fresh venv, wheels only.** No package build script runs on the host.
+- **OS sandbox** (`atdd.isolation: auto`): bubblewrap on Linux; Seatbelt on macOS (profile generated but **not exercised here**). The host is read-only, protected paths (the same list as the agent's) are masked, the network is limited to loopback, and the process gets a cleared environment.
+- **Verified with real bubblewrap in tests:**
+  - reading a hidden test fails;
+  - writing into the real workspace fails;
+  - outbound network fails;
+  - loopback works.
+- **`isolation: none`** is for development only and makes `doctor` fail. Even then, the leak check before IMPLEMENT catches a byte-identical copy (tested).
+
 ## Residual risks (documented, not hidden)
 
 - **Shared temporary directories.** The sandbox may allow writes to system temp directories. An agent could leave notes there that a later trajectory reads. Mitigation for the main study: a dedicated OS user, with temp directories cleared between trajectories.

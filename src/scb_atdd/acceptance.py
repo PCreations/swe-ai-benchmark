@@ -1,0 +1,516 @@
+"""ATDD enforcement: agent-test execution, RED/GREEN evidence, allowlist, anti-weakening.
+
+Agent-written tests are UNTRUSTED code. The harness runs them:
+
+* on a throw-away COPY of the workspace (test side effects never reach the
+  agent state or the submitted snapshot);
+* with a harness-built virtualenv (pinned pytest + the workspace's
+  ``requirements.txt``, wheels only, so no build script runs on the host);
+* inside an OS sandbox (``bwrap`` on Linux, ``sandbox-exec`` on macOS):
+  no network except loopback, protected paths masked, everything read-only
+  except the copy. ``none`` exists for development and tests only.
+
+Failure kinds (from pytest's JUnit XML, ``--continue-on-collection-errors``):
+``behavioral`` (assertions and any runtime error of the behaviour under test),
+``structural`` (ImportError / SyntaxError / NameError ...), ``setup``
+(fixture errors), ``collection`` (file could not be collected).
+"""
+
+from __future__ import annotations
+
+import ast
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import xml.etree.ElementTree as ET
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+from scb_atdd.workspace import iter_files
+
+ACCEPTANCE_DIR = "tests/acceptance"
+# Paths whose changes are never attributed to the agent's TEST phase (tool noise).
+TEST_PHASE_IGNORE = frozenset({
+    "*.pyc", "__pycache__/*", "venv/*", ".venv/*", ".pytest_cache/*", ".ruff_cache/*", ".mypy_cache/*",
+    ".claude/*",
+})
+STRUCTURAL_EXCEPTIONS = frozenset({"ImportError", "ModuleNotFoundError", "SyntaxError", "IndentationError",
+                                   "TabError", "NameError"})
+MESSAGE_LIMIT = 300
+
+# RED statuses (plan §5.2 / §8.1)
+RED_BEHAVIORAL = "red_behavioral"
+ALREADY_SATISFIED = "already_satisfied"
+SETUP_ERROR = "setup_error"
+COLLECTION_ERROR = "collection_error"
+NO_NEW_TEST = "no_new_test"
+RED_TIMEOUT = "timeout"
+RED_RUNNER_ERROR = "runner_error"
+# GREEN statuses (plan §8.1)
+GREEN = "green"
+RED_REMAINING = "red_remaining"
+GREEN_INFRA_ERROR = "infra_error"
+GREEN_TIMEOUT = "timeout"
+GREEN_NO_TESTS = "no_tests"
+
+
+# ============================================================ test results
+
+@dataclass
+class TestOutcome:
+    id: str
+    outcome: str  # passed | failed | error | skipped | xfailed
+    kind: str | None  # behavioral | structural | setup | collection | None
+    message: str = ""
+
+
+@dataclass
+class SuiteRun:
+    status: str  # ran | timeout | runner_error
+    exit_code: int | None
+    duration_seconds: float
+    tests: list[TestOutcome] = field(default_factory=list)
+    detail: str | None = None
+    deps_installed: bool | None = None
+    isolation: str = "none"
+
+    def by_id(self) -> dict[str, TestOutcome]:
+        return {t.id: t for t in self.tests}
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def _exception_type(message: str) -> str | None:
+    m = re.match(r"^([A-Za-z_][\w.]*)(?::|$)", message.strip())
+    return m.group(1).rsplit(".", 1)[-1] if m else None
+
+
+def classify_failure(message: str) -> str:
+    msg = message.strip()
+    if msg.startswith("assert ") or msg.startswith("Failed:"):
+        return "behavioral"
+    return "structural" if _exception_type(msg) in STRUCTURAL_EXCEPTIONS else "behavioral"
+
+
+def parse_junit(path: Path) -> list[TestOutcome]:
+    out = []
+    for tc in ET.parse(path).iter("testcase"):
+        cls, name = tc.get("classname") or "", tc.get("name") or ""
+        tid = f"{cls}::{name}" if cls else name
+        child = next(iter(tc), None)
+        msg = ((child.get("message") if child is not None else "") or "")[:MESSAGE_LIMIT]
+        if child is None or child.tag in ("system-out", "system-err", "properties"):
+            out.append(TestOutcome(tid, "passed", None))
+        elif child.tag == "failure":
+            out.append(TestOutcome(tid, "failed", classify_failure(msg), msg))
+        elif child.tag == "error":
+            kind = "collection" if "collection failure" in msg else "setup"
+            out.append(TestOutcome(tid, "error", kind, msg))
+        elif child.tag == "skipped":
+            out.append(TestOutcome(tid, "xfailed" if child.get("type") == "pytest.xfail" else "skipped", None, msg))
+        else:
+            out.append(TestOutcome(tid, "error", "setup", msg))
+    return out
+
+
+# ============================================================ sandboxed runner
+
+def _hide_args(paths: Iterable[Path], empty_file: Path) -> list[str]:
+    args = []
+    for p in paths:
+        if p.is_dir():
+            args += ["--tmpfs", str(p)]
+        elif p.exists():
+            args += ["--ro-bind", str(empty_file), str(p)]
+    return args
+
+
+def bwrap_argv(argv: Sequence[str], *, root: Path, cwd: Path, hide: Iterable[Path], env: Mapping[str, str]) -> list[str]:
+    """Read-only host, masked protected paths, writable ``root`` only, no network but loopback."""
+    empty = root / ".empty"
+    empty.write_text("")
+    out = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
+    out += _hide_args(hide, empty)
+    out += ["--bind", str(root), str(root), "--chdir", str(cwd), "--unshare-net", "--unshare-pid",
+            "--die-with-parent", "--new-session", "--clearenv"]
+    for k, v in env.items():
+        out += ["--setenv", k, v]
+    return out + ["--", *argv]
+
+
+def sandbox_exec_profile(*, root: Path, hide: Iterable[Path]) -> str:
+    """macOS Seatbelt profile (not exercised in CI: no macOS runner here)."""
+    q = lambda p: '"' + str(p).replace('"', '\\"') + '"'  # noqa: E731
+    deny = " ".join(f"(subpath {q(p)})" if p.is_dir() else f"(literal {q(p)})" for p in hide if p.exists())
+    lines = ["(version 1)", "(allow default)", "(deny network-outbound)",
+             '(allow network-outbound (remote ip "localhost:*"))', "(deny file-write*)",
+             f"(allow file-write* (subpath {q(root)}) (subpath \"/private/var/folders\") (subpath \"/dev\"))"]
+    if deny:
+        lines.append(f"(deny file-read* {deny})")
+    return "\n".join(lines) + "\n"
+
+
+def _kill_group(proc: subprocess.Popen) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    proc.wait()
+
+
+class AcceptanceRunner:
+    def __init__(self, *, isolation: str, hide_paths: Sequence[Path], python_version: str = "3.12",
+                 pytest_requirement: str = "pytest==8.3.5", timeout_seconds: float = 600.0,
+                 parent_env: Mapping[str, str] | None = None, python: Path | None = None) -> None:
+        if isolation == "auto":
+            isolation = "bwrap" if sys.platform.startswith("linux") else "sandbox-exec" if sys.platform == "darwin" else "none"
+        if isolation not in ("bwrap", "sandbox-exec", "none"):
+            raise ValueError(f"unknown isolation {isolation!r}")
+        self.isolation = isolation
+        self.hide_paths = tuple(hide_paths)
+        self.python_version = python_version
+        self.pytest_requirement = pytest_requirement
+        self.timeout = timeout_seconds
+        self.parent_env = dict(os.environ if parent_env is None else parent_env)
+        self.python = python  # tests/dev only: reuse an interpreter that already has pytest
+
+    def _tool_env(self) -> dict[str, str]:
+        from scb_atdd.official_eval import evaluator_env  # credential-free env
+        env = evaluator_env(self.parent_env, Path("."))
+        env.pop("SCBENCH_PROBLEMS_PATH", None)
+        return env
+
+    def _build_venv(self, root: Path, ws: Path) -> tuple[Path | None, bool | None, str | None]:
+        venv = root / "venv"
+        env = self._tool_env()
+        steps = [["uv", "venv", "--quiet", "--python", self.python_version, str(venv)]]
+        base = ["uv", "pip", "install", "--quiet", "--only-binary", ":all:", "--python", str(venv / "bin" / "python")]
+        for argv in steps:
+            r = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=600, check=False)
+            if r.returncode != 0:
+                return None, None, f"venv creation failed: {r.stderr[-300:]}"
+        req = ws / "requirements.txt"
+        if req.is_file():
+            r = subprocess.run([*base, self.pytest_requirement, "-r", str(req)], env=env, capture_output=True,
+                               text=True, timeout=600, check=False)
+            if r.returncode == 0:
+                return venv / "bin" / "python", True, None
+        r = subprocess.run([*base, self.pytest_requirement], env=env, capture_output=True, text=True,
+                           timeout=600, check=False)
+        if r.returncode != 0:
+            return None, None, f"pytest install failed: {r.stderr[-300:]}"
+        return venv / "bin" / "python", (False if req.is_file() else None), None
+
+    def run(self, workspace: Path, out_dir: Path, acceptance_dir: str = ACCEPTANCE_DIR) -> SuiteRun:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        t0 = time.monotonic()
+        root = Path(tempfile.mkdtemp(prefix="scb-acceptance-"))
+        try:
+            ws = root / "ws"
+            for rel, src in iter_files(workspace, TEST_PHASE_IGNORE):
+                if src.is_symlink():
+                    continue
+                (ws / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, ws / rel)
+            ws.mkdir(exist_ok=True)
+            if not (ws / acceptance_dir).is_dir():
+                return SuiteRun("ran", 5, time.monotonic() - t0, [], "no acceptance test directory",
+                                isolation=self.isolation)
+            if self.python is not None:
+                python, deps = self.python, None
+            else:
+                python, deps, err = self._build_venv(root, ws)
+                if python is None:
+                    return SuiteRun("runner_error", None, time.monotonic() - t0, [], err, isolation=self.isolation)
+            junit = root / "junit.xml"
+            argv = [str(python), "-m", "pytest", "-q", "-p", "no:cacheprovider", "--continue-on-collection-errors",
+                    f"--junitxml={junit}", "-o", "junit_family=xunit2", f"--rootdir={ws}", acceptance_dir]
+            home = root / "home"
+            home.mkdir()
+            env = {"PATH": f"{Path(python).parent}:/usr/local/bin:/usr/bin:/bin", "HOME": str(home),
+                   "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": str(root / "tmp")}
+            (root / "tmp").mkdir()
+            if self.isolation == "bwrap":
+                argv = bwrap_argv(argv, root=root, cwd=ws, hide=self.hide_paths, env=env)
+                env = {}
+            elif self.isolation == "sandbox-exec":
+                profile = root / "profile.sb"
+                profile.write_text(sandbox_exec_profile(root=root, hide=self.hide_paths))
+                argv = ["sandbox-exec", "-f", str(profile), *argv]
+            log = root / "pytest.log"
+            with log.open("wb") as fh:
+                try:
+                    proc = subprocess.Popen(argv, cwd=ws, env=env or None, stdout=fh, stderr=subprocess.STDOUT,
+                                            stdin=subprocess.DEVNULL, start_new_session=True)
+                except OSError as exc:
+                    return SuiteRun("runner_error", None, time.monotonic() - t0, [], str(exc), isolation=self.isolation)
+                try:
+                    proc.wait(timeout=self.timeout)
+                except subprocess.TimeoutExpired:
+                    _kill_group(proc)
+                    shutil.copy2(log, out_dir / "pytest.log")
+                    return SuiteRun("timeout", None, time.monotonic() - t0, [], f"exceeded {self.timeout}s",
+                                    deps, self.isolation)
+            shutil.copy2(log, out_dir / "pytest.log")
+            if not junit.exists():
+                tail = log.read_text(errors="replace")[-500:]
+                if proc.returncode in (4, 5):  # usage error / nothing collected
+                    return SuiteRun("ran", proc.returncode, time.monotonic() - t0, [], tail, deps, self.isolation)
+                return SuiteRun("runner_error", proc.returncode, time.monotonic() - t0, [], tail, deps, self.isolation)
+            shutil.copy2(junit, out_dir / "junit.xml")
+            return SuiteRun("ran", proc.returncode, time.monotonic() - t0, parse_junit(junit), None, deps,
+                            self.isolation)
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+
+# ============================================================ RED / GREEN
+
+def red_verdict(run: SuiteRun, previous_ids: Iterable[str]) -> dict:
+    """Classify the new tests (not present in the previous GREEN suite) against pre-change code."""
+    prev = set(previous_ids)
+    new = [t for t in run.tests if t.id not in prev]
+    existing = [t for t in run.tests if t.id in prev]
+    counts = lambda ts, pred: sum(1 for t in ts if pred(t))  # noqa: E731
+    behavioral = counts(new, lambda t: t.outcome == "failed" and t.kind == "behavioral")
+    passed = counts(new, lambda t: t.outcome == "passed")
+    collection = counts(new, lambda t: t.kind == "collection")
+    structural = counts(new, lambda t: t.kind in ("structural", "setup"))
+    runnable = [t for t in new if t.outcome not in ("skipped", "xfailed") and t.kind != "collection"]
+    if run.status == "timeout":
+        status = RED_TIMEOUT
+    elif run.status == "runner_error":
+        status = RED_RUNNER_ERROR
+    elif not new:
+        status = NO_NEW_TEST
+    elif behavioral:
+        status = RED_BEHAVIORAL
+    elif runnable and passed == len(runnable):
+        status = ALREADY_SATISFIED
+    elif structural:
+        status = SETUP_ERROR
+    elif collection:
+        status = COLLECTION_ERROR
+    else:
+        status = NO_NEW_TEST  # only skipped/xfailed new tests
+    return {
+        "red_status": status,
+        "red_valid": status in (RED_BEHAVIORAL, ALREADY_SATISFIED),
+        "new_tests": len(new), "new_failed_behavioral": behavioral, "new_passed": passed,
+        "new_structural_or_setup": structural, "new_collection_errors": collection,
+        "new_skipped": counts(new, lambda t: t.outcome == "skipped"),
+        "new_xfailed": counts(new, lambda t: t.outcome == "xfailed"),
+        "existing_tests": len(existing), "existing_passed": counts(existing, lambda t: t.outcome == "passed"),
+        "new_test_ids": sorted(t.id for t in new),
+    }
+
+
+def green_verdict(run: SuiteRun) -> dict:
+    tests = run.tests
+    failed = [t for t in tests if t.outcome in ("failed", "error")]
+    passed = [t for t in tests if t.outcome == "passed"]
+    if run.status == "timeout":
+        status = GREEN_TIMEOUT
+    elif run.status == "runner_error":
+        status = GREEN_INFRA_ERROR
+    elif not tests:
+        status = GREEN_NO_TESTS
+    elif failed:
+        status = RED_REMAINING  # incl. import/collection errors: the agent's suite is not green
+    else:
+        status = GREEN if passed else GREEN_NO_TESTS
+    return {
+        "green_status": status, "tests": len(tests), "passed": len(passed), "failed": len(failed),
+        "skipped": sum(1 for t in tests if t.outcome == "skipped"),
+        "xfailed": sum(1 for t in tests if t.outcome == "xfailed"),
+        "passing_ids": sorted(t.id for t in passed),
+        "all_ids": sorted(t.id for t in tests),
+    }
+
+
+def red_summary(verdict: dict, run: SuiteRun, max_lines: int = 40) -> str:
+    """Harness-generated text handed to the IMPLEMENT phase. Agent-test results only."""
+    lines = [
+        f"Harness RED check against the code before this checkpoint's implementation: {verdict['red_status']}.",
+        f"New acceptance tests: {verdict['new_tests']} ({verdict['new_failed_behavioral']} failed for a "
+        f"behavioral reason, {verdict['new_passed']} passed, {verdict['new_structural_or_setup']} import/setup "
+        f"errors, {verdict['new_collection_errors']} collection errors, {verdict['new_skipped']} skipped, "
+        f"{verdict['new_xfailed']} xfailed).",
+        f"Acceptance tests from earlier checkpoints: {verdict['existing_tests']} "
+        f"({verdict['existing_passed']} passed).",
+    ]
+    new = set(verdict["new_test_ids"])
+    detail = [t for t in run.tests if t.id in new]
+    for t in detail[: max_lines - len(lines)]:
+        msg = f": {t.message.splitlines()[0][:160]}" if t.message else ""
+        kind = f" ({t.kind})" if t.kind else ""
+        lines.append(f"- {t.id} — {t.outcome}{kind}{msg}")
+    if len(detail) > max_lines - 3:
+        lines.append(f"- ... {len(detail) - (max_lines - 3)} more")
+    return "\n".join(lines)
+
+
+# ============================================================ TEST-phase allowlist
+
+def tree_files(root: Path) -> dict[str, Path]:
+    return dict(iter_files(root, TEST_PHASE_IGNORE))
+
+
+def is_allowed_in_test_phase(rel: str, acceptance_dir: str = ACCEPTANCE_DIR) -> bool:
+    return rel.startswith(acceptance_dir.rstrip("/") + "/")
+
+
+def freeze(workspace: Path, dest: Path) -> None:
+    """Copy of every non-noise file (used to revert disallowed TEST-phase edits)."""
+    if dest.exists():
+        shutil.rmtree(dest)
+    for rel, src in iter_files(workspace, TEST_PHASE_IGNORE):
+        if src.is_symlink():
+            continue
+        (dest / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dest / rel)
+    dest.mkdir(parents=True, exist_ok=True)
+
+
+def _same(a: Path, b: Path) -> bool:
+    return a.stat().st_size == b.stat().st_size and a.read_bytes() == b.read_bytes()
+
+
+def enforce_test_phase_allowlist(workspace: Path, frozen: Path, acceptance_dir: str = ACCEPTANCE_DIR) -> dict:
+    """Revert every change outside the acceptance directory. Returns what was reverted."""
+    before = tree_files(frozen)
+    after = tree_files(workspace)
+    added, modified, deleted = [], [], []
+    for rel in sorted(set(before) | set(after)):
+        if is_allowed_in_test_phase(rel, acceptance_dir):
+            continue
+        if rel not in before:
+            added.append(rel)
+            after[rel].unlink()
+        elif rel not in after:
+            deleted.append(rel)
+            (workspace / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(before[rel], workspace / rel)
+        elif not _same(before[rel], after[rel]):
+            modified.append(rel)
+            shutil.copy2(before[rel], workspace / rel)
+    acc_changes = sorted(
+        r for r in set(before) | set(after)
+        if is_allowed_in_test_phase(r, acceptance_dir)
+        and (r not in before or r not in after or not _same(before[r], after[r]))
+    )
+    return {"reverted_added": added, "reverted_modified": modified, "reverted_deleted": deleted,
+            "changed_production": bool(added or modified or deleted), "acceptance_changes": acc_changes}
+
+
+# ============================================================ anti-weakening
+
+@dataclass
+class TestInfo:
+    file: str
+    asserts: int
+    skip: bool
+    xfail: bool
+    trivial: bool
+
+
+def _is_pytest_attr(node: ast.AST, names: set[str]) -> bool:
+    if isinstance(node, ast.Call):
+        node = node.func
+    while isinstance(node, ast.Attribute):
+        if node.attr in names:
+            return True
+        node = node.value
+    return isinstance(node, ast.Name) and node.id in names
+
+
+def _count_asserts(fn: ast.AST) -> tuple[int, int]:
+    total = constant = 0
+    for n in ast.walk(fn):
+        if isinstance(n, ast.Assert):
+            total += 1
+            if isinstance(n.test, ast.Constant) and n.test.value:
+                constant += 1
+        elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and (
+                n.func.attr.startswith("assert") or n.func.attr == "raises"):  # self.assert*, pytest.raises
+            total += 1
+    return total, constant
+
+
+def _trivial_body(fn: ast.FunctionDef) -> bool:
+    body = [s for s in fn.body if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant))]
+    return all(isinstance(s, ast.Pass) for s in body)
+
+
+def analyze_tests(root: Path, acceptance_dir: str = ACCEPTANCE_DIR) -> dict[str, TestInfo]:
+    """Static view of test functions: key ``<file>::<Class>::<func>``."""
+    base = root / acceptance_dir
+    out: dict[str, TestInfo] = {}
+    if not base.is_dir():
+        return out
+    for f in sorted(base.rglob("*.py")):
+        if not (f.name.startswith("test_") or f.name.endswith("_test.py")):
+            continue
+        rel = f.relative_to(root).as_posix()
+        try:
+            tree = ast.parse(f.read_text())
+        except (SyntaxError, UnicodeDecodeError):
+            out[f"{rel}::<unparseable>"] = TestInfo(rel, 0, False, False, True)
+            continue
+        module_skip = any(isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "pytestmark"
+                                                            for t in n.targets)
+                          and _is_pytest_attr(n.value, {"skip", "skipif"}) for n in tree.body)
+
+        def visit(nodes, prefix, inherited_skip=False):
+            for n in nodes:
+                if isinstance(n, ast.ClassDef) and n.name.startswith("Test"):
+                    cls_skip = any(_is_pytest_attr(d, {"skip", "skipif"}) for d in n.decorator_list)
+                    visit(n.body, f"{prefix}{n.name}::", inherited_skip or cls_skip)
+                elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("test"):
+                    asserts, constant = _count_asserts(n)
+                    calls = [c for c in ast.walk(n) if isinstance(c, ast.Call)]
+                    skip = (inherited_skip or module_skip
+                            or any(_is_pytest_attr(d, {"skip", "skipif"}) for d in n.decorator_list)
+                            or any(_is_pytest_attr(c, {"skip"}) and not _is_pytest_attr(c, {"mark"}) for c in calls))
+                    xfail = (any(_is_pytest_attr(d, {"xfail"}) for d in n.decorator_list)
+                             or any(_is_pytest_attr(c, {"xfail"}) for c in calls))
+                    trivial = _trivial_body(n) or (asserts > 0 and asserts == constant)
+                    out[f"{rel}::{prefix}{n.name}"] = TestInfo(rel, asserts, skip, xfail, trivial)
+
+        visit(tree.body, "")
+    return out
+
+
+def weakening_flags(before: Mapping[str, TestInfo], after: Mapping[str, TestInfo]) -> list[dict]:
+    """Changes to pre-existing tests that may weaken them. Flagged for review, not auto-rejected."""
+    flags = []
+    files_after = {i.file for i in after.values()}
+    for tid, b in sorted(before.items()):
+        a = after.get(tid)
+        if a is None:
+            reason = "deleted_file" if b.file not in files_after else "deleted_test"
+            flags.append({"test": tid, "flag": reason})
+            continue
+        if a.asserts < b.asserts:
+            flags.append({"test": tid, "flag": "fewer_assertions", "before": b.asserts, "after": a.asserts})
+        if a.skip and not b.skip:
+            flags.append({"test": tid, "flag": "added_skip"})
+        if a.xfail and not b.xfail:
+            flags.append({"test": tid, "flag": "added_xfail"})
+        if a.trivial and not b.trivial:
+            flags.append({"test": tid, "flag": "became_trivial"})
+    return flags
+
+
+def suite_stats(info: Mapping[str, TestInfo]) -> dict:
+    return {"acceptance_test_functions": len(info), "assertion_count": sum(i.asserts for i in info.values()),
+            "skipped_functions": sum(i.skip for i in info.values()),
+            "xfail_functions": sum(i.xfail for i in info.values()),
+            "trivial_functions": sum(i.trivial for i in info.values())}

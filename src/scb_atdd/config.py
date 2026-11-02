@@ -122,6 +122,22 @@ class Design:
 
 
 @dataclass
+class Atdd:
+    """ATDD arm parameters (preregistered; identical turn/time totals as the baseline)."""
+
+    # Share of the per-checkpoint turn and wall-clock budget available to the
+    # TEST phase. IMPLEMENT receives the total minus what TEST actually used.
+    test_phase_share: float = 1 / 3
+    acceptance_dir: str = "tests/acceptance"
+    # Sandbox for harness-run agent tests: auto (bwrap on Linux, sandbox-exec on
+    # macOS) | bwrap | sandbox-exec | none (development only; doctor fails).
+    isolation: str = "auto"
+    python_version: str = "3.12"  # same interpreter line as the official Docker env
+    pytest_requirement: str = "pytest==8.3.5"
+    test_run_timeout_seconds: float = 600.0
+
+
+@dataclass
 class Evaluation:
     # Official SCBench environment (relative to the project root). Docker is the
     # study default; local-py is the fallback when no Docker daemon exists.
@@ -135,6 +151,7 @@ class StudyConfig:
     protocol_version: str = "0.1.0"
     design: Design = field(default_factory=Design)
     evaluation: Evaluation = field(default_factory=Evaluation)
+    atdd: Atdd = field(default_factory=Atdd)
     claude: ClaudeSettings = field(default_factory=ClaudeSettings)
     limits: Limits = field(default_factory=Limits)
     safeguards: Safeguards = field(default_factory=Safeguards)
@@ -226,6 +243,13 @@ def validate(cfg: StudyConfig) -> None:
         raise ConfigError("design.repetitions and design.max_attempts_per_checkpoint must be >= 1")
     if d.checkpoints_limit is not None and d.checkpoints_limit < 1:
         raise ConfigError("design.checkpoints_limit must be >= 1 or null")
+    a = cfg.atdd
+    if not 0 < a.test_phase_share < 1:
+        raise ConfigError("atdd.test_phase_share must be strictly between 0 and 1")
+    if a.isolation not in ("auto", "bwrap", "sandbox-exec", "none"):
+        raise ConfigError("atdd.isolation must be auto, bwrap, sandbox-exec or none")
+    if a.acceptance_dir.startswith("/") or ".." in Path(a.acceptance_dir).parts:
+        raise ConfigError("atdd.acceptance_dir must be a relative path inside the workspace")
     if not cfg.sandbox.enabled:
         raise ConfigError("sandbox.enabled=false is not supported (hidden tests must stay unreadable)")
 

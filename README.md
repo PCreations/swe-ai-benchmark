@@ -2,11 +2,12 @@
 
 This is an experimental extension of [SlopCodeBench](https://github.com/SprocketLab/slop-code-bench). It compares a baseline agent (A) with a harness-enforced ATDD workflow (B) on the official SCBench problems, using **only** your Claude subscription through `claude -p`. It uses no API key and has no paid fallback.
 
-**Status: P0 (audit), P1 (subscription backend + security) and P2 (checkpoint execution + official evaluation) done.** The baseline arm (A) is runnable; the ATDD arm (B) lands in P3, and `report` in P4.
+**Status: P0 (audit), P1 (subscription backend + security), P2 (checkpoint execution + official evaluation) and P3 (ATDD controller) done.** Both arms are runnable; `report` and quality metrics land in P4. No model call has been made yet; the first real run is a smoke test you launch yourself.
 
 - Audit of the upstream code and the integration decision: [`docs/architecture-audit.md`](docs/architecture-audit.md)
 - Threat model and isolation layers: [`docs/security.md`](docs/security.md)
-- Prompt protocol (shared preamble + arm blocks, hash lock): [`docs/protocol.md`](docs/protocol.md)
+- Protocol (prompts, execution and ATDD rules): [`docs/protocol.md`](docs/protocol.md)
+- Plan §12 test requirements → tests: [`docs/test-matrix.md`](docs/test-matrix.md)
 
 ## Setup (on your own machine, in a normal terminal — not inside Claude Code)
 
@@ -26,7 +27,7 @@ claude auth login
 (cd upstream/slop-code-bench && uv sync)
 ```
 
-Then pin the CLI version and model in `configs/pilot.yaml` (`claude.cli_version`, `claude.model`). On Linux, install `bubblewrap` and `socat` for the Claude Code sandbox.
+Then pin the CLI version and model in `configs/pilot.yaml` (`claude.cli_version`, `claude.model`). On Linux, install `bubblewrap` and `socat`: they are needed for the Claude Code sandbox, and bubblewrap also sandboxes the harness's runs of agent-written tests.
 
 ## Commands
 
@@ -40,7 +41,7 @@ Then pin the CLI version and model in `configs/pilot.yaml` (`claude.cli_version`
 | `uv run scb-atdd run --yes` | **Yes.** Requires `--yes` **and** `safeguards.max_total_calls` > 0. Only after your approval. |
 | `uv run scb-atdd resume --yes` | **Yes.** Continues a started study; completed checkpoints are never re-run. |
 | `uv run scb-atdd eval` | No. Official evaluation of submitted-but-unevaluated snapshots. |
-| `uv run pytest` | No. 200 model-free tests (fake `claude`; integration tests use the **real** official evaluator). |
+| `uv run pytest` | No. 226 model-free tests (fake `claude`; integration tests use the **real** official evaluator). |
 
 The probes run only if every offline check passes. They use a separate ledger (`runs/_probes/ledger.json`, max 5 per day).
 
@@ -62,6 +63,7 @@ src/scb_atdd/official_eval.py official SCBench evaluator (out of process) + norm
 src/scb_atdd/experiments.py   counterbalanced, seeded schedule
 src/scb_atdd/trajectory.py    checkpoint state machine, resume policy, records
 src/scb_atdd/study.py         plan/dry-run, preflight, run/resume, evaluation-only pass
+src/scb_atdd/acceptance.py    ATDD: sandboxed agent-test runs, RED/GREEN verdicts, allowlist revert, anti-weakening
 tests/fixtures/fake_claude.py fake CLI used by all tests
 upstream/                     pinned clones (git-ignored)
 runs/                         local artifacts (git-ignored)

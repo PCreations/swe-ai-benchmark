@@ -12,6 +12,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from scb_atdd import prompts
+from scb_atdd.acceptance import AcceptanceRunner
 from scb_atdd.claude_print import ClaudePrintSubscriptionAgent
 from scb_atdd.config import StudyConfig
 from scb_atdd.experiments import TrajectoryKey, build_schedule
@@ -25,9 +26,18 @@ from scb_atdd.trajectory import (
 from scb_atdd.upstream import ProblemInfo, load_lock, load_problem_by_name, verify_pins
 
 CALLS_PER_CHECKPOINT = {"baseline": 1, "atdd": 2}
-IMPLEMENTED_ARMS = {"baseline"}  # atdd lands in P3
+IMPLEMENTED_ARMS = {"baseline", "atdd"}
 
 AgentFactory = Callable[[UsageLedger, tuple[Path, ...]], AgentBackend]
+AcceptanceFactory = Callable[[tuple[Path, ...]], AcceptanceRunner]
+
+
+def make_acceptance(cfg: StudyConfig, hide: tuple[Path, ...], parent_env: Mapping[str, str] | None = None
+                    ) -> AcceptanceRunner:
+    a = cfg.atdd
+    return AcceptanceRunner(isolation=a.isolation, hide_paths=hide, python_version=a.python_version,
+                            pytest_requirement=a.pytest_requirement, timeout_seconds=a.test_run_timeout_seconds,
+                            parent_env=parent_env)
 
 
 class StudyError(RuntimeError):
@@ -174,18 +184,9 @@ def make_evaluator(cfg: StudyConfig, parent_env: Mapping[str, str] | None = None
                              timeout_seconds=cfg.evaluation.timeout_seconds, parent_env=parent_env)
 
 
-def _contexts(cfg, problems, agent_for, evaluator, parent_env):
-    inv = invariants(cfg)
-    for key in schedule(cfg):
-        problem = problems[key.problem]
-        entry = prompts.entry_point(cfg.eval_environment, problem.entry_file)
-        yield key, lambda key=key, problem=problem, entry=entry: TrajectoryContext(
-            cfg=cfg, key=key, problem=problem, invariants=inv, agent=agent_for(), evaluator=evaluator,
-            entry=entry, parent_env=parent_env)
-
-
 def run_study(cfg: StudyConfig, *, agent_factory: AgentFactory | None = None,
-              evaluator: OfficialEvaluator | None = None, parent_env: Mapping[str, str] | None = None) -> dict:
+              evaluator: OfficialEvaluator | None = None, parent_env: Mapping[str, str] | None = None,
+              acceptance_factory: AcceptanceFactory | None = None) -> dict:
     """Run (or resume) every scheduled trajectory in order. Idempotent."""
     issues = preflight(cfg)
     if issues:
@@ -195,20 +196,29 @@ def run_study(cfg: StudyConfig, *, agent_factory: AgentFactory | None = None,
     ledger = make_ledger(cfg)
     evaluator = evaluator or make_evaluator(cfg, parent_env)
     home = Path(parent_env.get("HOME") or Path.home())
-
-    def agent_for() -> AgentBackend:
-        protected = (*default_protected_paths(cfg.project_root, home, cfg.sandbox.extra_deny_read),
-                     *other_workspace_paths(cfg))
-        if agent_factory is not None:
-            return agent_factory(ledger, protected)
-        return ClaudePrintSubscriptionAgent(cfg, ledger, protected_paths=protected, parent_env=parent_env)
+    inv = invariants(cfg)
 
     outcomes: dict[str, str] = {}
     with study_lock(cfg):
         atomic_manifest(cfg)
         try:
-            for key, make_ctx in _contexts(cfg, problems, agent_for, evaluator, parent_env):
-                outcomes[f"{key.problem}/{key.arm}/{key.rep_dir}"] = TrajectoryRunner(make_ctx()).run()
+            for key in schedule(cfg):
+                # Protected paths are recomputed per trajectory; they are the same for
+                # the agent's sandbox and for the harness-run agent tests.
+                protected = (*default_protected_paths(cfg.project_root, home, cfg.sandbox.extra_deny_read),
+                             *other_workspace_paths(cfg))
+                agent = (agent_factory(ledger, protected) if agent_factory else
+                         ClaudePrintSubscriptionAgent(cfg, ledger, protected_paths=protected, parent_env=parent_env))
+                runner = None
+                if key.arm == "atdd":
+                    runner = (acceptance_factory(protected) if acceptance_factory
+                              else make_acceptance(cfg, protected, parent_env))
+                problem = problems[key.problem]
+                ctx = TrajectoryContext(cfg=cfg, key=key, problem=problem, invariants=inv, agent=agent,
+                                        evaluator=evaluator,
+                                        entry=prompts.entry_point(cfg.eval_environment, problem.entry_file),
+                                        parent_env=parent_env, acceptance=runner)
+                outcomes[f"{key.problem}/{key.arm}/{key.rep_dir}"] = TrajectoryRunner(ctx).run()
         finally:
             export_results(cfg)
     return outcomes

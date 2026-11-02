@@ -41,6 +41,7 @@ from typing import Protocol
 
 import yaml
 
+from scb_atdd import acceptance as acc
 from scb_atdd import claude_print as cp
 from scb_atdd import prompts
 from scb_atdd.auth import AuthError, build_child_env
@@ -55,6 +56,11 @@ from scb_atdd.workspace import restore_snapshot, snapshot_ignore_globs, take_sna
 QUEUED = "QUEUED"
 WORKSPACE_READY = "WORKSPACE_READY"
 BASELINE_RUNNING = "BASELINE_RUNNING"
+TEST_RUNNING = "TEST_RUNNING"
+TEST_DIFF_VALIDATED = "TEST_DIFF_VALIDATED"
+RED_VERIFIED = "RED_VERIFIED"
+IMPLEMENT_RUNNING = "IMPLEMENT_RUNNING"
+GREEN_RECORDED = "GREEN_RECORDED"
 SUBMITTED = "SUBMITTED"
 OFFICIAL_EVALUATING = "OFFICIAL_EVALUATING"
 METRICS_RECORDED = "METRICS_RECORDED"
@@ -63,7 +69,10 @@ INTERRUPTED_INFRA = "INTERRUPTED_INFRA"
 INTERRUPTED_QUOTA = "INTERRUPTED_QUOTA"
 INVALID_RUN = "INVALID_RUN"
 
-_PRE_SUBMISSION = {QUEUED, WORKSPACE_READY, BASELINE_RUNNING}
+# Any interruption in these states retries the WHOLE checkpoint from the previous
+# snapshot as a new attempt (B's TEST and IMPLEMENT are never split across attempts).
+_PRE_SUBMISSION = {QUEUED, WORKSPACE_READY, BASELINE_RUNNING, TEST_RUNNING, TEST_DIFF_VALIDATED, RED_VERIFIED,
+                   IMPLEMENT_RUNNING, GREEN_RECORDED}
 _QUOTA_LIKE = {cp.QUOTA_EXHAUSTED, cp.PAID_CREDIT_OFFERED}
 
 
@@ -180,12 +189,13 @@ class TrajectoryContext:
     evaluator: OfficialEvaluator
     entry: prompts.EntryPoint
     parent_env: Mapping[str, str]
+    acceptance: acc.AcceptanceRunner | None = None  # required for the atdd arm
 
 
 class TrajectoryRunner:
     def __init__(self, ctx: TrajectoryContext) -> None:
-        if ctx.key.arm != "baseline":
-            raise NotImplementedError(f"arm {ctx.key.arm!r} lands in milestone P3")
+        if ctx.key.arm not in ("baseline", "atdd"):
+            raise ValueError(f"unknown arm {ctx.key.arm!r}")
         self.ctx = ctx
         self.cfg = ctx.cfg
         self.dir = trajectory_dir(ctx.cfg, ctx.key)
@@ -289,28 +299,41 @@ class TrajectoryRunner:
 
         raw_spec = (self.ctx.problem.path / f"{name}.md").read_text()
         spec = prompts.prepare_spec(raw_spec, self.ctx.entry.entry_file, self.ctx.entry.entry_command)
-        rendered = prompts.render(self.cfg.prompts_dir, prompts.BASELINE, prompts.CheckpointContext(
-            spec=spec, entry=self.ctx.entry, is_first_checkpoint=index == 0,
-            checkpoint_turn_budget=self.cfg.limits.max_turns))
+        cctx = prompts.CheckpointContext(spec=spec, entry=self.ctx.entry, is_first_checkpoint=index == 0,
+                                         checkpoint_turn_budget=self.cfg.limits.max_turns)
         cdir = self.cp_dir(index)
         adir = cdir / f"attempt-{attempt}"
         adir.mkdir(parents=True, exist_ok=True)
         atomic_write_text(cdir / "specification.sha256", sha256_text(spec) + "\n")
-        atomic_write_text(adir / "prompt.sha256", rendered.prompt_sha256 + "\n")
         identity = {**{k: str(v) for k, v in self.ctx.key.as_dict().items()}, "study": self.cfg.study_id,
-                    "checkpoint": name, "attempt": str(attempt), "phase": "baseline"}
+                    "checkpoint": name, "attempt": str(attempt)}
 
-        self.state.transition(name, BASELINE_RUNNING, prompt_sha256=rendered.prompt_sha256)
+        if self.ctx.key.arm == "baseline":
+            result = self._baseline(name, entry, cctx, adir, identity)
+        else:
+            result = self._atdd(index, name, entry, cctx, adir, identity)
+
+        self._assert_no_leak(name, "after agent")
+        snap_sha, skipped = take_snapshot(self.workspace, adir / "snapshot", self.ignore_globs)
+        self.state.transition(name, SUBMITTED, submitted_attempt=attempt, snapshot_sha256=snap_sha,
+                              agent_status=result.status, skipped_symlinks=skipped)
+        self._live = True
+        return True
+
+    def _invoke(self, name: str, entry: dict, prompt: prompts.RenderedPrompt, artifacts: Path, identity: dict,
+                **limits) -> cp.ClaudeRunResult:
+        """One model call. Every non-success path is recorded and stops the run (resume retries)."""
+        atomic_write_text(artifacts.parent / f"{artifacts.name}.prompt.sha256", prompt.prompt_sha256 + "\n")
         try:
-            result = self.ctx.agent.run(rendered.text, self.workspace, adir / "implementation", identity)
+            result = self.ctx.agent.run(prompt.text, self.workspace, artifacts, identity, **limits)
         except cp.StopStudy as exc:
             status = exc.result.status
             state = INTERRUPTED_QUOTA if status in _QUOTA_LIKE else INTERRUPTED_INFRA
             if state == INTERRUPTED_INFRA:
                 entry["infra_attempts"] += 1
-            self.state.transition(name, state, error_kind=status, resume_from="agent")
+            self.state.transition(name, state, error_kind=status, phase=identity["phase"], resume_from="agent")
             raise StopRun(f"{self.ctx.key} {name}: {status}") from exc
-        except BudgetExceeded as exc:  # raised before any call: nothing happened
+        except BudgetExceeded as exc:  # raised before any call
             entry["attempt"] -= 1
             self.state.transition(name, QUEUED, error_kind="harness_budget", detail=str(exc), resume_from="agent")
             raise StopRun(str(exc)) from exc
@@ -321,20 +344,116 @@ class TrajectoryRunner:
             raise StopRun(f"preflight refused: {exc}") from exc
         except BaseException:  # KeyboardInterrupt / SystemExit (SIGTERM) / crash
             entry["infra_attempts"] += 1
-            self.state.transition(name, INTERRUPTED_INFRA, error_kind="interrupted", resume_from="agent")
+            self.state.transition(name, INTERRUPTED_INFRA, error_kind="interrupted", phase=identity["phase"],
+                                  resume_from="agent")
             raise
-
         if result.is_infra_censored:
             entry["infra_attempts"] += 1
-            self.state.transition(name, INTERRUPTED_INFRA, error_kind=result.status, resume_from="agent")
+            self.state.transition(name, INTERRUPTED_INFRA, error_kind=result.status, phase=identity["phase"],
+                                  resume_from="agent")
             raise StopRun(f"{self.ctx.key} {name}: infrastructure failure {result.status}")
+        return result
 
-        self._assert_no_leak(name, "after agent")
-        snap_sha, skipped = take_snapshot(self.workspace, adir / "snapshot", self.ignore_globs)
-        self.state.transition(name, SUBMITTED, submitted_attempt=attempt, snapshot_sha256=snap_sha,
-                              agent_status=result.status, skipped_symlinks=skipped)
-        self._live = True
-        return True
+    # -- arm A ------------------------------------------------------------------
+    def _baseline(self, name, entry, cctx, adir, identity) -> cp.ClaudeRunResult:
+        rendered = prompts.render(self.cfg.prompts_dir, prompts.BASELINE, cctx)
+        atomic_write_text(adir / "prompt.sha256", rendered.prompt_sha256 + "\n")
+        self.state.transition(name, BASELINE_RUNNING, prompt_sha256=rendered.prompt_sha256)
+        return self._invoke(name, entry, rendered, adir / "implementation", {**identity, "phase": "baseline"})
+
+    # -- arm B ------------------------------------------------------------------
+    def phase_budgets(self) -> tuple[int, float]:
+        """TEST-phase caps: share of the per-checkpoint turns and wall clock (at least 1 turn left)."""
+        total_turns = self.cfg.limits.max_turns
+        test_turns = min(max(1, int(total_turns * self.cfg.atdd.test_phase_share)), max(1, total_turns - 1))
+        return test_turns, self.cfg.limits.invocation_timeout_seconds * self.cfg.atdd.test_phase_share
+
+    def _previous_suite_ids(self, index: int) -> list[str]:
+        if index == 0:
+            return []
+        prev = self.state.cp(self.checkpoints[index - 1])
+        path = self.cp_dir(index - 1) / f"attempt-{prev['submitted_attempt']}" / "green-evidence.json"
+        return json.loads(path.read_text())["verdict"]["all_ids"] if path.exists() else []
+
+    def _production_digest(self) -> str:
+        return tree_digest(self.workspace, ignore_globs=acc.TEST_PHASE_IGNORE | {f"{self.cfg.atdd.acceptance_dir}/*"})
+
+    def _atdd(self, index, name, entry, cctx, adir, identity) -> cp.ClaudeRunResult:
+        adir_ = self.cfg.atdd.acceptance_dir
+        runner = self.ctx.acceptance
+        if runner is None:
+            raise ConfigError("the atdd arm needs an AcceptanceRunner")
+        test_turns, test_timeout = self.phase_budgets()
+        total_turns, total_timeout = self.cfg.limits.max_turns, self.cfg.limits.invocation_timeout_seconds
+
+        # ---- TEST phase: pre-change code frozen, tests only
+        acc.freeze(self.workspace, adir / "pre-test")
+        production_before = self._production_digest()
+        tests_before = acc.analyze_tests(self.workspace, adir_)
+        test_prompt = prompts.render(self.cfg.prompts_dir, prompts.ATDD_TEST, cctx, phase_turn_budget=test_turns)
+        self.state.transition(name, TEST_RUNNING, test_prompt_sha256=test_prompt.prompt_sha256,
+                              phase_turn_budget=test_turns)
+        test_result = self._invoke(name, entry, test_prompt, adir / "test-phase", {**identity, "phase": "atdd-test"},
+                                   max_turns=test_turns, timeout_seconds=test_timeout)
+
+        # ---- allowlist: everything outside tests/acceptance is reverted, whatever the model claims
+        diff = acc.enforce_test_phase_allowlist(self.workspace, adir / "pre-test", adir_)
+        production_after = self._production_digest()
+        if production_after != production_before:  # cannot happen after revert; refuse to continue if it does
+            raise IsolationError("production code differs from the frozen pre-test state after revert")
+        self.state.transition(name, TEST_DIFF_VALIDATED, changed_production=diff["changed_production"],
+                              reverted=len(diff["reverted_added"] + diff["reverted_modified"] + diff["reverted_deleted"]))
+        self._assert_no_leak(name, "after test phase")
+
+        # ---- RED: harness runs the cumulative suite against the pre-change code (sandboxed copy)
+        tests_after_test = acc.analyze_tests(self.workspace, adir_)
+        red_run = runner.run(self.workspace, adir / "red", adir_)
+        if red_run.status == "runner_error":
+            entry["infra_attempts"] += 1
+            self.state.transition(name, INTERRUPTED_INFRA, error_kind="acceptance_runner_error",
+                                  detail=red_run.detail, resume_from="agent")
+            raise StopRun(f"{self.ctx.key} {name}: acceptance runner failed: {red_run.detail}")
+        verdict = acc.red_verdict(red_run, self._previous_suite_ids(index))
+        summary = acc.red_summary(verdict, red_run)
+        red_evidence = {
+            "verdict": verdict, "run": red_run.to_dict(), "test_phase_diff": diff,
+            "production_sha256": production_before,
+            "test_phase_modified_existing": acc.weakening_flags(tests_before, tests_after_test),
+            "test_phase_agent_status": test_result.status, "red_summary": summary,
+            "agent_explanation": _final_text(test_result),
+        }
+        atomic_write_text(adir / "red-evidence.json", json.dumps(red_evidence, indent=2, sort_keys=True))
+        if (self.workspace / adir_).is_dir():  # tests as handed to IMPLEMENT, for intent review
+            shutil.copytree(self.workspace / adir_, adir / "frozen-tests")
+        self.state.transition(name, RED_VERIFIED, red_status=verdict["red_status"])
+
+        # ---- IMPLEMENT: remaining budget (unused TEST turns/time carry over)
+        used_turns = test_result.num_turns if test_result.num_turns is not None else test_turns
+        impl_turns = max(1, total_turns - min(used_turns, test_turns))
+        impl_timeout = max(1.0, total_timeout - min(test_result.wall_seconds or test_timeout, test_timeout))
+        impl_prompt = prompts.render(self.cfg.prompts_dir, prompts.ATDD_IMPLEMENT, cctx,
+                                     phase_turn_budget=impl_turns, red_summary=summary)
+        self._assert_no_leak(name, "before implement phase")
+        self.state.transition(name, IMPLEMENT_RUNNING, prompt_sha256=impl_prompt.prompt_sha256,
+                              phase_turn_budget=impl_turns)
+        impl_result = self._invoke(name, entry, impl_prompt, adir / "implementation",
+                                   {**identity, "phase": "atdd-implement"},
+                                   max_turns=impl_turns, timeout_seconds=impl_timeout)
+
+        # ---- GREEN + test-intent protection
+        self._assert_no_leak(name, "after implement phase")
+        tests_final = acc.analyze_tests(self.workspace, adir_)
+        green_run = runner.run(self.workspace, adir / "green", adir_)
+        green = acc.green_verdict(green_run)
+        flags = acc.weakening_flags(tests_after_test, tests_final)
+        green_evidence = {"verdict": green, "run": green_run.to_dict(), "weakening_flags": flags,
+                          "suite_stats": acc.suite_stats(tests_final),
+                          "budget": {"test_turn_cap": test_turns, "test_turns_used": test_result.num_turns,
+                                     "implement_turn_budget": impl_turns, "implement_turns_used": impl_result.num_turns,
+                                     "test_timeout_cap": test_timeout, "implement_timeout": impl_timeout}}
+        atomic_write_text(adir / "green-evidence.json", json.dumps(green_evidence, indent=2, sort_keys=True))
+        self.state.transition(name, GREEN_RECORDED, green_status=green["green_status"], weakening_flags=len(flags))
+        return impl_result
 
     # -- evaluation phase ---------------------------------------------------------
     def _evaluation_phase(self, index: int, name: str) -> None:
@@ -357,9 +476,40 @@ class TrajectoryRunner:
         inv = json.loads((adir / "implementation" / "invocation.json").read_text())
         ev = OfficialResult(**json.loads((adir / "official-eval.json").read_text()))
         hist = {h["state"]: h for h in entry["history"]}
-        inv_invocations = [inv]  # baseline: one invocation per checkpoint (B will aggregate two)
-        total = lambda k: (None if any(i.get(k) is None for i in inv_invocations)  # noqa: E731
-                           else sum(i[k] for i in inv_invocations))
+        atdd = self.ctx.key.arm == "atdd"
+        invocations = [inv]
+        if atdd:  # B's cost includes EVERY invocation (plan §2.4)
+            invocations = [json.loads((adir / "test-phase" / "invocation.json").read_text()), inv]
+        total = lambda k: (None if any(i.get(k) is None for i in invocations)  # noqa: E731
+                           else sum(i[k] for i in invocations))
+        atdd_fields = {"red_status": None, "green_status": None, "atdd_protocol_violation": None}
+        if atdd:
+            red = json.loads((adir / "red-evidence.json").read_text())
+            green = json.loads((adir / "green-evidence.json").read_text())
+            test_inv = invocations[0]
+            turns = total("num_turns")
+            atdd_fields = {
+                "red_status": red["verdict"]["red_status"], "red_valid": red["verdict"]["red_valid"],
+                "green_status": green["verdict"]["green_status"],
+                "atdd_protocol_violation": bool(red["test_phase_diff"]["changed_production"]
+                                                or any(i.get("protected_path_references") for i in invocations)),
+                "test_phase_changed_production": red["test_phase_diff"]["changed_production"],
+                "tests_weakened": bool(green["weakening_flags"] or red["test_phase_modified_existing"]),
+                "weakening_flags": len(green["weakening_flags"]),
+                "test_phase_modified_existing": len(red["test_phase_modified_existing"]),
+                "new_acceptance_tests": red["verdict"]["new_tests"],
+                "acceptance_tests_run": green["verdict"]["tests"],
+                "acceptance_tests_passed": green["verdict"]["passed"],
+                "acceptance_test_functions": green["suite_stats"]["acceptance_test_functions"],
+                "assertion_count": green["suite_stats"]["assertion_count"],
+                "test_phase_agent_status": test_inv.get("status"),
+                "test_phase_turns": test_inv.get("num_turns"),
+                "test_phase_turn_fraction": (test_inv["num_turns"] / turns
+                                             if turns and test_inv.get("num_turns") is not None else None),
+                "test_phase_estimated_api_equivalent_usd": test_inv.get("estimated_api_equivalent_usd"),
+                "test_prompt_sha256": hist[TEST_RUNNING]["test_prompt_sha256"],
+            }
+        prompt_sha = hist[IMPLEMENT_RUNNING if atdd else BASELINE_RUNNING]["prompt_sha256"]
         record = {
             "study_id": self.cfg.study_id, "problem_id": self.ctx.key.problem, "arm": self.ctx.key.arm,
             "repetition_id": self.ctx.key.repetition, "checkpoint_index": index + 1, "checkpoint_name": name,
@@ -367,13 +517,13 @@ class TrajectoryRunner:
             "model_id": self.ctx.invariants["model"], "claude_cli_version": inv.get("cli_version"),
             "runner_git_sha": self.ctx.invariants["runner_git_sha"],
             "problems_git_sha": self.ctx.invariants["problems_git_sha"],
-            "prompt_sha256": hist[BASELINE_RUNNING]["prompt_sha256"],
+            "prompt_sha256": prompt_sha,
             "prompt_set_sha256": self.ctx.invariants["prompt_set_sha256"],
             "specification_sha256": (cdir / "specification.sha256").read_text().strip(),
             "before_snapshot_sha256": hist[WORKSPACE_READY]["workspace_sha256"],
             "after_snapshot_sha256": hist[SUBMITTED]["snapshot_sha256"],
             "attempts": entry["attempt"], "agent_status": hist[SUBMITTED]["agent_status"],
-            "red_status": None, "green_status": None, "atdd_protocol_violation": None,
+            **atdd_fields,
             "official_core_pass": ev.official_core_pass, "official_isolated_pass": ev.official_isolated_pass,
             "official_strict_pass": ev.official_strict_pass, "regression_failures": ev.regression_failures,
             "strict_pass_rate": ev.strict_pass_rate, "isolated_pass_rate": ev.isolated_pass_rate,
@@ -382,8 +532,8 @@ class TrajectoryRunner:
             "cache_read_tokens": total("cache_read_tokens"), "cache_creation_tokens": total("cache_creation_tokens"),
             "estimated_api_equivalent_usd": total("estimated_api_equivalent_usd"),
             "wall_seconds": total("wall_seconds"), "total_turns": total("num_turns"),
-            "invocations": len(inv_invocations),
-            "protected_path_references": sum(len(i.get("protected_path_references") or []) for i in inv_invocations),
+            "invocations": len(invocations),
+            "protected_path_references": sum(len(i.get("protected_path_references") or []) for i in invocations),
             "erosion": None, "verbosity": None,  # P4: scb-check on test-stripped snapshot, both arms
             "error_kind": None,
         }
@@ -397,6 +547,18 @@ class TrajectoryRunner:
                    "strict_passed": sum(bool(r["official_strict_pass"]) for r in records),
                    "all_strict": all(r["official_strict_pass"] for r in records)}
         atomic_write_text(self.dir / "trajectory-summary.json", json.dumps(summary, indent=2, sort_keys=True))
+
+
+def _final_text(result: cp.ClaudeRunResult, limit: int = 4000) -> str | None:
+    """The agent's own RED/already-satisfied explanation (final result text), bounded."""
+    try:
+        for line in reversed(Path(result.stdout_path).read_text().splitlines()):
+            obj = json.loads(line) if line.startswith("{") else None
+            if isinstance(obj, dict) and obj.get("type") == "result":
+                return str(obj.get("result") or "")[:limit]
+    except (OSError, ValueError):
+        pass
+    return None
 
 
 # --------------------------------------------------------------------------- export

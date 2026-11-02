@@ -154,3 +154,55 @@ def test_end_to_end_baseline_trajectory_through_official_evaluator(tmp_path, fak
     assert st.run_study(cfg, parent_env=parent_env) == outcomes
     assert len(fake_claude.calls()) == 2
     assert len((T.study_dir(cfg) / "results.jsonl").read_text().splitlines()) == 2
+
+
+HAS_BWRAP = shutil.which("bwrap") is not None
+
+
+def _acceptance_dir(tmp_path: Path, n: int) -> Path:
+    d = tmp_path / f"agent-tests-cp{n}" / "tests" / "acceptance"
+    d.mkdir(parents=True)
+    (d / f"test_cp{n}_cli.py").write_text(
+        "import subprocess, sys\n\n\n"
+        f"def test_cp{n}_help_exits_cleanly():\n"
+        "    r = subprocess.run([sys.executable, 'backup_scheduler.py', '--help'], capture_output=True, text=True)\n"
+        "    assert r.returncode == 0\n"
+        "    assert 'usage' in r.stdout.lower()\n")
+    return d.parent.parent
+
+
+@pytest.mark.skipif(not HAS_BWRAP, reason="bubblewrap not installed")
+def test_end_to_end_atdd_trajectory_real_venv_bwrap_and_official_evaluator(tmp_path, fake_claude):
+    """claude -p wrapper (fake CLI) -> TEST -> sandboxed RED (uv venv, pinned pytest, bwrap) -> IMPLEMENT
+    -> sandboxed GREEN -> official evaluator. No model call."""
+    cfg, parent_env = _e2e_config(tmp_path, fake_claude)
+    cfg.study_id = "e2e-atdd"
+    cfg.design.arms = ["atdd"]
+    cfg.atdd.isolation = "bwrap"
+    cfg.safeguards.max_total_calls = 4
+    sols = [_agent_written_copy(FB / "solutions" / f"checkpoint_{i}", tmp_path / f"agent-cp{i}") for i in (1, 2)]
+    fake_claude.set(mode="success", copy_dirs=[str(_acceptance_dir(tmp_path, 1)), str(sols[0]),
+                                               str(_acceptance_dir(tmp_path, 2)), str(sols[1])])
+    outcomes = st.run_study(cfg, parent_env=parent_env)
+    assert outcomes == {"file_backup/atdd/rep-01": "complete"}
+
+    calls = fake_claude.calls()
+    assert len(calls) == 4
+    turns = [c["argv"][c["argv"].index("--max-turns") + 1] for c in calls]
+    assert turns == ["20", "58", "20", "58"]  # fake reports 2 turns for TEST; the rest carries over
+    assert "test-first phase" in calls[0]["stdin"] and "implementation phase" in calls[1]["stdin"]
+    assert "Harness RED check" in calls[1]["stdin"] and "red_behavioral" in calls[1]["stdin"]
+
+    rows = [json.loads(x) for x in (T.study_dir(cfg) / "results.jsonl").read_text().splitlines()]
+    assert [r["red_status"] for r in rows] == ["red_behavioral", "already_satisfied"]
+    assert [r["green_status"] for r in rows] == ["green", "green"]
+    assert all(r["official_strict_pass"] for r in rows)
+    assert all(r["invocations"] == 2 and r["input_tokens"] == 200 for r in rows)
+    assert not any(r["atdd_protocol_violation"] or r["tests_weakened"] for r in rows)
+    d = T.trajectory_dir(cfg, st.schedule(cfg)[0])
+    red = json.loads((d / "checkpoint-01" / "attempt-1" / "red-evidence.json").read_text())
+    assert red["run"]["isolation"] == "bwrap" and red["run"]["deps_installed"] is None  # no requirements yet
+    green = json.loads((d / "checkpoint-01" / "attempt-1" / "green-evidence.json").read_text())
+    assert green["run"]["deps_installed"] is True  # PyYAML from the agent's requirements.txt
+    snap = d / "checkpoint-02" / "attempt-1" / "snapshot"
+    assert (snap / "tests" / "acceptance" / "test_cp1_cli.py").exists()  # cumulative suite submitted

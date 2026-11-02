@@ -256,7 +256,7 @@ def classify(*, exit_code: int | None, parsed: ParsedOutput, stderr: str, timed_
 
 # ---------------------------------------------------------------- argv
 
-def build_argv(cfg: StudyConfig, settings_path: Path, prompt: str | None) -> list[str]:
+def build_argv(cfg: StudyConfig, settings_path: Path, prompt: str | None, *, max_turns: int | None = None) -> list[str]:
     c = cfg.claude
     if not c.model:
         raise ConfigError("claude.model is not pinned")
@@ -264,7 +264,7 @@ def build_argv(cfg: StudyConfig, settings_path: Path, prompt: str | None) -> lis
         c.binary, "-p",
         "--output-format", c.output_format,
         "--model", c.model,
-        "--max-turns", str(cfg.limits.max_turns),
+        "--max-turns", str(max_turns or cfg.limits.max_turns),
         "--permission-mode", c.permission_mode,
         "--settings", str(settings_path),
         "--no-session-persistence",
@@ -375,8 +375,14 @@ class ClaudePrintSubscriptionAgent:
             raise auth.AuthError(f"{verdict.code}: {verdict.message}")
         return env, version, verdict
 
-    def run(self, prompt: str, cwd: Path, artifacts_dir: Path, identity: Mapping[str, str]) -> ClaudeRunResult:
+    def run(self, prompt: str, cwd: Path, artifacts_dir: Path, identity: Mapping[str, str], *,
+            max_turns: int | None = None, timeout_seconds: float | None = None) -> ClaudeRunResult:
+        """``max_turns``/``timeout_seconds`` narrow the configured limits (ATDD phases); never widen them."""
         cwd = cwd.resolve()
+        if max_turns is not None and not 0 < max_turns <= self.cfg.limits.max_turns:
+            raise ConfigError(f"max_turns override {max_turns} outside (0, {self.cfg.limits.max_turns}]")
+        if timeout_seconds is not None and not 0 < timeout_seconds <= self.cfg.limits.invocation_timeout_seconds:
+            raise ConfigError("timeout override outside (0, limits.invocation_timeout_seconds]")
         artifacts_dir = artifacts_dir.resolve()
         artifacts_dir.mkdir(parents=True, exist_ok=True)
         env, version, verdict = self.preflight()
@@ -395,7 +401,7 @@ class ClaudePrintSubscriptionAgent:
             raise IsolationError("; ".join(problems))
 
         via_stdin = self.cfg.claude.prompt_via == "stdin"
-        argv = build_argv(self.cfg, settings_path, None if via_stdin else prompt)
+        argv = build_argv(self.cfg, settings_path, None if via_stdin else prompt, max_turns=max_turns)
         prompt_sha = hashlib.sha256(prompt.encode()).hexdigest()
         atomic_write_text(artifacts_dir / "prompt.txt", prompt)
         before_sha = tree_digest(cwd)
@@ -416,7 +422,7 @@ class ClaudePrintSubscriptionAgent:
                 )
                 try:
                     proc.communicate(input=prompt.encode() if via_stdin else None,
-                                     timeout=self.cfg.limits.invocation_timeout_seconds)
+                                     timeout=timeout_seconds or self.cfg.limits.invocation_timeout_seconds)
                 except subprocess.TimeoutExpired:
                     timed_out = True
                     _kill_group(proc, self.cfg.limits.kill_grace_seconds)

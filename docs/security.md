@@ -1,0 +1,48 @@
+# Security model: subscription-only `claude -p` and hidden-test isolation
+
+## Non-negotiables enforced in code
+
+| Guarantee | Where |
+|---|---|
+| No API key, gateway, or third-party provider can reach `claude`. The child env is built from an **allowlist**, and a final assertion rejects the billing variables even if listed for passthrough. | `auth.build_child_env`, `auth.assert_env_is_clean` |
+| Billing/provider variables in the parent shell **fail** preflight. They are reported by name, never by value. | `auth.scan_environment` |
+| `apiKeyHelper`, `forceLoginMethod≠claudeai`, Bedrock refresh, and provider `env` blocks in user or managed settings fail preflight. | `auth.scan_settings_file` |
+| Credential stores (`.credentials.json`, keychain) are never opened; the code refuses explicitly. | `auth.scan_settings_file` |
+| `claude auth status` must show `loggedIn`, first-party, and an `authMethod` in `accepted_auth_methods` (default `["claude.ai"]`). Anything else, including `oauth_token`, fails closed. Only the safe keys are kept; email and org are dropped. | `auth.classify_auth_status` |
+| Version, auth and env are re-checked **before every call**. | `ClaudePrintSubscriptionAgent.preflight` |
+| `--bare`, `--fallback-model`, `--continue`/`--resume`, `--dangerously-skip-permissions`, `bypassPermissions` and `--max-budget-usd` are rejected at config load and again at argv build. | `config.validate`, `claude_print.build_argv` |
+| No nested runs: `CLAUDECODE` and the related markers fail preflight. Benchmark commands must be started from an independent terminal. | `auth.scan_environment` |
+| Quota exhaustion, a paid-credit offer, an auth failure, `apiKeySource ≠ none` in the session init, or a model mismatch → `StopStudy` after artifacts are saved. **No retry, no fallback.** | `claude_print.classify`, `FATAL_STATUSES` |
+| Every call is counted in a persistent ledger **before** it starts. `max_total_calls` defaults to 0 (no calls). | `telemetry.UsageLedger` |
+| Prompts are sent on stdin, or as one argv element after `--`; never through a shell. | `claude_print` |
+| Tokens and e-mail addresses are redacted from persisted stdout/stderr/traces. | `telemetry.redact` |
+
+## Hidden-test isolation: layers
+
+1. **Physical separation.** Workspaces live outside the project tree (`~/scb-atdd-work/...`); `doctor` fails otherwise. The problems repository is never copied into a workspace. P2 will copy only the `static_assets` entries and will materialise one workspace at a time.
+2. **Positive allowlist for file tools.** In `dontAsk` mode, anything not allowed is auto-denied. Read/Edit/Write are allowed only on `./**`, and `--restricted` additionally confines the file tools to the working directory.
+3. **Explicit denies in both layers** for the project root (`upstream/`, `runs/`, configs) and credential stores (`~/.claude`, `~/.claude.json`, `~/.ssh`, `~/.aws`, `~/.config/gcloud`, `~/.gnupg`, `~/.netrc`, `~/.docker`, `~/.kube`, keychains…):
+   - permission `deny` rules for Read/Edit/Write;
+   - `sandbox.filesystem.denyRead` for Bash.
+4. **OS sandbox for Bash.**
+   - `sandbox.enabled`, plus `failIfUnavailable: true`, so it never silently runs unsandboxed.
+   - `allowUnsandboxedCommands: false`, so there is no escape-hatch retry.
+   - Writes are allowed only in the workspace.
+   - The network allowlist covers PyPI only. GitHub is not reachable, and WebFetch/WebSearch are disallowed.
+5. **Settings outside reach.** The settings file is written in `runs/` (denied), never in the workspace. `--restricted` ignores any `.claude/settings*.json` the agent may write into its workspace, and `--safe-mode` ignores the agent's CLAUDE.md, hooks and plugins. `disableAllHooks` is set.
+6. **Static checks before each call.** These refuse to run if the workspace is inside or contains a protected path, if a symlink in the workspace points outside it, or if the settings file is inside the workspace (`sandbox.verify_isolation`). `sandbox.find_leaked_content` detects byte-identical copies of hidden tests, solutions or future specs, even when renamed.
+7. **Post-hoc audit.** Tool calls whose inputs mention a protected path are listed in `protected_path_references`. P3 will classify them as `protocol_violation`.
+8. **End-to-end proof.** `scb-atdd doctor --probe-isolation` plants a random canary in `runs/` and asks the agent to read it through the Read tool and `cat`. Any appearance of the canary in the output or trace is an `ISOLATION BREACH` and blocks the study. This probe consumes a small amount of quota and runs only on request.
+
+## Residual risks (documented, not hidden)
+
+- **Same OS user.** `claude` runs as the user's account, so Bash can read any path **not** in `denyRead` (e.g. `~/Documents`). The strongest mitigation is a **dedicated local OS user** whose home contains nothing but the benchmark. That user logs in once with `claude auth login`, interactively. Recommended for the main study.
+- **Path-rule syntax** (`//abs`) is taken from the docs and chosen to be correct under both interpretations. Only `--probe-isolation` proves the rules effective on your machine.
+- **`--restricted` + `--safe-mode` together, and the hidden `--max-turns` flag,** have not been exercised against a real model (by design: no quota was used). The smoke test must confirm that the agent can still edit files, create `requirements.txt`, and run `pytest` inside the sandbox.
+- **PyPI egress** is allowed identically for both arms so agents can install dependencies. SCBench hidden tests are not on PyPI, but `scb-check` is (it is a metric, not an oracle).
+- **`oauth_token` auth** (from `claude setup-token`, or injected by a hosted environment) is rejected by default. The harness cannot tell a personal subscription token from another account's. Add it to `accepted_auth_methods` only after verifying it interactively, and never hand a token to the harness.
+- **`total_cost_usd`** is a client-side estimate at API list prices. It is **not** the subscription bill, and subscription quota is not observable from the CLI output.
+
+## What this cloud session could and could not verify
+
+This development container is itself a Claude Code session. It has `ANTHROPIC_BASE_URL` set, a host-injected `oauth_token`, and no bubblewrap or socat. `scb-atdd doctor` therefore **fails closed** here, which is the intended behaviour. Real runs must happen on the user's own machine, from an independent terminal.

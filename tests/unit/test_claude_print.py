@@ -1,0 +1,331 @@
+import json
+import os
+import signal
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from conftest import make_agent
+from scb_atdd import claude_print as cp
+from scb_atdd.auth import AuthError
+from scb_atdd.config import FORBIDDEN_CLI_FLAGS, ConfigError
+from scb_atdd.sandbox import IsolationError
+from scb_atdd.telemetry import BudgetExceeded
+
+ID = {"problem": "p", "arm": "baseline", "rep": "1", "checkpoint": "checkpoint_1"}
+
+
+def _run(e, prompt="Implement the spec."):
+    agent, ledger = make_agent(e)
+    return agent.run(prompt, e.workspace, e.artifacts, ID), ledger
+
+
+def test_success_parses_usage_and_records_contract(env, fake_claude):
+    res, ledger = _run(env)
+    assert res.status == cp.SUCCESS and not res.is_infra_censored
+    assert (res.input_tokens, res.output_tokens, res.cache_creation_tokens, res.cache_read_tokens) == (100, 20, 5, 50)
+    assert res.estimated_api_equivalent_usd == pytest.approx(0.0123)
+    assert res.subscription_incremental_cost is None and res.session_id is None
+    assert res.models_observed == ["claude-test-model-1"]
+    assert res.auth_mode_observed == "claude.ai" and res.api_key_source_observed == "none"
+    assert res.cli_version == "2.1.316" and res.num_turns == 2
+    for p in (res.stdout_path, res.stderr_path, res.tool_trace_path):
+        assert Path(p).exists()
+    saved = json.loads((env.artifacts / "invocation.json").read_text())
+    assert saved["status"] == "success" and saved["identity"] == ID
+    assert ledger.state.total_calls == 1
+    assert len(fake_claude.calls()) == 1
+
+
+def test_argv_flags_and_no_forbidden_flags(env, fake_claude):
+    _run(env)
+    argv = fake_claude.calls()[0]["argv"]
+    for flag in ("-p", "--no-session-persistence", "--strict-mcp-config", "--disable-slash-commands",
+                 "--restricted", "--safe-mode"):
+        assert flag in argv
+    assert argv[argv.index("--model") + 1] == "claude-test-model-1"
+    assert argv[argv.index("--permission-mode") + 1] == "dontAsk"
+    assert argv[argv.index("--max-turns") + 1] == "60"
+    assert "WebFetch" in argv[argv.index("--disallowedTools") + 1]
+    assert json.loads(argv[argv.index("--mcp-config") + 1]) == {"mcpServers": {}}
+    assert not set(argv) & set(FORBIDDEN_CLI_FLAGS)
+    assert "bypassPermissions" not in argv
+
+
+def test_child_env_has_no_billing_vars_and_cwd_is_workspace(env, fake_claude):
+    _run(env)
+    call = fake_claude.calls()[0]
+    assert not [k for k in call["env"] if k.startswith("ANTHROPIC_") or k.startswith("CLAUDE_CODE_USE")]
+    assert "CLAUDECODE" not in call["env"]
+    assert call["env"]["DISABLE_AUTOUPDATER"] == "1"
+    assert Path(call["cwd"]).resolve() == env.workspace.resolve()
+
+
+def test_api_key_in_parent_env_blocks_before_any_call(env, fake_claude):
+    agent, ledger = make_agent(env, parent_env={**env.parent_env, "ANTHROPIC_API_KEY": "sk-ant-xxxxxxxxxxxx"})
+    with pytest.raises(AuthError, match="ANTHROPIC_API_KEY"):
+        agent.run("x", env.workspace, env.artifacts, ID)
+    assert fake_claude.calls() == [] and ledger.state.total_calls == 0
+
+
+def test_nested_session_blocks_before_any_call(env, fake_claude):
+    agent, _ = make_agent(env, parent_env={**env.parent_env, "CLAUDECODE": "1"})
+    with pytest.raises(AuthError, match="nested|independent"):
+        agent.run("x", env.workspace, env.artifacts, ID)
+    assert fake_claude.calls() == []
+
+
+def test_non_subscription_auth_blocks_before_any_call(env, fake_claude):
+    fake_claude.set(mode="success", auth={"loggedIn": True, "authMethod": "api_key", "apiProvider": "firstParty"})
+    agent, ledger = make_agent(env)
+    with pytest.raises(AuthError):
+        agent.run("x", env.workspace, env.artifacts, ID)
+    assert fake_claude.calls() == [] and ledger.state.total_calls == 0
+
+
+def test_prompt_is_never_shell_interpreted(env, fake_claude, tmp_path):
+    canary = tmp_path / "pwned"
+    prompt = f"Spec with $(touch {canary}) and `touch {canary}` ; touch {canary} && echo 'q\"uote'"
+    _run(env, prompt)
+    assert not canary.exists()
+    assert fake_claude.calls()[0]["stdin"] == prompt
+
+
+def test_prompt_via_argv_is_single_element_after_double_dash(env, fake_claude):
+    env.cfg.claude.prompt_via = "argv"
+    res, _ = _run(env, "hello; rm -rf /")
+    argv = fake_claude.calls()[0]["argv"]
+    assert argv[-2:] == ["--", "hello; rm -rf /"]
+    assert res.argv[-1] == "<prompt>"
+
+
+def test_extra_text_around_json_is_tolerated(env, fake_claude):
+    fake_claude.set(mode="extra_text")
+    assert _run(env)[0].status == cp.SUCCESS
+
+
+def test_single_json_object_output_format(env, fake_claude):
+    env.cfg.claude.output_format = "json"
+    fake_claude.set(mode="json_single")
+    res, _ = _run(env)
+    assert res.status == cp.SUCCESS and res.input_tokens == 100
+    assert "--verbose" not in fake_claude.calls()[0]["argv"]
+
+
+def test_missing_fields_become_null_not_zero(env, fake_claude):
+    fake_claude.set(mode="missing_fields")
+    res, ledger = _run(env)
+    assert res.status == cp.SUCCESS
+    assert res.input_tokens is None and res.estimated_api_equivalent_usd is None
+    assert ledger.state.total_estimated_api_equivalent_usd == 0
+
+
+def test_malformed_output_is_infra_censored_not_fatal(env, fake_claude):
+    fake_claude.set(mode="malformed")
+    res, _ = _run(env)
+    assert res.status == cp.MALFORMED_OUTPUT and res.is_infra_censored and not res.is_fatal
+
+
+@pytest.mark.parametrize("mode,status", [
+    ("auth_error", cp.AUTH_FAILURE),
+    ("quota", cp.QUOTA_EXHAUSTED),
+    ("credit", cp.PAID_CREDIT_OFFERED),
+    ("success_api_key_source", cp.API_KEY_DETECTED),
+    ("success_wrong_model", cp.MODEL_MISMATCH),
+])
+def test_fatal_conditions_stop_cleanly_without_retry_or_fallback(env, fake_claude, mode, status):
+    if mode == "success_api_key_source":
+        fake_claude.set(mode="success", api_key_source="ANTHROPIC_API_KEY")
+    elif mode == "success_wrong_model":
+        fake_claude.set(mode="success", model="claude-other-model")
+    else:
+        fake_claude.set(mode=mode)
+    agent, ledger = make_agent(env)
+    with pytest.raises(cp.StopStudy) as exc:
+        agent.run("x", env.workspace, env.artifacts, ID)
+    assert exc.value.result.status == status
+    assert len(fake_claude.calls()) == 1  # exactly one attempt: no retry, no fallback
+    assert json.loads((env.artifacts / "invocation.json").read_text())["status"] == status
+    assert ledger.state.calls_by_status == {status: 1}
+    argv = fake_claude.calls()[0]["argv"]
+    assert "--fallback-model" not in argv and "--continue" not in argv
+
+
+def test_max_turns_is_an_agent_outcome_not_infra(env, fake_claude):
+    fake_claude.set(mode="max_turns")
+    res, _ = _run(env)
+    assert res.status == cp.MAX_TURNS and not res.is_infra_censored and not res.is_fatal
+
+
+def test_overloaded_is_infra_but_not_fatal(env, fake_claude):
+    fake_claude.set(mode="overloaded")
+    res, _ = _run(env)
+    assert res.status == cp.API_OVERLOADED and res.is_infra_censored and not res.is_fatal
+
+
+def test_agent_text_mentioning_rate_limit_is_not_misclassified(env, fake_claude):
+    fake_claude.set(mode="success", text="Implemented the rate limit: 429 returned when limit reached.")
+    assert _run(env)[0].status == cp.SUCCESS
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    try:  # zombie reaped later counts as dead
+        with open(f"/proc/{pid}/stat") as fh:
+            return fh.read().split()[2] != "Z"
+    except FileNotFoundError:
+        return False
+
+
+def _wait_dead(pid: int, seconds: float = 5) -> bool:
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        if not _alive(pid):
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_timeout_kills_whole_process_group(env, fake_claude, tmp_path):
+    pid_file = tmp_path / "child.pid"
+    fake_claude.set(mode="sleep", child_pid_path=str(pid_file))
+    env.cfg.limits.invocation_timeout_seconds = 1.5
+    res, ledger = _run(env)
+    assert res.status == cp.TIMEOUT and res.is_infra_censored
+    assert _wait_dead(int(pid_file.read_text()))
+    assert ledger.state.total_calls == 1
+
+
+@pytest.mark.parametrize("sig,exc_type", [(signal.SIGINT, KeyboardInterrupt), (signal.SIGTERM, SystemExit)])
+def test_interrupt_kills_child_persists_artifacts_and_reraises(env, fake_claude, tmp_path, sig, exc_type):
+    from scb_atdd.cli import _sigterm_to_exit
+    pid_file = tmp_path / "child.pid"
+    fake_claude.set(mode="sleep", child_pid_path=str(pid_file))
+    old = signal.signal(signal.SIGTERM, _sigterm_to_exit)
+
+    def fire():
+        while not pid_file.exists():
+            time.sleep(0.05)
+        os.kill(os.getpid(), sig)
+
+    threading.Thread(target=fire, daemon=True).start()
+    agent, _ = make_agent(env)
+    try:
+        with pytest.raises(exc_type):
+            agent.run("x", env.workspace, env.artifacts, ID)
+    finally:
+        signal.signal(signal.SIGTERM, old)
+    assert json.loads((env.artifacts / "invocation.json").read_text())["status"] == cp.INTERRUPTED
+    assert _wait_dead(int(pid_file.read_text()))
+
+
+def test_cli_version_drift_blocks_call(env, fake_claude):
+    fake_claude.set(mode="success", version="2.2.0")
+    agent, ledger = make_agent(env)
+    with pytest.raises(cp.CliVersionMismatch):
+        agent.run("x", env.workspace, env.artifacts, ID)
+    assert fake_claude.calls() == [] and ledger.state.total_calls == 0
+
+
+@pytest.mark.parametrize("field", ["model", "cli_version"])
+def test_unpinned_model_or_version_blocks_call(env, fake_claude, field):
+    setattr(env.cfg.claude, field, None)
+    agent, _ = make_agent(env)
+    with pytest.raises(ConfigError):
+        agent.run("x", env.workspace, env.artifacts, ID)
+    assert fake_claude.calls() == []
+
+
+def test_call_cap_blocks_further_calls(env, fake_claude):
+    agent, ledger = make_agent(env, max_total_calls=1)
+    agent.run("x", env.workspace, env.artifacts, ID)
+    with pytest.raises(BudgetExceeded):
+        agent.run("x", env.workspace, env.artifacts, ID)
+    assert len(fake_claude.calls()) == 1
+
+
+def test_zero_call_budget_means_no_call(env, fake_claude):
+    agent, _ = make_agent(env, max_total_calls=0)
+    with pytest.raises(BudgetExceeded):
+        agent.run("x", env.workspace, env.artifacts, ID)
+    assert fake_claude.calls() == []
+
+
+def test_ledger_aggregates_estimated_cost_across_calls(env, fake_claude):
+    agent, ledger = make_agent(env)
+    for i in range(3):
+        agent.run("x", env.workspace, env.artifacts / str(i), ID)
+    assert ledger.state.total_calls == 3
+    assert ledger.state.total_estimated_api_equivalent_usd == pytest.approx(3 * 0.0123)
+
+
+def test_changeset_and_snapshot_digests(env, fake_claude):
+    (env.workspace / "existing.py").write_text("x = 1\n")
+    fake_claude.set(mode="success", write_files={"app/main.py": "print('hi')\n", ".claude/settings.json": "{}"})
+    res, _ = _run(env)
+    assert res.changeset_paths == ["A app/main.py"]  # .claude/* ignored like upstream snapshots
+    assert res.initial_snapshot_sha256 != res.final_snapshot_sha256
+
+
+def test_secrets_redacted_in_persisted_stdout(env, fake_claude):
+    fake_claude.set(mode="secret_in_output")
+    res, _ = _run(env)
+    text = Path(res.stdout_path).read_text()
+    assert "sk-ant-api03" not in text and "me@example.com" not in text
+
+
+def test_workspace_inside_project_tree_is_refused_before_call(env, fake_claude):
+    ws = env.project / "runs" / "ws"
+    ws.mkdir(parents=True)
+    agent, ledger = make_agent(env)
+    with pytest.raises(IsolationError):
+        agent.run("x", ws, env.artifacts, ID)
+    assert fake_claude.calls() == [] and ledger.state.total_calls == 0
+
+
+def test_symlink_escape_is_refused_before_call(env, fake_claude):
+    (env.workspace / "peek").symlink_to(env.project)
+    agent, _ = make_agent(env)
+    with pytest.raises(IsolationError, match="symlink"):
+        agent.run("x", env.workspace, env.artifacts, ID)
+    assert fake_claude.calls() == []
+
+
+def test_settings_file_written_outside_workspace_with_protections(env, fake_claude):
+    _run(env)
+    argv = fake_claude.calls()[0]["argv"]
+    settings_path = Path(argv[argv.index("--settings") + 1])
+    assert env.workspace.resolve() not in settings_path.resolve().parents
+    s = json.loads(settings_path.read_text())
+    assert s["sandbox"]["failIfUnavailable"] is True and s["sandbox"]["allowUnsandboxedCommands"] is False
+    assert "/" + str(env.project.resolve()) in s["sandbox"]["filesystem"]["denyRead"]
+
+
+def test_protected_path_references_in_tool_calls_are_flagged(env, fake_claude):
+    target = str(env.project.resolve() / "upstream" / "scb-problems" / "file_backup" / "tests")
+    fake_claude.set(mode="success", tool_use=["Bash", {"command": f"ls {target}"}])
+    res, _ = _run(env)
+    assert res.protected_path_references
+    assert json.loads(Path(res.tool_trace_path).read_text().splitlines()[0])["name"] == "Bash"
+
+
+def test_build_argv_rejects_forbidden_extra_args(env):
+    env.cfg.claude.extra_args = ["--fallback-model", "haiku"]
+    with pytest.raises(ConfigError):
+        cp.build_argv(env.cfg, Path("/tmp/s.json"), None)
+
+
+@pytest.mark.parametrize("observed,ok", [
+    (["claude-test-model-1"], True),
+    (["claude-test-model-1-20260101"], True),
+    (["claude-test-model-1[1m]"], True),
+    (["claude-test-model-10"], False),
+    (["claude-other"], False),
+])
+def test_model_matching(observed, ok):
+    assert cp.model_matches("claude-test-model-1", observed) is ok

@@ -1,0 +1,190 @@
+"""Study configuration: loading, defaults and validation.
+
+Relative paths in a config file are resolved against the *project root*,
+defined as the parent of the directory that contains the config file
+(``configs/pilot.yaml`` -> repository root).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field, fields, is_dataclass
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+
+class ConfigError(ValueError):
+    """Raised for invalid or unsafe configuration."""
+
+
+# Flags that must never reach the claude CLI. Each one either breaks the
+# subscription-only guarantee, changes the model behind our back, reuses
+# conversational context across invocations, or disables permission checks.
+FORBIDDEN_CLI_FLAGS: dict[str, str] = {
+    "--bare": "disables OAuth/keychain auth; requires an API key",
+    "--dangerously-skip-permissions": "disables permission checks",
+    "--allow-dangerously-skip-permissions": "enables bypassing permission checks",
+    "--fallback-model": "silently switches models; arms must use one pinned model",
+    "--continue": "reuses a previous conversation",
+    "-c": "reuses a previous conversation",
+    "--resume": "reuses a previous conversation",
+    "-r": "reuses a previous conversation",
+    "--fork-session": "reuses a previous conversation",
+    "--betas": "beta headers apply to API-key users only",
+    "--max-budget-usd": "per-call budgets are enforced by the harness, identically for both arms",
+}
+FORBIDDEN_PERMISSION_MODES = frozenset({"bypassPermissions"})
+DEFAULT_TOOLS = ("Bash", "Read", "Edit", "Write", "Glob", "Grep", "TodoWrite")
+ALWAYS_DISALLOWED_TOOLS = ("WebFetch", "WebSearch")
+
+
+@dataclass
+class ClaudeSettings:
+    binary: str = "claude"
+    # Exact CLI version, e.g. "2.1.316". None = not pinned (doctor fails).
+    cli_version: str | None = None
+    # Full model identifier available through the subscription. None = not pinned.
+    model: str | None = None
+    effort: str | None = "medium"
+    # `claude auth status --json` authMethod values accepted as a subscription
+    # session. Anything else fails closed (see docs/security.md).
+    accepted_auth_methods: list[str] = field(default_factory=lambda: ["claude.ai"])
+    output_format: str = "stream-json"  # stream-json keeps a tool trace
+    prompt_via: str = "stdin"  # "stdin" or "argv"
+    restricted: bool = True  # --restricted: ignore user/project/local settings files
+    safe_mode: bool = True  # --safe-mode: no CLAUDE.md, plugins, hooks, skills
+    permission_mode: str = "dontAsk"
+    tools: list[str] = field(default_factory=lambda: list(DEFAULT_TOOLS))
+    disallowed_tools: list[str] = field(default_factory=lambda: list(ALWAYS_DISALLOWED_TOOLS))
+    extra_args: list[str] = field(default_factory=list)
+    # Non-secret environment variables passed through to claude (proxies, CA
+    # bundles). Billing/provider variables are always stripped regardless.
+    env_passthrough: list[str] = field(
+        default_factory=lambda: [
+            "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy",
+            "no_proxy", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS",
+        ]
+    )
+
+
+@dataclass
+class Limits:
+    invocation_timeout_seconds: float = 3600.0
+    kill_grace_seconds: float = 10.0
+    max_turns: int = 60
+
+
+@dataclass
+class Safeguards:
+    """Harness-side caps. Internal safety nets, not a view of remaining quota."""
+
+    max_total_calls: int = 0  # 0 = no model calls allowed at all
+    max_total_estimated_api_equivalent_usd: float | None = None
+    daily_call_limit: int | None = None
+
+
+@dataclass
+class SandboxSettings:
+    enabled: bool = True
+    network_allowed_domains: list[str] = field(
+        default_factory=lambda: ["pypi.org", "files.pythonhosted.org"]
+    )
+    extra_deny_read: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Paths:
+    upstream_dir: Path = Path("upstream")
+    runs_dir: Path = Path("runs")
+    # Agent workspaces live OUTSIDE the project tree so that no relative path
+    # from a workspace leads to upstream/ or runs/.
+    workspaces_dir: Path = Path("~/scb-atdd-work")
+    upstream_lock: Path = Path("configs/upstream.lock.yaml")
+
+
+@dataclass
+class StudyConfig:
+    study_id: str = "scb-atdd-dev"
+    protocol_version: str = "0.1.0"
+    claude: ClaudeSettings = field(default_factory=ClaudeSettings)
+    limits: Limits = field(default_factory=Limits)
+    safeguards: Safeguards = field(default_factory=Safeguards)
+    sandbox: SandboxSettings = field(default_factory=SandboxSettings)
+    paths: Paths = field(default_factory=Paths)
+    project_root: Path = field(default_factory=Path.cwd)
+
+    def resolve(self, p: Path | str) -> Path:
+        path = Path(p).expanduser()
+        return path if path.is_absolute() else (self.project_root / path)
+
+    @property
+    def upstream_dir(self) -> Path:
+        return self.resolve(self.paths.upstream_dir)
+
+    @property
+    def runs_dir(self) -> Path:
+        return self.resolve(self.paths.runs_dir)
+
+    @property
+    def workspaces_dir(self) -> Path:
+        return self.resolve(self.paths.workspaces_dir)
+
+    @property
+    def upstream_lock(self) -> Path:
+        return self.resolve(self.paths.upstream_lock)
+
+
+def _build(cls: type, data: dict[str, Any] | None, where: str) -> Any:
+    data = dict(data or {})
+    known = {f.name: f for f in fields(cls)}
+    unknown = sorted(set(data) - set(known))
+    if unknown:
+        raise ConfigError(f"{where}: unknown key(s) {unknown}")
+    kwargs: dict[str, Any] = {}
+    for name, value in data.items():
+        default = getattr(cls(), name)
+        if is_dataclass(default):
+            kwargs[name] = _build(type(default), value, f"{where}.{name}")
+        elif isinstance(default, Path):
+            kwargs[name] = Path(value)
+        else:
+            kwargs[name] = value
+    return cls(**kwargs)
+
+
+def validate(cfg: StudyConfig) -> None:
+    c = cfg.claude
+    for arg in c.extra_args:
+        flag = arg.split("=", 1)[0]
+        if flag in FORBIDDEN_CLI_FLAGS:
+            raise ConfigError(f"claude.extra_args: {flag} is forbidden ({FORBIDDEN_CLI_FLAGS[flag]})")
+    if c.permission_mode in FORBIDDEN_PERMISSION_MODES:
+        raise ConfigError(f"claude.permission_mode={c.permission_mode!r} is forbidden")
+    if c.prompt_via not in ("stdin", "argv"):
+        raise ConfigError("claude.prompt_via must be 'stdin' or 'argv'")
+    if c.output_format not in ("json", "stream-json"):
+        raise ConfigError("claude.output_format must be 'json' or 'stream-json'")
+    missing = [t for t in ALWAYS_DISALLOWED_TOOLS if t not in c.disallowed_tools]
+    if missing:
+        raise ConfigError(f"claude.disallowed_tools must include {missing}")
+    if any(t in c.tools for t in ALWAYS_DISALLOWED_TOOLS):
+        raise ConfigError(f"claude.tools must not include {list(ALWAYS_DISALLOWED_TOOLS)}")
+    if cfg.limits.max_turns <= 0 or cfg.limits.invocation_timeout_seconds <= 0:
+        raise ConfigError("limits.max_turns and limits.invocation_timeout_seconds must be > 0")
+    if cfg.safeguards.max_total_calls < 0:
+        raise ConfigError("safeguards.max_total_calls must be >= 0")
+    if not cfg.sandbox.enabled:
+        raise ConfigError("sandbox.enabled=false is not supported (hidden tests must stay unreadable)")
+
+
+def load_config(path: Path | str) -> StudyConfig:
+    path = Path(path).resolve()
+    raw = yaml.safe_load(path.read_text()) or {}
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{path}: top level must be a mapping")
+    raw.pop("project_root", None)
+    cfg = _build(StudyConfig, raw, path.name)
+    cfg.project_root = path.parent.parent
+    validate(cfg)
+    return cfg

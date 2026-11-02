@@ -358,7 +358,9 @@ class ClaudePrintSubscriptionAgent:
 
     # -- preflight, run before every invocation (no model call)
     def preflight(self) -> tuple[dict[str, str], str, auth.AuthVerdict]:
-        fails = [f for f in auth.scan_environment(self.parent_env) if f.level == "FAIL"]
+        w = self.cfg.waivers
+        fails = [f for f in auth.scan_environment(self.parent_env, tolerated=w.tolerated_parent_env_vars,
+                                                  allow_nested=w.allow_nested_claude_session) if f.level == "FAIL"]
         if fails:
             raise auth.AuthError("; ".join(f.message for f in fails))
         env = auth.build_child_env(self.parent_env, self.cfg.claude.env_passthrough)

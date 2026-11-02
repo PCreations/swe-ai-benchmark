@@ -121,6 +121,30 @@ class Design:
     max_attempts_per_checkpoint: int = 2
 
 
+# Parent-environment variables that may be TOLERATED under an explicit waiver.
+# They are always stripped from the claude child env; credential-bearing
+# variables (API keys, tokens) can never be waived.
+WAIVABLE_PARENT_ENV_VARS = frozenset({"ANTHROPIC_BASE_URL"})
+
+
+@dataclass
+class Waivers:
+    """Explicit, recorded deviations from the protocol's non-negotiables. All off by default.
+
+    Only for clearly labelled diagnostic runs (e.g. a smoke test inside a hosted
+    Claude Code session). Every value is stored in the study manifest and in
+    every result row.
+    """
+
+    allow_nested_claude_session: bool = False
+    tolerated_parent_env_vars: list[str] = field(default_factory=list)
+    reason: str | None = None
+
+    @property
+    def active(self) -> bool:
+        return self.allow_nested_claude_session or bool(self.tolerated_parent_env_vars)
+
+
 @dataclass
 class Atdd:
     """ATDD arm parameters (preregistered; identical turn/time totals as the baseline)."""
@@ -152,6 +176,7 @@ class StudyConfig:
     design: Design = field(default_factory=Design)
     evaluation: Evaluation = field(default_factory=Evaluation)
     atdd: Atdd = field(default_factory=Atdd)
+    waivers: Waivers = field(default_factory=Waivers)
     claude: ClaudeSettings = field(default_factory=ClaudeSettings)
     limits: Limits = field(default_factory=Limits)
     safeguards: Safeguards = field(default_factory=Safeguards)
@@ -243,6 +268,14 @@ def validate(cfg: StudyConfig) -> None:
         raise ConfigError("design.repetitions and design.max_attempts_per_checkpoint must be >= 1")
     if d.checkpoints_limit is not None and d.checkpoints_limit < 1:
         raise ConfigError("design.checkpoints_limit must be >= 1 or null")
+    w = cfg.waivers
+    bad = sorted(set(w.tolerated_parent_env_vars) - WAIVABLE_PARENT_ENV_VARS)
+    if bad:
+        raise ConfigError(f"waivers.tolerated_parent_env_vars: {bad} can never be waived")
+    if set(w.tolerated_parent_env_vars) & set(cfg.claude.env_passthrough):
+        raise ConfigError("a waived variable can never be passed through to claude")
+    if w.active and not (w.reason and w.reason.strip()):
+        raise ConfigError("waivers require a non-empty waivers.reason")
     a = cfg.atdd
     if not 0 < a.test_phase_share < 1:
         raise ConfigError("atdd.test_phase_share must be strictly between 0 and 1")

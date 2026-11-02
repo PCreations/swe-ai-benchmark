@@ -88,6 +88,16 @@ Skips are counted, not treated as failures.
 
 **Accounting.** B's tokens, turns, wall clock and estimated cost sum **both** invocations. The TEST-phase share is reported separately (`test_phase_turn_fraction`, `test_phase_estimated_api_equivalent_usd`).
 
+## Measurement and analysis (P4)
+
+- **Structural metrics:** `scb-check==0.1.3` (upstream's tool and version) on a copy of each submitted snapshot with test files removed. The rule is the same for both arms: any `tests/` or `test/` directory component, and any `test_*.py`, `*_test.py` or `conftest.py`. Results are cached in `quality.json`; failures are never cached.
+- **Unit:** the trajectory. **Primary outcome:** strict passes / **planned** checkpoints (intention to treat; censored or unreached = not passed). The sensitivity analysis divides by evaluated checkpoints instead.
+- **Effect:** `Δ_p = mean_reps(B) − mean_reps(A)` per problem; `Δ_global = mean_p Δ_p` over problems that have both arms. Problems missing an arm are counted and reported.
+- **Uncertainty:** 95% percentile bootstrap resampling **problems** (10,000 draws, seed = `run_order_seed`). With fewer than 2 problems, no interval is produced.
+- **Secondary outcomes:** isolated/core rates, regression failures, estimated API-equivalent cost, tokens, turns, wall clock, the per-trajectory OLS slope of cost vs checkpoint index (H3), and mean/final erosion and verbosity. For B only: RED-valid fraction, GREEN fraction, violations, weakened checkpoints, and TEST share of turns.
+- **No significance claims.** A non-significant result is never presented as equivalence.
+- `scb-atdd report` recomputes everything from frozen artifacts and never calls a model.
+
 ## Still open
 
 - Optional "A-upstream" sanity control (`just-solve.jinja` verbatim), outside the primary analysis, only if quota allows.

@@ -82,14 +82,28 @@ class Finding:
     message: str
 
 
-def scan_environment(env: Mapping[str, str]) -> list[Finding]:
-    """Report billing/provider variables and nested-session markers by name only."""
+def scan_environment(env: Mapping[str, str], *, tolerated: Iterable[str] = (),
+                     allow_nested: bool = False) -> list[Finding]:
+    """Report billing/provider variables and nested-session markers by name only.
+
+    ``tolerated`` / ``allow_nested`` come from explicit config waivers; the
+    findings are then WARN instead of FAIL (the variables are still stripped
+    from the claude child environment).
+    """
+    tolerated = set(tolerated)
     findings: list[Finding] = []
     for name, why in BILLING_ENV_VARS.items():
         if name in env:
-            findings.append(Finding("FAIL", "billing_env_var", f"{name} is set ({why}); unset it"))
+            if name in tolerated:
+                findings.append(Finding("WARN", "billing_env_var_waived",
+                                        f"WAIVED: {name} is set ({why}); stripped from the claude child env"))
+            else:
+                findings.append(Finding("FAIL", "billing_env_var", f"{name} is set ({why}); unset it"))
     nested = [n for n in NESTED_SESSION_ENV_VARS if n in env]
-    if nested:
+    if nested and allow_nested:
+        findings.append(Finding("WARN", "nested_claude_session_waived",
+                                f"WAIVED: running inside a Claude Code session ({', '.join(nested)})"))
+    elif nested:
         findings.append(
             Finding(
                 "FAIL",

@@ -206,3 +206,21 @@ def test_end_to_end_atdd_trajectory_real_venv_bwrap_and_official_evaluator(tmp_p
     assert green["run"]["deps_installed"] is True  # PyYAML from the agent's requirements.txt
     snap = d / "checkpoint-02" / "attempt-1" / "snapshot"
     assert (snap / "tests" / "acceptance" / "test_cp1_cli.py").exists()  # cumulative suite submitted
+
+
+def test_real_scb_check_ignores_test_files_for_both_arms(tmp_path):
+    """Plan §12 item 14 with the real pinned scb-check (static analysis, no model)."""
+    from scb_atdd.metrics import compute_quality
+    snap = tmp_path / "snap"
+    shutil.copytree(FB / "solutions" / "checkpoint_1", snap)
+    base = compute_quality(snap, tmp_path / "q1.json")
+    assert base["status"] == "ok", base["error"]
+    (snap / "tests" / "acceptance").mkdir(parents=True, exist_ok=True)
+    (snap / "tests" / "acceptance" / "test_extra.py").write_text(
+        "import subprocess, sys\n\n" + "".join(
+            f"def test_{i}():\n    r = subprocess.run([sys.executable, '-c', 'print({i})'], capture_output=True)\n"
+            f"    assert r.returncode == 0\n\n" for i in range(30)))
+    again = compute_quality(snap, tmp_path / "q2.json")
+    assert again["metrics"] == base["metrics"]
+    assert "tests/acceptance/test_extra.py" in again["removed_test_files"]
+    assert base["metrics"]["erosion"] is not None and base["metrics"]["verbosity"] is not None

@@ -87,7 +87,11 @@ def check_cli(cfg: StudyConfig, env: Mapping[str, str]) -> list[Check]:
 
 
 def check_auth(cfg: StudyConfig, parent_env: Mapping[str, str], home: Path) -> list[Check]:
-    out = [Check(f.level, f"env.{f.code}", f.message) for f in auth.scan_environment(parent_env)]
+    w = cfg.waivers
+    out = [Check(f.level, f"env.{f.code}", f.message) for f in auth.scan_environment(
+        parent_env, tolerated=w.tolerated_parent_env_vars, allow_nested=w.allow_nested_claude_session)]
+    if w.active:
+        out.append(Check(WARN, "waivers", f"ACTIVE ({w.reason}); results are diagnostic, not study data"))
     if not out:
         out.append(Check(PASS, "env.billing_vars", "no API-key, gateway or provider variables; not nested"))
     files = auth.settings_files(home, sys.platform, parent_env.get("CLAUDE_CONFIG_DIR"))

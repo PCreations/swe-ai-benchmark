@@ -534,6 +534,8 @@ class TrajectoryRunner:
             "wall_seconds": total("wall_seconds"), "total_turns": total("num_turns"),
             "invocations": len(invocations),
             "protected_path_references": sum(len(i.get("protected_path_references") or []) for i in invocations),
+            "waivers_active": bool((self.ctx.invariants.get("waivers") or {}).get("allow_nested_claude_session")
+                                   or (self.ctx.invariants.get("waivers") or {}).get("tolerated_parent_env_vars")),
             "erosion": None, "verbosity": None,  # P4: scb-check on test-stripped snapshot, both arms
             "error_kind": None,
         }

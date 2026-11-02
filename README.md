@@ -2,7 +2,7 @@
 
 This is an experimental extension of [SlopCodeBench](https://github.com/SprocketLab/slop-code-bench). It compares a baseline agent (A) with a harness-enforced ATDD workflow (B) on the official SCBench problems, using **only** your Claude subscription through `claude -p`. It uses no API key and has no paid fallback.
 
-**Status: P0 (audit), P1 (subscription backend + security), P2 (checkpoint execution + official evaluation) and P3 (ATDD controller) done.** Both arms are runnable; `report` and quality metrics land in P4. No model call has been made yet; the first real run is a smoke test you launch yourself.
+**Status: P0–P4 done** (audit, subscription backend + security, checkpoint execution + official evaluation, ATDD controller, metrics + report). A real smoke test (8 calls) passed on 2026-11-02 inside the hosted session, under recorded waivers: see [`docs/smoke-test-2026-11-02.md`](docs/smoke-test-2026-11-02.md). Next: P5 pilot (needs your launch decision and quota budget).
 
 - Audit of the upstream code and the integration decision: [`docs/architecture-audit.md`](docs/architecture-audit.md)
 - Threat model and isolation layers: [`docs/security.md`](docs/security.md)
@@ -41,7 +41,8 @@ Then pin the CLI version and model in `configs/pilot.yaml` (`claude.cli_version`
 | `uv run scb-atdd run --yes` | **Yes.** Requires `--yes` **and** `safeguards.max_total_calls` > 0. Only after your approval. |
 | `uv run scb-atdd resume --yes` | **Yes.** Continues a started study; completed checkpoints are never re-run. |
 | `uv run scb-atdd eval` | No. Official evaluation of submitted-but-unevaluated snapshots. |
-| `uv run pytest` | No. 226 model-free tests (fake `claude`; integration tests use the **real** official evaluator). |
+| `uv run scb-atdd report` | No. Production-only scb-check, problem-paired statistics, `report.md`/CSV/SVG in `runs/<study>/report/`. |
+| `uv run pytest` | No. 251 model-free tests (fake `claude`; integration tests use the **real** official evaluator). |
 
 The probes run only if every offline check passes. They use a separate ledger (`runs/_probes/ledger.json`, max 5 per day).
 
@@ -64,6 +65,10 @@ src/scb_atdd/experiments.py   counterbalanced, seeded schedule
 src/scb_atdd/trajectory.py    checkpoint state machine, resume policy, records
 src/scb_atdd/study.py         plan/dry-run, preflight, run/resume, evaluation-only pass
 src/scb_atdd/acceptance.py    ATDD: sandboxed agent-test runs, RED/GREEN verdicts, allowlist revert, anti-weakening
+src/scb_atdd/metrics.py       production-only scb-check metrics (test files stripped, both arms)
+src/scb_atdd/statistics.py    trajectory outcomes, problem-paired deltas, problem bootstrap
+src/scb_atdd/report.py        report.md / CSV / stats / SVG from frozen artifacts
+configs/cloud-smoke.yaml      diagnostic config with explicit, recorded waivers (not for the study)
 tests/fixtures/fake_claude.py fake CLI used by all tests
 upstream/                     pinned clones (git-ignored)
 runs/                         local artifacts (git-ignored)

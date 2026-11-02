@@ -1,4 +1,4 @@
-"""scb-atdd command line: doctor, inspect, run, resume, eval (report lands in P4)."""
+"""scb-atdd command line: doctor, inspect, run, resume, eval, report."""
 
 from __future__ import annotations
 
@@ -120,9 +120,12 @@ def cmd_eval(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_not_yet(args: argparse.Namespace) -> int:
-    print(f"`{args.command}` is not implemented yet (milestone P4). No model call was made.", file=sys.stderr)
-    return 2
+def cmd_report(args: argparse.Namespace) -> int:
+    from scb_atdd.report import write_report
+    cfg = _load(args.config)
+    out = write_report(cfg, with_quality=not args.no_quality)
+    print(f"report written to {out} (no model call made)")
+    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -153,9 +156,10 @@ def build_parser() -> argparse.ArgumentParser:
     e = sub.add_parser("eval", help="official evaluation of submitted snapshots (no model call)")
     e.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     e.set_defaults(func=cmd_eval)
-    r = sub.add_parser("report", help="not implemented yet (P4)")
+    r = sub.add_parser("report", help="metrics, statistics and report from frozen artifacts (no model call)")
     r.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
-    r.set_defaults(func=cmd_not_yet)
+    r.add_argument("--no-quality", action="store_true", help="skip the production-only scb-check pass")
+    r.set_defaults(func=cmd_report)
     return parser
 
 

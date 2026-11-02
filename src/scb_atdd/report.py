@@ -1,0 +1,197 @@
+"""`scb-atdd report`: recompute everything from frozen artifacts. Never calls a model.
+
+Outputs in ``runs/<study>/report/``: ``results.jsonl`` / ``results.csv``
+(checkpoint rows with production-only quality metrics), ``trajectories.csv``,
+``stats.json``, ``report.md``, ``strict_by_checkpoint.svg``.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+from pathlib import Path
+
+from scb_atdd import statistics as S
+from scb_atdd.config import StudyConfig
+from scb_atdd.metrics import QUALITY_FIELDS, compute_quality
+from scb_atdd.telemetry import atomic_write_text
+from scb_atdd.trajectory import study_dir
+
+
+def _record_paths(cfg: StudyConfig):
+    for rec in sorted(study_dir(cfg).glob("*/*/rep-*/checkpoint-*/checkpoint-record.json")):
+        traj = rec.parent.parent
+        state = json.loads((traj / "state.json").read_text())
+        cp = json.loads(rec.read_text())
+        attempt = state["checkpoints"][cp["checkpoint_name"]]["submitted_attempt"]
+        yield rec, rec.parent / f"attempt-{attempt}"
+
+
+def quality_pass(cfg: StudyConfig, *, force: bool = False, **kw) -> int:
+    """Production-only scb-check metrics for every submitted snapshot lacking them."""
+    done = 0
+    for _rec, adir in _record_paths(cfg):
+        if force or not (adir / "quality.json").exists():
+            if compute_quality(adir / "snapshot", adir / "quality.json", force=force, **kw)["status"] == "ok":
+                done += 1
+    return done
+
+
+def collect(cfg: StudyConfig) -> tuple[list[dict], dict, dict]:
+    rows = []
+    for rec, adir in _record_paths(cfg):
+        row = json.loads(rec.read_text())
+        q = adir / "quality.json"
+        if q.exists():
+            qd = json.loads(q.read_text())
+            row.update({k: qd["metrics"].get(k) for k in QUALITY_FIELDS})
+            row["quality_removed_test_files"] = len(qd["removed_test_files"])
+        rows.append(row)
+    rows.sort(key=lambda r: (r["problem_id"], r["arm"], r["repetition_id"], r["checkpoint_index"]))
+    planned, status = {}, {}
+    for manifest in study_dir(cfg).glob("*/*/rep-*/manifest.json"):
+        m = json.loads(manifest.read_text())
+        key = (m["problem"], m["arm"], m["repetition"])
+        planned[key] = len(m["checkpoints"])
+        st = manifest.parent / "state.json"
+        status[key] = json.loads(st.read_text()).get("status", "pending") if st.exists() else "pending"
+    return rows, planned, status
+
+
+def _csv(rows: list[dict]) -> str:
+    if not rows:
+        return ""
+    keys = sorted({k for r in rows for k in r})
+    buf = io.StringIO()
+    w = csv.DictWriter(buf, fieldnames=keys)
+    w.writeheader()
+    for r in rows:
+        w.writerow({k: json.dumps(v) if isinstance(v, (dict, list)) else v for k, v in r.items()})
+    return buf.getvalue()
+
+
+def _fmt(v, pct=False, digits=3) -> str:
+    if v is None:
+        return "—"
+    if isinstance(v, bool):
+        return "yes" if v else "no"
+    if pct:
+        return f"{100 * v:.1f}%"
+    return f"{v:.{digits}f}" if isinstance(v, float) else str(v)
+
+
+def strict_by_checkpoint_svg(rows: list[dict]) -> str:
+    """Mean strict pass per checkpoint index, one line per arm (dependency-free SVG)."""
+    series: dict[str, dict[int, list[float]]] = {}
+    for r in rows:
+        series.setdefault(r["arm"], {}).setdefault(r["checkpoint_index"], []).append(
+            1.0 if r.get("official_strict_pass") else 0.0)
+    max_cp = max((r["checkpoint_index"] for r in rows), default=1)
+    w, h, pad = 560, 300, 50
+    x = lambda i: pad + (w - 2 * pad) * ((i - 1) / max(1, max_cp - 1))  # noqa: E731
+    y = lambda v: h - pad - (h - 2 * pad) * v  # noqa: E731
+    colors = {"baseline": "#4269d0", "atdd": "#ef8a0c"}
+    parts = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" font-family="sans-serif" font-size="12">',
+             f'<rect width="{w}" height="{h}" fill="#ffffff"/>',
+             f'<text x="{pad}" y="24" font-size="14">Strict pass rate by checkpoint (mean over trajectories)</text>']
+    for v in (0, 0.5, 1):
+        parts.append(f'<line x1="{pad}" x2="{w - pad}" y1="{y(v)}" y2="{y(v)}" stroke="#ddd"/>'
+                     f'<text x="{pad - 8}" y="{y(v) + 4}" text-anchor="end">{int(v * 100)}%</text>')
+    for i in range(1, max_cp + 1):
+        parts.append(f'<text x="{x(i)}" y="{h - pad + 18}" text-anchor="middle">CP{i}</text>')
+    for k, (arm, pts) in enumerate(sorted(series.items())):
+        coords = [(x(i), y(sum(v) / len(v))) for i, v in sorted(pts.items())]
+        color = colors.get(arm, "#666")
+        parts.append(f'<polyline fill="none" stroke="{color}" stroke-width="2.5" points="'
+                     + " ".join(f"{a:.1f},{b:.1f}" for a, b in coords) + '"/>')
+        parts += [f'<circle cx="{a:.1f}" cy="{b:.1f}" r="4" fill="{color}"/>' for a, b in coords]
+        parts.append(f'<text x="{w - pad + 6}" y="{coords[-1][1] + 4 + 14 * k}" fill="{color}">{arm}</text>')
+    return "\n".join(parts + ["</svg>"]) + "\n"
+
+
+def render_markdown(cfg: StudyConfig, rows, trajs, stats, manifest: dict) -> str:
+    p = stats["primary"]
+    lines = [f"# scb-atdd report — `{cfg.study_id}`", ""]
+    waivers = manifest.get("waivers") or {}
+    if waivers.get("allow_nested_claude_session") or waivers.get("tolerated_parent_env_vars"):
+        lines += [f"> ⚠️ **Diagnostic run with protocol waivers** ({waivers.get('reason')}). "
+                  "These numbers are NOT study data.", ""]
+    lines += [
+        "## Method",
+        f"- Protocol {manifest.get('protocol_version')}, model `{manifest.get('model')}`, "
+        f"CLI {manifest.get('claude_cli_version')}, effort {manifest.get('effort')}, subscription-only `claude -p`.",
+        f"- Runner `{manifest.get('runner_git_sha', '')[:12]}`, problems `{manifest.get('problems_git_sha', '')[:12]}`, "
+        f"prompt set `{manifest.get('prompt_set_sha256', '')[:12]}`, config `{manifest.get('config_sha256', '')[:12]}`.",
+        "- Unit = trajectory (problem, arm, repetition). Primary outcome: strict-pass rate over **planned** "
+        "checkpoints (censored/unreached = not passed).", "",
+        "## Flow",
+        f"- Trajectories: {len(trajs)}; evaluated checkpoints: {len(rows)}; censored or unreached checkpoints: "
+        f"{stats['censored_or_unreached_checkpoints']}.",
+        f"- Trajectory status: " + ", ".join(f"{t['problem_id']}/{t['arm']}/rep-{t['repetition_id']:02d}={t['status']}"
+                                             for t in trajs), "",
+        "## Primary result (B − A, strict-pass rate, ITT)",
+        f"- Δ_global = **{_fmt(p['delta_global'], pct=True)}** over {p['problems_with_both_arms']} problem(s) "
+        f"with both arms; 95% problem-bootstrap CI: "
+        + (f"[{_fmt(p['ci95_problem_bootstrap'][0], pct=True)}, {_fmt(p['ci95_problem_bootstrap'][1], pct=True)}]"
+           if p["ci95_problem_bootstrap"] else "not estimable (fewer than 2 problems)") + ".",
+        "- No statistical significance claim is made; a non-significant difference does not show equivalence.", "",
+        "| problem | Δ strict (ITT) |", "|---|---|",
+    ]
+    lines += [f"| {k} | {_fmt(v, pct=True)} |" for k, v in p["per_problem_delta"].items()]
+    lines += ["", "## Trajectories", "",
+              "| problem | arm | rep | strict ITT | all strict | regressions | est. API-equiv. USD | turns | "
+              "mean erosion | mean verbosity | RED valid | GREEN | violations | weakened |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    for t in trajs:
+        lines.append(" | ".join([
+            f"| {t['problem_id']}", t["arm"], str(t["repetition_id"]), _fmt(t["strict_rate_itt"], pct=True),
+            _fmt(t["all_strict"]), _fmt(t["regression_failures"], digits=0), _fmt(t["estimated_api_equivalent_usd"]),
+            _fmt(t["total_turns"], digits=0), _fmt(t["mean_erosion"]), _fmt(t["mean_verbosity"]),
+            _fmt(t["red_valid_fraction"], pct=True), _fmt(t["green_fraction"], pct=True),
+            _fmt(t["protocol_violations"]), _fmt(t["weakened_checkpoints"])]) + " |")
+    lines += ["", "## Checkpoints", "",
+              "| problem | arm | rep | cp | strict | isolated | core | regr. fail | agent status | RED | GREEN | "
+              "tokens out | est. USD | erosion | verbosity |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    for r in rows:
+        lines.append(" | ".join([
+            f"| {r['problem_id']}", r["arm"], str(r["repetition_id"]), str(r["checkpoint_index"]),
+            _fmt(r.get("official_strict_pass")), _fmt(r.get("official_isolated_pass")),
+            _fmt(r.get("official_core_pass")), _fmt(r.get("regression_failures")), str(r.get("agent_status")),
+            str(r.get("red_status") or "—"), str(r.get("green_status") or "—"), _fmt(r.get("output_tokens")),
+            _fmt(r.get("estimated_api_equivalent_usd")), _fmt(r.get("erosion")), _fmt(r.get("verbosity"))]) + " |")
+    lines += ["", "## Secondary comparisons (B − A, per-problem means)", "", "| metric | Δ_global | 95% CI |",
+              "|---|---|---|"]
+    for m, c in stats["secondary"].items():
+        ci = c["ci95_problem_bootstrap"]
+        lines.append(f"| {m} | {_fmt(c['delta_global'])} | "
+                     f"{'[' + _fmt(ci[0]) + ', ' + _fmt(ci[1]) + ']' if ci else '—'} |")
+    lines += ["", "## Notes",
+              "- `est. API-equiv. USD` is the CLI's client-side estimate at API list prices — **not** the subscription "
+              "bill; incremental subscription cost is not observable.",
+              "- Erosion/verbosity: `scb-check` 0.1.3 on production code only (test files removed by the same rule "
+              "for both arms).",
+              "- RED/GREEN measure workflow adherence on the agent's own tests, not correctness.",
+              "- Threats to validity and limits: see docs/protocol.md and docs/security.md.", ""]
+    return "\n".join(lines)
+
+
+def write_report(cfg: StudyConfig, *, with_quality: bool = True, n_boot: int = 10000) -> Path:
+    if with_quality:
+        quality_pass(cfg)
+    rows, planned, status = collect(cfg)
+    trajs = S.trajectory_outcomes(rows, planned, status)
+    stats = S.analyze(trajs, n_boot=n_boot, seed=cfg.design.run_order_seed)
+    out = study_dir(cfg) / "report"
+    out.mkdir(parents=True, exist_ok=True)
+    manifest_path = study_dir(cfg) / "study-manifest.json"
+    manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
+    atomic_write_text(out / "results.jsonl", "".join(json.dumps(r, sort_keys=True) + "\n" for r in rows))
+    atomic_write_text(out / "results.csv", _csv(rows))
+    atomic_write_text(out / "trajectories.csv", _csv(trajs))
+    atomic_write_text(out / "stats.json", json.dumps({"stats": stats, "trajectories": trajs}, indent=2, sort_keys=True,
+                                                     default=list))
+    atomic_write_text(out / "strict_by_checkpoint.svg", strict_by_checkpoint_svg(rows))
+    atomic_write_text(out / "report.md", render_markdown(cfg, rows, trajs, stats, manifest))
+    return out

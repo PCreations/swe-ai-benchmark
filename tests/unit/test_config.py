@@ -56,3 +56,15 @@ def test_sandbox_cannot_be_disabled(tmp_path):
 def test_unknown_keys_rejected(tmp_path):
     with pytest.raises(ConfigError, match="unknown"):
         load_config(_write(tmp_path, {"claude": {"api_key": "x"}}))
+
+
+def test_waivers_are_explicit_limited_and_need_a_reason(tmp_path):
+    ok = load_config(_write(tmp_path, {"waivers": {"allow_nested_claude_session": True,
+                                                   "tolerated_parent_env_vars": ["ANTHROPIC_BASE_URL"],
+                                                   "reason": "hosted smoke test"}}))
+    assert ok.waivers.active
+    assert not load_config(REPO / "configs" / "pilot.yaml").waivers.active
+    with pytest.raises(ConfigError, match="never be waived"):
+        load_config(_write(tmp_path, {"waivers": {"tolerated_parent_env_vars": ["ANTHROPIC_API_KEY"], "reason": "x"}}))
+    with pytest.raises(ConfigError, match="reason"):
+        load_config(_write(tmp_path, {"waivers": {"allow_nested_claude_session": True}}))

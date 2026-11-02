@@ -147,3 +147,12 @@ def test_require_subscription_auth_with_fake_cli(fake_claude):
     fake_claude.set(auth={"loggedIn": True, "authMethod": "api_key", "apiProvider": "firstParty"})
     with pytest.raises(auth.AuthError, match="api_key_auth"):
         auth.require_subscription_auth(str(fake_claude.binary), ["claude.ai"], env)
+
+
+def test_waived_findings_become_warnings_and_credentials_still_fail():
+    env = {"ANTHROPIC_BASE_URL": "https://gw", "CLAUDECODE": "1", "ANTHROPIC_API_KEY": SECRET}
+    f = {x.code: x.level for x in auth.scan_environment(env, tolerated=["ANTHROPIC_BASE_URL"], allow_nested=True)}
+    assert f["billing_env_var_waived"] == "WARN" and f["nested_claude_session_waived"] == "WARN"
+    assert f["billing_env_var"] == "FAIL"  # the API key is never waived
+    child = auth.build_child_env({"ANTHROPIC_BASE_URL": "https://gw", "CLAUDECODE": "1", "PATH": "/bin"})
+    assert "ANTHROPIC_BASE_URL" not in child and "CLAUDECODE" not in child

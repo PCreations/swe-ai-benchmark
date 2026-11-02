@@ -51,7 +51,8 @@ def _sha_json(obj) -> str:
 def invariants(cfg: StudyConfig) -> dict:
     """Everything that must be identical across all trajectories of a study."""
     lock = load_lock(cfg.upstream_lock)
-    frozen = {k: asdict(getattr(cfg, k)) for k in ("design", "evaluation", "claude", "limits", "sandbox")}
+    frozen = {k: asdict(getattr(cfg, k)) for k in ("design", "evaluation", "claude", "limits", "sandbox", "atdd",
+                                                    "waivers")}
     env_yaml = cfg.eval_environment
     return {
         "study_id": cfg.study_id,
@@ -70,6 +71,8 @@ def invariants(cfg: StudyConfig) -> dict:
         "hidden_evaluator_visible_to_agent": False,
         "claude_bare_mode": False,
         "max_parallel_agent_calls": 1,
+        "waivers": asdict(cfg.waivers),
+        "accepted_auth_methods": list(cfg.claude.accepted_auth_methods),
     }
 
 

@@ -102,9 +102,23 @@ def sha256_text(text: str) -> str:
 
 # --------------------------------------------------------------------------- state
 
+# Human-readable progress lines (set by the CLI; None in tests and library use).
+PROGRESS: Callable[[str], None] | None = None
+
+_PROGRESS_LABELS = {
+    WORKSPACE_READY: "workspace ready", BASELINE_RUNNING: "agent working (baseline)",
+    TEST_RUNNING: "agent writing acceptance tests (ATDD TEST)", RED_VERIFIED: "RED checked",
+    IMPLEMENT_RUNNING: "agent implementing (ATDD IMPLEMENT)", GREEN_RECORDED: "GREEN checked",
+    SUBMITTED: "submitted", OFFICIAL_EVALUATING: "official evaluation", COMPLETE: "checkpoint complete",
+    INTERRUPTED_INFRA: "INTERRUPTED (infrastructure)", INTERRUPTED_QUOTA: "STOPPED (quota/usage limit)",
+    INVALID_RUN: "INVALID (censored)",
+}
+
+
 class StateStore:
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, label: str = "") -> None:
         self.path = path
+        self.label = label
         self.data = json.loads(path.read_text()) if path.exists() else {"checkpoints": {}, "status": "pending"}
 
     def cp(self, name: str) -> dict:
@@ -117,6 +131,10 @@ class StateStore:
         entry.update({k: v for k, v in info.items() if k in ("resume_from", "submitted_attempt")})
         entry["history"].append({"state": state, "at": _now(), "attempt": entry["attempt"], **info})
         self.save()
+        if PROGRESS is not None and state in _PROGRESS_LABELS:
+            extra = info.get("red_status") or info.get("green_status") or info.get("error_kind") or ""
+            PROGRESS(f"{dt.datetime.now().strftime('%H:%M:%S')}  {self.label:<32} {name:<14} "
+                     f"{_PROGRESS_LABELS[state]}{'  [' + extra + ']' if extra else ''}")
 
     def set_status(self, status: str, **info) -> None:
         self.data["status"] = status
@@ -200,7 +218,8 @@ class TrajectoryRunner:
         self.cfg = ctx.cfg
         self.dir = trajectory_dir(ctx.cfg, ctx.key)
         self.workspace = active_workspace(ctx.cfg)
-        self.state = StateStore(self.dir / "state.json")
+        self.state = StateStore(self.dir / "state.json",
+                                label=f"{ctx.key.problem}/{ctx.key.arm}/{ctx.key.rep_dir}")
         self.assets = ctx.problem.static_assets
         self.ignore_globs = snapshot_ignore_globs(self.assets)
         limit = ctx.cfg.design.checkpoints_limit

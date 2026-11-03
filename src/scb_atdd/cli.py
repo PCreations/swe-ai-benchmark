@@ -95,6 +95,9 @@ def cmd_run(args: argparse.Namespace) -> int:
     if not args.yes:
         print("\nREFUSED: launching model calls requires --yes (explicit authorization).")
         return 1
+    from scb_atdd import trajectory as traj_mod
+    traj_mod.PROGRESS = lambda line: print(line, flush=True)
+    print("\nRunning. Progress lines appear below; `scb-atdd status` works from another terminal.\n", flush=True)
     try:
         outcomes = study.run_study(cfg)
     except StopRun as exc:
@@ -104,6 +107,20 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(f"\nBLOCKED: {exc}")
         return 1
     print("\n" + json.dumps(outcomes, indent=2))
+    return 0
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    from scb_atdd import study
+    cfg = _load(args.config)
+    p = study.plan(cfg)
+    rows = p["trajectories"]
+    done = sum(r["status"] in ("complete", "censored") for r in rows)
+    print(f"study {cfg.study_id}: {done}/{len(rows)} trajectories finished; "
+          f"claude -p calls used {p['calls_already_used']}/{cfg.safeguards.max_total_calls}")
+    for r in rows:
+        if r["status"] != "pending":
+            print(f"  {r['order']:>3}  {r['problem']}/{r['arm']}/rep-{r['repetition']:02d}: {r['status']}")
     return 0
 
 
@@ -153,6 +170,9 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--dry-run", action="store_true", help="print the plan; never calls a model")
         p.add_argument("--yes", action="store_true", help="explicitly authorize model calls")
         p.set_defaults(func=cmd_run)
+    stt = sub.add_parser("status", help="progress of a running or stopped study (no model call)")
+    stt.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    stt.set_defaults(func=cmd_status)
     e = sub.add_parser("eval", help="official evaluation of submitted snapshots (no model call)")
     e.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     e.set_defaults(func=cmd_eval)

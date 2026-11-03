@@ -94,7 +94,7 @@ def plan(cfg: StudyConfig) -> dict:
         calls = n_cp * CALLS_PER_CHECKPOINT[key.arm]
         planned += calls
         rows.append({"order": i + 1, **key.as_dict(), "checkpoints": n_cp, "planned_calls": calls,
-                     "status": StateStore(trajectory_dir(cfg, key) / "state.json").data.get("status", "pending")})
+                     "status": trajectory_status(cfg, key, n_cp)})
     ledger_path = study_dir(cfg) / "ledger.json"
     used = json.loads(ledger_path.read_text())["total_calls"] if ledger_path.exists() else 0
     return {
@@ -109,6 +109,19 @@ def plan(cfg: StudyConfig) -> dict:
         "safeguards": asdict(cfg.safeguards),
         "evaluation_environment": str(cfg.evaluation.environment),
     }
+
+
+def trajectory_status(cfg: StudyConfig, key: TrajectoryKey, n_checkpoints: int) -> str:
+    """pending | in progress k/N | complete | censored | stopped k/N (resume needed)."""
+    data = StateStore(trajectory_dir(cfg, key) / "state.json").data
+    if data.get("status") in ("complete", "censored"):
+        return data["status"]
+    cps = data.get("checkpoints", {})
+    if not cps:
+        return "pending"
+    done = sum(1 for e in cps.values() if e["state"] == "COMPLETE")
+    stopped = any(e["state"].startswith("INTERRUPTED") for e in cps.values())
+    return f"{'stopped' if stopped else 'in progress'} {done}/{n_checkpoints}"
 
 
 def format_plan(p: dict) -> str:

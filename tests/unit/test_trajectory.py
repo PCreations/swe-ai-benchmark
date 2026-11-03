@@ -400,3 +400,18 @@ def test_normalize_infra_failure_is_not_a_fail():
 
 def test_zero_tests_is_never_a_pass():
     assert normalize({"pass_counts": {}, "total_counts": {}}).official_strict_pass is False
+
+
+def test_progress_lines_and_status(study, monkeypatch):
+    lines = []
+    monkeypatch.setattr(T, "PROGRESS", lines.append)
+    r = make_runner(study, FakeAgent({1: KeyboardInterrupt()}), FakeEvaluator())
+    with pytest.raises(KeyboardInterrupt):
+        r.run()
+    text = "\n".join(lines)
+    assert "toy/baseline/rep-01" in text and "agent working (baseline)" in text
+    assert "checkpoint complete" in text and "INTERRUPTED (infrastructure)" in text
+    assert st.trajectory_status(study.cfg, KEY, 3) == "stopped 1/3"
+    make_runner(study, FakeAgent(), FakeEvaluator()).run()
+    assert st.trajectory_status(study.cfg, KEY, 3) == "complete"
+    assert st.trajectory_status(study.cfg, TrajectoryKey("toy", "atdd", 1), 3) == "pending"

@@ -56,6 +56,7 @@ import { getArtifact, openS3ArtifactStore, putArtifact, s3TestServiceConfig } fr
 import { RESERVATION_SETUP, SCRIPTED_PERIODS } from '@bench/scenario'
 import type { ScriptedAction, ScriptedPeriod } from '@bench/scenario'
 import { CANDIDATE_LAUNCH_COMMAND } from './candidate-protocol-v2.js'
+import { PSQL_MAX_BUFFER } from './psql-buffer.js'
 
 /* ══════════════════════════════════ formes du contrat ═══════════════════ */
 
@@ -186,6 +187,7 @@ function runPsql(db: string, sql: string): string {
   try {
     return execFileSync('psql', ['-tAqX', '-F', '|', '-v', 'ON_ERROR_STOP=1', '-d', dsnFor(db), '-c', sql], {
       encoding: 'utf8',
+      maxBuffer: PSQL_MAX_BUFFER,
       timeout: 60_000,
       stdio: ['ignore', 'pipe', 'pipe'],
     }).trim()

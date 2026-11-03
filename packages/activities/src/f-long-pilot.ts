@@ -74,6 +74,7 @@ import { describeCandidateProtocolV3 } from './candidate-protocol-v3.js'
 import { CANDIDATE_LONG_PERIOD_KEYS, CANDIDATE_REQUIREMENTS_STATEMENT_V3_LONG } from './candidate-requirements-statement-long.js'
 import { judgeStep, scoreDiscriminatingRule } from './discriminating-rule-scoring.js'
 import { runFLongPeriod, runFLongProbe, type FLongPeriodOperationResult } from './f-long-persistence.js'
+import { PSQL_MAX_BUFFER } from './psql-buffer.js'
 
 type Json = Record<string, unknown>
 
@@ -552,8 +553,8 @@ function runPsql(db: string, sql: string): string {
   try {
     return execFileSync('psql', ['-tAqX', '-v', 'ON_ERROR_STOP=1', '-d', dsnFor(db), '-c', sql], {
       encoding: 'utf8',
+      maxBuffer: PSQL_MAX_BUFFER,
       timeout: 60_000,
-      maxBuffer: 64 * 1024 * 1024,
       stdio: ['ignore', 'pipe', 'pipe'],
     }).trim()
   } catch (e) {

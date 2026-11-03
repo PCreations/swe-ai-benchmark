@@ -31,6 +31,7 @@ import { addMicroUsd, microUsd } from '@bench/contracts'
 
 import { aggregateCampaignQuality } from './campaign.js'
 import type { TrajectoryReport } from './campaign.js'
+import { PSQL_MAX_BUFFER } from './psql-buffer.js'
 
 /* ══════════════════════════════════ PostgreSQL réel (psql) ═══════════════ */
 
@@ -50,8 +51,8 @@ function runPsql(db: string, sql: string): string {
   try {
     return execFileSync('psql', ['-tAqX', '-v', 'ON_ERROR_STOP=1', '-d', dsnFor(db), '-c', sql], {
       encoding: 'utf8',
+      maxBuffer: PSQL_MAX_BUFFER,
       timeout: 60_000,
-      maxBuffer: 32 * 1024 * 1024,
       stdio: ['ignore', 'pipe', 'pipe'],
     }).trim()
   } catch (e) {

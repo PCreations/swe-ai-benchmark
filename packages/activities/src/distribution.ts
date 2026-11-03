@@ -71,6 +71,7 @@ import { openAdmissionQueue } from '@bench/workflows'
 import type { QueueHandle } from '@bench/workflows'
 
 import { runAdmittedEffect } from './admitted-effect.js'
+import { PSQL_MAX_BUFFER } from './psql-buffer.js'
 
 /* ══════════════════════════ A. `plan-distribution` (A1, A2) ══════════════ */
 
@@ -134,6 +135,7 @@ function runPsql(dsn: string, sql: string): PsqlResult {
   try {
     const out = execFileSync('psql', ['-tAqX', '-v', 'ON_ERROR_STOP=1', '-d', dsn, '-c', sql], {
       encoding: 'utf8',
+      maxBuffer: PSQL_MAX_BUFFER,
       timeout: 60_000,
       stdio: ['ignore', 'pipe', 'pipe'],
     })

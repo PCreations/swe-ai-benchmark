@@ -49,6 +49,7 @@ import { openBudget, reserveBudget } from '@bench/billing'
 import { createFakeProvider, dispatchModelCall } from '@bench/gateway'
 import type { FakeProvider } from '@bench/gateway'
 import { applyMigrations, closeStore, openS3ArtifactStore, openStore, putArtifact, s3TestServiceConfig } from '@bench/storage'
+import { PSQL_MAX_BUFFER } from './psql-buffer.js'
 
 /* ══════════════════════ la fixture `golden-six` (cahier:L489, L491) ══════ */
 
@@ -182,8 +183,8 @@ function runPsql(db: string, sql: string): string {
   try {
     return execFileSync('psql', ['-tAqX', '-v', 'ON_ERROR_STOP=1', '-d', dsnFor(db), '-c', sql], {
       encoding: 'utf8',
+      maxBuffer: PSQL_MAX_BUFFER,
       timeout: 60_000,
-      maxBuffer: 32 * 1024 * 1024,
       stdio: ['ignore', 'pipe', 'pipe'],
     }).trim()
   } catch (e) {

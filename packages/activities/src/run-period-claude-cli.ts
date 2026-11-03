@@ -81,6 +81,7 @@ import {
   F_PLATFORM_SCENARIO_ID,
   materializeFPlatformPeriodDocs,
 } from './f-platform-pilot.js'
+import { PSQL_MAX_BUFFER } from './psql-buffer.js'
 
 /* ══════════════════════════════════ formes du contrat ═══════════════════ */
 
@@ -161,6 +162,7 @@ function runPsql(db: string, sql: string): string {
   try {
     return execFileSync('psql', ['-tAqX', '-F', '|', '-v', 'ON_ERROR_STOP=1', '-d', dsnFor(db), '-c', sql], {
       encoding: 'utf8',
+      maxBuffer: PSQL_MAX_BUFFER,
       timeout: 60_000,
       stdio: ['ignore', 'pipe', 'pipe'],
     }).trim()

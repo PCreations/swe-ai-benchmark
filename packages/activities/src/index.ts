@@ -146,7 +146,7 @@ function runPsql(dsn: string, sql: string): PsqlResult {
     const out = execFileSync(
       'psql',
       ['-tAqX', '-v', 'ON_ERROR_STOP=1', '-d', dsn, '-c', sql],
-      { encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe'] },
+      { encoding: 'utf8', maxBuffer: PSQL_MAX_BUFFER, timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe'] },
     )
     return { ok: true, out: out.trim() }
   } catch (e) {
@@ -718,3 +718,4 @@ export type {
   CalibrationLookup,
   PlatformFingerprint,
 } from './f-platform-calibration.js'
+import { PSQL_MAX_BUFFER } from './psql-buffer.js'

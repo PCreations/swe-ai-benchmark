@@ -50,6 +50,7 @@ import { addMicroUsd, microUsd } from '@bench/contracts'
 import { openBudget, reserveBudget } from '@bench/billing'
 import { createFakeProvider, dispatchModelCall } from '@bench/gateway'
 import { applyMigrations, closeStore, openStore } from '@bench/storage'
+import { PSQL_MAX_BUFFER } from './psql-buffer.js'
 
 type Json = Record<string, unknown>
 
@@ -319,6 +320,7 @@ function runPsqlRead(dsn: string, sql: string): string {
   try {
     return execFileSync('psql', ['-tAqX', '-v', 'ON_ERROR_STOP=1', '-d', dsn, '-c', sql], {
       encoding: 'utf8',
+      maxBuffer: PSQL_MAX_BUFFER,
       timeout: 30_000,
       stdio: ['ignore', 'pipe', 'pipe'],
     }).trim()

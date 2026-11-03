@@ -75,6 +75,7 @@ import { F_PLATFORM_PERIOD_COUNT, F_PLATFORM_SCENARIO_ID } from './f-platform-pi
 import { controlFPlatformPilotPeriod, fPlatformPilotReport, hasFPlatformPilotPeriod } from './f-platform-pilot-run.js'
 import { armOfConfiguration, parsePilotArms, type PilotArm } from './pilot-arms.js'
 import { assertPlatformSourceCalibrated } from './f-platform-calibration.js'
+import { PSQL_MAX_BUFFER } from './psql-buffer.js'
 
 type Json = Record<string, unknown>
 
@@ -268,6 +269,7 @@ function runPsql(db: string, sql: string): string {
   try {
     return execFileSync('psql', ['-tAqX', '-F', '|', '-v', 'ON_ERROR_STOP=1', '-d', dsnFor(db), '-c', sql], {
       encoding: 'utf8',
+      maxBuffer: PSQL_MAX_BUFFER,
       timeout: 60_000,
       stdio: ['ignore', 'pipe', 'pipe'],
     }).trim()

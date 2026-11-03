@@ -60,6 +60,7 @@ import {
   type PlatformClause,
   type PlatformTargetedSequence,
 } from '@bench/scenario'
+import { PSQL_MAX_BUFFER } from './psql-buffer.js'
 
 type Json = Record<string, unknown>
 
@@ -399,8 +400,8 @@ function runPsql(db: string, sql: string): string {
     return execFileSync('psql', ['-tAqX', '-v', 'ON_ERROR_STOP=1', '-d', dsnFor(db), '-f', '-'], {
       input: sql,
       encoding: 'utf8',
+      maxBuffer: PSQL_MAX_BUFFER,
       timeout: 120_000,
-      maxBuffer: 64 * 1024 * 1024,
       stdio: ['pipe', 'pipe', 'pipe'],
     }).trim()
   } catch (e) {

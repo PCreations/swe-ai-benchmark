@@ -15,14 +15,18 @@
   session en cours a été rejouée par la reprise du banc (T79) ; seuls les
   jetons de la session persistée sont comptés.
 - Aucune répétition écartée.
-- Écart au pré-enregistrement : le rapport final de `bench pilot-conduct`,
-  qui porte le rééchantillonnage de T33, n'a pas été produit. Après la
-  dernière période, la lecture de toutes les sessions persistées
-  (`readAllClaudeCliPeriods`) passe par `execFileSync('psql')`, dont le tampon
-  par défaut est de 1 Mo ; les sorties brutes des 480 sessions en font
-  environ 2 Mo. Les données ne sont pas touchées (la notation de chaque période
-  était déjà persistée). Le contrôle par rééchantillonnage est remplacé ici par
-  un bootstrap apparié sur les répétitions (20 000 tirages, graine 20261103).
+- Incident corrigé : le rapport final de `bench pilot-conduct`, qui porte le
+  rééchantillonnage de T33, n'avait pas été produit à la fin de la campagne.
+  Après la dernière période, la lecture de toutes les sessions persistées
+  (`readAllClaudeCliPeriods`) passait par `execFileSync('psql')`, dont le
+  tampon par défaut est de 1 Mio ; les sorties brutes des 480 sessions en font
+  environ 2 Mio. Les données n'étaient pas touchées. ADR-023 (accepté le
+  03/11/2026, « Go ») et T81 ont levé ce plafond. Le rapport a ensuite été
+  régénéré par `bench pilot-conduct` @ 25c8f9d, relancé sur la campagne
+  terminée. Il n'a lancé aucune session : un faux `claude`, placé en tête du
+  PATH, n'a reçu aucun appel. Il n'a modifié aucune ligne : l'empreinte md5 de
+  chaque table est identique avant et après ; seules deux tables vides de
+  contrôle ont été créées. Archive : `experience-reel-2026-11-03-f-platform-rapport-banc.json`.
 
 ## Critère principal
 
@@ -43,7 +47,12 @@ D = ln(B/A sur P13–P24) − ln(B/A sur P1–P12), par répétition.
 
 - Moyenne de D : **+0,164** (écart-type 0,185), t(9) = 2,80, **p = 0,021**
   (bilatéral).
-- IC 95 % (t) : [0,032 ; 0,296]. Bootstrap apparié : [0,059 ; 0,277].
+- IC 95 % (t) : [0,032 ; 0,296]. Bootstrap apparié (20 000 tirages, graine
+  20261103) : [0,059 ; 0,277].
+- Contrôle par le rééchantillonnage de T33 : on applique à D, calculé en
+  rapport des moyennes comme le banc (0,168), les 2 000 tirages appariés du
+  rapport du banc (série cumulée à P24). La bande ponctuelle va de 0,061 à
+  0,277, et 1 tirage sur 2 000 donne D ≤ 0.
 - 7 répétitions sur 10 ont D > 0.
 
 D est positif et significatif au seuil pré-enregistré. Le surcoût de B par
@@ -55,7 +64,8 @@ n'est pas soutenue sur cet horizon. C'est l'effet inverse qui est observé.
 ## Critères secondaires (descriptifs)
 
 - Rapport B/A cumulé à P24 : moyenne géométrique 2,03, IC 95 % [1,85 ; 2,23],
-  min 1,69, max 2,61.
+  min 1,69, max 2,61. Rapport du banc (rapport des moyennes, T33) : 2,048,
+  bande [1,893 ; 2,216] ; à P12 : 1,841, bande [1,690 ; 2,001].
 - Jetons totaux : A 68,3 M, B 139,9 M. Coût annoncé par `claude -p` : A
   52,50 $, B 77,71 $ (B lit davantage depuis le cache).
 - Clauses satisfaites à P24, ciblées cumulées sur 144 à 148 selon la graine :

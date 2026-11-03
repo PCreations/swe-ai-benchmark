@@ -8,6 +8,7 @@ This is an experimental extension of [SlopCodeBench](https://github.com/Sprocket
 - Threat model and isolation layers: [`docs/security.md`](docs/security.md)
 - Protocol (prompts, execution and ATDD rules): [`docs/protocol.md`](docs/protocol.md)
 - Plan §12 test requirements → tests: [`docs/test-matrix.md`](docs/test-matrix.md)
+- **Running the pilot on your machine: [`docs/pilot-runbook.md`](docs/pilot-runbook.md)**
 
 ## Setup (on your own machine, in a normal terminal — not inside Claude Code)
 

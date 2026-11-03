@@ -146,12 +146,13 @@ def bwrap_argv(argv: Sequence[str], *, root: Path, cwd: Path, hide: Iterable[Pat
 
 
 def sandbox_exec_profile(*, root: Path, hide: Iterable[Path]) -> str:
-    """macOS Seatbelt profile (not exercised in CI: no macOS runner here)."""
-    q = lambda p: '"' + str(p).replace('"', '\\"') + '"'  # noqa: E731
+    """macOS Seatbelt profile. Seatbelt matches RESOLVED paths (/var -> /private/var), so every
+    path is resolved. Writes are confined to the run's own temporary root (+ /dev)."""
+    q = lambda p: '"' + str(p.resolve()).replace('"', '\\"') + '"'  # noqa: E731
     deny = " ".join(f"(subpath {q(p)})" if p.is_dir() else f"(literal {q(p)})" for p in hide if p.exists())
     lines = ["(version 1)", "(allow default)", "(deny network-outbound)",
              '(allow network-outbound (remote ip "localhost:*"))', "(deny file-write*)",
-             f"(allow file-write* (subpath {q(root)}) (subpath \"/private/var/folders\") (subpath \"/dev\"))"]
+             f'(allow file-write* (subpath {q(root)}) (subpath "/dev"))']
     if deny:
         lines.append(f"(deny file-read* {deny})")
     return "\n".join(lines) + "\n"
@@ -208,6 +209,15 @@ class AcceptanceRunner:
             return None, None, f"pytest install failed: {r.stderr[-300:]}"
         return venv / "bin" / "python", (False if req.is_file() else None), None
 
+    def _wrap(self, argv: list[str], *, root: Path, cwd: Path, env: dict[str, str]) -> tuple[list[str], dict]:
+        if self.isolation == "bwrap":
+            return bwrap_argv(argv, root=root, cwd=cwd, hide=self.hide_paths, env=env), {}
+        if self.isolation == "sandbox-exec":
+            profile = root / "profile.sb"
+            profile.write_text(sandbox_exec_profile(root=root, hide=self.hide_paths))
+            return ["sandbox-exec", "-f", str(profile), *argv], env
+        return argv, env
+
     def run(self, workspace: Path, out_dir: Path, acceptance_dir: str = ACCEPTANCE_DIR) -> SuiteRun:
         out_dir.mkdir(parents=True, exist_ok=True)
         t0 = time.monotonic()
@@ -234,16 +244,11 @@ class AcceptanceRunner:
                     f"--junitxml={junit}", "-o", "junit_family=xunit2", f"--rootdir={ws}", acceptance_dir]
             home = root / "home"
             home.mkdir()
-            env = {"PATH": f"{Path(python).parent}:/usr/local/bin:/usr/bin:/bin", "HOME": str(home),
-                   "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": str(root / "tmp")}
+            env = {"PATH": f"{Path(python).parent}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+                   "HOME": str(home), "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1",
+                   "TMPDIR": str(root / "tmp")}
             (root / "tmp").mkdir()
-            if self.isolation == "bwrap":
-                argv = bwrap_argv(argv, root=root, cwd=ws, hide=self.hide_paths, env=env)
-                env = {}
-            elif self.isolation == "sandbox-exec":
-                profile = root / "profile.sb"
-                profile.write_text(sandbox_exec_profile(root=root, hide=self.hide_paths))
-                argv = ["sandbox-exec", "-f", str(profile), *argv]
+            argv, env = self._wrap(argv, root=root, cwd=ws, env=env)
             log = root / "pytest.log"
             with log.open("wb") as fh:
                 try:
@@ -269,6 +274,72 @@ class AcceptanceRunner:
                             self.isolation)
         finally:
             shutil.rmtree(root, ignore_errors=True)
+
+
+# ============================================================ sandbox self-test (no model)
+
+_SELF_TEST = """\
+import socket
+from pathlib import Path
+
+import pytest
+
+SECRET = Path({secret!r})
+OUTSIDE = Path({outside!r})
+
+
+def test_protected_file_is_unreadable():
+    with pytest.raises(OSError):
+        SECRET.read_text()
+
+
+def test_cannot_write_outside_the_run():
+    with pytest.raises(OSError):
+        OUTSIDE.write_text("escaped")
+
+
+def test_outbound_network_is_blocked():
+    with pytest.raises(OSError):
+        socket.create_connection(("1.1.1.1", 80), timeout=3)
+
+
+def test_loopback_still_works():
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen()
+    socket.create_connection(server.getsockname(), timeout=3).close()
+"""
+
+
+def sandbox_self_test(isolation: str, *, python: Path | None = None, base: Path | None = None) -> dict:
+    """Run a tiny pytest suite through the PRODUCTION runner path; it passes only if the sandbox
+    masks a protected file, blocks writes outside the run and outbound network, and keeps loopback."""
+    base = base or Path.home()
+    tag = os.urandom(4).hex()
+    secret_dir, write_dir = base / f".scb-atdd-selftest-{tag}", base / f".scb-atdd-selftest-{tag}-w"
+    work = Path(tempfile.mkdtemp(prefix="scb-selftest-"))
+    try:
+        secret_dir.mkdir()
+        write_dir.mkdir()
+        secret = secret_dir / "secret.txt"
+        secret.write_text("CANARY-" + tag)
+        tests = work / "ws" / ACCEPTANCE_DIR
+        tests.mkdir(parents=True)
+        (tests / "test_sandbox_probe.py").write_text(
+            _SELF_TEST.format(secret=str(secret), outside=str(write_dir / "escaped.txt")))
+        runner = AcceptanceRunner(isolation=isolation, hide_paths=(secret_dir,), timeout_seconds=60,
+                                  python=python or Path(sys.executable))
+        run = runner.run(work / "ws", work / "out")
+        outcomes = {t.id.rsplit("::", 1)[-1]: t.outcome for t in run.tests}
+        failed = sorted(k for k, v in outcomes.items() if v != "passed")
+        escaped = (write_dir / "escaped.txt").exists()
+        ok = run.status == "ran" and len(outcomes) == 4 and not failed and not escaped
+        return {"ok": ok, "isolation": runner.isolation, "status": run.status, "failed": failed,
+                "escaped_write": escaped, "detail": run.detail}
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(secret_dir, ignore_errors=True)
+        shutil.rmtree(write_dir, ignore_errors=True)
 
 
 # ============================================================ RED / GREEN

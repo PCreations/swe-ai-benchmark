@@ -185,13 +185,16 @@ def check_atdd_isolation(cfg: StudyConfig, env: Mapping[str, str]) -> list[Check
         iso = "bwrap" if sys.platform.startswith("linux") else "sandbox-exec" if sys.platform == "darwin" else "none"
     if iso == "none":
         return [Check(FAIL, "atdd.isolation", "agent tests would run unsandboxed on the host (dev only)")]
-    if iso == "bwrap":
-        r = _run(["bwrap", "--ro-bind", "/", "/", "--unshare-net", "--die-with-parent", "--", "true"], env)
-        ok = r is not None and r.returncode == 0
-        return [Check(PASS if ok else FAIL, "atdd.isolation",
-                      "bubblewrap sandbox works" if ok else "bwrap missing or not permitted (user namespaces?)")]
-    ok = shutil.which("sandbox-exec", path=env.get("PATH")) is not None
-    return [Check(PASS if ok else FAIL, "atdd.isolation", "sandbox-exec available" if ok else "sandbox-exec missing")]
+    binary = "bwrap" if iso == "bwrap" else "sandbox-exec"
+    if shutil.which(binary, path=env.get("PATH")) is None:
+        return [Check(FAIL, "atdd.isolation", f"{binary} not found")]
+    from scb_atdd.acceptance import sandbox_self_test  # model-free, ~seconds
+    res = sandbox_self_test(iso)
+    if res["ok"]:
+        return [Check(PASS, "atdd.isolation", f"{iso} self-test passed: protected file unreadable, writes outside "
+                      "the run and outbound network blocked, loopback works")]
+    return [Check(FAIL, "atdd.isolation", f"{iso} self-test FAILED: failed={res['failed']} "
+                  f"escaped_write={res['escaped_write']} status={res['status']} {res['detail'] or ''}")]
 
 
 def _within(child: Path, parent: Path) -> bool:

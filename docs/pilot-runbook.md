@@ -4,14 +4,45 @@ The cloud smoke test (`runs/cloud-smoke/`) stays in the hosted container. It is 
 
 ## 0. Prerequisites
 
-| | Linux (recommended) | macOS |
+| | macOS | Linux |
 |---|---|---|
-| Python ≥ 3.11, `uv`, `git` | required | required |
-| Docker (daemon running) | required (official evaluator) | Docker Desktop |
-| OS sandbox | `bubblewrap` + `socat` | built in (Seatbelt); **the macOS sandbox for agent-written tests was never exercised**, so prefer Linux, or check it first with step 6 |
-| `claude` CLI | logged in with your **subscription** (`claude auth login`) | same |
+| `git` | Xcode Command Line Tools | distro package |
+| `uv` (it installs Python **itself**; no separate Python needed) | official installer | official installer |
+| Docker (daemon running) | Docker Desktop | Docker Engine |
+| OS sandbox | built in (Seatbelt) | `bubblewrap` + `socat` |
+| `claude` CLI | logged in with your **subscription** | same |
 
-Use a **normal terminal**, not one opened from Claude Code: the harness refuses to run inside a Claude Code session. Make sure `ANTHROPIC_API_KEY` and the other provider variables are **not** set in your shell profile.
+Use a **normal terminal** (Terminal.app, iTerm…), not one opened from Claude Code: the harness refuses to run inside a Claude Code session. Make sure `ANTHROPIC_API_KEY` and the other provider variables are **not** set in your shell profile (`~/.zshrc`).
+
+### macOS installation (once)
+
+```bash
+xcode-select --install
+```
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+Open a new terminal so that `uv` is on your `PATH`, then:
+
+```bash
+uv --version
+```
+
+Install **Docker Desktop** from docker.com and start it. Then check:
+
+```bash
+docker info --format '{{.ServerVersion}}'
+```
+
+If `claude --version` does not answer, install Claude Code by following the official setup page (code.claude.com/docs/en/setup). Then:
+
+```bash
+claude --version
+```
+
+Python is fetched automatically by `uv sync` (step 1), and Python 3.12 for the harness's test sandbox the first time it is needed.
 
 ## 1. Get the code and the pinned upstream
 
@@ -33,12 +64,6 @@ scripts/fetch_upstream.sh
 
 ```bash
 (cd upstream/slop-code-bench && uv sync)
-```
-
-On Debian/Ubuntu, if bubblewrap and socat are missing:
-
-```bash
-sudo apt-get install -y bubblewrap socat
 ```
 
 ## 2. Model-free sanity check (no quota)
@@ -80,11 +105,16 @@ Keep the CLI version **fixed for the whole study**. Do not update Claude Code un
 uv run scb-atdd doctor
 ```
 
-Every line must be PASS/WARN/INFO, and the result `OK`. The checks that most often fail on a personal machine:
+Every line must be PASS/WARN/INFO, and the result `OK`.
+
+`atdd.isolation` runs a **model-free self-test** of the sandbox that executes the agents' tests (Seatbelt on macOS). It checks that a protected file is unreadable, that writes outside the run and outbound network are blocked, and that loopback still works. This sandbox could not be tested in the cloud; this check is what validates it on your Mac.
+
+The checks that most often fail on a personal machine:
 - `claude.version` / `claude.model` not pinned;
 - `ANTHROPIC_API_KEY` set;
 - Docker daemon stopped;
-- `bwrap` missing.
+- `bwrap` missing (Linux).
+- `claude.version` after Claude Code updated itself. Pin the version before starting, and don't update during the study.
 
 ## 6. Two short probes (≈ 2 small calls)
 

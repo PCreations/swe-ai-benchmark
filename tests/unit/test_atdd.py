@@ -374,3 +374,27 @@ def test_atdd_isolation_none_fails_doctor(study):
     study.cfg.atdd.isolation = "bwrap"
     level = doctor.check_atdd_isolation(study.cfg, {"PATH": "/usr/bin:/bin"})[0].level
     assert level == ("PASS" if HAS_BWRAP else "FAIL")
+
+
+@pytest.mark.skipif(not HAS_BWRAP, reason="bubblewrap not installed")
+def test_sandbox_self_test_passes_with_bwrap(tmp_path):
+    res = acc.sandbox_self_test("bwrap", base=tmp_path)
+    assert res["ok"], res
+    assert not list(tmp_path.iterdir())  # cleaned up
+
+
+def test_sandbox_self_test_fails_without_isolation(tmp_path):
+    res = acc.sandbox_self_test("none", base=tmp_path)
+    assert not res["ok"]
+    assert "test_protected_file_is_unreadable" in res["failed"]
+    assert res["escaped_write"] is True or "test_cannot_write_outside_the_run" in res["failed"]
+
+
+def test_sandbox_exec_profile_resolves_symlinked_paths(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    prof = acc.sandbox_exec_profile(root=link, hide=[link])
+    assert str(real) in prof and f'"{link}"' not in prof
+    assert "/private/var/folders" not in prof  # writes confined to the run root

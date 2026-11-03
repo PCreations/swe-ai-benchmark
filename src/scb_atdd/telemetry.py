@@ -25,10 +25,41 @@ _REDACTIONS: list[tuple[re.Pattern[str], str]] = [
 
 
 def redact(text: str) -> str:
-    """Remove API keys, bearer/OAuth tokens and e-mail addresses from text."""
+    """Remove API keys, bearer/OAuth tokens and e-mail addresses from PLAIN text.
+
+    Never apply this to serialized JSON: a pattern can swallow part of an escape
+    sequence (``\\n@pytest.fixture`` looks like an e-mail) and corrupt the JSON.
+    Use ``redact_jsonl`` / ``redact_obj`` for JSON.
+    """
     for pattern, repl in _REDACTIONS:
         text = pattern.sub(repl, text)
     return text
+
+
+def redact_obj(obj):
+    """Redact every string inside a decoded JSON value (keys included)."""
+    if isinstance(obj, str):
+        return redact(obj)
+    if isinstance(obj, list):
+        return [redact_obj(v) for v in obj]
+    if isinstance(obj, dict):
+        return {redact(k) if isinstance(k, str) else k: redact_obj(v) for k, v in obj.items()}
+    return obj
+
+
+def redact_jsonl(text: str) -> str:
+    """Redact a JSON-lines stream line by line, keeping every JSON line valid JSON."""
+    out = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("{"):
+            try:
+                out.append(json.dumps(redact_obj(json.loads(stripped)), ensure_ascii=False))
+                continue
+            except json.JSONDecodeError:
+                pass
+        out.append(redact(line))
+    return "\n".join(out) + ("\n" if text.endswith("\n") else "")
 
 
 def atomic_write_text(path: Path, text: str) -> None:

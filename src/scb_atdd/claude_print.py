@@ -32,7 +32,7 @@ from pathlib import Path
 from scb_atdd import auth
 from scb_atdd.config import FORBIDDEN_CLI_FLAGS, ConfigError, StudyConfig
 from scb_atdd.sandbox import IsolationError, SandboxPolicy, verify_isolation, write_settings
-from scb_atdd.telemetry import UsageLedger, atomic_write_text, redact
+from scb_atdd.telemetry import UsageLedger, atomic_write_text, redact, redact_jsonl, redact_obj
 from scb_atdd.workspace import tree_changes, tree_digest
 
 # ---------------------------------------------------------------- statuses
@@ -443,13 +443,15 @@ class ClaudePrintSubscriptionAgent:
         wall = time.monotonic() - t0
         ended_at = _now()
 
-        stdout_text = redact(stdout_path.read_text(errors="replace"))
+        # Parse the RAW output in memory first; only the persisted copies are redacted
+        # (JSON-aware, so persisted stream-json stays valid JSON).
+        raw_stdout = stdout_path.read_text(errors="replace")
         stderr_text = redact(stderr_path.read_text(errors="replace"))
-        stdout_path.write_text(stdout_text)
+        stdout_path.write_text(redact_jsonl(raw_stdout))
         stderr_path.write_text(stderr_text)
 
         if parsed is None:
-            parsed = parse_cli_output(stdout_text)
+            parsed = parse_cli_output(raw_stdout)
             status, detail = classify(exit_code=exit_code, parsed=parsed, stderr=stderr_text,
                                       timed_out=timed_out, interrupted=interrupted)
         observed = models_observed(parsed)
@@ -458,7 +460,7 @@ class ClaudePrintSubscriptionAgent:
 
         uses = tool_uses(parsed.events)
         trace_path = artifacts_dir / "tool_trace.jsonl"
-        atomic_write_text(trace_path, "".join(redact(json.dumps(u, ensure_ascii=False)) + "\n" for u in uses))
+        atomic_write_text(trace_path, "".join(json.dumps(redact_obj(u), ensure_ascii=False) + "\n" for u in uses))
         denials = (parsed.result or {}).get("permission_denials")
         after_files = tree_digest(cwd, per_file=True)
         usage = extract_usage(parsed.result)

@@ -329,3 +329,21 @@ def test_build_argv_rejects_forbidden_extra_args(env):
 ])
 def test_model_matching(observed, ok):
     assert cp.model_matches("claude-test-model-1", observed) is ok
+
+
+def test_pytest_decorators_in_output_do_not_break_parsing_and_files_stay_valid_json(env, fake_claude):
+    """Regression (pilot 2026-11-03): redacting raw JSON turned '\\n@pytest.fixture' into an invalid escape,
+    so a successful TEST phase was misclassified as malformed_output."""
+    code = "Wrote tests:\n@pytest.fixture\ndef schedule(): ...\n@pytest.mark.parametrize('x', [1])\nmail me@example.com"
+    fake_claude.set(mode="success", text=code,
+                    tool_use=["Write", {"file_path": "tests/acceptance/test_x.py",
+                                        "content": "import pytest\n@pytest.fixture\ndef f(): ...\n"}])
+    res, _ = _run(env)
+    assert res.status == cp.SUCCESS and res.num_turns == 2
+    for path in (res.stdout_path, res.tool_trace_path):
+        for line in Path(path).read_text().splitlines():
+            if line.startswith("{"):
+                json.loads(line)  # persisted copies stay valid JSON
+    out = Path(res.stdout_path).read_text()
+    assert "me@example.com" not in out and "@pytest.fixture" in out
+    assert json.loads(Path(res.tool_trace_path).read_text().splitlines()[0])["name"] == "Write"

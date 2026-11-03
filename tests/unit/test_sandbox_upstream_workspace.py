@@ -253,3 +253,12 @@ def test_host_secret_files_and_sockets_are_protected(tmp_path):
     s = sandbox.build_settings(sandbox.SandboxPolicy(tmp_path / "ws", prot, ("Read",), ("WebFetch", "WebSearch"), ()))
     assert "/" + str(token_dir.resolve()) in s["sandbox"]["filesystem"]["denyRead"]
     assert f"Read(/{token_dir.resolve()}/**)" in s["permissions"]["deny"]
+
+
+def test_redact_jsonl_keeps_json_valid():
+    from scb_atdd.telemetry import redact_jsonl
+    raw = json.dumps({"result": "x\n@pytest.fixture\nkey sk-ant-api03-ABCDEFGHIJKLMNOP me@example.com"}) + "\nplain a@b.com\n"
+    out = redact_jsonl(raw)
+    obj = json.loads(out.splitlines()[0])
+    assert "@pytest.fixture" in obj["result"] and "ABCDEFGHIJKLMNOP" not in obj["result"]
+    assert "me@example.com" not in obj["result"] and "a@b.com" not in out

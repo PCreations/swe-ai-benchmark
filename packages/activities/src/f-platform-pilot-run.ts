@@ -48,6 +48,7 @@ import { scorePlatformDifferential, scorePlatformTargeted, runPlatformPsql, sqlL
 import { F_PLATFORM_SCENARIO_ID } from './f-platform-pilot.js'
 import { empiricalInverseQuantileInterval, pairedDraws, ratioOfMeans } from './paired-resampling.js'
 import { comparedArms, extractBaseArchive, sha256OfFile, type PilotArm } from './pilot-arms.js'
+import { readFrozenBackgroundFlows, replayBackgroundFlows, type BackgroundScore } from './f-platform-background.js'
 
 type Json = Record<string, unknown>
 
@@ -88,6 +89,8 @@ interface FPlatformPeriodRow {
   readonly duration_ms: number | null
   readonly cost_usd: number | null
   readonly code_quality: CodeQualityMeasures
+  /** T83 (ADR-024 decision 2) : note de fond de la periode ; null sans `background`. */
+  readonly background: BackgroundScore | null
 }
 
 function ensureTable(db: string): void {
@@ -115,6 +118,8 @@ function ensureTable(db: string): void {
        PRIMARY KEY (trajectory_key, period_index)
      )`,
   )
+  // T83 : colonne additive -- nulle pour toute trajectoire sans `background`.
+  runPlatformPsql(db, `ALTER TABLE ${F_PLATFORM_PILOT_TABLE} ADD COLUMN IF NOT EXISTS background jsonb`)
 }
 
 function readRows(db: string, trajectoryKey: string): FPlatformPeriodRow[] {
@@ -123,7 +128,7 @@ function readRows(db: string, trajectoryKey: string): FPlatformPeriodRow[] {
     db,
     `SELECT row_to_json(t) FROM (
        SELECT trajectory_key, period_index, period_key, configuration_id, arm, repetition, seed, commit_sha, workspace_dir,
-              targeted, differential, regressions, tokens, turns, duration_ms, cost_usd, code_quality
+              targeted, differential, regressions, tokens, turns, duration_ms, cost_usd, code_quality, background
          FROM ${F_PLATFORM_PILOT_TABLE} WHERE trajectory_key = ${sqlLiteral(trajectoryKey)} ORDER BY period_index
      ) t`,
   )
@@ -141,12 +146,13 @@ function writeRow(db: string, row: FPlatformPeriodRow): void {
   runPlatformPsql(
     db,
     `INSERT INTO ${F_PLATFORM_PILOT_TABLE}(trajectory_key, period_index, period_key, configuration_id, arm, repetition, seed,
-         commit_sha, workspace_dir, targeted, differential, regressions, tokens, turns, duration_ms, cost_usd, code_quality)
+         commit_sha, workspace_dir, targeted, differential, regressions, tokens, turns, duration_ms, cost_usd, code_quality, background)
        VALUES (${sqlLiteral(row.trajectory_key)}, ${String(row.period_index)}, ${sqlLiteral(row.period_key)},
                ${sqlLiteral(row.configuration_id)}, ${row.arm === null ? 'NULL' : sqlLiteral(row.arm)}, ${numOrNull(row.repetition)},
                ${sqlLiteral(row.seed)}, ${sqlLiteral(row.commit_sha)}, ${sqlLiteral(row.workspace_dir)},
                ${jsonb(row.targeted)}, ${jsonb(row.differential)}, ${jsonb(row.regressions)}, ${jsonb(row.tokens)},
-               ${numOrNull(row.turns)}, ${numOrNull(row.duration_ms)}, ${numOrNull(row.cost_usd)}, ${jsonb(row.code_quality)})
+               ${numOrNull(row.turns)}, ${numOrNull(row.duration_ms)}, ${numOrNull(row.cost_usd)}, ${jsonb(row.code_quality)},
+               ${row.background === null ? 'NULL' : jsonb(row.background)})
      ON CONFLICT (trajectory_key, period_index) DO NOTHING`,
   )
 }
@@ -208,6 +214,10 @@ export interface ControlFPlatformPilotPeriodInput {
    *  `startPeriod - 1` (notee une fois par trajectoire, meme graine) compte
    *  comme « satisfait a une periode anterieure » pour les regressions. */
   readonly base?: { readonly archive: string; readonly startPeriod: number } | undefined
+  /** T83 (ADR-024 decision 2) : racine gelee des flux de fond (chemin absolu).
+   *  Presente, chaque flux est rejoue contre le candidat du commit apres la
+   *  notation F-PLATFORM et la note de fond est persistee. */
+  readonly backgroundFlowsRoot?: string | undefined
 }
 
 /** T82 : ligne de base de chaque trajectoire partie d'une base -- jamais une
@@ -326,6 +336,17 @@ export async function controlFPlatformPilotPeriod(input: ControlFPlatformPilotPe
       .filter(([c, s]) => s.score < 1 && satisfiedBefore.has(c))
       .map(([c]) => c)
       .sort()
+    // T83 : apres la notation F-PLATFORM, chaque flux de fond gele est rejoue
+    // contre le candidat du commit (MANIFEST verifie a chaque periode).
+    const background =
+      input.backgroundFlowsRoot === undefined
+        ? null
+        : await replayBackgroundFlows({
+            flows: readFrozenBackgroundFlows(input.backgroundFlowsRoot),
+            candidateEntry: path.join(input.workspaceDir, CANDIDATE_ENTRYPOINT_FILENAME),
+            cwd: input.workspaceDir,
+            scratchDir: path.join(scratch, 'background'),
+          })
     const counts = sessionCounts(input.rawOutput)
     writeRow(db, {
       trajectory_key: input.trajectoryKey,
@@ -345,6 +366,7 @@ export async function controlFPlatformPilotPeriod(input: ControlFPlatformPilotPe
       duration_ms: counts.duration_ms ?? input.sessionWallMs ?? null,
       cost_usd: counts.cost_usd,
       code_quality: measureCodeQuality({ workspaceDir: input.workspaceDir, commitSha: input.commitSha }),
+      background,
     })
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true })
@@ -444,6 +466,10 @@ export async function fPlatformPilotReport(input: FPlatformPilotReportInput): Pr
         cost_usd: row.cost_usd,
         session_cost: sessionCost(row),
         code_quality: { ...row.code_quality },
+        // T83 : note de fond (absente sans `background`).
+        ...(row.background !== null && row.background !== undefined
+          ? { background_score: row.background.score, background_counts: { satisfied: row.background.satisfied, total: row.background.total } }
+          : {}),
       })
     }
   }
@@ -464,6 +490,8 @@ export async function fPlatformPilotReport(input: FPlatformPilotReportInput): Pr
       for (const c of [...new Set(rows.flatMap((r) => Object.keys(r.targeted)))].sort()) put(targeted, c, rows.map((r) => r.targeted[c]?.score))
       const measures: Json = { targeted_scores: targeted }
       put(measures, 'differential_score', rows.map((r) => r.differential.score))
+      // T83 : note de fond moyenne par bras et par periode (absente sans `background`).
+      put(measures, 'background_score', rows.map((r) => r.background?.score))
       put(measures, 'regressions', rows.map((r) => r.regressions.length))
       const tokens: Json = {}
       for (const cat of [...USAGE_CATEGORIES, 'total']) put(tokens, cat, rows.map((r) => r.tokens[cat]))

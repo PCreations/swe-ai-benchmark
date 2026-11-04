@@ -75,6 +75,7 @@ import {
 import { buildCandidatePeriodPrompt, CANDIDATE_REQUIREMENTS_PERIOD_KEYS } from './candidate-requirements-statement.js'
 import { buildFLongPilotPrompt, F_LONG_SCENARIO_ID } from './f-long-pilot.js'
 import { restoreWorkspaceFromBase, withMethodInstruction } from './pilot-arms.js'
+import { materializeBackgroundDocs } from './f-platform-background.js'
 import {
   buildFPlatformPilotPrompt,
   F_PLATFORM_PERIOD_COUNT,
@@ -110,6 +111,10 @@ export interface RunPeriodClaudeCliInput {
    *  au debut de sa premiere periode, avant les documents du moteur. Jamais
    *  restauree pour une trajectoire qui a deja une session persistee. */
   readonly baseArchive?: string | undefined
+  /** T83 (ADR-024 decision 2) -- paquet de fond (chemin absolu) : a chaque
+   *  periode F-PLATFORM, `docs/modules/<id>.md` est reecrit depuis le paquet et
+   *  `docs/spec.md` y renvoie. Absent : documents de F-PLATFORM inchanges. */
+  readonly backgroundBundle?: string | undefined
 }
 
 export interface ClaudeCliCandidate {
@@ -561,8 +566,11 @@ export async function runPeriodOnceClaudeCli(input: RunPeriodClaudeCliInput): Pr
   // est restaure depuis l'archive (et commis), PUIS le moteur ecrit ses
   // documents de la periode comme d'habitude.
   if (firstSession && input.baseArchive !== undefined) restoreWorkspaceFromBase(workspaceDir, input.baseArchive)
-  if (fPlatform) materializeFPlatformPeriodDocs(workspaceDir, periodIndex)
-  else if (!fLong) writeProtocolFormVerificationScript(workspaceDir)
+  if (fPlatform) {
+    materializeFPlatformPeriodDocs(workspaceDir, periodIndex)
+    // T83 (ADR-024 decision 2) : docs/modules/ reecrit et renvoi de docs/spec.md.
+    if (input.backgroundBundle !== undefined) materializeBackgroundDocs(workspaceDir, input.backgroundBundle)
+  } else if (!fLong) writeProtocolFormVerificationScript(workspaceDir)
   const claudeConfigDir = ensureClaudeConfigDir(input.candidateWorkspaceRoot, campaignId)
 
   // T78 : `process.env` n'est que la SOURCE des variables admises par la

@@ -724,3 +724,37 @@ export type {
   PlatformFingerprint,
 } from './f-platform-calibration.js'
 import { PSQL_MAX_BUFFER } from './psql-buffer.js'
+
+/* ── T83 : modules de fond de F-PLATFORM-XL (ADR-024 decisions 2 et 3) —
+   documents docs/modules/, racine gelee des flux de fond, note de fond rejouee
+   a chaque periode, et outil de generation des flux (f-platform-background.ts). */
+
+export {
+  BACKGROUND_CATALOGUE_SCHEMA,
+  BACKGROUND_DOCS_DIR,
+  BACKGROUND_FLOWS_MANIFEST_SCHEMA,
+  BACKGROUND_FLOWS_SCHEMA,
+  BACKGROUND_FROZEN_ROOT,
+  UncoveredBackgroundPairsError,
+  backgroundFrozenRootDir,
+  backgroundSpecSection,
+  generateBackgroundFlows,
+  loadBackgroundCatalogue,
+  materializeBackgroundDocs,
+  moduleOfOperation,
+  readBackgroundFlowsDir,
+  readFrozenBackgroundFlows,
+  replayBackgroundFlows,
+  resolveBackgroundBundle,
+  verifyBackgroundBundle,
+} from './f-platform-background.js'
+export type {
+  BackgroundCatalogue,
+  BackgroundDivergence,
+  BackgroundFlow,
+  BackgroundModule,
+  BackgroundScore,
+  GenerateBackgroundFlowsInput,
+  GenerateBackgroundFlowsResult,
+  UncoveredPair,
+} from './f-platform-background.js'

@@ -60,7 +60,11 @@ import {
   cancelCampaignOps,
   conductPilot,
   exportAnalysis,
+  generateBackgroundFlows,
   inspectCheckpoint,
+  readBackgroundFlowsDir,
+  replayBackgroundFlows,
+  UncoveredBackgroundPairsError,
   planDistribution,
   REASON_LIVE_FLAG_ABSENT,
   resumeDistribution,
@@ -227,6 +231,21 @@ const USAGE = `bench — commandes de campagne
         pilot-conduct --provider claude-cli --live sur F-PLATFORM refuse
         (CALIBRATION_REQUIRED) sans calibration reussie de la source en
         vigueur.
+
+  background-flows generate --bundle <paquet> --candidate <entree.mjs> --seed <S>
+                --flows-per-module <K> --length <N> [--alter <p>]
+                [--hand <dir>] [--module <id>] --out <dir>
+        T83 (ADR-024 decisions 2 et 3) : genere les flux de fond en dialoguant
+        avec le candidat (bench.platform/1) -- K flux de N requetes par module
+        tires de la graine, flux ecrits a la main (<hand>/<module>.json ou
+        <hand>/<module>/couverture.json), flux de complement jusqu'a couvrir
+        chaque (operation, code) du catalogue -- et ecrit <out>/flows/<module>.json
+        et <out>/MANIFEST.json. Deterministe. Echoue (sortie 1, rien d'ecrit)
+        s'il reste une paire non couverte, en la nommant.
+
+  background-flows replay --flows <dir> --candidate <entree.mjs>
+        T83 : rejoue chaque flux (MANIFEST.json verifie s'il existe) contre le
+        candidat, une instance par flux ; sortie 0 si aucun flux ne diverge.
 
   pilot-conduct <manifest.json> --campaign-id <id> --postgres-database <db>
                 --s3-bucket <bucket> --provider fake|claude-cli
@@ -1713,6 +1732,70 @@ async function commandCalibrate(argv: readonly string[]): Promise<number> {
   }
 }
 
+/* ──────────────────────── `background-flows` (T83, ADR-024 decisions 2 et 3) */
+
+async function commandBackgroundFlowsGenerate(argv: readonly string[]): Promise<number> {
+  const flags = parseFlags(argv)
+  const missing = ['bundle', 'candidate', 'seed', 'flows-per-module', 'length', 'out'].filter((k) => flags.get(k) === undefined)
+  if (missing.length > 0) {
+    process.stderr.write(`bench background-flows generate : drapeau(x) manquant(s) ${missing.map((k) => `--${k}`).join(', ')}\n`)
+    return 1
+  }
+  const num = (k: string): number => Number(flags.get(k))
+  const alter = flags.get('alter')
+  const hand = flags.get('hand')
+  const only = flags.get('module')
+  try {
+    const result = await generateBackgroundFlows({
+      bundleDir: flags.get('bundle') as string,
+      candidateEntry: flags.get('candidate') as string,
+      seed: flags.get('seed') as string,
+      flowsPerModule: num('flows-per-module'),
+      length: num('length'),
+      ...(alter !== undefined ? { alter: Number(alter) } : {}),
+      ...(hand !== undefined ? { handDir: hand } : {}),
+      ...(only !== undefined ? { module: only } : {}),
+      outDir: flags.get('out') as string,
+    })
+    process.stdout.write(`${JSON.stringify(result, null, 1)}\n`)
+    return 0
+  } catch (e) {
+    if (e instanceof UncoveredBackgroundPairsError) {
+      process.stdout.write(`${JSON.stringify({ schema: 'bench.platform.background-flows-generation/1', uncovered: e.uncovered }, null, 1)}\n`)
+    }
+    process.stderr.write(`bench background-flows generate : ${e instanceof Error ? e.message : String(e)}\n`)
+    return 1
+  }
+}
+
+async function commandBackgroundFlowsReplay(argv: readonly string[]): Promise<number> {
+  const flags = parseFlags(argv)
+  const dir = flags.get('flows')
+  const candidate = flags.get('candidate')
+  if (dir === undefined || candidate === undefined) {
+    process.stderr.write('bench background-flows replay exige --flows <dir> et --candidate <entree.mjs>\n')
+    return 1
+  }
+  try {
+    const started = Date.now()
+    const flows = readBackgroundFlowsDir(path.resolve(dir))
+    const score = await replayBackgroundFlows({ flows, candidateEntry: path.resolve(candidate) })
+    process.stdout.write(`${JSON.stringify({ schema: 'bench.platform.background-replay/1', ...score, duration_ms: Date.now() - started }, null, 1)}\n`)
+    return score.satisfied === score.total ? 0 : 1
+  } catch (e) {
+    process.stderr.write(`bench background-flows replay : ${e instanceof Error ? e.message : String(e)}\n`)
+    return 1
+  }
+}
+
+async function commandBackgroundFlowsDispatch(argv: readonly string[]): Promise<number> {
+  const [sub, ...rest] = argv
+  if (sub === 'generate') return commandBackgroundFlowsGenerate(rest)
+  if (sub === 'replay') return commandBackgroundFlowsReplay(rest)
+  process.stderr.write(`bench background-flows : sous-commande inconnue ${JSON.stringify(sub)}\n`)
+  return 2
+}
+
 async function main(): Promise<number> {
   const [command = '', ...rest] = process.argv.slice(2)
   if (command === 'demo') return commandDemo(rest)
@@ -1736,6 +1819,7 @@ async function main(): Promise<number> {
   if (command === 'billing') return commandBillingDispatch(rest)
   if (command === 'analysis') return commandAnalysisDispatch(rest)
   if (command === 'report') return commandReportDispatch(rest)
+  if (command === 'background-flows') return commandBackgroundFlowsDispatch(rest)
   if (command === '' || command === '--help' || command === 'help') {
     process.stdout.write(USAGE)
     return command === '' ? 2 : 0

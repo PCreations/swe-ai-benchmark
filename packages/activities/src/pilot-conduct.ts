@@ -75,6 +75,7 @@ import { F_PLATFORM_PERIOD_COUNT, F_PLATFORM_SCENARIO_ID } from './f-platform-pi
 import { controlFPlatformPilotPeriod, fPlatformPilotReport, hasFPlatformPilotPeriod } from './f-platform-pilot-run.js'
 import { armOfConfiguration, parsePilotArms, parseStartPeriod, verifyPilotArmBases, type PilotArm } from './pilot-arms.js'
 import { assertPlatformSourceCalibrated } from './f-platform-calibration.js'
+import { backgroundFrozenRootDir, readFrozenBackgroundFlows, resolveBackgroundBundle, verifyBackgroundBundle } from './f-platform-background.js'
 import { PSQL_MAX_BUFFER } from './psql-buffer.js'
 
 type Json = Record<string, unknown>
@@ -117,6 +118,44 @@ interface ConductManifest {
    *  depart des trajectoires (1..24, defaut 1). `periods_per_trajectory` reste
    *  la DERNIERE periode. Au-dela de 1, chaque bras porte une `base`. */
   readonly start_period?: unknown
+  /** AJOUTE par T83 (ADR-024 decision 2) -- optionnel, additif : chemin du
+   *  paquet de fond (relatif a la racine du banc, ou absolu). Present : a
+   *  chaque periode F-PLATFORM, `docs/modules/` est reecrit depuis le paquet,
+   *  `docs/spec.md` y renvoie, et chaque flux de fond gele est rejoue contre
+   *  le candidat apres la notation (colonne `background`). Absent : rien ne
+   *  change. */
+  readonly background?: unknown
+}
+
+/** T83 : le fond d'une campagne -- paquet et racine gelee (chemins absolus). */
+interface ConductBackground {
+  readonly bundle: string
+  readonly flowsRoot: string
+}
+
+/**
+ * T83 : `background` valide AVANT toute ecriture et toute session -- paquet
+ * lisible (catalogue et documentation de chaque module) et racine gelee
+ * conforme a son MANIFEST.json (chaque fichier, son sha256). Refus nomme sinon.
+ */
+function parseConductBackground(raw: unknown): ConductBackground | null {
+  if (raw === undefined || raw === null) return null
+  if (typeof raw !== 'string' || raw.trim() === '') {
+    throw new Error(`bench pilot-conduct refusé : background=${JSON.stringify(raw)} doit etre le chemin d'un paquet de fond`)
+  }
+  const bundle = resolveBackgroundBundle(raw)
+  try {
+    verifyBackgroundBundle(bundle)
+  } catch (e) {
+    throw new Error(`bench pilot-conduct refusé : background ${raw} : ${e instanceof Error ? e.message : String(e)}`)
+  }
+  const flowsRoot = backgroundFrozenRootDir()
+  try {
+    readFrozenBackgroundFlows(flowsRoot)
+  } catch (e) {
+    throw new Error(`bench pilot-conduct refusé : background ${raw} : ${e instanceof Error ? e.message : String(e)}`)
+  }
+  return { bundle, flowsRoot }
 }
 
 /** T82 : repertoire du fichier manifeste (les archives de base relatives s'y resolvent). */
@@ -609,6 +648,7 @@ async function scorePersistedUnscoredFPlatformSessions(
   plans: readonly ConductTrajectoryPlan[],
   arms: readonly PilotArm[],
   startPeriod: number,
+  background: ConductBackground | null,
 ): Promise<void> {
   for (const plan of plans) {
     if (plan.scenario_id !== F_PLATFORM_SCENARIO_ID) continue
@@ -629,6 +669,7 @@ async function scorePersistedUnscoredFPlatformSessions(
         rawOutput: session.raw_output,
         pairingKey: plan.pairing_key,
         base: baseOfArm(arm, startPeriod),
+        ...(background !== null ? { backgroundFlowsRoot: background.flowsRoot } : {}),
       })
     }
   }
@@ -672,6 +713,7 @@ async function conductPilotClaudeCli(
   effort: EffortLevel | undefined,
   arms: readonly PilotArm[],
   startPeriod: number,
+  background: ConductBackground | null,
 ): Promise<Readonly<Json>> {
   if (input.live !== true) {
     throw new Error(
@@ -707,7 +749,7 @@ async function conductPilotClaudeCli(
 
   // T79.A1 (ADR-022 decision 2) : une session persistee sans notation est
   // notee sur son commit AVANT toute nouvelle session de la campagne.
-  await scorePersistedUnscoredFPlatformSessions(db, plans, arms, startPeriod)
+  await scorePersistedUnscoredFPlatformSessions(db, plans, arms, startPeriod, background)
 
   outer: for (const plan of plans) {
     const already = countClaudeCliPeriods(db, plan.trajectory_key)
@@ -742,6 +784,8 @@ async function conductPilotClaudeCli(
         // d une trajectoire sans session persistee (jamais a la reprise).
         startPeriod,
         ...(arm?.base !== undefined && already === 0 && i === first ? { baseArchive: arm.base.archive } : {}),
+        // T83 : docs/modules/ et le renvoi de docs/spec.md, a chaque periode.
+        ...(background !== null ? { backgroundBundle: background.bundle } : {}),
       })
       const sessionWallMs = Date.now() - sessionStartedAt
       if (!outcome.persisted) {
@@ -794,6 +838,7 @@ async function conductPilotClaudeCli(
           sessionWallMs,
           pairingKey: plan.pairing_key,
           base: baseOfArm(arm, startPeriod),
+          ...(background !== null ? { backgroundFlowsRoot: background.flowsRoot } : {}),
         })
       } else if (outcome.candidate !== undefined) {
         // F-PLATFORM (T73) : le contrôle du commit par le protocole du
@@ -942,6 +987,13 @@ export async function conductPilot(input: ConductPilotInput): Promise<Readonly<J
   }
   verifyPilotArmBases(arms)
 
+  // T83 (ADR-024 decision 2) : le paquet de fond et la racine gelee sont
+  // verifies AVANT toute ecriture et toute session.
+  const background = parseConductBackground(manifest.background)
+  if (background !== null && input.provider !== 'claude-cli') {
+    throw new Error('bench pilot-conduct refusé : background exige --provider claude-cli')
+  }
+
   // T77 (ADR-021 decision 6) : une campagne F-PLATFORM `--live` ne demarre
   // pas sans calibration REUSSIE de l'empreinte de la source de clauses en
   // vigueur dans le registre (BENCH_CALIBRATION_DIR, sinon le registre
@@ -967,7 +1019,7 @@ export async function conductPilot(input: ConductPilotInput): Promise<Readonly<J
   // reel ci-dessous (voir l'en-tete de ./run-period-claude-cli.ts) — c'est ce
   // qui rend A5 (fournisseur factice inchange) vrai PAR CONSTRUCTION.
   if (input.provider === 'claude-cli') {
-    return conductPilotClaudeCli(input, manifest, plans, effort, arms, startPeriod)
+    return conductPilotClaudeCli(input, manifest, plans, effort, arms, startPeriod, background)
   }
 
   const dsn = dsnFor(db)

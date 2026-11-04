@@ -47,7 +47,7 @@ au sein d'une plateforme plus large (voir « Le volume » ci-dessous).
 | Base | Forme | Cible (calquée sur l'expérience 1) |
 |---|---|---|
 | **Q+** | modulaire, tests d'acceptation et unitaires | fichiers ≤ 150 lignes en moyenne, couverture ≥ 80 %, complexité moyenne ≤ 5 |
-| **Q−** | **dérivée mécaniquement de Q+** : tests supprimés, modules d'un même domaine fusionnés en gros fichiers, commentaires retirés | fichiers ≥ 1 000 lignes en moyenne, 0 test |
+| **Q−** | **dérivée mécaniquement de Q+** : tests supprimés, modules d'un même domaine fusionnés en gros fichiers ; commentaires gardés | fichiers ≥ 1 000 lignes en moyenne, 0 test |
 
 Dériver Q− de Q+ par transformation mécanique garantit que les deux bases ne
 diffèrent que par la forme, pas par le comportement ni par la qualité des
@@ -234,6 +234,12 @@ source.
 1. **Trois cellules** : A·Q+, A·Q− et B·Q+. B·Q− n'est pas retenue.
 2. **Base d'environ 40 000 lignes**, avec modules de fond.
 3. **ADR-024 ouvert et chantier lancé** en autonomie.
+4. **Q− garde les commentaires de Q+** (« Garde les oui »). Q+ compte
+   38 056 lignes, dont 18 925 de code, 15 734 de commentaires et 4 128
+   vides. Retirer les commentaires aurait ramené Q− à environ 21 000 lignes :
+   H1 aurait mesuré à la fois la structure et la taille, et Q− n'aurait pas
+   atteint les 36 000 lignes exigées par T84.A4. Q− diffère donc de Q+ par
+   l'absence de tests et la fusion des fichiers d'un même domaine.
 
 ## Historique
 
@@ -244,3 +250,5 @@ source.
   isolés du cœur, alors que le projet prévoyait que des tickets les touchent
   par effet de bord. Ils sont documentés dans `docs/modules/` plutôt que dans
   `docs/spec.md` et `docs/api.md`.
+- 04/11/2026 : le mandant décide que Q− garde les commentaires (décision 4 ;
+  ADR-024, décision 4, mise à jour en conséquence).

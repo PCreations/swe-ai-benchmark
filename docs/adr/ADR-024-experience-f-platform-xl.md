@@ -47,7 +47,7 @@ pré-enregistrement ; cet ADR fixe ce que le banc doit savoir faire.
      `node candidate.mjs` et testée avec `node:test`.
    - **Q−** est dérivée de Q+ par une transformation mécanique et
      déterministe : tests supprimés, modules d'un même domaine fusionnés en
-     un seul fichier, commentaires retirés.
+     un seul fichier ; commentaires gardés (mandant, 04/11/2026).
 
    Ni l'une ni l'autre n'est écrite par le modèle candidat.
 5. **Un rapport fixé par le pré-enregistrement.** Les cellules (A·Q+, A·Q−,

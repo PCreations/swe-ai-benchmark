@@ -696,6 +696,20 @@ export type {
   FPlatformReportTrajectory,
 } from './f-platform-pilot-run.js'
 
+/* ── T85 (ADR-024) : rapport de l'experience F-PLATFORM-XL -- cellules
+   `xl_cells`, E1 apparie, E2 par Welch contre l'experience 1, Holm, cout par
+   feature et pentes (f-platform-xl-report.ts). */
+export {
+  XL_ALPHA,
+  XL_CELLS,
+  XL_EXPERIENCE_1_SOURCE,
+  fPlatformXlReport,
+  parseXlCells,
+  studentQuantile,
+  studentTwoSidedP,
+} from './f-platform-xl-report.js'
+export type { FPlatformXlReportInput, XlCell, XlCells, XlReportTrajectory } from './f-platform-xl-report.js'
+
 /* ── T77 : la calibration avant toute campagne (ADR-021 decision 6,
    L222-L228) — calibration d'une source de clauses F-PLATFORM par un candidat
    de reference (notateurs de T74 + completude de docs/spec.md de T73),

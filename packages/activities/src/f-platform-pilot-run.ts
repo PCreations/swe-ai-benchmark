@@ -139,6 +139,28 @@ function readRows(db: string, trajectoryKey: string): FPlatformPeriodRow[] {
     .map((l) => JSON.parse(l) as FPlatformPeriodRow)
 }
 
+/** T85 : lignes notees d'une trajectoire (lecture seule), par periode croissante. */
+export interface FPlatformPilotPeriodRecord {
+  readonly period_index: number
+  readonly regressions: readonly string[]
+  readonly tokens: Readonly<Record<string, number>>
+  readonly background: BackgroundScore | null
+}
+
+export function readFPlatformPilotPeriods(db: string, trajectoryKey: string): FPlatformPilotPeriodRecord[] {
+  return readRows(db, trajectoryKey).map((r) => ({
+    period_index: r.period_index,
+    regressions: [...r.regressions],
+    tokens: { ...r.tokens },
+    background: r.background ?? null,
+  }))
+}
+
+/** T85 : cout d'une session -- total de ses jetons, toutes categories (meme definition que le rapport B/A). */
+export function fPlatformSessionCost(tokens: Readonly<Record<string, number>>): number {
+  return tokens['total'] ?? USAGE_CATEGORIES.reduce((s, c) => s + (tokens[c] ?? 0), 0)
+}
+
 const numOrNull = (v: number | null): string => (v === null || !Number.isFinite(v) ? 'NULL' : String(v))
 const jsonb = (v: unknown): string => `${sqlLiteral(JSON.stringify(v))}::jsonb`
 

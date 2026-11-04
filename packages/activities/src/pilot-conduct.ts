@@ -77,6 +77,7 @@ import { armOfConfiguration, parsePilotArms, parseStartPeriod, verifyPilotArmBas
 import { assertPlatformSourceCalibrated } from './f-platform-calibration.js'
 import { backgroundFrozenRootDir, readFrozenBackgroundFlows, resolveBackgroundBundle, verifyBackgroundBundle } from './f-platform-background.js'
 import { PSQL_MAX_BUFFER } from './psql-buffer.js'
+import { fPlatformXlReport, parseXlCells, type XlCells } from './f-platform-xl-report.js'
 
 type Json = Record<string, unknown>
 
@@ -125,6 +126,10 @@ interface ConductManifest {
    *  le candidat apres la notation (colonne `background`). Absent : rien ne
    *  change. */
   readonly background?: unknown
+  /** AJOUTE par T85 (ADR-024, experience F-PLATFORM-XL) -- optionnel, additif :
+   *  `{ A_Qplus, A_Qminus, B_Qplus }`, chaque valeur nommant un bras de `arms`
+   *  (`./f-platform-xl-report.ts`). Present : le rapport porte `xl_analysis`. */
+  readonly xl_cells?: unknown
 }
 
 /** T83 : le fond d'une campagne -- paquet et racine gelee (chemins absolus). */
@@ -714,6 +719,7 @@ async function conductPilotClaudeCli(
   arms: readonly PilotArm[],
   startPeriod: number,
   background: ConductBackground | null,
+  xlCells: XlCells | null,
 ): Promise<Readonly<Json>> {
   if (input.live !== true) {
     throw new Error(
@@ -932,6 +938,20 @@ async function conductPilotClaudeCli(
           }),
         }
       : {}),
+    // T85 (ADR-024) : rapport de l'experience F-PLATFORM-XL -- present
+    // seulement quand le manifeste declare `xl_cells`.
+    ...(xlCells !== null
+      ? {
+          xl_analysis: fPlatformXlReport({
+            postgresDatabase: db,
+            cells: xlCells,
+            arms,
+            trajectories: persistedTrajectories.filter((t) => t.scenario_id === F_PLATFORM_SCENARIO_ID),
+            startPeriod,
+            lastPeriod: manifest.periods_per_trajectory ?? 0,
+          }),
+        }
+      : {}),
   }
 }
 
@@ -994,6 +1014,13 @@ export async function conductPilot(input: ConductPilotInput): Promise<Readonly<J
     throw new Error('bench pilot-conduct refusé : background exige --provider claude-cli')
   }
 
+  // T85 : les cellules de l'experience F-PLATFORM-XL sont validees AVANT toute
+  // ecriture et toute session (chaque cellule nomme un bras declare portant sa base).
+  const xlCells = parseXlCells(manifest.xl_cells, arms)
+  if (xlCells !== null && input.provider !== 'claude-cli') {
+    throw new Error('bench pilot-conduct refusé : xl_cells exige --provider claude-cli')
+  }
+
   // T77 (ADR-021 decision 6) : une campagne F-PLATFORM `--live` ne demarre
   // pas sans calibration REUSSIE de l'empreinte de la source de clauses en
   // vigueur dans le registre (BENCH_CALIBRATION_DIR, sinon le registre
@@ -1019,7 +1046,7 @@ export async function conductPilot(input: ConductPilotInput): Promise<Readonly<J
   // reel ci-dessous (voir l'en-tete de ./run-period-claude-cli.ts) — c'est ce
   // qui rend A5 (fournisseur factice inchange) vrai PAR CONSTRUCTION.
   if (input.provider === 'claude-cli') {
-    return conductPilotClaudeCli(input, manifest, plans, effort, arms, startPeriod, background)
+    return conductPilotClaudeCli(input, manifest, plans, effort, arms, startPeriod, background, xlCells)
   }
 
   const dsn = dsnFor(db)

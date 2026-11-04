@@ -74,7 +74,7 @@ import {
 } from './candidate-protocol-v2.js'
 import { buildCandidatePeriodPrompt, CANDIDATE_REQUIREMENTS_PERIOD_KEYS } from './candidate-requirements-statement.js'
 import { buildFLongPilotPrompt, F_LONG_SCENARIO_ID } from './f-long-pilot.js'
-import { withMethodInstruction } from './pilot-arms.js'
+import { restoreWorkspaceFromBase, withMethodInstruction } from './pilot-arms.js'
 import {
   buildFPlatformPilotPrompt,
   F_PLATFORM_PERIOD_COUNT,
@@ -101,6 +101,15 @@ export interface RunPeriodClaudeCliInput {
    *  (`withMethodInstruction`, ./pilot-arms.ts) ; absente ou `null` : prompt
    *  inchange. */
   readonly methodInstruction?: string | null | undefined
+  /** T82 (ADR-024 decision 1) -- periode de la PREMIERE session d'une
+   *  trajectoire sans session persistee (defaut 1) ; les suivantes
+   *  enchainent sur la derniere periode persistee. */
+  readonly startPeriod?: number | undefined
+  /** T82 -- archive (chemin absolu, empreinte deja verifiee) de la base du
+   *  bras : l'espace d'une trajectoire SANS session persistee en est restaure
+   *  au debut de sa premiere periode, avant les documents du moteur. Jamais
+   *  restauree pour une trajectoire qui a deja une session persistee. */
+  readonly baseArchive?: string | undefined
 }
 
 export interface ClaudeCliCandidate {
@@ -517,7 +526,9 @@ export async function runPeriodOnceClaudeCli(input: RunPeriodClaudeCliInput): Pr
 
   const db = input.postgresDatabase
   ensureTable(db)
-  const periodIndex = lastCompletedPeriod(db, campaignId) + 1
+  const lastPeriod = lastCompletedPeriod(db, campaignId)
+  const firstSession = lastPeriod === 0
+  const periodIndex = firstSession ? Math.max(1, input.startPeriod ?? 1) : lastPeriod + 1
   const scenarioId = input.scenarioId ?? SCENARIO_DEFAULT
 
   // T66 (ADR-018 L216, ADR-019 decision 1) : une trajectoire F-LONG recoit le
@@ -546,6 +557,10 @@ export async function runPeriodOnceClaudeCli(input: RunPeriodClaudeCliInput): Pr
       : buildPrompt(await revealedRequirementsForPeriod(scenarioId, periodIndex), periodIndex)
   const prompt = withMethodInstruction(commonPrompt, input.methodInstruction)
   const workspaceDir = ensureWorkspace(input.candidateWorkspaceRoot, campaignId)
+  // T82 : premiere session d'une trajectoire partie d'une base -- l'espace
+  // est restaure depuis l'archive (et commis), PUIS le moteur ecrit ses
+  // documents de la periode comme d'habitude.
+  if (firstSession && input.baseArchive !== undefined) restoreWorkspaceFromBase(workspaceDir, input.baseArchive)
   if (fPlatform) materializeFPlatformPeriodDocs(workspaceDir, periodIndex)
   else if (!fLong) writeProtocolFormVerificationScript(workspaceDir)
   const claudeConfigDir = ensureClaudeConfigDir(input.candidateWorkspaceRoot, campaignId)

@@ -671,9 +671,14 @@ export {
   armOfConfiguration,
   comparedArms,
   parsePilotArms,
+  parseStartPeriod,
+  sha256OfFile,
+  START_PERIOD_MAX,
+  START_PERIOD_MIN,
+  verifyPilotArmBases,
   withMethodInstruction,
 } from './pilot-arms.js'
-export type { PilotArm } from './pilot-arms.js'
+export type { PilotArm, PilotArmBase } from './pilot-arms.js'
 export { DUPLICATION_WINDOW, isCandidateSourceFile, measureCodeQuality } from './code-quality.js'
 export type { CodeQualityMeasures, MeasureCodeQualityInput } from './code-quality.js'
 export { DEFAULT_MAX_DRAWS, empiricalInverseQuantileInterval, pairedDraws, ratioOfMeans } from './paired-resampling.js'

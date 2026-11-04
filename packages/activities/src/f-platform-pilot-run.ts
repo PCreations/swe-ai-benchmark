@@ -47,7 +47,7 @@ import { measureCodeQuality, type CodeQualityMeasures } from './code-quality.js'
 import { scorePlatformDifferential, scorePlatformTargeted, runPlatformPsql, sqlLiteral } from './f-platform-checks-scoring.js'
 import { F_PLATFORM_SCENARIO_ID } from './f-platform-pilot.js'
 import { empiricalInverseQuantileInterval, pairedDraws, ratioOfMeans } from './paired-resampling.js'
-import { comparedArms, type PilotArm } from './pilot-arms.js'
+import { comparedArms, extractBaseArchive, sha256OfFile, type PilotArm } from './pilot-arms.js'
 
 type Json = Record<string, unknown>
 
@@ -203,6 +203,75 @@ export interface ControlFPlatformPilotPeriodInput {
   readonly sessionWallMs?: number | undefined
   /** Clé d'appariement (groupe, clone, répétition) : fixe la graine des contrôles. */
   readonly pairingKey: string
+  /** T82 (ADR-024 decision 1) : la trajectoire est partie de la base gelee
+   *  `archive` a la periode `startPeriod` (> 1). Ce que la base satisfait a
+   *  `startPeriod - 1` (notee une fois par trajectoire, meme graine) compte
+   *  comme « satisfait a une periode anterieure » pour les regressions. */
+  readonly base?: { readonly archive: string; readonly startPeriod: number } | undefined
+}
+
+/** T82 : ligne de base de chaque trajectoire partie d'une base -- jamais une
+ *  periode du rapport (table distincte de `F_PLATFORM_PILOT_TABLE`). */
+export const F_PLATFORM_PILOT_BASELINE_TABLE = 'bench_f_platform_pilot_baselines'
+
+function ensureBaselineTable(db: string): void {
+  runPlatformPsql(
+    db,
+    `CREATE TABLE IF NOT EXISTS ${F_PLATFORM_PILOT_BASELINE_TABLE} (
+       trajectory_key text NOT NULL,
+       period_index integer NOT NULL,
+       seed text NOT NULL,
+       archive_sha256 text NOT NULL,
+       targeted jsonb NOT NULL,
+       created_at timestamptz NOT NULL DEFAULT now(),
+       PRIMARY KEY (trajectory_key, period_index)
+     )`,
+  )
+}
+
+/**
+ * T82 : scores cibles de la base a `period` (= start_period - 1), avec la
+ * graine de la trajectoire -- relus s'ils sont persistes, sinon calcules en
+ * executant le `candidate.mjs` de l'archive extraite dans un repertoire
+ * jetable, puis persistes.
+ */
+async function baselineTargeted(
+  db: string,
+  trajectoryKey: string,
+  archive: string,
+  period: number,
+  seed: string,
+): Promise<Readonly<Record<string, ClauseScore>>> {
+  ensureBaselineTable(db)
+  const out = runPlatformPsql(
+    db,
+    `SELECT targeted::text FROM ${F_PLATFORM_PILOT_BASELINE_TABLE}
+       WHERE trajectory_key = ${sqlLiteral(trajectoryKey)} AND period_index = ${String(period)} AND seed = ${sqlLiteral(seed)}`,
+  )
+  if (out.trim() !== '') return JSON.parse(out.trim()) as Record<string, ClauseScore>
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-f-platform-base-'))
+  try {
+    const repo = path.join(scratch, 'base')
+    fs.mkdirSync(repo)
+    extractBaseArchive(archive, repo)
+    const targeted = await scorePlatformTargeted({
+      period,
+      seed,
+      candidateCommand: [process.execPath, path.join(repo, CANDIDATE_ENTRYPOINT_FILENAME)],
+      benchDataDir: path.join(scratch, 'targeted'),
+      cwd: repo,
+    })
+    runPlatformPsql(
+      db,
+      `INSERT INTO ${F_PLATFORM_PILOT_BASELINE_TABLE}(trajectory_key, period_index, seed, archive_sha256, targeted)
+         VALUES (${sqlLiteral(trajectoryKey)}, ${String(period)}, ${sqlLiteral(seed)}, ${sqlLiteral(sha256OfFile(archive))},
+                 ${jsonb(targeted.clauses)})
+       ON CONFLICT (trajectory_key, period_index) DO NOTHING`,
+    )
+    return targeted.clauses
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true })
+  }
 }
 
 export function hasFPlatformPilotPeriod(db: string, trajectoryKey: string, periodIndex: number): boolean {
@@ -241,6 +310,14 @@ export async function controlFPlatformPilotPeriod(input: ControlFPlatformPilotPe
       cwd: input.workspaceDir,
     })
     const satisfiedBefore = new Set<string>()
+    // T82 : pour une trajectoire partie d'une base, ce que la base satisfait
+    // a la periode precedant son depart compte comme satisfait auparavant --
+    // les regressions sont celles d'une trajectoire partie de P1 dont le
+    // depot, au depart, serait la base.
+    if (input.base !== undefined && input.base.startPeriod > 1 && n >= input.base.startPeriod) {
+      const baseline = await baselineTargeted(db, input.trajectoryKey, input.base.archive, input.base.startPeriod - 1, seed)
+      for (const [c, s] of Object.entries(baseline)) if (s.score === 1) satisfiedBefore.add(c)
+    }
     for (const r of previous) {
       if (r.period_index >= n) continue
       for (const [c, s] of Object.entries(r.targeted)) if (s.score === 1) satisfiedBefore.add(c)
@@ -303,6 +380,9 @@ export interface FPlatformPilotReportInput {
   readonly trajectories: readonly FPlatformReportTrajectory[]
   readonly arms: readonly PilotArm[]
   readonly periodsPerTrajectory: number
+  /** T82 (ADR-024) : premiere periode rapportee (`start_period`, defaut 1) ; le
+   *  rapport ne porte que les periodes `startPeriod` a `periodsPerTrajectory`. */
+  readonly startPeriod?: number | undefined
   /** Nombre maximal de tirages (au-delà, tirages pseudo-aléatoires) et graine. */
   readonly resampling?: { readonly maxDraws?: number; readonly seed?: string } | undefined
 }
@@ -322,8 +402,11 @@ export async function fPlatformPilotReport(input: FPlatformPilotReportInput): Pr
   const periods: Json[] = []
   const armOf = (configurationId: string): PilotArm | null => input.arms.find((a) => a.configuration === configurationId) ?? null
 
+  // T82 : le rapport ne porte que les periodes start_period a periods_per_trajectory.
+  const firstPeriod = Math.max(1, input.startPeriod ?? 1)
+
   for (const t of input.trajectories.filter((x) => x.scenario_id === F_PLATFORM_SCENARIO_ID)) {
-    const rows = readRows(db, t.trajectory_key)
+    const rows = readRows(db, t.trajectory_key).filter((r) => r.period_index >= firstPeriod)
     const arm = armOf(t.configuration_id)
     const group =
       groups.get(t.configuration_id) ??
@@ -370,7 +453,7 @@ export async function fPlatformPilotReport(input: FPlatformPilotReportInput): Pr
   const aggregates: Json[] = []
   for (const g of groups.values()) {
     const perPeriod: Json[] = []
-    for (let n = 1; n <= lastPeriod; n += 1) {
+    for (let n = firstPeriod; n <= lastPeriod; n += 1) {
       const rows = [...g.byRepetition.values()].map((m) => m.get(n)).filter((r): r is FPlatformPeriodRow => r !== undefined)
       if (rows.length === 0) continue
       const put = (target: Json, name: string, values: readonly (number | null | undefined)[]): void => {
@@ -409,13 +492,18 @@ export async function fPlatformPilotReport(input: FPlatformPilotReportInput): Pr
     statistics: 'par bras et par periode : moyenne, minimum, maximum et effectif (trajectoires) de chaque mesure',
     periods,
     aggregates,
-    cost_ratio: costRatioReport(input, groups, lastPeriod),
+    cost_ratio: costRatioReport(input, groups, firstPeriod, lastPeriod),
   }
 }
 
 /* ═══════════════════════════════ rapport de coût entre bras (T33) ═══════ */
 
-function costRatioReport(input: FPlatformPilotReportInput, groups: ReadonlyMap<string, Group>, lastPeriod: number): Json | null {
+function costRatioReport(
+  input: FPlatformPilotReportInput,
+  groups: ReadonlyMap<string, Group>,
+  firstPeriod: number,
+  lastPeriod: number,
+): Json | null {
   const pair = comparedArms(input.arms)
   if (pair === null) return null
   const ref = groups.get(pair.reference.configuration)
@@ -426,7 +514,7 @@ function costRatioReport(input: FPlatformPilotReportInput, groups: ReadonlyMap<s
     const m = g.byRepetition.get(rep)
     if (m === undefined) return null
     let sum = 0
-    for (let k = cumulative ? 1 : n; k <= n; k += 1) {
+    for (let k = cumulative ? firstPeriod : n; k <= n; k += 1) {
       const r = m.get(k)
       if (r === undefined) return null
       sum += sessionCost(r)
@@ -436,7 +524,7 @@ function costRatioReport(input: FPlatformPilotReportInput, groups: ReadonlyMap<s
 
   const series = (cumulative: boolean): Json[] => {
     const out: Json[] = []
-    for (let n = 1; n <= lastPeriod; n += 1) {
+    for (let n = firstPeriod; n <= lastPeriod; n += 1) {
       const units = [...ref.byRepetition.keys()]
         .filter((rep) => trt.byRepetition.has(rep))
         .filter((rep) => costAt(ref, rep, n, cumulative) !== null && costAt(trt, rep, n, cumulative) !== null)
@@ -476,7 +564,7 @@ function costRatioReport(input: FPlatformPilotReportInput, groups: ReadonlyMap<s
     cost_measure: 'tokens_total',
     definition:
       'rapport des moyennes : moyenne sur les repetitions du cout du bras numerateur divisee par celle du bras denominateur ; ' +
-      'cumule a Pn : couts sommes de P1 a Pn. Cout d une session : total de ses jetons, toutes categories.',
+      'cumule a Pn : couts sommes de la premiere periode rapportee (start_period, P1 par defaut) a Pn. Cout d une session : total de ses jetons, toutes categories.',
     method:
       'T33 : reechantillonnage apparie des repetitions (un meme tirage pour les deux bras), rapport des moyennes par tirage, ' +
       `bande ponctuelle ${String(RESAMPLING_LOWER_Q)}-${String(RESAMPLING_UPPER_Q)} par quantile empirique inverse (rang ceil(q n)), jamais simultanee`,

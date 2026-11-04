@@ -73,7 +73,7 @@ import { candidateControlReport, controlCandidateCommitOnce } from './candidate-
 import { controlFLongPilotPeriod, fLongPilotReport, F_LONG_PERIOD_COUNT, F_LONG_SCENARIO_ID } from './f-long-pilot.js'
 import { F_PLATFORM_PERIOD_COUNT, F_PLATFORM_SCENARIO_ID } from './f-platform-pilot.js'
 import { controlFPlatformPilotPeriod, fPlatformPilotReport, hasFPlatformPilotPeriod } from './f-platform-pilot-run.js'
-import { armOfConfiguration, parsePilotArms, type PilotArm } from './pilot-arms.js'
+import { armOfConfiguration, parsePilotArms, parseStartPeriod, verifyPilotArmBases, type PilotArm } from './pilot-arms.js'
 import { assertPlatformSourceCalibrated } from './f-platform-calibration.js'
 import { PSQL_MAX_BUFFER } from './psql-buffer.js'
 
@@ -113,6 +113,15 @@ interface ConductManifest {
   /** AJOUTE par T76 -- optionnel : nombre maximal de tirages du
    *  reechantillonnage apparie (T33) et graine des tirages pseudo-aleatoires. */
   readonly resampling?: { readonly max_draws?: number; readonly seed?: string }
+  /** AJOUTE par T82 (ADR-024 decision 1) -- optionnel, additif : periode de
+   *  depart des trajectoires (1..24, defaut 1). `periods_per_trajectory` reste
+   *  la DERNIERE periode. Au-dela de 1, chaque bras porte une `base`. */
+  readonly start_period?: unknown
+}
+
+/** T82 : repertoire du fichier manifeste (les archives de base relatives s'y resolvent). */
+function manifestDirOf(manifestPath: string): string {
+  return path.dirname(path.isAbsolute(manifestPath) ? manifestPath : path.resolve(process.cwd(), manifestPath))
 }
 
 function loadConductManifest(manifestPath: string): ConductManifest {
@@ -183,8 +192,11 @@ function trajectoryCount(manifest: ConductManifest): number {
   return clones * configCount * repetitions
 }
 
+/** T82 : une trajectoire compte les periodes `start_period` a `periods_per_trajectory`. */
 function periodCount(manifest: ConductManifest): number {
-  return trajectoryCount(manifest) * (manifest.periods_per_trajectory ?? 0)
+  const last = manifest.periods_per_trajectory ?? 0
+  const start = typeof manifest.start_period === 'number' && Number.isInteger(manifest.start_period) ? manifest.start_period : 1
+  return trajectoryCount(manifest) * Math.max(0, last - Math.max(1, start) + 1)
 }
 
 /** Forme EFFECTIVE du prérequis budget, échoée telle quelle (section II du
@@ -596,6 +608,7 @@ async function scorePersistedUnscoredFPlatformSessions(
   db: string,
   plans: readonly ConductTrajectoryPlan[],
   arms: readonly PilotArm[],
+  startPeriod: number,
 ): Promise<void> {
   for (const plan of plans) {
     if (plan.scenario_id !== F_PLATFORM_SCENARIO_ID) continue
@@ -615,9 +628,16 @@ async function scorePersistedUnscoredFPlatformSessions(
         usage: session.usage,
         rawOutput: session.raw_output,
         pairingKey: plan.pairing_key,
+        base: baseOfArm(arm, startPeriod),
       })
     }
   }
+}
+
+/** T82 : la base d'un bras pour la notation (regressions contre la base). */
+function baseOfArm(arm: PilotArm | null, startPeriod: number): { archive: string; startPeriod: number } | undefined {
+  if (arm?.base === undefined || startPeriod <= 1) return undefined
+  return { archive: arm.base.archive, startPeriod }
 }
 
 /**
@@ -651,6 +671,7 @@ async function conductPilotClaudeCli(
   plans: readonly ConductTrajectoryPlan[],
   effort: EffortLevel | undefined,
   arms: readonly PilotArm[],
+  startPeriod: number,
 ): Promise<Readonly<Json>> {
   if (input.live !== true) {
     throw new Error(
@@ -686,11 +707,14 @@ async function conductPilotClaudeCli(
 
   // T79.A1 (ADR-022 decision 2) : une session persistee sans notation est
   // notee sur son commit AVANT toute nouvelle session de la campagne.
-  await scorePersistedUnscoredFPlatformSessions(db, plans, arms)
+  await scorePersistedUnscoredFPlatformSessions(db, plans, arms, startPeriod)
 
   outer: for (const plan of plans) {
     const already = countClaudeCliPeriods(db, plan.trajectory_key)
-    for (let i = already + 1; i <= periodsPerTrajectory; i += 1) {
+    // T82 (ADR-024 decision 1) : une trajectoire a les periodes start_period
+    // a periods_per_trajectory ; aucune session avant start_period.
+    const first = startPeriod + already
+    for (let i = first; i <= periodsPerTrajectory; i += 1) {
       if (input.testStopAfterPeriods !== undefined && totalSoFar >= input.testStopAfterPeriods) {
         interrupted = true
         break outer
@@ -698,7 +722,7 @@ async function conductPilotClaudeCli(
       // T79.A2 : a la reprise d'une trajectoire F-PLATFORM deja commencee, sa
       // premiere session de cette execution part du commit de sa derniere
       // session persistee, sur un espace sans fichier modifie ni non suivi.
-      if (i === already + 1 && already > 0 && plan.scenario_id === F_PLATFORM_SCENARIO_ID) {
+      if (i === first && already > 0 && plan.scenario_id === F_PLATFORM_SCENARIO_ID) {
         resetFPlatformWorkspaceToLastSession(db, plan.trajectory_key)
       }
       // T76 (ADR-021 decision 5) : la consigne de methode du bras de CETTE
@@ -714,6 +738,10 @@ async function conductPilotClaudeCli(
         scenarioId: plan.scenario_id,
         effort,
         methodInstruction: arm?.method_instruction ?? null,
+        // T82 : premiere periode, et base du bras restauree dans l espace
+        // d une trajectoire sans session persistee (jamais a la reprise).
+        startPeriod,
+        ...(arm?.base !== undefined && already === 0 && i === first ? { baseArchive: arm.base.archive } : {}),
       })
       const sessionWallMs = Date.now() - sessionStartedAt
       if (!outcome.persisted) {
@@ -765,6 +793,7 @@ async function conductPilotClaudeCli(
           rawOutput: outcome.candidate.raw_output,
           sessionWallMs,
           pairingKey: plan.pairing_key,
+          base: baseOfArm(arm, startPeriod),
         })
       } else if (outcome.candidate !== undefined) {
         // F-PLATFORM (T73) : le contrôle du commit par le protocole du
@@ -850,6 +879,7 @@ async function conductPilotClaudeCli(
             trajectories: persistedTrajectories,
             arms,
             periodsPerTrajectory: manifest.periods_per_trajectory ?? 0,
+            startPeriod,
             resampling: {
               ...(manifest.resampling?.max_draws !== undefined ? { maxDraws: manifest.resampling.max_draws } : {}),
               seed: manifest.resampling?.seed ?? campaignId,
@@ -900,7 +930,17 @@ export async function conductPilot(input: ConductPilotInput): Promise<Readonly<J
   }
 
   // T76 : les bras declares sont valides AVANT toute ecriture et tout appel.
-  const arms = parsePilotArms(manifest.arms, manifest.configurations ?? [])
+  const arms = parsePilotArms(manifest.arms, manifest.configurations ?? [], manifestDirOf(input.manifestPath))
+
+  // T82 (ADR-024 decision 1) : `start_period` et la base de chaque bras sont
+  // valides, et l empreinte de chaque archive VERIFIEE, AVANT toute ecriture,
+  // tout espace de travail et toute session. Un refus nomme le bras et les
+  // deux empreintes.
+  const startPeriod = parseStartPeriod(manifest.start_period, manifest.periods_per_trajectory ?? 0, arms)
+  if (startPeriod > 1 && input.provider !== 'claude-cli') {
+    throw new Error(`bench pilot-conduct refusé : start_period=${String(startPeriod)} exige --provider claude-cli`)
+  }
+  verifyPilotArmBases(arms)
 
   // T77 (ADR-021 decision 6) : une campagne F-PLATFORM `--live` ne demarre
   // pas sans calibration REUSSIE de l'empreinte de la source de clauses en
@@ -927,7 +967,7 @@ export async function conductPilot(input: ConductPilotInput): Promise<Readonly<J
   // reel ci-dessous (voir l'en-tete de ./run-period-claude-cli.ts) — c'est ce
   // qui rend A5 (fournisseur factice inchange) vrai PAR CONSTRUCTION.
   if (input.provider === 'claude-cli') {
-    return conductPilotClaudeCli(input, manifest, plans, effort, arms)
+    return conductPilotClaudeCli(input, manifest, plans, effort, arms, startPeriod)
   }
 
   const dsn = dsnFor(db)

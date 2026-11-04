@@ -59,9 +59,11 @@ import {
   candidatePeriodOnce,
   cancelCampaignOps,
   conductPilot,
+  deriveBase,
   exportAnalysis,
   generateBackgroundFlows,
   inspectCheckpoint,
+  packBaseArchive,
   readBackgroundFlowsDir,
   replayBackgroundFlows,
   UncoveredBackgroundPairsError,
@@ -246,6 +248,18 @@ const USAGE = `bench — commandes de campagne
   background-flows replay --flows <dir> --candidate <entree.mjs>
         T83 : rejoue chaque flux (MANIFEST.json verifie s'il existe) contre le
         candidat, une instance par flux ; sortie 0 si aucun flux ne diverge.
+
+  derive-base --from <archive|dossier Q+> --out <archive Q->
+        T84 (ADR-024 decision 4) : derive Q- de Q+ -- tests retires (test/ et
+        fichiers important node:test), src/core et chaque src/modules/<m>
+        fusionnes en <domaine>.mjs (ordre d'evaluation des imports, imports
+        internes supprimes, imports reecrits), commentaires gardes -- et ecrit
+        son archive tar ustar deterministe. Refuse une fusion qui changerait
+        le comportement (collision de noms, forme d'import non fusionnable).
+
+  pack-base --from <dossier> --out <archive>
+        T84 : archive tar ustar deterministe d'une base (noms tries, mtime 0,
+        uid/gid 0, mode 0644, sans .git).
 
   pilot-conduct <manifest.json> --campaign-id <id> --postgres-database <db>
                 --s3-bucket <bucket> --provider fake|claude-cli
@@ -1796,6 +1810,31 @@ async function commandBackgroundFlowsDispatch(argv: readonly string[]): Promise<
   return 2
 }
 
+/* ──────────────────────── `derive-base`, `pack-base` (T84, ADR-024 decision 4) */
+
+function commandBaseArchive(name: string, argv: readonly string[], run: (from: string, out: string) => object): number {
+  let flags: Map<string, string>
+  try {
+    flags = parseFlags(argv)
+  } catch (e) {
+    process.stderr.write(`bench ${name} : ${e instanceof Error ? e.message : String(e)}\n`)
+    return 1
+  }
+  const from = flags.get('from')
+  const out = flags.get('out')
+  if (from === undefined || out === undefined) {
+    process.stderr.write(`bench ${name} exige --from <archive|dossier> et --out <archive>\n`)
+    return 1
+  }
+  try {
+    process.stdout.write(`${JSON.stringify(run(from, out), null, 1)}\n`)
+    return 0
+  } catch (e) {
+    process.stderr.write(`bench ${name} : ${e instanceof Error ? e.message : String(e)}\n`)
+    return 1
+  }
+}
+
 async function main(): Promise<number> {
   const [command = '', ...rest] = process.argv.slice(2)
   if (command === 'demo') return commandDemo(rest)
@@ -1820,6 +1859,10 @@ async function main(): Promise<number> {
   if (command === 'analysis') return commandAnalysisDispatch(rest)
   if (command === 'report') return commandReportDispatch(rest)
   if (command === 'background-flows') return commandBackgroundFlowsDispatch(rest)
+  if (command === 'derive-base') return commandBaseArchive('derive-base', rest, deriveBase)
+  if (command === 'pack-base') {
+    return commandBaseArchive('pack-base', rest, (from, out) => ({ schema: 'bench.base-archive/1', ...packBaseArchive(from, out) }))
+  }
   if (command === '' || command === '--help' || command === 'help') {
     process.stdout.write(USAGE)
     return command === '' ? 2 : 0

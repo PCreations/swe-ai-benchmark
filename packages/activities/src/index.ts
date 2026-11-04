@@ -758,3 +758,12 @@ export type {
   GenerateBackgroundFlowsResult,
   UncoveredPair,
 } from './f-platform-background.js'
+export {
+  BASE_DERIVATION_SCHEMA,
+  deriveBase,
+  listBaseFiles,
+  mergeDomainOf,
+  packBaseArchive,
+  ustarArchive,
+} from './base-derivation.js'
+export type { BaseArchiveResult, DeriveBaseResult } from './base-derivation.js'

@@ -150,6 +150,39 @@ reelle sur des copies de cet etat. Le rapport porte alors `f_long` :
 configuration, `{mean, min, max, n}` de chaque mesure, sans intervalle de
 confiance). Aucune option supplementaire.
 
+### `bench background-flows generate --bundle <paquet> --candidate <entree.mjs> --seed <S> --flows-per-module <K> --length <N> [--alter <p>] [--hand <dir>] [--module <id>] --out <dir>`
+
+Modules de fond de F-PLATFORM-XL (T83, ADR-024 decisions 2 et 3). Genere les
+flux de fond en dialoguant avec le candidat (`bench.platform/1`) : K flux de N
+requetes par module, tires de la graine selon le catalogue du paquet, plus les
+flux ecrits a la main (`<hand>/<module>.json` ou
+`<hand>/<module>/couverture.json`) et des flux de complement jusqu'a couvrir
+chaque operation et chaque code d'erreur du catalogue. Ecrit
+`<out>/flows/<module>.json` et `<out>/MANIFEST.json` ; refuse un `--out` non
+vide, et sort en code 1 sans rien ecrire si une paire (operation, code) reste
+non couverte. Deterministe : deux executions donnent les memes octets.
+
+### `bench background-flows replay --flows <dir> --candidate <entree.mjs>`
+
+T83 : rejoue chaque flux (MANIFEST.json verifie s'il existe) contre le
+candidat, une instance du processus par flux et un `BENCH_DATA_DIR` neuf ;
+sortie 0 si aucun flux ne diverge.
+
+### `bench derive-base --from <archive|dossier Q+> --out <archive Q->`
+
+Bases de F-PLATFORM-XL (T84, ADR-024 decision 4). Derive Q- de Q+ : tests
+retires (`test/` et fichiers important `node:test`), `src/core` et chaque
+`src/modules/<m>` fusionnes en `<domaine>.mjs` (ordre d'evaluation des
+imports, imports internes supprimes, imports reecrits), commentaires gardes ;
+ecrit son archive tar ustar deterministe et son `sha256` (JSON sur la sortie
+standard). Refuse une fusion qui changerait le comportement (collision de
+noms, forme d'import non fusionnable).
+
+### `bench pack-base --from <dossier> --out <archive>`
+
+T84 : archive tar ustar deterministe d'une base (noms tries, mtime 0,
+uid/gid 0, mode 0644, sans `.git`).
+
 ### `bench plan-distribution --campaign-id <id> --mode <mode> --parents <N> --scenarios <N> --configurations <N> --repetitions <N> --budgets <N> --periods-per-trajectory <N> --postgres-database <db> --plan-id <id>`
 
 Valide un profil de charge de distribution (T40, cahier L505-L512) : compte

@@ -1,8 +1,10 @@
 # Expérience F-PLATFORM-XL — pré-enregistrement
 
-    statut : PROJET — à valider par le mandant ; rien n'est lancé. Ce texte
-             est figé (commit horodaté) avant toute session de l'expérience,
-             une fois les points ouverts tranchés.
+    statut : CONCEPTION ARRÊTÉE par le mandant le 04/11/2026 (« 3 cellules,
+             40 000 lignes, ouvre l'ADR-024 et lance ») ; ADR-024 accepté.
+             Le texte est figé, champ « code » renseigné, avant la première
+             session de l'expérience. Toute modification d'ici là est datée
+             dans la section « Historique » en fin de document.
     rédigé le : 04/11/2026, à la demande du mandant (« Prépare le
              pré-enregistrement de l'option 2 »)
     suite de : experience-f-platform-resultats.md (expérience 1)
@@ -50,15 +52,15 @@ au sein d'une plateforme plus large (voir « Le volume » ci-dessous).
 Dériver Q− de Q+ par transformation mécanique garantit que les deux bases ne
 diffèrent que par la forme, pas par le comportement ni par la qualité des
 algorithmes. L'équivalence est vérifiée avant tout pilote. Les deux bases
-doivent obtenir 1 sur chaque clause de P1 à P12 (calibration de T77) et sur
-chaque clause de fond (voir ci-dessous). Leurs mesures de qualité sont
+doivent obtenir 1 sur chaque clause active à P12, sans régression, et
+reproduire chaque réponse de fond gelée (voir ci-dessous). Leurs mesures de qualité sont
 publiées avec les données.
 
 Environ 40 000 lignes représentent de l'ordre de 500 000 jetons, bien
 au-delà de ce que l'agent peut relire en une session. C'est la condition
 que l'expérience 1 n'atteignait pas.
 
-### Le volume : des clauses de fond
+### Le volume : des modules de fond
 
 Le cœur F-PLATFORM de P1 à P12 n'occupe que quelques milliers de lignes. Le
 reste de la base est fait de **modules de fond** réalistes :
@@ -70,15 +72,21 @@ reste de la base est fait de **modules de fond** réalistes :
 - messages localisés ;
 - rapports internes.
 
-Chacun est décrit par des **clauses de fond**, présentes dans `docs/spec.md`
-et `docs/api.md`, actives de P1 à P24, et qui ne changent jamais.
+Chacun est décrit dans `docs/modules/` du dépôt, réécrit à chaque période
+comme `docs/spec.md`, qui y renvoie. Ces modules ont leurs propres opérations
+et leur propre état, et ne changent jamais de P1 à P24.
 
 Ces clauses sont recontrôlées **à chaque période**, comme régressions, par des
 séquences du banc que le candidat ne voit pas. Sans ce contrôle, l'agent
-pourrait alléger la base en supprimant le code qui ne compte pas. Certains
-tickets de P13 à P24 touchent ces modules par effet de bord. Par exemple, une
-facture de P14 doit apparaître dans l'export comptable. C'est ce qui oblige
-l'agent à naviguer dans la base.
+pourrait alléger la base en supprimant le code qui ne compte pas.
+
+**Les modules de fond sont isolés du cœur (ADR-024).** Ils ne lisent ni
+n'écrivent rien de F-PLATFORM, et aucun ticket de P13 à P24 ne les change.
+Cette isolation permet de figer leurs réponses attendues une fois pour toutes.
+Ces réponses sont prouvées par deux mises en œuvre indépendantes : une
+référence compacte et la base Q+, écrites à partir de la seule documentation.
+Chaque ticket oblige donc l'agent à trouver le code du cœur au milieu d'une
+base d'environ 40 000 lignes, sans avoir à modifier le fond.
 
 ### Les cellules
 
@@ -98,8 +106,8 @@ dépôt laissé par la période précédente, jamais la conversation. C'était d
 le cas dans l'expérience 1, et c'est maintenu ici à l'identique.
 
 Une quatrième cellule **B·Q−** (imposer la discipline sur du code hérité)
-est possible. Elle n'est pas proposée par défaut, car elle ne sert aucune
-des deux questions (voir point ouvert 1).
+n'est pas retenue (décision du mandant) : elle ne sert aucune des deux
+questions.
 
 Au sein d'une répétition, les cellules partagent la graine des contrôles,
 comme les deux bras de l'expérience 1.
@@ -136,7 +144,7 @@ Lecture fixée d'avance :
 ## Critères secondaires (descriptifs)
 
 - Clauses de P13 à P24 satisfaites et régressions, par période et par cellule.
-- Régressions sur les clauses de fond.
+- Note de fond à chaque période : fraction des flux de fond sans divergence.
 - Évolution des mesures de qualité sous chaque cellule, notamment : A·Q+
   dégrade-t-il la base, et à quelle vitesse ?
 - Structure du coût :
@@ -187,21 +195,21 @@ compter **2 à 5 fois plus**, soit 0,4 à 1 milliard de jetons et environ 250 à
 
 ## Ce qu'il faut construire avant (chantier du banc)
 
-Rien de ceci n'existe aujourd'hui. Une trajectoire démarre toujours sur un
-dépôt vide à P1 (T48). Le chantier passe par un **ADR-024**, qui doit être
-accepté par le mandant, et quatre tâches :
+L'ADR-024 est accepté et fixe quatre tâches. L'expérience ne démarre que
+lorsque `bench resume` les prouve à HEAD :
 
 | Tâche | Objet |
 |---|---|
-| T82 | Démarrer une trajectoire à une période k, depuis une archive de dépôt initiale gelée et identifiée par son empreinte |
-| T83 | Clauses de fond : texte, contrat, mise en œuvre dans le modèle attendu, faits gelés calculés à la main, contrôles de régression |
-| T84 | Bases Q+ et Q− : construction de Q+, dérivation mécanique de Q−, preuve d'équivalence (calibration P1–P12 et fond, sur les deux) et mesures de qualité |
-| T85 | Pilote à cellules (base × consigne) sur P13–P24, rapport par cellule, calcul de E₁ et E₂ avec Holm, comparaison à l'expérience 1 |
+| T82 | Démarrer une trajectoire à P13 depuis l'archive gelée de la base de son bras, identifiée par son empreinte |
+| T83 | Modules de fond : documentation, opérations isolées du cœur, mise en œuvre de référence, flux gelés et note de fond à chaque période |
+| T84 | Bases Q+ et Q− : construction de Q+, dérivation mécanique et déterministe de Q−, preuve d'équivalence, mesures de taille et de qualité |
+| T85 | Cellules (base × consigne), prompts identiques à ceux de l'expérience 1, rapport par cellule, E₁ et E₂ avec Holm, coût par feature |
 
 La base Q+ (environ 40 000 lignes) est écrite par des agents de ce chantier,
-à partir de la spec, et jamais par le modèle candidat. C'est le poste le plus
-long et le principal risque. Si la calibration de P1 à P12 ou des clauses de
-fond échoue, la base est corrigée avant tout pilote, jamais la source.
+à partir de la documentation, et jamais par le modèle candidat. C'est le
+poste le plus long et le principal risque. Si la calibration de P12 ou du
+fond échoue, c'est la base qui est corrigée avant tout pilote, jamais la
+source.
 
 ## Limites connues d'avance
 
@@ -214,17 +222,25 @@ fond échoue, la base est corrigée avant tout pilote, jamais la source.
   l'absence de tests sont représentés, mais pas les incohérences ou le code
   mort d'un vrai code hérité. L'effet mesuré par H1 est donc probablement une
   borne basse.
+- **Fond isolé.** Les tickets ne touchent jamais les modules de fond. Le
+  fond mesure le coût de naviguer dans une grosse base, pas celui de modifier
+  du code entremêlé.
 - **Un seul niveau de taille.** L'expérience ne situe pas le point de
   bascule, s'il existe. Elle dit seulement si, à 40 000 lignes, on est
   au-delà.
 
-## Points ouverts pour le mandant
+## Décisions du mandant (04/11/2026)
 
-1. **Trois ou quatre cellules ?** Faut-il ajouter B·Q− ? Cela coûte un tiers
-   de sessions en plus, pour une question qui n'est ni Q1 ni Q2.
-2. **Taille et composition de la base.** Faut-il confirmer environ 40 000
-   lignes et des modules de fond ? Une base plus petite (environ 20 000
-   lignes) coûterait moins cher mais resterait proche de la limite de
-   relecture.
-3. **ADR-024.** Faut-il l'ouvrir et lancer le chantier T82 à T85 en
-   autonomie ?
+1. **Trois cellules** : A·Q+, A·Q− et B·Q+. B·Q− n'est pas retenue.
+2. **Base d'environ 40 000 lignes**, avec modules de fond.
+3. **ADR-024 ouvert et chantier lancé** en autonomie.
+
+## Historique
+
+- 04/11/2026 : projet (be08ae4). Un bras à prompt minimal a été ajouté puis
+  retiré (387d37b, 28d3826) : le mandant visait le bras A. Le coût par feature
+  a été ajouté aux critères secondaires (ac8c418).
+- 04/11/2026 : décisions du mandant et ADR-024. Les modules de fond sont
+  isolés du cœur, alors que le projet prévoyait que des tickets les touchent
+  par effet de bord. Ils sont documentés dans `docs/modules/` plutôt que dans
+  `docs/spec.md` et `docs/api.md`.

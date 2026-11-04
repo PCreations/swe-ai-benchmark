@@ -144,6 +144,11 @@ Lecture fixée d'avance :
   - nombre de tours ;
   - fichiers lus par session, si la sortie de `claude -p` le permet.
 - Coût au tarif public.
+- **Coût en jetons par feature.** Pour chaque ticket de P13 à P24 et chaque
+  cellule : coût moyen, minimum et maximum, et coût par clause du ticket
+  (nouvelle ou remplacée). Évolution entre P13–P18 et P19–P24 et pente par
+  période de ln(jetons par clause), par répétition, avec IC 95 %. Comparaison,
+  feature par feature, aux mêmes tickets de l'expérience 1.
 
 ## Taille
 

@@ -89,6 +89,70 @@ n'est pas soutenue sur cet horizon. C'est l'effet inverse qui est observé.
   1,94 1,47 1,58 2,20 2,17 2,47 2,42 1,68 0,78 | 2,50 1,87 2,00 1,91 2,38 2,03
   1,53 1,98 2,18 2,95 2,40 1,39.
 
+## Coût en jetons par feature
+
+*Analyse ajoutée après coup, à la demande du mandant (04/11/2026) : elle
+n'était pas pré-enregistrée et reste descriptive.*
+
+Chaque période apporte une feature, celle de son ticket. Son coût est le total
+des jetons de la session de la période, en moyenne sur les 10 répétitions,
+avec le minimum et le maximum. La taille du ticket est mesurée par son nombre
+de clauses, nouvelles ou remplacées. Aucune clause n'est retirée sans être
+remplacée. C'est une mesure grossière : une clause de P20 (volume) ou de P11
+(migration) pèse bien plus qu'une clause de P1. Les clauses actives donnent la
+taille de la spécification que le code doit respecter.
+
+| période | feature | clauses du ticket | clauses actives | A : k jetons, moy. (min–max) | B : k jetons, moy. (min–max) | B/A | A : k jetons par clause | B : k jetons par clause |
+|---|---|---|---|---|---|---|---|---|
+| P1 | Réservation simple | 8 | 8 | 94 (89–129) | 189 (137–272) | 2,02 | 12 | 24 |
+| P2 | File d'attente | 4 | 11 | 144 (121–161) | 249 (167–440) | 1,72 | 36 | 62 |
+| P3 | Locataires isolés | 3 | 14 | 135 (112–163) | 178 (131–257) | 1,32 | 45 | 59 |
+| P4 | Membres et rôles | 4 | 18 | 201 (135–284) | 392 (275–602) | 1,95 | 50 | 98 |
+| P5 | Créneaux récurrents | 3 | 21 | 197 (130–255) | 292 (207–413) | 1,48 | 66 | 97 |
+| P6 | Réservations de groupe | 4 | 23 | 204 (178–235) | 325 (248–395) | 1,59 | 51 | 81 |
+| P7 | Prix et remises | 5 | 28 | 220 (161–266) | 488 (353–737) | 2,21 | 44 | 98 |
+| P8 | Portefeuille de crédits | 4 | 30 | 270 (229–315) | 609 (353–931) | 2,26 | 68 | 152 |
+| P9 | Annulation, fuseaux | 5 | 33 | 292 (217–331) | 734 (380–892) | 2,51 | 58 | 147 |
+| P10 | Absences | 3 | 36 | 226 (159–338) | 589 (216–1 031) | 2,60 | 75 | 196 |
+| P11 | Migration : places numérotées | 5 | 39 | 282 (246–315) | 500 (333–1 095) | 1,77 | 56 | 100 |
+| P12 | Rapport de bug | 1 | 39 | 361 (303–440) | 293 (196–548) | 0,81 | 361 | 293 |
+| P13 | Surréservation | 3 | 41 | 201 (141–285) | 505 (336–666) | 2,51 | 67 | 168 |
+| P14 | Factures et avoirs | 6 | 47 | 402 (318–499) | 761 (517–1 036) | 1,89 | 67 | 127 |
+| P15 | Multi-devises | 6 | 50 | 326 (245–405) | 655 (502–815) | 2,01 | 54 | 109 |
+| P16 | Prix rétroactif | 3 | 53 | 259 (184–363) | 491 (369–688) | 1,90 | 86 | 164 |
+| P17 | Fusion de locataires | 4 | 57 | 408 (334–468) | 982 (663–1 367) | 2,41 | 102 | 246 |
+| P18 | Effacement RGPD | 3 | 60 | 398 (308–497) | 817 (574–1 151) | 2,05 | 133 | 272 |
+| P19 | Rapports | 3 | 63 | 330 (264–417) | 536 (273–1 021) | 1,62 | 110 | 179 |
+| P20 | Volume (50 000) | 4 | 67 | 457 (338–606) | 951 (534–1 965) | 2,08 | 114 | 238 |
+| P21 | Concurrence | 4 | 69 | 310 (173–501) | 693 (450–1 398) | 2,23 | 78 | 173 |
+| P22 | Retraits | 4 | 71 | 436 (308–574) | 1 317 (664–1 988) | 3,02 | 109 | 329 |
+| P23 | Transferts | 5 | 75 | 443 (265–607) | 1 114 (478–1 735) | 2,51 | 89 | 223 |
+| P24 | Contrat v2 | 4 | 79 | 230 (161–327) | 325 (205–457) | 1,41 | 58 | 81 |
+
+Lecture :
+- **Une même feature coûte de plus en plus cher.** Par clause de ticket, le
+  coût moyen passe de P1–P12 à P13–P24 :
+  - A : de 54 k à 86 k jetons, soit × 1,60 (par répétition, IC 95 % × 1,52
+    à × 1,68) ;
+  - B : de 99 k à 187 k jetons, soit × 1,88 (IC 95 % × 1,70 à × 2,08).
+
+  La pente est d'environ +5 % par période pour A et +6 % pour B, une fois
+  rapportée au nombre de clauses du ticket.
+- **Les deux bras renchérissent, B plus vite.** L'écart × 1,60 contre × 1,88
+  est celui que mesure le critère principal, D = +0,164.
+- **Les features les plus chères** : P17 (fusion de locataires), P20 (volume),
+  P22 (retraits) et P23 (transferts). Pour B, P22 coûte 1,3 M de jetons en
+  moyenne, trois fois le coût de A. C'est aussi là que les écarts entre
+  répétitions sont les plus grands (B de 0,7 à 2,0 M sur P22).
+- **Deux exceptions :**
+  - à P12 (rapport de bug, une clause remplacée), B coûte moins que A
+    (0,81) ;
+  - à P24 (contrat v2), les deux bras dépensent peu et l'écart se réduit
+    (1,41).
+
+  Ce sont les deux seules périodes où la structure de B semble aider. Ce
+  constat n'est pas testé.
+
 ## Lecture
 
 B produit un code nettement meilleur selon toutes les mesures de structure :

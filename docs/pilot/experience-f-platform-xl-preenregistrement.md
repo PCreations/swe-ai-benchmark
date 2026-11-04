@@ -4,10 +4,7 @@
              est figé (commit horodaté) avant toute session de l'expérience,
              une fois les points ouverts tranchés.
     rédigé le : 04/11/2026, à la demande du mandant (« Prépare le
-             pré-enregistrement de l'option 2 ») ; bras minimal ajouté à sa
-             demande (« un bras Sonnet 5.5 sans aucun prompt, juste "vas-y
-             implémente ça" », chaque ticket partant du code précédent sans
-             l'historique des conversations)
+             pré-enregistrement de l'option 2 »)
     suite de : experience-f-platform-resultats.md (expérience 1)
     code : à fixer au commit où le chantier ci-dessous est prouvé à HEAD
 
@@ -36,9 +33,6 @@ confondait dans le bras B :
 - **Q2 (discipline à l'échelle).** Sur une grosse base, le surcoût de la
   consigne ATDD + SOLID est-il plus faible que sur le petit projet de
   l'expérience 1 ?
-- **Q3 (prompt minimal).** Qu'apporte le prompt du bras A par rapport à un
-  usage brut, « implémente le ticket », sans aucune autre indication ? On
-  mesure son effet sur le coût et sur la justesse.
 
 ## Dispositif
 
@@ -97,24 +91,15 @@ l'outil et l'isolation sont les mêmes que dans l'expérience 1.
 | **A·Q+** | Q+ | naturelle (A) | référence |
 | **A·Q−** | Q− | naturelle (A) | Q1 |
 | **B·Q+** | Q+ | ATDD + SOLID (B, mot pour mot comme dans l'expérience 1) | Q2 |
-| **M·Q+** | Q+ | minimale (M) : le prompt entier est `Implémente le ticket docs/tickets/Pnn.md.` | Q3 |
-
-Le prompt de M **remplace** celui de A ; il ne s'y ajoute pas. Il ne
-contient ni la présentation du dépôt, ni le renvoi à la spec et au contrat,
-ni la consigne « respecte toutes les règles en vigueur, pas seulement les
-nouvelles ». Le contenu du dépôt est identique pour toutes les cellules : le
-code, `docs/spec.md`, `docs/api.md` et les tickets. Partir d'une base
-existante rend ce prompt viable, puisque le protocole d'application est déjà
-implémenté.
 
 **Sans historique, dans toutes les cellules.** Chaque période est une session
 `claude -p` neuve, lancée avec `--no-session-persistence`. Elle ne voit que le
 dépôt laissé par la période précédente, jamais la conversation. C'était déjà
 le cas dans l'expérience 1, et c'est maintenu ici à l'identique.
 
-Une cellule supplémentaire **B·Q−** (imposer la discipline sur du code hérité)
+Une quatrième cellule **B·Q−** (imposer la discipline sur du code hérité)
 est possible. Elle n'est pas proposée par défaut, car elle ne sert aucune
-des trois questions (voir point ouvert 1).
+des deux questions (voir point ouvert 1).
 
 Au sein d'une répétition, les cellules partagent la graine des contrôles,
 comme les deux bras de l'expérience 1.
@@ -136,14 +121,7 @@ l'expérience 1. Ces valeurs ont une moyenne de 0,765 (rapport 2,15) et un
 diminue quand le projet grossit, la moyenne de E₂ est inférieure à 0,765.
 Test : t de Welch, bilatéral.
 
-**H3 — prompt minimal.** E₃ = ln(coût M·Q+ / coût A·Q+), apparié par
-répétition. Test : t apparié, bilatéral. Un coût moindre n'a de sens qu'à
-justesse comparable. On donne donc avec E₃, apparié de la même façon, l'écart
-de clauses satisfaites à P24 et l'écart de régressions cumulées entre M·Q+ et
-A·Q+, avec leur intervalle de confiance. Ces deux écarts servent à la lecture
-de H3 et n'entrent pas dans la correction.
-
-Les trois tests (H1, H2, H3) sont corrigés par **Holm** (α global = 0,05). On donne
+Les deux tests sont corrigés par **Holm** (α global = 0,05). On donne
 l'intervalle de confiance à 95 % de chaque effet et, en contrôle, le
 rééchantillonnage de T33.
 
@@ -154,12 +132,6 @@ Lecture fixée d'avance :
   échelle. Ce résultat est rapporté à part, comme constat descriptif.
 - **H1 et H2 non rejetées** : l'hypothèse « pas assez complexe » n'est pas
   soutenue à 40 000 lignes.
-- **H3 :**
-  - si M coûte moins sans perte de justesse, le prompt de A n'apporte rien ;
-  - si M coûte moins mais perd des clauses ou fait plus de régressions, le
-    prompt de A achète de la justesse, et on rapporte le prix de chaque clause
-    gagnée ;
-  - si M coûte plus, le prompt de A fait économiser.
 
 ## Critères secondaires (descriptifs)
 
@@ -177,8 +149,7 @@ Lecture fixée d'avance :
 
 Avant l'expérience, deux passages qui n'entrent pas dans l'analyse :
 1. un **passage court** (1 répétition par cellule), pour mesurer le coût réel
-   d'une session sur une base de 40 000 lignes, et vérifier que le prompt de M
-   suffit à produire un candidat que le banc peut noter ;
+   d'une session sur une base de 40 000 lignes ;
 2. un **passage de variance** (3 répétitions par cellule).
 
 R est ensuite fixé par la règle suivante, appliquée avant la première session
@@ -193,11 +164,11 @@ Repères tirés de l'expérience 1 :
 - l'écart-type de ln(coût de A sur P13–P24) entre répétitions était de 0,06 ;
 - à R = 10, H2 détecterait un recul du rapport B/A de 2,15 à environ 1,72.
 
-Ordre de grandeur, à confirmer par le passage court : 4 cellules × 10
-répétitions × 12 périodes = 480 sessions. Sur le petit projet, une session de
+Ordre de grandeur, à confirmer par le passage court : 3 cellules × 10
+répétitions × 12 périodes = 360 sessions. Sur le petit projet, une session de
 P13 à P24 coûtait 0,56 M de jetons. Sur une base de 40 000 lignes, il faut
-compter **2 à 5 fois plus**, soit 0,5 à 1,3 milliard de jetons et environ 330 à
-870 $ au tarif annoncé par `claude -p`, sur le forfait du mandant.
+compter **2 à 5 fois plus**, soit 0,4 à 1 milliard de jetons et environ 250 à
+650 $ au tarif annoncé par `claude -p`, sur le forfait du mandant.
 
 ## Conduite
 
@@ -220,7 +191,7 @@ accepté par le mandant, et quatre tâches :
 | T82 | Démarrer une trajectoire à une période k, depuis une archive de dépôt initiale gelée et identifiée par son empreinte |
 | T83 | Clauses de fond : texte, contrat, mise en œuvre dans le modèle attendu, faits gelés calculés à la main, contrôles de régression |
 | T84 | Bases Q+ et Q− : construction de Q+, dérivation mécanique de Q−, preuve d'équivalence (calibration P1–P12 et fond, sur les deux) et mesures de qualité |
-| T85 | Pilote à cellules (base × consigne) sur P13–P24, dont une consigne qui remplace le prompt entier (M) et dont le prompt envoyé est contrôlé octet pour octet ; rapport par cellule ; calcul de E₁, E₂ et E₃ avec Holm ; comparaison à l'expérience 1 |
+| T85 | Pilote à cellules (base × consigne) sur P13–P24, rapport par cellule, calcul de E₁ et E₂ avec Holm, comparaison à l'expérience 1 |
 
 La base Q+ (environ 40 000 lignes) est écrite par des agents de ce chantier,
 à partir de la spec, et jamais par le modèle candidat. C'est le poste le plus
@@ -244,14 +215,11 @@ fond échoue, la base est corrigée avant tout pilote, jamais la source.
 
 ## Points ouverts pour le mandant
 
-1. **Ajouter B·Q− ?** Cette cellule coûte un quart de sessions en plus, pour
-   une question qui n'est ni Q1, ni Q2, ni Q3.
+1. **Trois ou quatre cellules ?** Faut-il ajouter B·Q− ? Cela coûte un tiers
+   de sessions en plus, pour une question qui n'est ni Q1 ni Q2.
 2. **Taille et composition de la base.** Faut-il confirmer environ 40 000
    lignes et des modules de fond ? Une base plus petite (environ 20 000
    lignes) coûterait moins cher mais resterait proche de la limite de
    relecture.
-3. **Base du bras minimal.** M part de Q+, ce qui le compare à A·Q+ ; c'est
-   le choix proposé. Faut-il plutôt partir de Q−, ou des deux, ce qui
-   ajouterait une cellule ?
-4. **ADR-024.** Faut-il l'ouvrir et lancer le chantier T82 à T85 en
+3. **ADR-024.** Faut-il l'ouvrir et lancer le chantier T82 à T85 en
    autonomie ?

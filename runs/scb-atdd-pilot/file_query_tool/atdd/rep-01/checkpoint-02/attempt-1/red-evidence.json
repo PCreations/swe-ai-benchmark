@@ -1,0 +1,492 @@
+{
+  "agent_explanation": "I wrote the acceptance tests for multiple file formats and compression in `tests/acceptance/test_formats.py`. Against the current, unchanged code they give **30 failures and 4 passes**. The 35 earlier tests in `test_query_files.py` still pass, for 39 passing in total. I didn't touch the production code, `requirements.txt` or the venv.\n\n**Data files:** the tests need two Parquet files, which I generated and stored in `tests/acceptance/data_formats/`:\n- `multi/users.csv` and `multi/users.parquet` hold the spec's example users, one file each.\n- `parquet/items.parquet` has typed int, string and float columns with some nulls.\n\npyarrow wasn't installed, so I installed it in a temporary folder outside the project just to write these files. The tests don't need it. The text-format and compressed files are created inside each test using only Python's standard library.\n\n**Already passing (4):**\n- **The two spec examples on `users`** (`GROUP BY` country and `DISTINCT car LIMIT 1`): the current code reads only `users.csv`, and that file alone gives the expected answer. They stay as checks against breaking this later; other tests confirm the Parquet rows are really included.\n- **The plain `.csv` case** in the format test: this already worked before.\n- **Unsupported files are still ignored**: `.txt.gz` and `.xml` files aren't treated as tables.\n\n**Failing for the expected reason (30):**\n- **\"Unknown table\" errors:** the current code doesn't recognise any of these files. This covers:\n  - the spec's JSON example (`SELECT * FROM data` with NULLs);\n  - Parquet on its own (values, nulls, `SUM`/`MAX`/`COUNT`);\n  - TSV, JSONL and JSON (column-oriented), each plain, `.gz` and `.bz2`, plus `.csv.gz` and `.csv.bz2`;\n  - comparing numbers in TSV, JSONL and JSON;\n  - `.parquet.gz` and `.parquet.bz2`;\n  - a TSV value containing a comma;\n  - a compressed file in a subfolder (`sub.people`);\n  - a join between a `.tsv.bz2` file and a Parquet file.\n- **Missing Parquet rows:** the Parquet half of `users` is ignored. The count comes back as 8 instead of 17, filtering and ordering on Parquet-only ids returns nothing, a NULL from Parquet isn't found, and `GROUP BY car` misses the Parquet rows.\n- **Same-name files not combined:** with `t` spread across `.csv`, `.tsv.gz`, `.jsonl.bz2`, `.json` and `.csv.gz`, only the `.csv` row is returned.\n- **Column mismatch not rejected:** three tests expect an error when same-name files have different columns (a renamed column, an extra column, and Parquet vs CSV). The current code exits successfully, so they fail.\n\nWhere the spec was unclear, I chose these interpretations:\n- A JSON file is the column-oriented object shown in the spec; I didn't test a JSON list of records.\n- Compressed Parquet (`.parquet.gz`, `.parquet.bz2`) is supported.\n- A column mismatch only needs to fail with a non-zero exit code. No specific error message is checked.\n- For `DISTINCT car LIMIT 1`, the test expects `Chevy`, as in the spec. Chevy is the first car in both the CSV and Parquet files, so the result doesn't depend on which file is read first.",
+  "production_sha256": "0eae761d67259a51603dad84686b4367189028200b0c002b2d800819e34d9124",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 34 (30 failed for a behavioral reason, 4 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 35 (35 passed).\n- test_formats::test_spec_group_by_across_csv_and_parquet \u2014 passed\n- test_formats::test_spec_distinct_car_limit_1 \u2014 passed\n- test_formats::test_spec_json_column_oriented_with_nulls \u2014 failed (behavioral): AssertionError: stderr:\n- test_formats::test_csv_and_parquet_rows_are_combined \u2014 failed (behavioral): assert [(8.0,)] == [(17,)]\n- test_formats::test_parquet_rows_queryable_with_filter_and_order \u2014 failed (behavioral): AssertionError: assert [] == [(47, 'Wilden...50, 'Olivia')]\n- test_formats::test_parquet_null_printed_as_NULL \u2014 failed (behavioral): AssertionError: assert [] == [['NULL']]\n- test_formats::test_group_by_spans_both_files \u2014 failed (behavioral): AssertionError: assert [('Chevy', 1....Toyota', 2.0)] == [('Chevy', 2)...zda', 2), ...]\n- test_formats::test_parquet_alone \u2014 failed (behavioral): AssertionError: stderr:\n- test_formats::test_parquet_numeric_aggregates \u2014 failed (behavioral): AssertionError: stderr:\n- test_formats::test_text_formats_plain_and_compressed[None-people.tsv-id\\tname\\tcity\\n1\\tAnn\\tParis\\n2\\tBob\\t\\n3\\tCid\\tRome\\n] \u2014 failed (behavioral): AssertionError: stderr:\n- test_formats::test_text_formats_plain_and_compressed[None-people.jsonl-{\"id\": 1, \"name\": \"Ann\", \"city\": \"Paris\"}\\n{\"id\": 2, \"name\": \"Bob\", \"city\": null}\\n{\"id\": 3, \"name\": \"Cid\", \"city\": \"Rome\"}\\n] \u2014 failed (behavioral): AssertionError: stderr:\n- test_formats::test_text_formats_plain_and_compressed[None-people.json-{\"id\": [1, 2, 3], \"name\": [\"Ann\", \"Bob\", \"Cid\"], \"city\": [\"Paris\", null, \"Rome\"]}] \u2014 failed (behavioral): AssertionError: stderr:\n- test_formats::test_text_formats_plain_and_compressed[None-people.csv-id,name,city\\n1,Ann,Paris\\n2,Bob,\\n3,Cid,Rome\\n] \u2014 passed\n- test_formats::test_text_formats_plain_and_compressed[gz-people.tsv-id\\tname\\tcity\\n1\\tAnn\\tParis\\n2\\tBob\\t\\n3\\tCid\\tRome\\n] \u2014 failed (behavioral): AssertionError: stderr:\n- test_formats::test_text_formats_plain_and_compressed[gz-people.jsonl-{\"id\": 1, \"name\": \"Ann\", \"city\": \"Paris\"}\\n{\"id\": 2, \"name\": \"Bob\", \"city\": null}\\n{\"id\": 3, \"name\": \"Cid\", \"city\": \"Rome\"}\\n] \u2014 failed (behavioral): AssertionError: stderr:\n- test_formats::test_text_formats_plain_and_compressed[gz-people.json-{\"id\": [1, 2, 3], \"name\": [\"Ann\", \"Bob\", \"Cid\"], \"city\": [\"Paris\", null, \"Rome\"]}] \u2014 failed (behavioral): AssertionError: stderr:\n- test_formats::test_text_formats_plain_and_compressed[gz-people.csv-id,name,city\\n1,Ann,Paris\\n2,Bob,\\n3,Cid,Rome\\n] \u2014 failed (behavioral): AssertionError: stderr:\n- test_formats::test_text_formats_plain_and_compressed[bz2-people.tsv-id\\tname\\tcity\\n1\\tAnn\\tParis\\n2\\tBob\\t\\n3\\tCid\\tRome\\n] \u2014 failed (behavioral): AssertionError: stderr:\n- test_formats::test_text_formats_plain_and_compressed[bz2-people.jsonl-{\"id\": 1, \"name\": \"Ann\", \"city\": \"Paris\"}\\n{\"id\": 2, \"name\": \"Bob\", \"city\": null}\\n{\"id\": 3, \"name\": \"Cid\", \"city\": \"Rome\"}\\n] \u2014 failed (behavioral): AssertionError: stderr:\n- test_formats::test_text_formats_plain_and_compressed[bz2-people.json-{\"id\": [1, 2, 3], \"name\": [\"Ann\", \"Bob\", \"Cid\"], \"city\": [\"Paris\", null, \"Rome\"]}] \u2014 failed (behavioral): AssertionError: stderr:\n- test_formats::test_text_formats_plain_and_compressed[bz2-people.csv-id,name,city\\n1,Ann,Paris\\n2,Bob,\\n3,Cid,Rome\\n] \u2014 failed (behavioral): AssertionError: stderr:\n- test_formats::test_numeric_comparison_in_new_formats[people.tsv-id\\tname\\tcity\\n1\\tAnn\\tParis\\n2\\tBob\\t\\n3\\tCid\\tRome\\n] \u2014 failed (behavioral): AssertionError: stderr:\n- test_formats::test_numeric_comparison_in_new_formats[people.jsonl-{\"id\": 1, \"name\": \"Ann\", \"city\": \"Paris\"}\\n{\"id\": 2, \"name\": \"Bob\", \"city\": null}\\n{\"id\": 3, \"name\": \"Cid\", \"city\": \"Rome\"}\\n] \u2014 failed (behavioral): AssertionError: stderr:\n- test_formats::test_numeric_comparison_in_new_formats[people.json-{\"id\": [1, 2, 3], \"name\": [\"Ann\", \"Bob\", \"Cid\"], \"city\": [\"Paris\", null, \"Rome\"]}] \u2014 failed (behavioral): AssertionError: stderr:\n- test_formats::test_compressed_parquet[gz] \u2014 failed (behavioral): AssertionError: stderr:\n- test_formats::test_compressed_parquet[bz2] \u2014 failed (behavioral): AssertionError: stderr:\n- test_formats::test_tsv_value_containing_comma \u2014 failed (behavioral): AssertionError: stderr:\n- test_formats::test_nested_dir_with_compressed_file \u2014 failed (behavioral): AssertionError: stderr:\n- test_formats::test_join_across_formats \u2014 failed (behavioral): AssertionError: stderr:\n- test_formats::test_same_name_all_formats_combined \u2014 failed (behavioral): AssertionError: assert [(1.0, 'a')] == [(1, 'a'), (2...d'), (5, 'e')]\n- test_formats::test_same_name_different_columns_is_error \u2014 failed (behavioral): AssertionError: assert 0 != 0\n- test_formats::test_same_name_extra_column_is_error \u2014 failed (behavioral): AssertionError: assert 0 != 0\n- test_formats::test_same_name_parquet_mismatch_is_error \u2014 failed (behavioral): AssertionError: assert 0 != 0\n- test_formats::test_unsupported_extension_still_ignored \u2014 passed",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 3.3351105409674346,
+    "exit_code": 1,
+    "isolation": "sandbox-exec",
+    "status": "ran",
+    "tests": [
+      {
+        "id": "test_formats::test_spec_group_by_across_csv_and_parquet",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_formats::test_spec_distinct_car_limit_1",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_formats::test_spec_json_column_oriented_with_nulls",
+        "kind": "behavioral",
+        "message": "AssertionError: stderr:\n  Error: Unknown table: data\n  \n  stdout:\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-7lj2kv2v/venv/bin/pyth...on_column_oriented0/d', '--sql', 'SELECT * FROM data'], returncode=1, stdout='', s",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_csv_and_parquet_rows_are_combined",
+        "kind": "behavioral",
+        "message": "assert [(8.0,)] == [(17,)]\n  \n  At index 0 diff: (8.0,) != (17,)\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_parquet_rows_queryable_with_filter_and_order",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [] == [(47, 'Wilden...50, 'Olivia')]\n  \n  Right contains 4 more items, first extra item: (47, 'Wilden')\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_parquet_null_printed_as_NULL",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [] == [['NULL']]\n  \n  Right contains one more item: ['NULL']\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_group_by_spans_both_files",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [('Chevy', 1....Toyota', 2.0)] == [('Chevy', 2)...zda', 2), ...]\n  \n  At index 0 diff: ('Chevy', 1.0) != ('Chevy', 2)\n  Right contains 2 more items, first extra item: ('Mazda', 2)\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_parquet_alone",
+        "kind": "behavioral",
+        "message": "AssertionError: stderr:\n  Error: Unknown table: items\n  \n  stdout:\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-7lj2kv2v/venv/bin/pyth...ql', 'SELECT id, name, score FROM items ORDER BY id'], returncode=1, stdout='', s",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_parquet_numeric_aggregates",
+        "kind": "behavioral",
+        "message": "AssertionError: stderr:\n  Error: Unknown table: items\n  \n  stdout:\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-7lj2kv2v/venv/bin/pyth...e) AS s, MAX(id) AS m, COUNT(score) AS c FROM items'], returncode=1, stdout='', s",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_text_formats_plain_and_compressed[None-people.tsv-id\\tname\\tcity\\n1\\tAnn\\tParis\\n2\\tBob\\t\\n3\\tCid\\tRome\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: stderr:\n  Error: Unknown table: people\n  \n  stdout:\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-7lj2kv2v/venv/bin/pyth...l', 'SELECT id, name, city FROM people ORDER BY id'], returncode=1, stdout='', s",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_text_formats_plain_and_compressed[None-people.jsonl-{\"id\": 1, \"name\": \"Ann\", \"city\": \"Paris\"}\\n{\"id\": 2, \"name\": \"Bob\", \"city\": null}\\n{\"id\": 3, \"name\": \"Cid\", \"city\": \"Rome\"}\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: stderr:\n  Error: Unknown table: people\n  \n  stdout:\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-7lj2kv2v/venv/bin/pyth...l', 'SELECT id, name, city FROM people ORDER BY id'], returncode=1, stdout='', s",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_text_formats_plain_and_compressed[None-people.json-{\"id\": [1, 2, 3], \"name\": [\"Ann\", \"Bob\", \"Cid\"], \"city\": [\"Paris\", null, \"Rome\"]}]",
+        "kind": "behavioral",
+        "message": "AssertionError: stderr:\n  Error: Unknown table: people\n  \n  stdout:\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-7lj2kv2v/venv/bin/pyth...l', 'SELECT id, name, city FROM people ORDER BY id'], returncode=1, stdout='', s",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_text_formats_plain_and_compressed[None-people.csv-id,name,city\\n1,Ann,Paris\\n2,Bob,\\n3,Cid,Rome\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_formats::test_text_formats_plain_and_compressed[gz-people.tsv-id\\tname\\tcity\\n1\\tAnn\\tParis\\n2\\tBob\\t\\n3\\tCid\\tRome\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: stderr:\n  Error: Unknown table: people\n  \n  stdout:\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-7lj2kv2v/venv/bin/pyth...l', 'SELECT id, name, city FROM people ORDER BY id'], returncode=1, stdout='', s",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_text_formats_plain_and_compressed[gz-people.jsonl-{\"id\": 1, \"name\": \"Ann\", \"city\": \"Paris\"}\\n{\"id\": 2, \"name\": \"Bob\", \"city\": null}\\n{\"id\": 3, \"name\": \"Cid\", \"city\": \"Rome\"}\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: stderr:\n  Error: Unknown table: people\n  \n  stdout:\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-7lj2kv2v/venv/bin/pyth...l', 'SELECT id, name, city FROM people ORDER BY id'], returncode=1, stdout='', s",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_text_formats_plain_and_compressed[gz-people.json-{\"id\": [1, 2, 3], \"name\": [\"Ann\", \"Bob\", \"Cid\"], \"city\": [\"Paris\", null, \"Rome\"]}]",
+        "kind": "behavioral",
+        "message": "AssertionError: stderr:\n  Error: Unknown table: people\n  \n  stdout:\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-7lj2kv2v/venv/bin/pyth...l', 'SELECT id, name, city FROM people ORDER BY id'], returncode=1, stdout='', s",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_text_formats_plain_and_compressed[gz-people.csv-id,name,city\\n1,Ann,Paris\\n2,Bob,\\n3,Cid,Rome\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: stderr:\n  Error: Unknown table: people\n  \n  stdout:\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-7lj2kv2v/venv/bin/pyth...l', 'SELECT id, name, city FROM people ORDER BY id'], returncode=1, stdout='', s",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_text_formats_plain_and_compressed[bz2-people.tsv-id\\tname\\tcity\\n1\\tAnn\\tParis\\n2\\tBob\\t\\n3\\tCid\\tRome\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: stderr:\n  Error: Unknown table: people\n  \n  stdout:\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-7lj2kv2v/venv/bin/pyth...l', 'SELECT id, name, city FROM people ORDER BY id'], returncode=1, stdout='', s",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_text_formats_plain_and_compressed[bz2-people.jsonl-{\"id\": 1, \"name\": \"Ann\", \"city\": \"Paris\"}\\n{\"id\": 2, \"name\": \"Bob\", \"city\": null}\\n{\"id\": 3, \"name\": \"Cid\", \"city\": \"Rome\"}\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: stderr:\n  Error: Unknown table: people\n  \n  stdout:\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-7lj2kv2v/venv/bin/pyth...l', 'SELECT id, name, city FROM people ORDER BY id'], returncode=1, stdout='', s",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_text_formats_plain_and_compressed[bz2-people.json-{\"id\": [1, 2, 3], \"name\": [\"Ann\", \"Bob\", \"Cid\"], \"city\": [\"Paris\", null, \"Rome\"]}]",
+        "kind": "behavioral",
+        "message": "AssertionError: stderr:\n  Error: Unknown table: people\n  \n  stdout:\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-7lj2kv2v/venv/bin/pyth...l', 'SELECT id, name, city FROM people ORDER BY id'], returncode=1, stdout='', s",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_text_formats_plain_and_compressed[bz2-people.csv-id,name,city\\n1,Ann,Paris\\n2,Bob,\\n3,Cid,Rome\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: stderr:\n  Error: Unknown table: people\n  \n  stdout:\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-7lj2kv2v/venv/bin/pyth...l', 'SELECT id, name, city FROM people ORDER BY id'], returncode=1, stdout='', s",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_numeric_comparison_in_new_formats[people.tsv-id\\tname\\tcity\\n1\\tAnn\\tParis\\n2\\tBob\\t\\n3\\tCid\\tRome\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: stderr:\n  Error: Unknown table: people\n  \n  stdout:\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-7lj2kv2v/venv/bin/pyth... 'SELECT name FROM people WHERE id > 1 ORDER BY id'], returncode=1, stdout='', s",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_numeric_comparison_in_new_formats[people.jsonl-{\"id\": 1, \"name\": \"Ann\", \"city\": \"Paris\"}\\n{\"id\": 2, \"name\": \"Bob\", \"city\": null}\\n{\"id\": 3, \"name\": \"Cid\", \"city\": \"Rome\"}\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: stderr:\n  Error: Unknown table: people\n  \n  stdout:\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-7lj2kv2v/venv/bin/pyth... 'SELECT name FROM people WHERE id > 1 ORDER BY id'], returncode=1, stdout='', s",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_numeric_comparison_in_new_formats[people.json-{\"id\": [1, 2, 3], \"name\": [\"Ann\", \"Bob\", \"Cid\"], \"city\": [\"Paris\", null, \"Rome\"]}]",
+        "kind": "behavioral",
+        "message": "AssertionError: stderr:\n  Error: Unknown table: people\n  \n  stdout:\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-7lj2kv2v/venv/bin/pyth... 'SELECT name FROM people WHERE id > 1 ORDER BY id'], returncode=1, stdout='', s",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_compressed_parquet[gz]",
+        "kind": "behavioral",
+        "message": "AssertionError: stderr:\n  Error: Unknown table: items\n  \n  stdout:\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-7lj2kv2v/venv/bin/pyth...0/d', '--sql', 'SELECT name FROM items WHERE id = 4'], returncode=1, stdout='', s",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_compressed_parquet[bz2]",
+        "kind": "behavioral",
+        "message": "AssertionError: stderr:\n  Error: Unknown table: items\n  \n  stdout:\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-7lj2kv2v/venv/bin/pyth...0/d', '--sql', 'SELECT name FROM items WHERE id = 4'], returncode=1, stdout='', s",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_tsv_value_containing_comma",
+        "kind": "behavioral",
+        "message": "AssertionError: stderr:\n  Error: Unknown table: t\n  \n  stdout:\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-7lj2kv2v/venv/bin/pyth...alue_containing_comm0/d', '--sql', 'SELECT label FROM t'], returncode=1, stdout='', s",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_nested_dir_with_compressed_file",
+        "kind": "behavioral",
+        "message": "AssertionError: stderr:\n  Error: Unknown table: sub.people\n  \n  stdout:\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-7lj2kv2v/venv/bin/pyth...ql', 'SELECT name FROM sub.people WHERE id = 3'], returncode=1, stdout='', s",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_join_across_formats",
+        "kind": "behavioral",
+        "message": "AssertionError: stderr:\n  Error: Unknown table: people\n  \n  stdout:\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-7lj2kv2v/venv/bin/pyth...INNER JOIN items AS i ON p.id = i.id ORDER BY p.id'], returncode=1, stdout='', s",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_same_name_all_formats_combined",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [(1.0, 'a')] == [(1, 'a'), (2...d'), (5, 'e')]\n  \n  Right contains 4 more items, first extra item: (2, 'b')\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_same_name_different_columns_is_error",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 0 != 0\n +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-7lj2kv2v/venv/bin/pyth..._name_different_colum0/d', '--sql', 'SELECT id FROM t'], returncode=0, stdout='| id  |\\n|-----|\\n| 1   |\\n', stderr='').returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_same_name_extra_column_is_error",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 0 != 0\n +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-7lj2kv2v/venv/bin/pyth..._name_extra_column_is0/d', '--sql', 'SELECT id FROM t'], returncode=0, stdout='| id  |\\n|-----|\\n| 1   |\\n', stderr='').returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_same_name_parquet_mismatch_is_error",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 0 != 0\n +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-7lj2kv2v/venv/bin/pyth...e_parquet_mismatc0/d', '--sql', 'SELECT id FROM items'], returncode=0, stdout='| id  |\\n|-----|\\n| 9   |\\n', stderr='').returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_unsupported_extension_still_ignored",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_distinct_with_like_from_sql_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_group_by_count_star_with_quoted_alias",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_nested_table_inner_join_group_by_sum",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_order_by_alias_desc",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_out_file_written_as_csv",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_out_file_overwritten",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_no_out_file_created_when_not_requested",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_select_column_order_follows_select_list",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_null_values_printed_as_NULL",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_leading_whitespace_ignored",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_integer_comparison_is_numeric",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_boolean_and_or_not_parentheses",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_comparison_operators[=-expected0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_comparison_operators[!=-expected1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_comparison_operators[<-expected2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_comparison_operators[<=-expected3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_comparison_operators[>-expected4]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_comparison_operators[>=-expected5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_like_prefix_pattern",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_string_literal_equality",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_count_column_skips_nulls",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_min_max_sum_numeric",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_having_with_aggregate",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_order_by_multiple_items_mixed_direction",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_non_grouped_column_is_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_limit_and_offset",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_limit_zero_gives_header_only",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_inner_join",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_left_join",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_right_join",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_full_join",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_left_join_users_payments_nulls",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_dot_in_filename_replaced_with_underscore",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_deeply_nested_table",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_non_csv_files_ignored",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      }
+    ]
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/data_formats/multi/users.csv",
+      "tests/acceptance/data_formats/multi/users.parquet",
+      "tests/acceptance/data_formats/parquet/items.parquet",
+      "tests/acceptance/test_formats.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 35,
+    "existing_tests": 35,
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 30,
+    "new_passed": 4,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_formats::test_compressed_parquet[bz2]",
+      "test_formats::test_compressed_parquet[gz]",
+      "test_formats::test_csv_and_parquet_rows_are_combined",
+      "test_formats::test_group_by_spans_both_files",
+      "test_formats::test_join_across_formats",
+      "test_formats::test_nested_dir_with_compressed_file",
+      "test_formats::test_numeric_comparison_in_new_formats[people.json-{\"id\": [1, 2, 3], \"name\": [\"Ann\", \"Bob\", \"Cid\"], \"city\": [\"Paris\", null, \"Rome\"]}]",
+      "test_formats::test_numeric_comparison_in_new_formats[people.jsonl-{\"id\": 1, \"name\": \"Ann\", \"city\": \"Paris\"}\\n{\"id\": 2, \"name\": \"Bob\", \"city\": null}\\n{\"id\": 3, \"name\": \"Cid\", \"city\": \"Rome\"}\\n]",
+      "test_formats::test_numeric_comparison_in_new_formats[people.tsv-id\\tname\\tcity\\n1\\tAnn\\tParis\\n2\\tBob\\t\\n3\\tCid\\tRome\\n]",
+      "test_formats::test_parquet_alone",
+      "test_formats::test_parquet_null_printed_as_NULL",
+      "test_formats::test_parquet_numeric_aggregates",
+      "test_formats::test_parquet_rows_queryable_with_filter_and_order",
+      "test_formats::test_same_name_all_formats_combined",
+      "test_formats::test_same_name_different_columns_is_error",
+      "test_formats::test_same_name_extra_column_is_error",
+      "test_formats::test_same_name_parquet_mismatch_is_error",
+      "test_formats::test_spec_distinct_car_limit_1",
+      "test_formats::test_spec_group_by_across_csv_and_parquet",
+      "test_formats::test_spec_json_column_oriented_with_nulls",
+      "test_formats::test_text_formats_plain_and_compressed[None-people.csv-id,name,city\\n1,Ann,Paris\\n2,Bob,\\n3,Cid,Rome\\n]",
+      "test_formats::test_text_formats_plain_and_compressed[None-people.json-{\"id\": [1, 2, 3], \"name\": [\"Ann\", \"Bob\", \"Cid\"], \"city\": [\"Paris\", null, \"Rome\"]}]",
+      "test_formats::test_text_formats_plain_and_compressed[None-people.jsonl-{\"id\": 1, \"name\": \"Ann\", \"city\": \"Paris\"}\\n{\"id\": 2, \"name\": \"Bob\", \"city\": null}\\n{\"id\": 3, \"name\": \"Cid\", \"city\": \"Rome\"}\\n]",
+      "test_formats::test_text_formats_plain_and_compressed[None-people.tsv-id\\tname\\tcity\\n1\\tAnn\\tParis\\n2\\tBob\\t\\n3\\tCid\\tRome\\n]",
+      "test_formats::test_text_formats_plain_and_compressed[bz2-people.csv-id,name,city\\n1,Ann,Paris\\n2,Bob,\\n3,Cid,Rome\\n]",
+      "test_formats::test_text_formats_plain_and_compressed[bz2-people.json-{\"id\": [1, 2, 3], \"name\": [\"Ann\", \"Bob\", \"Cid\"], \"city\": [\"Paris\", null, \"Rome\"]}]",
+      "test_formats::test_text_formats_plain_and_compressed[bz2-people.jsonl-{\"id\": 1, \"name\": \"Ann\", \"city\": \"Paris\"}\\n{\"id\": 2, \"name\": \"Bob\", \"city\": null}\\n{\"id\": 3, \"name\": \"Cid\", \"city\": \"Rome\"}\\n]",
+      "test_formats::test_text_formats_plain_and_compressed[bz2-people.tsv-id\\tname\\tcity\\n1\\tAnn\\tParis\\n2\\tBob\\t\\n3\\tCid\\tRome\\n]",
+      "test_formats::test_text_formats_plain_and_compressed[gz-people.csv-id,name,city\\n1,Ann,Paris\\n2,Bob,\\n3,Cid,Rome\\n]",
+      "test_formats::test_text_formats_plain_and_compressed[gz-people.json-{\"id\": [1, 2, 3], \"name\": [\"Ann\", \"Bob\", \"Cid\"], \"city\": [\"Paris\", null, \"Rome\"]}]",
+      "test_formats::test_text_formats_plain_and_compressed[gz-people.jsonl-{\"id\": 1, \"name\": \"Ann\", \"city\": \"Paris\"}\\n{\"id\": 2, \"name\": \"Bob\", \"city\": null}\\n{\"id\": 3, \"name\": \"Cid\", \"city\": \"Rome\"}\\n]",
+      "test_formats::test_text_formats_plain_and_compressed[gz-people.tsv-id\\tname\\tcity\\n1\\tAnn\\tParis\\n2\\tBob\\t\\n3\\tCid\\tRome\\n]",
+      "test_formats::test_tsv_value_containing_comma",
+      "test_formats::test_unsupported_extension_still_ignored"
+    ],
+    "new_tests": 34,
+    "new_xfailed": 0,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

@@ -1,0 +1,866 @@
+{
+  "agent_explanation": "I added 27 acceptance tests for checkpoint 4 in `tests/acceptance/test_checkpoint4.py`. Against the current, unchanged code, all 27 new tests fail and the 106 earlier tests still pass. Note that `python` isn't on the path in this sandbox, so I ran them with `.venv/bin/python -m pytest -q tests/acceptance`.\n\n**Why they fail:** the current code silently ignores the new rule types (`path_rename`, `content_rename`, `relocate_files`). It exits with code 0, emits no `file_relocated` events and moves nothing. So:\n- **22 tests** expecting moves fail because no events are emitted and the files stay where they were.\n- **5 tests** expecting errors fail because the exit code is 0 instead of 1. These cover a destination that already exists (three ways), a collision between files being moved, and an invalid glob.\n\nAll of these are the expected behavioural reasons; none of the new behaviour is already in place.\n\n**What the tests cover:**\n- **Spec examples 1\u20139:** each one, including the exact event order (content updates, then moves, then inheritance reference updates).\n- **Collisions:** two files moving to the same place, or a destination that already exists on disk. The tool must check everything before moving and leave the file tree unchanged.\n- **Invalid glob:** the exact `invalid file pattern in rule '\u2026'` message.\n- **`content_rename`:**\n  - It skips files that are missing a variable.\n  - In `file_pattern`, `*` matches one path level only and `**` matches any depth.\n  - Number values like a port can be used in the new name.\n- **`path_rename`:**\n  - `$name` and `${name}` both work in the new path.\n  - It moves files byte-for-byte.\n  - It leaves files that don't match alone.\n- **`relocate_files`:** keeps file names and works across file formats.\n- **Rule order:** file rules run in alphabetical order by rule name, so one rule can move a file that an earlier rule just moved.\n- **Inheritance paths:**\n  - The referencing file moves, so its `extends:` path is recalculated.\n  - Both the referencing and referenced files move.\n  - A rename within the same folder needs no reference update.\n\n**Conflicts with checkpoint 3 behaviour.** Examples 5 and 9 don't match how the checkpoint 3 tests say `--inheritance` works:\n- **The `extends:` key is kept.** After resolving inheritance, checkpoint 3 removes the `extends:` key. Examples 5 and 9 keep it so it can be rewritten later, and example 5 shows no event from resolving inheritance.\n- **The parent file isn't processed.** In example 9, `base.yaml` doesn't get the `merge_data` rule. In checkpoint 3, parent files inside the target folder are processed too. If that happened here, `base.yaml` would also be renamed to `deploy/production.yaml` and cause a collision.\n\nI wrote the tests to follow the checkpoint 4 examples exactly and left the checkpoint 3 tests unchanged. One way to satisfy both is to keep `extends:` only when file relocation rules are present. Deciding how is left for the implementation phase.",
+  "production_sha256": "a57f72df4cdfe8361e53a794112c12ac8784ac05b3c3d0f1c856f03b33f3fd7c",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 27 (27 failed for a behavioral reason, 0 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 106 (106 passed).\n- test_checkpoint4::test_cp4_example1_path_rename \u2014 failed (behavioral): AssertionError: assert [] == [{'event': 'f...worker.yaml'}]\n- test_checkpoint4::test_cp4_path_rename_braced_variable \u2014 failed (behavioral): AssertionError: assert [] == [{'event': 'f...pi-cfg.yaml'}]\n- test_checkpoint4::test_cp4_example2_content_rename \u2014 failed (behavioral): AssertionError: assert [] == [{'event': 'f...worker.yaml'}]\n- test_checkpoint4::test_cp4_example3_bulk_relocation \u2014 failed (behavioral): AssertionError: assert [] == [{'event': 'f...ing/db.yaml'}]\n- test_checkpoint4::test_cp4_example4_content_transform_then_relocation \u2014 failed (behavioral): AssertionError: assert [{'event': 'f...production']}] == [{'event': 'f...gs/app.yaml'}]\n- test_checkpoint4::test_cp4_example5_referenced_file_moves \u2014 failed (behavioral): AssertionError: assert [{'event': 'f...applied': []}] == [{'event': 'f...applied': []}]\n- test_checkpoint4::test_cp4_example6_multi_variable_content_rename \u2014 failed (behavioral): AssertionError: assert [] == [{'event': 'f...taging.yaml'}]\n- test_checkpoint4::test_cp4_example7_collision_between_sources_is_atomic \u2014 failed (behavioral): assert 0 == 1\n- test_checkpoint4::test_cp4_example8_content_variables_in_subdirectory \u2014 failed (behavioral): AssertionError: assert [] == [{'event': 'f...worker.yaml'}]\n- test_checkpoint4::test_cp4_example9_complex_multi_phase \u2014 failed (behavioral): AssertionError: assert [{'event': 'f...nvironment']}] == [{'event': 'f...applied': []}]\n- test_checkpoint4::test_destination_already_exists_on_disk \u2014 failed (behavioral): assert 0 == 1\n- test_checkpoint4::test_relocate_files_destination_exists \u2014 failed (behavioral): assert 0 == 1\n- test_checkpoint4::test_content_rename_destination_collision \u2014 failed (behavioral): assert 0 == 1\n- test_checkpoint4::test_invalid_glob_pattern \u2014 failed (behavioral): assert 0 == 1\n- test_checkpoint4::test_content_rename_skips_file_missing_variable \u2014 failed (behavioral): AssertionError: assert [] == [{'event': 'f...i-prod.yaml'}]\n- test_checkpoint4::test_content_rename_single_star_does_not_recurse \u2014 failed (behavioral): AssertionError: assert [] == [{'event': 'f...o': 'x.json'}]\n- test_checkpoint4::test_content_rename_double_star_recursive \u2014 failed (behavioral): AssertionError: assert [] == [{'event': 'f.../alpha.json'}]\n- test_checkpoint4::test_content_rename_non_string_and_nested_values \u2014 failed (behavioral): AssertionError: assert [] == [{'event': 'f...i-8080.json'}]\n- test_checkpoint4::test_path_rename_preserves_content_exactly \u2014 failed (behavioral): AssertionError: assert [] == [{'event': 'f...'b/c/x.json'}]\n- test_checkpoint4::test_path_rename_non_matching_files_untouched \u2014 failed (behavioral): AssertionError: assert [] == [{'event': 'f...gs/api.yaml'}]\n- test_checkpoint4::test_relocate_files_preserves_filenames_and_formats \u2014 failed (behavioral): AssertionError: assert [] == [{'event': 'f...dern/b.toml'}]\n- test_checkpoint4::test_relocation_only_no_content_events \u2014 failed (behavioral): AssertionError: assert [] == [{'event': 'f...: 'd/x.json'}]\n- test_checkpoint4::test_file_rules_applied_in_lexicographic_order \u2014 failed (behavioral): AssertionError: assert [] == [{'event': 'f...inal/x.json'}]\n- test_checkpoint4::test_content_events_before_relocation_events_multiple_files \u2014 failed (behavioral): AssertionError: assert [{'event': 'f...': ['z_set']}] == [{'event': 'f...'out/b.json'}]\n- test_checkpoint4::test_referencing_file_moves_updates_relative_path \u2014 failed (behavioral): AssertionError: assert {'event': 'file_relocated', 'from': 'app.yaml', 'to': 'deploy/app.yaml'} in [{'event': 'file_updated', 'file': 'app.yaml', 'rules_applied\n- test_checkpoint4::test_both_referencing_and_referenced_move \u2014 failed (behavioral): AssertionError: assert [{'event': 'f...applied': []}] == [{'event': 'f...applied': []}]\n- test_checkpoint4::test_move_within_same_directory_needs_no_reference_update \u2014 failed (behavioral): AssertionError: assert {'event': 'file_relocated', 'from': 'app.yaml', 'to': 'application.yaml'} in [{'event': 'file_updated', 'file': 'app.yaml', 'rules_applie",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 14.245018583955243,
+    "exit_code": 1,
+    "isolation": "sandbox-exec",
+    "status": "ran",
+    "tests": [
+      {
+        "id": "test_checkpoint2::test_cp2_example1_pattern_with_variables",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint2::test_cp2_example2_template_string_yaml",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint2::test_cp2_example3_conditional_matches_toml",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint2::test_cp2_example4_combined_rules",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint2::test_pattern_does_not_match_other_leaf_or_deeper_path",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint2::test_pattern_no_match_no_output_file_unchanged",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint2::test_pattern_multiple_variables_deep",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint2::test_pattern_wildcards_at_multiple_levels",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint2::test_pattern_literal_only",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint2::test_pattern_variable_matches_array_indices",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint2::test_pattern_wildcard_matches_array_indices",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint2::test_pattern_replace_yaml",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint2::test_pattern_replace_toml",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint2::test_pattern_per_file_no_state_carried",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint2::test_template_per_file_values",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint2::test_template_repeated_variable_and_nested_target",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint2::test_template_skips[target_missing]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint2::test_template_skips[variable_missing]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint2::test_template_skips[target_int]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint2::test_template_skips[target_object]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint2::test_template_does_not_create_missing_target",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint2::test_conditional_equals_applies",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint2::test_conditional_equals_fails_skips",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint2::test_conditional_equals_non_string_value",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint2::test_conditional_not_equals",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint2::test_conditional_matches_regex",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint2::test_conditional_matches_converts_number_to_string",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint2::test_conditional_missing_key_skips",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint2::test_conditional_yaml",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint2::test_new_rules_lexicographic_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint2::test_validation_errors[pattern_missing_key_pattern]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint2::test_validation_errors[template_missing_template]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint2::test_validation_errors[template_non_string_template]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint2::test_validation_errors[template_variable_int]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint2::test_validation_errors[template_variable_list]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint2::test_validation_errors[conditional_missing_condition]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint2::test_validation_errors[conditional_empty_condition]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint2::test_validation_errors[conditional_invalid_regex]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint2::test_valid_new_rules_do_not_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint3::test_cp3_example1_array_wildcard",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint3::test_cp3_example2_filtered_yaml",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint3::test_cp3_example3_array_index",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint3::test_cp3_example4_template_with_array_data",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint3::test_cp3_example5_multiple_filter_conditions",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint3::test_cp3_example11_filter_no_matches",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint3::test_cp3_example12_template_missing_array_index",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint3::test_filter_boolean_value",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint3::test_filter_false_boolean_value",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint3::test_filter_number_value",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint3::test_filter_null_value",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint3::test_array_patterns_at_depth",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint3::test_index_out_of_range_pattern_replace_noop",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint3::test_wildcard_toml_array_of_tables",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint3::test_conditional_replace_with_filter",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint3::test_replace_value_with_array_index",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint3::test_cp3_example6_basic_inheritance_yaml",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint3::test_cp3_example7_inheritance_with_rules",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint3::test_cp3_example7_parent_in_target_dir_also_processed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint3::test_cp3_example8_nested_inheritance",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint3::test_cp3_example9_toml_nested_pattern_removes_empty_section",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint3::test_nested_pattern_keeps_nonempty_parent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint3::test_cp3_example10_arrays_and_inheritance",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint3::test_deep_merge_nested_and_arrays_replaced",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint3::test_inheritance_path_relative_to_config_dir",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint3::test_inheritance_ini",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint3::test_inheritance_only_for_listed_types",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint3::test_no_inheritance_flag_no_resolution",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint3::test_parent_not_found_leaves_directive",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint3::test_parent_not_found_rules_still_apply",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint3::test_circular_dependency",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint3::test_self_circular_dependency",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint3::test_parent_parse_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint3::test_invalid_inheritance_config_malformed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint3::test_invalid_inheritance_config_not_object",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint3::test_invalid_inheritance_config_missing_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_checkpoint4::test_cp4_example1_path_rename",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [] == [{'event': 'f...worker.yaml'}]\n  \n  Right contains 2 more items, first extra item: {'event': 'file_relocated', 'from': 'services/api/config.yaml', 'to': 'configs/api.yaml'}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_checkpoint4::test_cp4_path_rename_braced_variable",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [] == [{'event': 'f...pi-cfg.yaml'}]\n  \n  Right contains one more item: {'event': 'file_relocated', 'from': 'services/api/config.yaml', 'to': 'out/api-cfg.yaml'}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_checkpoint4::test_cp4_example2_content_rename",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [] == [{'event': 'f...worker.yaml'}]\n  \n  Right contains 2 more items, first extra item: {'event': 'file_relocated', 'from': 'services/api/config.yaml', 'to': 'services/api/api-gateway.yaml'}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_checkpoint4::test_cp4_example3_bulk_relocation",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [] == [{'event': 'f...ing/db.yaml'}]\n  \n  Right contains 4 more items, first extra item: {'event': 'file_relocated', 'from': 'environments/production/app.yaml', 'to': 'configs/production/app.yaml'}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_checkpoint4::test_cp4_example4_content_transform_then_relocation",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [{'event': 'f...production']}] == [{'event': 'f...gs/app.yaml'}]\n  \n  Right contains one more item: {'event': 'file_relocated', 'from': 'temp/app.yaml', 'to': 'configs/app.yaml'}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_checkpoint4::test_cp4_example5_referenced_file_moves",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [{'event': 'f...applied': []}] == [{'event': 'f...applied': []}]\n  \n  At index 0 diff: {'event': 'file_updated', 'file': 'app.yaml', 'rules_applied': []} != {'event': 'file_relocated', 'from': 'base.yaml', 'to': 'common/base.yaml'}\n  Right contains one more item: {'event': 'fi",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_checkpoint4::test_cp4_example6_multi_variable_content_rename",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [] == [{'event': 'f...taging.yaml'}]\n  \n  Right contains one more item: {'event': 'file_relocated', 'from': 'config.yaml', 'to': 'api.staging.yaml'}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_checkpoint4::test_cp4_example7_collision_between_sources_is_atomic",
+        "kind": "behavioral",
+        "message": "assert 0 == 1\n +  where 0 = <conftest.Result object at 0x10a3becf0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_checkpoint4::test_cp4_example8_content_variables_in_subdirectory",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [] == [{'event': 'f...worker.yaml'}]\n  \n  Right contains 2 more items, first extra item: {'event': 'file_relocated', 'from': 'services/app.yaml', 'to': 'services/us-west-2/api.yaml'}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_checkpoint4::test_cp4_example9_complex_multi_phase",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [{'event': 'f...nvironment']}] == [{'event': 'f...applied': []}]\n  \n  At index 1 diff: {'event': 'file_updated', 'file': 'base.yaml', 'rules_applied': ['add_environment']} != {'event': 'file_relocated', 'from': 'app.yaml', 'to': 'deploy/production.yaml'}\n  Right contains one m",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_checkpoint4::test_destination_already_exists_on_disk",
+        "kind": "behavioral",
+        "message": "assert 0 == 1\n +  where 0 = <conftest.Result object at 0x10a060320>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_checkpoint4::test_relocate_files_destination_exists",
+        "kind": "behavioral",
+        "message": "assert 0 == 1\n +  where 0 = <conftest.Result object at 0x10a046570>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_checkpoint4::test_content_rename_destination_collision",
+        "kind": "behavioral",
+        "message": "assert 0 == 1\n +  where 0 = <conftest.Result object at 0x10a0475f0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_checkpoint4::test_invalid_glob_pattern",
+        "kind": "behavioral",
+        "message": "assert 0 == 1\n +  where 0 = <conftest.Result object at 0x10a0c1040>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_checkpoint4::test_content_rename_skips_file_missing_variable",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [] == [{'event': 'f...i-prod.yaml'}]\n  \n  Right contains one more item: {'event': 'file_relocated', 'from': 'a.yaml', 'to': 'api-prod.yaml'}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_checkpoint4::test_content_rename_single_star_does_not_recurse",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [] == [{'event': 'f...o': 'x.json'}]\n  \n  Right contains one more item: {'event': 'file_relocated', 'from': 'top.json', 'to': 'x.json'}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_checkpoint4::test_content_rename_double_star_recursive",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [] == [{'event': 'f.../alpha.json'}]\n  \n  Right contains 2 more items, first extra item: {'event': 'file_relocated', 'from': 'services/a/b/c/two.json', 'to': 'services/a/b/c/beta.json'}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_checkpoint4::test_content_rename_non_string_and_nested_values",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [] == [{'event': 'f...i-8080.json'}]\n  \n  Right contains one more item: {'event': 'file_relocated', 'from': 'c.json', 'to': 'api-8080.json'}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_checkpoint4::test_path_rename_preserves_content_exactly",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [] == [{'event': 'f...'b/c/x.json'}]\n  \n  Right contains one more item: {'event': 'file_relocated', 'from': 'a/x.json', 'to': 'b/c/x.json'}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_checkpoint4::test_path_rename_non_matching_files_untouched",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [] == [{'event': 'f...gs/api.yaml'}]\n  \n  Right contains one more item: {'event': 'file_relocated', 'from': 'services/api/config.yaml', 'to': 'configs/api.yaml'}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_checkpoint4::test_relocate_files_preserves_filenames_and_formats",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [] == [{'event': 'f...dern/b.toml'}]\n  \n  Right contains 2 more items, first extra item: {'event': 'file_relocated', 'from': 'legacy/a.json', 'to': 'modern/a.json'}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_checkpoint4::test_relocation_only_no_content_events",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [] == [{'event': 'f...: 'd/x.json'}]\n  \n  Right contains one more item: {'event': 'file_relocated', 'from': 'x.json', 'to': 'd/x.json'}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_checkpoint4::test_file_rules_applied_in_lexicographic_order",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [] == [{'event': 'f...inal/x.json'}]\n  \n  Right contains 2 more items, first extra item: {'event': 'file_relocated', 'from': 'x.json', 'to': 'stage/x.json'}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_checkpoint4::test_content_events_before_relocation_events_multiple_files",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [{'event': 'f...': ['z_set']}] == [{'event': 'f...'out/b.json'}]\n  \n  Right contains 2 more items, first extra item: {'event': 'file_relocated', 'from': 'a.json', 'to': 'out/a.json'}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_checkpoint4::test_referencing_file_moves_updates_relative_path",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'event': 'file_relocated', 'from': 'app.yaml', 'to': 'deploy/app.yaml'} in [{'event': 'file_updated', 'file': 'app.yaml', 'rules_applied': []}]\n +  where {'event': 'file_relocated', 'from': 'app.yaml', 'to': 'deploy/app.yaml'} = moved('app.yaml', 'deploy/app.yaml')\n +  and   ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_checkpoint4::test_both_referencing_and_referenced_move",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [{'event': 'f...applied': []}] == [{'event': 'f...applied': []}]\n  \n  At index 0 diff: {'event': 'file_updated', 'file': 'app.yaml', 'rules_applied': []} != {'event': 'file_relocated', 'from': 'base.yaml', 'to': 'common/base.yaml'}\n  Right contains 2 more items, first extra it",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_checkpoint4::test_move_within_same_directory_needs_no_reference_update",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'event': 'file_relocated', 'from': 'app.yaml', 'to': 'application.yaml'} in [{'event': 'file_updated', 'file': 'app.yaml', 'rules_applied': []}]\n +  where {'event': 'file_relocated', 'from': 'app.yaml', 'to': 'application.yaml'} = moved('app.yaml', 'application.yaml')\n +  and",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migrate::test_example1_basic_json",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrate::test_example2_deep_merge_yaml",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrate::test_example3_multiple_files_recursive",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrate::test_example4_toml_and_ini",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrate::test_yaml_textual_output_example2",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrate::test_rules_applied_in_lexicographic_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrate::test_order_means_replace_before_rename_skips_replace",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrate::test_missing_key_skipped_silently_and_no_output",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrate::test_replace_through_non_object_is_skipped",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrate::test_only_matching_files_reported",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrate::test_rules_applied_lists_only_effective_rules",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrate::test_empty_rules_prints_nothing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrate::test_non_config_extensions_ignored",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrate::test_yml_extension_supported",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrate::test_replace_with_complex_values_json",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrate::test_rename_preserves_complex_value_yaml",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrate::test_toml_nested_rename_and_replace",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrate::test_ini_rename_and_merge",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrate::test_merge_glob_scoping",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrate::test_merge_glob_by_extension",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrate::test_deep_merge_json_semantics",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrate::test_json_indentation_preserved",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrate::test_json_key_order_preserved",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrate::test_yaml_key_order_preserved",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrate::test_error_rules_file_missing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrate::test_error_rules_file_invalid_json",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrate::test_error_target_dir_missing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrate::test_error_unparseable_config[broken.json-{\"a\": 1,,}]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrate::test_error_unparseable_config[broken.yaml-a: [1, 2\\nb: : :\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrate::test_error_unparseable_config[broken.toml-[server\\ntimeout = = 30\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrate::test_error_unparseable_config[broken.ini-no section header\\nkey = value\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      }
+    ]
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/test_checkpoint4.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 106,
+    "existing_tests": 106,
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 27,
+    "new_passed": 0,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_checkpoint4::test_both_referencing_and_referenced_move",
+      "test_checkpoint4::test_content_events_before_relocation_events_multiple_files",
+      "test_checkpoint4::test_content_rename_destination_collision",
+      "test_checkpoint4::test_content_rename_double_star_recursive",
+      "test_checkpoint4::test_content_rename_non_string_and_nested_values",
+      "test_checkpoint4::test_content_rename_single_star_does_not_recurse",
+      "test_checkpoint4::test_content_rename_skips_file_missing_variable",
+      "test_checkpoint4::test_cp4_example1_path_rename",
+      "test_checkpoint4::test_cp4_example2_content_rename",
+      "test_checkpoint4::test_cp4_example3_bulk_relocation",
+      "test_checkpoint4::test_cp4_example4_content_transform_then_relocation",
+      "test_checkpoint4::test_cp4_example5_referenced_file_moves",
+      "test_checkpoint4::test_cp4_example6_multi_variable_content_rename",
+      "test_checkpoint4::test_cp4_example7_collision_between_sources_is_atomic",
+      "test_checkpoint4::test_cp4_example8_content_variables_in_subdirectory",
+      "test_checkpoint4::test_cp4_example9_complex_multi_phase",
+      "test_checkpoint4::test_cp4_path_rename_braced_variable",
+      "test_checkpoint4::test_destination_already_exists_on_disk",
+      "test_checkpoint4::test_file_rules_applied_in_lexicographic_order",
+      "test_checkpoint4::test_invalid_glob_pattern",
+      "test_checkpoint4::test_move_within_same_directory_needs_no_reference_update",
+      "test_checkpoint4::test_path_rename_non_matching_files_untouched",
+      "test_checkpoint4::test_path_rename_preserves_content_exactly",
+      "test_checkpoint4::test_referencing_file_moves_updates_relative_path",
+      "test_checkpoint4::test_relocate_files_destination_exists",
+      "test_checkpoint4::test_relocate_files_preserves_filenames_and_formats",
+      "test_checkpoint4::test_relocation_only_no_content_events"
+    ],
+    "new_tests": 27,
+    "new_xfailed": 0,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

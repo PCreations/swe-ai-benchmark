@@ -128,6 +128,14 @@ uv run scb-atdd doctor --probe-isolation
 
 The second must report `canary unreadable`. If it reports `ISOLATION BREACH`, stop here.
 
+## 6b. Calibrate the reference solutions (no quota, once per study)
+
+```bash
+uv run scb-atdd calibrate
+```
+
+This lists the checkpoints where even the official reference solution fails some hidden tests, in your Docker environment. The report uses it for the `strict_vs_reference` outcome.
+
 ## 7. Review the plan (no quota)
 
 ```bash

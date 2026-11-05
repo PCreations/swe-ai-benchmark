@@ -262,3 +262,14 @@ def test_redact_jsonl_keeps_json_valid():
     obj = json.loads(out.splitlines()[0])
     assert "@pytest.fixture" in obj["result"] and "ABCDEFGHIJKLMNOP" not in obj["result"]
     assert "me@example.com" not in obj["result"] and "a@b.com" not in out
+
+
+def test_temp_roots_never_include_the_invocations_own_tmp(tmp_path):
+    base = tmp_path / "tmproot"
+    (base / "claude-501" / "-Users-x-other-project").mkdir(parents=True)
+    (base / "scb-old").mkdir()
+    mine = base / "scb-mine"
+    mine.mkdir()
+    roots = sandbox.temp_roots({"TMPDIR": str(base)}, keep=mine, tmp_dirs=[base])
+    assert (base / "claude-501").resolve() in roots and (base / "scb-old").resolve() in roots
+    assert mine.resolve() not in roots and base.resolve() not in roots  # ancestor of own tmp excluded

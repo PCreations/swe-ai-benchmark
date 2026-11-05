@@ -347,3 +347,32 @@ def test_pytest_decorators_in_output_do_not_break_parsing_and_files_stay_valid_j
     out = Path(res.stdout_path).read_text()
     assert "me@example.com" not in out and "@pytest.fixture" in out
     assert json.loads(Path(res.tool_trace_path).read_text().splitlines()[0])["name"] == "Write"
+
+
+def test_each_invocation_gets_a_fresh_private_tmpdir_and_shared_temp_is_protected(env, fake_claude, tmp_path):
+    """Regression (pilot 2026-11-05): agents shared Claude Code's temp root across trajectories."""
+    user_tmp = tmp_path / "user-T"
+    user_tmp.mkdir()
+    stale = Path("/tmp") / "scb-stale-test-leftover"
+    stale.mkdir(exist_ok=True)
+    try:
+        fake_claude.set(mode="success", write_tmp=True)
+        agent, _ = make_agent(env, parent_env={**env.parent_env, "TMPDIR": str(user_tmp)})
+        res = agent.run("x", env.workspace, env.artifacts, ID)
+        calls = fake_claude.calls()
+        child_env = calls[0]["env"]
+        tmp = Path(child_env["TMPDIR"])
+        assert child_env["CLAUDE_CODE_TMPDIR"] == str(tmp) and tmp.name.startswith("scb-")
+        assert calls[1]["tmp_mode"] == "0o700"
+        assert not tmp.exists()  # deleted after the invocation
+        settings = json.loads((env.artifacts / "claude-settings.json").read_text())
+        deny = settings["sandbox"]["filesystem"]["denyRead"]
+        assert "/" + str(user_tmp.resolve()) in deny and "/" + str(stale.resolve()) in deny
+        assert "/" + str(tmp) in settings["sandbox"]["filesystem"]["allowWrite"]
+        assert not any(d == "/" + str(tmp) or str(tmp).startswith(d[1:] + "/") for d in deny)
+        assert res.status == cp.SUCCESS
+        fake_claude.record_path.unlink()
+        agent.run("x", env.workspace, env.artifacts / "2", ID)
+        assert Path(fake_claude.calls()[0]["env"]["TMPDIR"]) != tmp  # never shared between invocations
+    finally:
+        stale.rmdir()

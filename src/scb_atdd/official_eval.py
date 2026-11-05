@@ -135,7 +135,11 @@ class OfficialEvaluator:
             argv = [str(self.executable), "--quiet", "eval-snapshot", str(submission), "-p", problem,
                     "-c", checkpoint, "-e", str(self.environment_yaml), "-o", str(out_dir), "--json"]
             try:
-                proc = subprocess.run(argv, cwd=self.runner_dir, env=evaluator_env(self.parent_env, self.problems_dir),
+                env = evaluator_env(self.parent_env, self.problems_dir)
+                # Hidden tests are copied into the evaluator's temp workspace: keep it under
+                # runs/ (protected from agents), never in a shared /tmp.
+                env["TMPDIR"] = tmp
+                proc = subprocess.run(argv, cwd=self.runner_dir, env=env,
                                       capture_output=True, text=True, timeout=self.timeout,
                                       stdin=subprocess.DEVNULL, check=False)
             except subprocess.TimeoutExpired:

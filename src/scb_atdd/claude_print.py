@@ -22,8 +22,10 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
+import tempfile
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
@@ -31,7 +33,7 @@ from pathlib import Path
 
 from scb_atdd import auth
 from scb_atdd.config import FORBIDDEN_CLI_FLAGS, ConfigError, StudyConfig
-from scb_atdd.sandbox import IsolationError, SandboxPolicy, verify_isolation, write_settings
+from scb_atdd.sandbox import IsolationError, SandboxPolicy, temp_roots, verify_isolation, write_settings
 from scb_atdd.telemetry import UsageLedger, atomic_write_text, redact, redact_jsonl, redact_obj
 from scb_atdd.workspace import tree_changes, tree_digest
 
@@ -379,7 +381,23 @@ class ClaudePrintSubscriptionAgent:
 
     def run(self, prompt: str, cwd: Path, artifacts_dir: Path, identity: Mapping[str, str], *,
             max_turns: int | None = None, timeout_seconds: float | None = None) -> ClaudeRunResult:
-        """``max_turns``/``timeout_seconds`` narrow the configured limits (ATDD phases); never widen them."""
+        """``max_turns``/``timeout_seconds`` narrow the configured limits (ATDD phases); never widen them.
+
+        Every invocation gets a FRESH private temp dir (``TMPDIR`` and ``CLAUDE_CODE_TMPDIR``),
+        deleted afterwards. Otherwise Claude Code's shared temp root (e.g. ``/tmp/claude-<uid>``)
+        lets one trajectory see another's scratch files and the user's other sessions (pilot
+        2026-11-05). The user's real temp roots are added to the protected paths.
+        """
+        tmp = Path(tempfile.mkdtemp(prefix="scb-", dir="/tmp")).resolve()  # short path: socket length limits
+        os.chmod(tmp, 0o700)
+        try:
+            return self._run(prompt, cwd, artifacts_dir, identity, tmp=tmp, max_turns=max_turns,
+                             timeout_seconds=timeout_seconds)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def _run(self, prompt: str, cwd: Path, artifacts_dir: Path, identity: Mapping[str, str], *, tmp: Path,
+             max_turns: int | None, timeout_seconds: float | None) -> ClaudeRunResult:
         cwd = cwd.resolve()
         if max_turns is not None and not 0 < max_turns <= self.cfg.limits.max_turns:
             raise ConfigError(f"max_turns override {max_turns} outside (0, {self.cfg.limits.max_turns}]")
@@ -388,10 +406,13 @@ class ClaudePrintSubscriptionAgent:
         artifacts_dir = artifacts_dir.resolve()
         artifacts_dir.mkdir(parents=True, exist_ok=True)
         env, version, verdict = self.preflight()
+        env = {**env, "TMPDIR": str(tmp), "CLAUDE_CODE_TMPDIR": str(tmp)}
+        protected = (*self.protected_paths, *temp_roots(self.parent_env, keep=tmp))
 
         policy = SandboxPolicy(
             workspace=cwd,
-            protected_paths=self.protected_paths,
+            protected_paths=protected,
+            extra_write=(tmp,),
             tools=tuple(self.cfg.claude.tools),
             disallowed_tools=tuple(self.cfg.claude.disallowed_tools),
             network_allowed_domains=tuple(self.cfg.sandbox.network_allowed_domains),
@@ -478,7 +499,7 @@ class ClaudePrintSubscriptionAgent:
             estimated_api_equivalent_usd=usage["estimated_api_equivalent_usd"],
             subscription_incremental_cost=None,
             permission_denials=len(denials) if isinstance(denials, list) else None,
-            protected_path_references=protected_references(uses, self.protected_paths),
+            protected_path_references=protected_references(uses, protected),
             session_id=None,
             prompt_sha256=prompt_sha, settings_sha256=settings_sha,
             argv=argv if via_stdin else [*argv[:-1], "<prompt>"],

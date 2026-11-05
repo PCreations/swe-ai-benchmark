@@ -46,6 +46,7 @@ class SandboxPolicy:
     disallowed_tools: tuple[str, ...]
     network_allowed_domains: tuple[str, ...]
     permission_mode: str = "dontAsk"
+    extra_write: tuple[Path, ...] = ()  # e.g. the invocation's private temp dir
 
 
 SECRET_ENV_MARKERS = ("TOKEN", "SECRET", "CREDENTIAL", "PASSWORD", "SOCK")
@@ -70,6 +71,32 @@ def host_secret_paths(env: Mapping[str, str], homes_root: Path = Path("/home")) 
             if home.is_dir():
                 out += [home / p for p in SENSITIVE_HOME_PATHS if (home / p).exists()]
     return out
+
+
+def temp_roots(env: Mapping[str, str], *, keep: Path | None = None,
+               tmp_dirs: Sequence[Path] = (Path("/tmp"), Path("/private/tmp"))) -> list[Path]:
+    """Shared temp locations an agent must not browse: the user's own temp dir, Claude Code's
+    default temp roots (``/tmp/claude-*``) and leftovers of earlier invocations (``/tmp/scb-*``).
+
+    ``keep`` (the current invocation's private temp dir) and its ancestors are never returned,
+    so the agent keeps write access to its own temp dir.
+    """
+    keep = keep.resolve() if keep else None
+    out: list[Path] = []
+    if env.get("TMPDIR"):
+        out.append(Path(env["TMPDIR"]))
+    for base in tmp_dirs:
+        if base.is_dir():
+            out += sorted(base.glob("claude-*")) + sorted(base.glob("scb-*"))
+    result, seen = [], set()
+    for p in out:
+        r = p.resolve()
+        if keep is not None and (r == keep or r in keep.parents):
+            continue
+        if str(r) not in seen and r.exists():
+            seen.add(str(r))
+            result.append(r)
+    return result
 
 
 def default_protected_paths(project_root: Path, home: Path, extra: Iterable[str | Path] = (),
@@ -114,7 +141,7 @@ def build_settings(policy: SandboxPolicy) -> dict:
             "allowUnsandboxedCommands": False,  # no dangerouslyDisableSandbox escape hatch
             "autoAllowBashIfSandboxed": True,
             "filesystem": {
-                "allowWrite": [abs_rule(policy.workspace)],
+                "allowWrite": [abs_rule(policy.workspace), *(abs_rule(p) for p in policy.extra_write)],
                 "denyRead": [abs_rule(p) for p in policy.protected_paths],
             },
             "network": {"allowedDomains": list(policy.network_allowed_domains)},

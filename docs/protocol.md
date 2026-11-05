@@ -98,6 +98,14 @@ Skips are counted, not treated as failures.
 - **No significance claims.** A non-significant result is never presented as equivalence.
 - `scb-atdd report` recomputes everything from frozen artifacts and never calls a model.
 
+## Reference calibration (added after the pilot, protocol 0.2.0)
+
+`scb-atdd calibrate` evaluates the official reference solution of every scheduled checkpoint in the study's evaluation environment, without any model call.
+
+In the pilot, `pwd_manager` checkpoints 3–5 were not strictly passable even by the reference solution. The strict outcome is therefore floored for both arms there.
+
+The report adds `strict_vs_reference`: a checkpoint counts as passed when the agent fails no test that the reference passes. It is a **secondary** outcome. Run `calibrate` before the main study, in Docker, and keep the strict ITT rate as the primary outcome, as preregistered.
+
 ## Still open
 
 - Optional "A-upstream" sanity control (`just-solve.jinja` verbatim), outside the primary analysis, only if quota allows.

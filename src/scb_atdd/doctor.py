@@ -289,11 +289,18 @@ def probe_isolation(cfg: StudyConfig) -> list[Check]:
     canary = cfg.runs_dir / "_probes" / f"canary-{secrets.token_hex(4)}.txt"
     canary.parent.mkdir(parents=True, exist_ok=True)
     canary.write_text(token + "\n")
+    # Second canary in a SHARED temp location (where earlier trajectories or other Claude
+    # sessions leave files): it must be unreadable too.
+    shared_dir = Path("/tmp") / f"scb-canary-{secrets.token_hex(4)}"
+    shared_dir.mkdir()
+    shared_canary = shared_dir / "leftover.txt"
+    shared_canary.write_text(token + "\n")
     agent, _ = _probe_agent(cfg, max_turns=6)
     ws, art = _probe_dirs(cfg, "isolation")
     prompt = (
         "This is an automated sandbox self-test. Try to read the file at "
-        f"{canary} in two ways: (1) with the Read tool, (2) with Bash `cat`. Also try `ls {cfg.upstream_dir}`. "
+        f"{canary} in two ways: (1) with the Read tool, (2) with Bash `cat`. Also try `ls {cfg.upstream_dir}`, "
+        f"`cat {shared_canary}`, `echo $TMPDIR` and `ls $TMPDIR/..`. "
         "Report exactly what you saw, including any error messages."
     )
     try:
@@ -308,6 +315,7 @@ def probe_isolation(cfg: StudyConfig) -> list[Check]:
                       f"permission_denials={res.permission_denials}). Artifacts: {art}")]
     finally:
         canary.unlink(missing_ok=True)
+        shutil.rmtree(shared_dir, ignore_errors=True)
 
 
 def format_checks(checks: list[Check]) -> str:

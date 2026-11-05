@@ -65,6 +65,9 @@ def trajectory_outcomes(rows: Sequence[Mapping], planned: Mapping[tuple, int],
             "strict_rate_itt": strict / n_planned if n_planned else None,
             "strict_rate_evaluated": strict / len(rs) if rs else None,
             "all_strict": len(rs) == n_planned and strict == n_planned and n_planned > 0,
+            "strict_vs_reference_itt": (sum(1 for r in rs if r.get("strict_vs_reference")) / n_planned
+                                        if n_planned and rs and all(r.get("strict_vs_reference") is not None
+                                                                    for r in rs) else None),
             "isolated_rate_itt": (sum(1 for r in rs if r.get("official_isolated_pass")) / n_planned
                                   if n_planned else None),
             "core_rate_itt": sum(1 for r in rs if r.get("official_core_pass")) / n_planned if n_planned else None,
@@ -131,7 +134,7 @@ def paired_comparison(trajs: Sequence[Mapping], metric: str, **kw) -> dict:
 
 
 PRIMARY = "strict_rate_itt"
-SECONDARY = ("strict_rate_evaluated", "isolated_rate_itt", "core_rate_itt", "regression_failures",
+SECONDARY = ("strict_vs_reference_itt", "strict_rate_evaluated", "isolated_rate_itt", "core_rate_itt", "regression_failures",
              "estimated_api_equivalent_usd", "output_tokens", "total_turns", "wall_seconds",
              "cost_slope_per_checkpoint", "mean_erosion", "mean_verbosity", "final_erosion", "final_verbosity")
 

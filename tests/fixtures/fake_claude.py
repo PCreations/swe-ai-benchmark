@@ -61,6 +61,11 @@ def run_print(sc: dict, argv: list[str]) -> int:
         shutil.copytree(copy_dirs[call_index], os.getcwd(), dirs_exist_ok=True)
     with rec.open("a") as fh:
         fh.write(json.dumps({"argv": argv, "env": dict(os.environ), "cwd": os.getcwd(), "stdin": stdin}) + "\n")
+    if sc.get("write_tmp"):
+        tmp = Path(os.environ["TMPDIR"])
+        (tmp / "scratch.txt").write_text("agent scratch")
+        with rec.open("a") as fh:
+            fh.write(json.dumps({"tmp_mode": oct(tmp.stat().st_mode & 0o777), "tmp": str(tmp)}) + "\n")
     for rel, content in (sc.get("write_files") or {}).items():
         target = Path(os.getcwd()) / rel
         target.parent.mkdir(parents=True, exist_ok=True)

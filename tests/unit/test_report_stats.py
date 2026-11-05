@@ -163,3 +163,37 @@ def test_report_flags_waived_runs(study):
     stmod.atomic_manifest(study.cfg)
     out = R.write_report(study.cfg, with_quality=False, n_boot=10)
     assert "NOT study data" in (out / "report.md").read_text()
+
+
+def test_calibration_and_strict_vs_reference(study, monkeypatch):
+    """Reference-unpassable tests must not count against agents in the reference-relative outcome."""
+    from test_trajectory import FakeEvaluator as FE
+    (study.problem_dir / "solutions" / "checkpoint_2").mkdir(parents=True, exist_ok=True)
+    (study.problem_dir / "solutions" / "checkpoint_3").mkdir(parents=True, exist_ok=True)
+
+    class RefEval(FE):  # reference fails nothing at cp1, one test at cp2; agents' evaluator below
+        def evaluate(self, snapshot, problem, checkpoint, out_dir):
+            res = super().evaluate(snapshot, problem, checkpoint, out_dir)
+            data = {"tests": {f"{checkpoint}-Core": {"failed": ["t_unpassable"] if checkpoint == "checkpoint_2" else []}},
+                    "pass_counts": {"Core": 1}, "total_counts": {"Core": 1}}
+            (out_dir / "evaluation.json").write_text(json.dumps(data))
+            return res
+
+    class AgentEval(FE):  # agents fail the unpassable test at cp2, and a real test at cp3
+        def evaluate(self, snapshot, problem, checkpoint, out_dir):
+            res = super().evaluate(snapshot, problem, checkpoint, out_dir)
+            failed = {"checkpoint_2": ["t_unpassable"], "checkpoint_3": ["t_real"]}.get(checkpoint, [])
+            (out_dir / "evaluation.json").write_text(json.dumps({"tests": {f"{checkpoint}-Core": {"failed": failed}}}))
+            res.official_strict_pass = not failed
+            return res
+
+    make_runner(study, FakeAgent(), AgentEval()).run()
+    out = st.calibrate(study.cfg, RefEval())
+    summary = json.loads((out / "summary.json").read_text())
+    assert summary["toy/checkpoint_2"]["reference_failing"] == 1
+    assert st.calibrate(study.cfg, RefEval()) == out  # idempotent
+    rows, planned, status = R.collect(study.cfg)
+    assert [r["strict_vs_reference"] for r in rows] == [True, True, False]
+    assert [r["reference_passes_all"] for r in rows] == [True, False, True]
+    t = S.trajectory_outcomes(rows, planned, status)[0]
+    assert t["strict_rate_itt"] == pytest.approx(1 / 3) and t["strict_vs_reference_itt"] == pytest.approx(2 / 3)

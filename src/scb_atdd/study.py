@@ -286,3 +286,49 @@ def evaluate_pending(cfg: StudyConfig, evaluator: OfficialEvaluator | None = Non
             break  # a pre-submission checkpoint needs the agent: stop here
     export_results(cfg)
     return done
+
+
+def _failing_ids(evaluation_json: Path) -> list[str]:
+    data = json.loads(evaluation_json.read_text())
+    return sorted(f"{g}:{t}" for g, v in (data.get("tests") or {}).items() for t in v.get("failed", []))
+
+
+def calibrate(cfg: StudyConfig, evaluator: OfficialEvaluator | None = None) -> Path:
+    """Evaluate the official REFERENCE solution of every scheduled checkpoint (no model call).
+
+    Records which hidden tests even the reference fails in this evaluation environment, so the
+    report can tell agent failures from unpassable tests. Idempotent (existing results are kept).
+    """
+    import shutil
+    import tempfile
+    from scb_atdd.telemetry import atomic_write_text
+    evaluator = evaluator or make_evaluator(cfg)
+    out = study_dir(cfg) / "calibration"
+    limit = cfg.design.checkpoints_limit
+    summary = {}
+    for name, problem in load_problems(cfg).items():
+        for cp in (problem.checkpoints[:limit] if limit else problem.checkpoints):
+            dest = out / name / f"{cp}.json"
+            if not dest.exists():
+                ref = problem.path / "solutions" / cp
+                if not ref.is_dir():
+                    record = {"status": "no_reference_solution"}
+                else:
+                    (out / name).mkdir(parents=True, exist_ok=True)
+                    with tempfile.TemporaryDirectory(prefix="scb-cal-", dir=out / name) as tmp:
+                        snap = Path(tmp) / "reference"
+                        shutil.copytree(ref, snap)
+                        res = evaluator.evaluate(snap, name, cp, out / name / f"{cp}-eval")
+                    record = {"status": res.status, "error_detail": res.error_detail,
+                              "pass_counts": res.pass_counts, "total_counts": res.total_counts}
+                    if res.evaluation_json_path:
+                        failing = _failing_ids(Path(res.evaluation_json_path))
+                        record.update(reference_failing=failing,
+                                      reference_passes_all=res.status == "evaluated" and not failing)
+                record["environment"] = str(cfg.evaluation.environment)
+                atomic_write_text(dest, json.dumps(record, indent=2, sort_keys=True))
+            rec = json.loads(dest.read_text())
+            summary[f"{name}/{cp}"] = {"status": rec["status"],
+                                       "reference_failing": len(rec.get("reference_failing", []))}
+    atomic_write_text(out / "summary.json", json.dumps(summary, indent=2, sort_keys=True))
+    return out

@@ -124,6 +124,19 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_calibrate(args: argparse.Namespace) -> int:
+    from scb_atdd import study
+    cfg = _load(args.config)
+    out = study.calibrate(cfg)
+    summary = json.loads((out / "summary.json").read_text())
+    bad = {k: v for k, v in summary.items() if v["status"] != "evaluated" or v["reference_failing"]}
+    print(f"{len(summary)} checkpoints calibrated; {len(bad)} where the REFERENCE solution does not pass every test:")
+    for k, v in sorted(bad.items()):
+        print(f"  {k}: {v}")
+    print("(no model call made)")
+    return 0
+
+
 def cmd_eval(args: argparse.Namespace) -> int:
     from scb_atdd import study
     from scb_atdd.trajectory import StopRun
@@ -173,6 +186,9 @@ def build_parser() -> argparse.ArgumentParser:
     stt = sub.add_parser("status", help="progress of a running or stopped study (no model call)")
     stt.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     stt.set_defaults(func=cmd_status)
+    cal = sub.add_parser("calibrate", help="evaluate the official reference solutions (no model call)")
+    cal.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    cal.set_defaults(func=cmd_calibrate)
     e = sub.add_parser("eval", help="official evaluation of submitted snapshots (no model call)")
     e.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     e.set_defaults(func=cmd_eval)

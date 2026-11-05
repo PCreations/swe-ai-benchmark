@@ -38,6 +38,22 @@ def quality_pass(cfg: StudyConfig, *, force: bool = False, **kw) -> int:
     return done
 
 
+def _add_reference_comparison(cfg: StudyConfig, row: dict, adir: Path) -> None:
+    """strict_vs_reference: the agent fails no hidden test that the reference solution passes."""
+    cal = study_dir(cfg) / "calibration" / row["problem_id"] / f"{row['checkpoint_name']}.json"
+    ev = adir / "official-eval" / "evaluation.json"
+    row["reference_passes_all"] = row["strict_vs_reference"] = None
+    if not cal.exists() or not ev.exists():
+        return
+    c = json.loads(cal.read_text())
+    if "reference_failing" not in c:
+        return
+    data = json.loads(ev.read_text())
+    agent_failing = {f"{g}:{t}" for g, v in (data.get("tests") or {}).items() for t in v.get("failed", [])}
+    row["reference_passes_all"] = c["reference_passes_all"]
+    row["strict_vs_reference"] = agent_failing <= set(c["reference_failing"])
+
+
 def collect(cfg: StudyConfig) -> tuple[list[dict], dict, dict]:
     rows = []
     for rec, adir in _record_paths(cfg):
@@ -47,6 +63,7 @@ def collect(cfg: StudyConfig) -> tuple[list[dict], dict, dict]:
             qd = json.loads(q.read_text())
             row.update({k: qd["metrics"].get(k) for k in QUALITY_FIELDS})
             row["quality_removed_test_files"] = len(qd["removed_test_files"])
+        _add_reference_comparison(cfg, row, adir)
         rows.append(row)
     rows.sort(key=lambda r: (r["problem_id"], r["arm"], r["repetition_id"], r["checkpoint_index"]))
     planned, status = {}, {}

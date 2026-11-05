@@ -60,6 +60,21 @@ A hosted Claude Code session leaves its own secrets on disk: a session ingress-t
 
 An audit of all 22 tool calls of the smoke test found no access. The fix is generic: `host_secret_paths()` protects every path named by an environment variable containing TOKEN/SECRET/CREDENTIAL/PASSWORD/SOCK (and its directory), and the credential directories of every `/home/*`. Public CA bundles stay readable. `doctor` lists what it found (`sandbox.host_secrets`).
 
+## Shared temp directories (found in the pilot, fixed 2026-11-05)
+
+On macOS, Claude Code's sandbox gave agents a `$TMPDIR` inside Claude Code's **shared** temp root. That root holds per-project folders of the user's other Claude sessions, and it was never cleaned between trajectories. In the pilot:
+- 3 sessions listed it and saw names of the user's other projects;
+- agents used it as scratch space (287 commands);
+- an audit found no case where an agent used another trajectory's leftovers, but the channel between arms existed.
+
+On Linux the official evaluator also copied hidden tests into `/tmp` during evaluation.
+
+**Fix:**
+- every `claude -p` call gets a fresh private (0700) temp dir as `TMPDIR` and `CLAUDE_CODE_TMPDIR`, deleted afterwards;
+- the user's real temp dir, `/tmp/claude-*` and leftover `/tmp/scb-*` are added to the protected paths;
+- the evaluator's `TMPDIR` lives under `runs/`;
+- `doctor --probe-isolation` plants a second canary in a shared temp location.
+
 ## Residual risks (documented, not hidden)
 
 - **Shared temporary directories.** The sandbox may allow writes to system temp directories. An agent could leave notes there that a later trajectory reads. Mitigation for the main study: a dedicated OS user, with temp directories cleared between trajectories.

@@ -207,3 +207,13 @@ def test_calibrate_reports_progress_and_skips_done(study):
     lines.clear()
     st.calibrate(study.cfg, FE(), progress=lines.append)
     assert lines[0] == "[1/3] toy/checkpoint_1: already calibrated"
+
+
+def test_metrics_ignore_virtualenvs_of_any_name(tmp_path, fake_scb):
+    snap = tmp_path / "snap"
+    (snap / "env312" / "lib" / "python3.12" / "site-packages" / "big").mkdir(parents=True)
+    (snap / "env312" / "pyvenv.cfg").write_text("home = /usr/bin\n")
+    (snap / "env312" / "lib" / "python3.12" / "site-packages" / "big" / "mod.py").write_text("x = 1\n" * 500)
+    (snap / "main.py").write_text("x = 1\n")
+    q = M.compute_quality(snap, tmp_path / "q.json", command=fake_scb)
+    assert q["metrics"]["files_scanned"] == 1 and q["metrics"]["total_loc"] == 1

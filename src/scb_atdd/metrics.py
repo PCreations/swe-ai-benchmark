@@ -42,12 +42,17 @@ def is_test_path(rel: str) -> bool:
 
 
 def production_copy(snapshot: Path, dest: Path) -> list[str]:
-    """Copy the snapshot without test files. Returns the removed relative paths."""
+    """Copy the snapshot without test files and without virtualenvs/installed packages (any venv
+    name: directories holding pyvenv.cfg, and any site-packages). Returns the removed test paths."""
+    from scb_atdd.acceptance import _venv_dirs
+    venvs = _venv_dirs(snapshot)
     removed = []
     for p in sorted(snapshot.rglob("*")):
         if not p.is_file() or p.is_symlink():
             continue
         rel = p.relative_to(snapshot).as_posix()
+        if any(rel.startswith(v + "/") for v in venvs) or "site-packages" in Path(rel).parts:
+            continue
         if is_test_path(rel):
             removed.append(rel)
             continue

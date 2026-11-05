@@ -430,32 +430,91 @@ def red_summary(verdict: dict, run: SuiteRun, max_lines: int = 40) -> str:
 
 # ============================================================ TEST-phase allowlist
 
+def _venv_dirs(root: Path) -> set[str]:
+    """Relative dirs of Python virtualenvs of any name (they contain pyvenv.cfg): tooling, not code."""
+    out = set()
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        rel = Path(dirpath).relative_to(root).as_posix()
+        if "pyvenv.cfg" in filenames and rel != ".":
+            out.add(rel)
+            dirnames[:] = []  # do not descend into a venv
+    return out
+
+
 def tree_files(root: Path) -> dict[str, Path]:
-    return dict(iter_files(root, TEST_PHASE_IGNORE))
+    """Files (and symlinks) the TEST-phase allowlist and the production fingerprint look at."""
+    venvs = _venv_dirs(root)
+    return {rel: p for rel, p in iter_files(root, TEST_PHASE_IGNORE)
+            if not any(rel == v or rel.startswith(v + "/") for v in venvs)}
+
+
+def production_files(root: Path, acceptance_dir: str = ACCEPTANCE_DIR) -> dict[str, str]:
+    """Per-file fingerprint of production code: everything outside the acceptance dir and tooling."""
+    out = {}
+    for rel, p in tree_files(root).items():
+        if is_allowed_in_test_phase(rel, acceptance_dir):
+            continue
+        out[rel] = ("symlink:" + os.readlink(p)) if p.is_symlink() else hashlib_file(p)
+    return out
+
+
+def hashlib_file(p: Path) -> str:
+    import hashlib
+    h = hashlib.sha256()
+    with p.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 16), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def is_allowed_in_test_phase(rel: str, acceptance_dir: str = ACCEPTANCE_DIR) -> bool:
     return rel.startswith(acceptance_dir.rstrip("/") + "/")
 
 
+def _copy_entry(src: Path, dst: Path) -> None:
+    """Copy a file or a symlink (as a symlink), replacing whatever is at ``dst`` (file, link or dir)."""
+    if dst.is_symlink() or dst.is_file():
+        dst.unlink()
+    elif dst.is_dir():
+        shutil.rmtree(dst)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if src.is_symlink():
+        os.symlink(os.readlink(src), dst)
+    else:
+        shutil.copy2(src, dst)
+
+
 def freeze(workspace: Path, dest: Path) -> None:
-    """Copy of every non-noise file (used to revert disallowed TEST-phase edits)."""
+    """Exact copy of every non-noise file and symlink (used to revert disallowed TEST-phase edits)."""
     if dest.exists():
         shutil.rmtree(dest)
-    for rel, src in iter_files(workspace, TEST_PHASE_IGNORE):
-        if src.is_symlink():
-            continue
-        (dest / rel).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dest / rel)
+    for rel, src in tree_files(workspace).items():
+        _copy_entry(src, dest / rel)
     dest.mkdir(parents=True, exist_ok=True)
 
 
 def _same(a: Path, b: Path) -> bool:
+    if a.is_symlink() or b.is_symlink():
+        return a.is_symlink() and b.is_symlink() and os.readlink(a) == os.readlink(b)
     return a.stat().st_size == b.stat().st_size and a.read_bytes() == b.read_bytes()
 
 
+def _remove(path: Path, workspace: Path) -> None:
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.is_dir():
+        shutil.rmtree(path)
+    parent = path.parent  # drop directories the TEST phase created and that are now empty
+    while parent != workspace and parent.is_dir() and not any(parent.iterdir()):
+        parent.rmdir()
+        parent = parent.parent
+
+
 def enforce_test_phase_allowlist(workspace: Path, frozen: Path, acceptance_dir: str = ACCEPTANCE_DIR) -> dict:
-    """Revert every change outside the acceptance directory. Returns what was reverted."""
+    """Revert every change outside the acceptance directory (files AND symlinks). Returns what was reverted.
+
+    Virtualenvs (any directory with a pyvenv.cfg) are tooling: never reverted, never a violation.
+    """
     before = tree_files(frozen)
     after = tree_files(workspace)
     added, modified, deleted = [], [], []
@@ -464,14 +523,13 @@ def enforce_test_phase_allowlist(workspace: Path, frozen: Path, acceptance_dir: 
             continue
         if rel not in before:
             added.append(rel)
-            after[rel].unlink()
+            _remove(workspace / rel, workspace)
         elif rel not in after:
             deleted.append(rel)
-            (workspace / rel).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(before[rel], workspace / rel)
+            _copy_entry(before[rel], workspace / rel)
         elif not _same(before[rel], after[rel]):
             modified.append(rel)
-            shutil.copy2(before[rel], workspace / rel)
+            _copy_entry(before[rel], workspace / rel)
     acc_changes = sorted(
         r for r in set(before) | set(after)
         if is_allowed_in_test_phase(r, acceptance_dir)
@@ -479,6 +537,13 @@ def enforce_test_phase_allowlist(workspace: Path, frozen: Path, acceptance_dir: 
     )
     return {"reverted_added": added, "reverted_modified": modified, "reverted_deleted": deleted,
             "changed_production": bool(added or modified or deleted), "acceptance_changes": acc_changes}
+
+
+def production_mismatch(before: dict[str, str], after: dict[str, str], limit: int = 20) -> list[str]:
+    """Paths whose production fingerprint differs (diagnostic for the post-revert check)."""
+    diff = [f"{'+' if r not in before else '-' if r not in after else '~'} {r}"
+            for r in sorted(set(before) | set(after)) if before.get(r) != after.get(r)]
+    return diff[:limit] + ([f"... {len(diff) - limit} more"] if len(diff) > limit else [])
 
 
 # ============================================================ anti-weakening

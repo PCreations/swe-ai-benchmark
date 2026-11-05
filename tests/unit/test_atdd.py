@@ -459,3 +459,71 @@ def test_sandbox_exec_profile_resolves_symlinked_paths(tmp_path):
     prof = acc.sandbox_exec_profile(root=link, hide=[link])
     assert str(real) in prof and f'"{link}"' not in prof
     assert "/private/var/folders" not in prof  # writes confined to the run root
+
+
+# ---------------------------------------------------- revert robustness (pilot 02 regression)
+
+def test_preexisting_symlinks_survive_the_test_phase_revert(tmp_path):
+    """A venv under any name (or any symlink) that existed before TEST must not be 'reverted'."""
+    import os
+    ws = tmp_path / "ws"
+    (ws / "env312" / "bin").mkdir(parents=True)
+    (ws / "env312" / "pyvenv.cfg").write_text("home = /usr/bin\n")
+    (ws / "env312" / "bin" / "python").symlink_to("/usr/bin/python3")
+    (ws / "data").mkdir()
+    (ws / "data" / "link.txt").symlink_to("../app.py")
+    (ws / "app.py").write_text("print(1)\n")
+    before = acc.production_files(ws)
+    acc.freeze(ws, tmp_path / "pre")
+    (ws / "tests" / "acceptance").mkdir(parents=True)
+    (ws / "tests" / "acceptance" / "test_x.py").write_text("def test(): pass\n")
+    diff = acc.enforce_test_phase_allowlist(ws, tmp_path / "pre")
+    assert diff["changed_production"] is False
+    assert (ws / "env312" / "bin" / "python").is_symlink() and os.readlink(ws / "data" / "link.txt") == "../app.py"
+    assert acc.production_mismatch(before, acc.production_files(ws)) == []
+
+
+def test_venv_created_during_test_phase_is_tooling_not_a_violation(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "app.py").write_text("print(1)\n")
+    acc.freeze(ws, tmp_path / "pre")
+    (ws / "testenv" / "lib").mkdir(parents=True)
+    (ws / "testenv" / "pyvenv.cfg").write_text("home = /usr/bin\n")
+    (ws / "testenv" / "lib" / "pytest.py").write_text("# installed package\n")
+    diff = acc.enforce_test_phase_allowlist(ws, tmp_path / "pre")
+    assert diff["changed_production"] is False and (ws / "testenv" / "pyvenv.cfg").exists()
+
+
+def test_revert_restores_symlinks_and_type_changes(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "app.py").write_text("print(1)\n")
+    (ws / "cfg").write_text("x=1\n")
+    (ws / "alias.py").symlink_to("app.py")
+    before = acc.production_files(ws)
+    acc.freeze(ws, tmp_path / "pre")
+    (ws / "cfg").unlink()
+    (ws / "cfg").mkdir()
+    (ws / "cfg" / "inner.py").write_text("y=2\n")  # file replaced by a directory
+    (ws / "alias.py").unlink()
+    (ws / "alias.py").symlink_to("other.py")  # symlink retargeted
+    (ws / "new_dir").mkdir()
+    (ws / "new_dir" / "x.py").write_text("z=3\n")
+    diff = acc.enforce_test_phase_allowlist(ws, tmp_path / "pre")
+    assert diff["changed_production"] is True
+    assert acc.production_mismatch(before, acc.production_files(ws)) == []
+    assert (ws / "cfg").read_text() == "x=1\n" and not (ws / "new_dir").exists()
+
+
+def test_revert_mismatch_stops_cleanly_with_the_offending_paths(study, monkeypatch):
+    monkeypatch.setattr(acc, "enforce_test_phase_allowlist",
+                        lambda ws, frozen, d=acc.ACCEPTANCE_DIR: {"reverted_added": [], "reverted_modified": [],
+                                                                   "reverted_deleted": [], "changed_production": False,
+                                                                   "acceptance_changes": []})
+    sneaky = lambda cwd: (cwd / "toy.py").write_text("print('early')\n")  # noqa: E731
+    r = make(study, AtddAgent({("atdd-test", 2): sneaky}))
+    with pytest.raises(T.StopRun, match="toy.py"):
+        r.run()
+    entry = r.state.cp("checkpoint_2")
+    assert entry["state"] == T.INTERRUPTED_INFRA and entry["history"][-1]["error_kind"] == "revert_mismatch"

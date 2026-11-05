@@ -397,8 +397,8 @@ class TrajectoryRunner:
         path = self.cp_dir(index - 1) / f"attempt-{prev['submitted_attempt']}" / "green-evidence.json"
         return json.loads(path.read_text())["verdict"]["all_ids"] if path.exists() else []
 
-    def _production_digest(self) -> str:
-        return tree_digest(self.workspace, ignore_globs=acc.TEST_PHASE_IGNORE | {f"{self.cfg.atdd.acceptance_dir}/*"})
+    def _production_files(self) -> dict[str, str]:
+        return acc.production_files(self.workspace, self.cfg.atdd.acceptance_dir)
 
     def _atdd(self, index, name, entry, cctx, adir, identity) -> cp.ClaudeRunResult:
         adir_ = self.cfg.atdd.acceptance_dir
@@ -410,7 +410,8 @@ class TrajectoryRunner:
 
         # ---- TEST phase: pre-change code frozen, tests only
         acc.freeze(self.workspace, adir / "pre-test")
-        production_before = self._production_digest()
+        production_before_files = self._production_files()
+        production_before = sha256_text(json.dumps(production_before_files, sort_keys=True))
         tests_before = acc.analyze_tests(self.workspace, adir_)
         test_prompt = prompts.render(self.cfg.prompts_dir, prompts.ATDD_TEST, cctx, phase_turn_budget=test_turns,
                                      gate_runs=self.cfg.atdd.gate_runs, python_version=self.cfg.atdd.python_version)
@@ -421,9 +422,13 @@ class TrajectoryRunner:
 
         # ---- allowlist: everything outside tests/acceptance is reverted, whatever the model claims
         diff = acc.enforce_test_phase_allowlist(self.workspace, adir / "pre-test", adir_)
-        production_after = self._production_digest()
-        if production_after != production_before:  # cannot happen after revert; refuse to continue if it does
-            raise IsolationError("production code differs from the frozen pre-test state after revert")
+        mismatch = acc.production_mismatch(production_before_files, self._production_files())
+        if mismatch:  # revert did not restore the frozen state: never continue on a doubtful base
+            entry["infra_attempts"] += 1
+            self.state.transition(name, INTERRUPTED_INFRA, error_kind="revert_mismatch", detail=mismatch,
+                                  resume_from="agent")
+            raise StopRun(f"{self.ctx.key} {name}: production code differs from the pre-test state after "
+                          f"revert: {mismatch}")
         self.state.transition(name, TEST_DIFF_VALIDATED, changed_production=diff["changed_production"],
                               reverted=len(diff["reverted_added"] + diff["reverted_modified"] + diff["reverted_deleted"]))
         self._assert_no_leak(name, "after test phase")

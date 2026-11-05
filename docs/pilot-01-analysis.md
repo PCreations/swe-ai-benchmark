@@ -67,7 +67,20 @@ The official **reference solution** of `pwd_manager` fails hidden tests at check
 
 ### 5b. Calibration preview (local evaluator, this container)
 
-_Pending: filled in once the calibration run completes._
+The reference solution does not pass every hidden test on 5 of the 32 checkpoints:
+
+| Checkpoint | Reference failures |
+|---|---|
+| `code_search` 4 | 1 |
+| `code_search` 5 | 1 |
+| `pwd_manager` 3 | 7 |
+| `pwd_manager` 4 | 25 |
+| `pwd_manager` 5 | 27 |
+
+- **The conclusion is unchanged.** The reference-relative outcome (`strict_vs_reference`) gives Δ = −2.4 pp, CI [−10.0, +4.6], identical to the strict outcome. Agents also fail tests that the reference passes, so the floors at 0% are **not** explained by unpassable tests alone.
+- **`pwd_manager` evaluation is non-deterministic.** The same reference solution in the same evaluator failed 15/29/32 tests on a first run and 7/25/27 on a second. These are interactive tests with timeouts, so the problem adds measurement noise to both arms.
+
+**For the main study:** run `calibrate` in Docker, ideally more than once, to identify flaky problems, and report results with and without them as a prespecified sensitivity analysis.
 
 ## 6. Harness issues found in the pilot (all fixed)
 
@@ -91,5 +104,21 @@ _Pending: filled in once the calibration run completes._
 1. `git pull` and bump `protocol_version` to `0.2.0` (harness changed). Use a new `study_id`.
 2. Re-run `doctor --probe-isolation` on the Mac: it now includes a shared-temp canary.
 3. Run `scb-atdd calibrate` over all 36 problems **in Docker** (no quota). Keep strict ITT as the primary outcome (as preregistered), with `strict_vs_reference` and the hidden-test pass fraction as prespecified secondary outcomes.
-4. Keep prompts, model, CLI version (pinned, auto-update disabled), budget and problem set rules unchanged.
+4. Keep model, CLI version (pinned, auto-update disabled), budget and problem set rules unchanged.
+   - **ATDD arm:** see §9. B ended 31/96 checkpoints with its own tests knowingly red. A green gate and a prompt clarification are proposed for protocol 0.2.0.
 5. Treat the pilot's core-test signal (§3) as a hypothesis to test, not as a result.
+
+## 9. Why B ended checkpoints with red acceptance tests
+
+In all 31 `red_remaining` checkpoints, B's final summary **explicitly acknowledges** a failing acceptance test:
+- in 26, its own last `pytest` run showed failures;
+- in 11, it judges the test itself wrong or contradictory with the spec (often a spec example that conflicts with a stated rule);
+- several times it says it **did not edit the test because "changes to acceptance tests are reviewed"**.
+
+The failing tests split between earlier checkpoints (33) and the current one (29).
+
+Two causes explain this:
+1. The harness verifies and records GREEN but does not require it before submission.
+2. The IMPLEMENT prompt ("do not delete, skip or weaken… changes are recorded and reviewed") discourages correcting a test the agent believes is wrong.
+
+The pilot's B arm was therefore "ATDD without a green gate", weaker than the plan's definition ("implement until the cumulative acceptance suite is green"). Hidden-test measurement is unaffected, but the treatment needs fixing before the main study.

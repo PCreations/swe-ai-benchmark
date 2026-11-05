@@ -1,14 +1,15 @@
 # Expérience F-PLATFORM-XL — pré-enregistrement
 
-    statut : CONCEPTION ARRÊTÉE par le mandant le 04/11/2026 (« 3 cellules,
-             40 000 lignes, ouvre l'ADR-024 et lance ») ; ADR-024 accepté.
-             Le texte est figé, champ « code » renseigné, avant la première
-             session de l'expérience. Toute modification d'ici là est datée
-             dans la section « Historique » en fin de document.
+    statut : FIGÉ le 05/11/2026, avant la première session de
+             l'expérience. Conception arrêtée par le mandant le 04/11/2026
+             (« 3 cellules, 40 000 lignes, ouvre l'ADR-024 et lance ») ;
+             ADR-024 accepté.
     rédigé le : 04/11/2026, à la demande du mandant (« Prépare le
              pré-enregistrement de l'option 2 »)
     suite de : experience-f-platform-resultats.md (expérience 1)
-    code : à fixer au commit où le chantier ci-dessous est prouvé à HEAD
+    code : f43d67c48d66d7c7a810e886599c3b359e827c4f (86/86 tâches prouvées
+             à HEAD par `bench resume`, sortie 3)
+    R : 10 (voir « Taille fixée »)
 
 ## Pourquoi cette expérience
 
@@ -183,6 +184,33 @@ P13 à P24 coûtait 0,56 M de jetons. Sur une base de 40 000 lignes, il faut
 compter **2 à 5 fois plus**, soit 0,4 à 1 milliard de jetons et environ 250 à
 650 $ au tarif annoncé par `claude -p`, sur le forfait du mandant.
 
+## Taille fixée (05/11/2026)
+
+Passages préalables, hors analyse :
+
+| Passage | Campagne | Sessions | E₁ par répétition | E₂ par répétition |
+|---|---|---|---|---|
+| court | `f-platform-xl-court-1` | 36/36 | −0,431 | 0,324 |
+| variance | `f-platform-xl-var-1` | 108/108 | −0,281 ; −0,255 ; −0,141 | 0,172 ; 0,212 ; 0,396 |
+
+Écart-type observé de E₁ au passage de variance : **0,0745** (n = 3).
+
+Application de la règle, t apparié bilatéral, |E₁| = ln(1,15) = 0,1398,
+puissance estimée par simulation (20 000 tirages, graine fixe) :
+- au seuil 0,05 : 5 répétitions suffisent (puissance 0,87) ;
+- au seuil 0,025, plus prudent puisque Holm peut l'imposer : 6 répétitions
+  (puissance 0,86).
+
+Les deux valeurs sont sous le plancher. **R = 10.** Le mandant n'a pas à être
+consulté (R ≤ 20).
+
+Coût attendu, d'après le passage de variance : environ 13 M de jetons par
+trajectoire A·Q+, 10 M pour A·Q−, 17 M pour B·Q+, soit environ 400 M de jetons
+pour les 30 trajectoires (360 sessions).
+
+Ces chiffres préalables ne sont pas des résultats : leur signe (E₁ < 0) ne
+modifie ni les hypothèses, ni les tests, ni la lecture fixée d'avance.
+
 ## Conduite
 
 - `bench pilot-conduct --provider claude-cli --live --mode live`, depuis une
@@ -252,3 +280,5 @@ source.
   `docs/spec.md` et `docs/api.md`.
 - 04/11/2026 : le mandant décide que Q− garde les commentaires (décision 4 ;
   ADR-024, décision 4, mise à jour en conséquence).
+- 05/11/2026 : passages court et de variance faits ; R = 10 par la règle ;
+  texte figé au commit de code f43d67c.

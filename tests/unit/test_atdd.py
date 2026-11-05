@@ -101,7 +101,8 @@ def test_atdd_trajectory_enforces_test_red_implement_green(study):
         red, green, rec = evidence(r, i, "red-evidence.json"), evidence(r, i, "green-evidence.json"), record(r, i)
         assert red["verdict"]["red_status"] == acc.RED_BEHAVIORAL and red["verdict"]["new_tests"] == 1
         assert red["verdict"]["existing_tests"] == i and red["verdict"]["existing_passed"] == i  # cumulative suite
-        assert green["verdict"]["green_status"] == acc.GREEN and green["verdict"]["tests"] == i + 1
+        assert green["verdict"]["green_status"] == acc.GATE_GREEN and green["verdict"]["tests"] == i + 1
+        assert green["verdict"]["exit_codes"] == [0, 0] and green["verdict"]["repair_rounds"] == 0
         assert rec["red_status"] == "red_behavioral" and rec["green_status"] == "green" and rec["red_valid"]
         assert rec["atdd_protocol_violation"] is False and rec["tests_weakened"] is False
         assert rec["invocations"] == 2 and rec["input_tokens"] == 20  # both phases counted
@@ -109,7 +110,8 @@ def test_atdd_trajectory_enforces_test_red_implement_green(study):
         assert rec["official_strict_pass"] is True and rec["test_phase_turn_fraction"] == 0.5
         adir = r.cp_dir(i) / "attempt-1"
         for rel in ("pre-test", "frozen-tests", "test-phase/invocation.json", "implementation/invocation.json",
-                    "red/junit.xml", "green/junit.xml", "snapshot/tests/acceptance"):
+                    "red/junit.xml", "red-2/junit.xml", "gate-0-1/junit.xml", "gate-0-2/junit.xml",
+                    "snapshot/tests/acceptance"):
             assert (adir / rel).exists(), rel
     assert red["agent_explanation"] == "explanation for atdd-test 3"
 
@@ -203,11 +205,70 @@ def test_test_phase_modifying_existing_tests_is_flagged(study):
     assert record(r, 1)["tests_weakened"] is True
 
 
-def test_green_red_remaining_when_implementation_is_wrong(study):
-    broken = lambda cwd: (cwd / "toy.py").write_text("import sys\nsys.exit(1)\n")  # noqa: E731
-    r = make(study, AtddAgent({("atdd-implement", 1): broken}))
+def test_gate_red_triggers_repair_with_failure_report_until_green(study):
+    broken = ("replace", lambda cwd: (cwd / "toy.py").write_text("import sys\nsys.exit(1)\n"))  # noqa: E731
+    agent = AtddAgent({("atdd-implement", 1): broken})
+    r = make(study, agent)
+    assert r.run() == "complete"
+    phases = [c["phase"] for c in agent.calls if c["n"] == 1]
+    assert phases == ["atdd-test", "atdd-implement", "atdd-repair-1"]
+    repair = agent.calls[2]
+    assert "exit codes over 2 harness runs: 1, 1 -> RED" in repair["prompt"] and "test_cp1" in repair["prompt"]
+    assert "implementation phase (continued)" in repair["prompt"]
+    assert repair["limits"]["max_turns"] == 60 - 3 - 3  # TEST used 3, IMPLEMENT used 3
+    g = evidence(r, 0, "green-evidence.json")
+    assert g["verdict"]["green_status"] == acc.GATE_GREEN and g["verdict"]["repair_rounds"] == 1
+    assert [h["gate"] for h in g["gate_history"]] == ["red", "green"]
+    rec = record(r, 0)
+    assert rec["green_gate_passed"] is True and rec["repair_rounds"] == 1 and rec["invocations"] == 3
+    assert rec["input_tokens"] == 30  # every invocation counted
+
+
+def test_gate_stays_red_until_max_repair_rounds(study):
+    study.cfg.atdd.max_repair_rounds = 2
+    broken = ("replace", lambda cwd: (cwd / "toy.py").write_text("import sys\nsys.exit(1)\n"))  # noqa: E731
+    agent = AtddAgent({("atdd-implement", 1): broken, ("atdd-repair-1", 1): broken, ("atdd-repair-2", 1): broken})
+    r = make(study, agent)
     r.run()
-    assert record(r, 0)["green_status"] == acc.RED_REMAINING
+    g = evidence(r, 0, "green-evidence.json")["verdict"]
+    assert g["green_status"] == acc.GATE_RED and g["stop_reason"] == "max_repair_rounds" and g["repair_rounds"] == 2
+    assert record(r, 0)["green_gate_passed"] is False  # submitted red, recorded as such
+
+
+def test_gate_stops_when_checkpoint_budget_is_exhausted(study):
+    study.cfg.limits.max_turns = 7  # TEST cap 2; fake uses 3 turns per call -> 2 + 3 + 3 > 7
+    broken = ("replace", lambda cwd: (cwd / "toy.py").write_text("import sys\nsys.exit(1)\n"))  # noqa: E731
+    agent = AtddAgent({("atdd-implement", 1): broken, ("atdd-repair-1", 1): broken})
+    r = make(study, agent)
+    r.run()
+    g = evidence(r, 0, "green-evidence.json")
+    assert g["verdict"]["stop_reason"] == "budget_exhausted"
+    assert g["budget"]["turns_used"] <= 7  # never more than the baseline's per-checkpoint budget
+
+
+def test_flaky_acceptance_test_is_red_even_if_one_run_passes(study, tmp_path):
+    marker = tmp_path / "flake-marker"
+    flaky = lambda cwd: (cwd / "tests/acceptance/test_flaky.py").write_text(  # noqa: E731
+        "from pathlib import Path\n\n\ndef test_flaky():\n"
+        f"    m = Path({str(marker)!r})\n    first = not m.exists()\n    m.write_text('x')\n    assert not first\n")
+    study.cfg.atdd.max_repair_rounds = 0
+    r = make(study, AtddAgent({("atdd-implement", 1): flaky}))
+    r.run()
+    g = evidence(r, 0, "green-evidence.json")["verdict"]
+    assert g["green_status"] == acc.NONDETERMINISTIC and g["flaky_ids"]
+    assert g["exit_codes"] == [1, 0] and g["green"] is False
+
+
+def test_red_evidence_must_be_reproducible(study, tmp_path):
+    marker = tmp_path / "red-flake"
+    flaky = lambda cwd: (cwd / "tests/acceptance/test_cp1.py").write_text(  # noqa: E731
+        "from pathlib import Path\n\n\ndef test_cp1():\n"
+        f"    m = Path({str(marker)!r})\n    first = not m.exists()\n    m.write_text('x')\n    assert not first\n")
+    r = make(study, AtddAgent({("atdd-test", 1): ("replace", lambda cwd: ((cwd / "tests/acceptance").mkdir(parents=True), flaky(cwd)))}))
+    r.run()
+    red = evidence(r, 0, "red-evidence.json")["verdict"]
+    assert red["red_status"] == acc.NONDETERMINISTIC and red["red_valid"] is False
+    assert red["flaky_new_tests"] and red["red_runs"] == 2
 
 
 def test_crash_in_implement_retries_whole_checkpoint(study):

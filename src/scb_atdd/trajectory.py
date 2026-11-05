@@ -60,6 +60,7 @@ TEST_RUNNING = "TEST_RUNNING"
 TEST_DIFF_VALIDATED = "TEST_DIFF_VALIDATED"
 RED_VERIFIED = "RED_VERIFIED"
 IMPLEMENT_RUNNING = "IMPLEMENT_RUNNING"
+REPAIR_RUNNING = "REPAIR_RUNNING"
 GREEN_RECORDED = "GREEN_RECORDED"
 SUBMITTED = "SUBMITTED"
 OFFICIAL_EVALUATING = "OFFICIAL_EVALUATING"
@@ -72,7 +73,7 @@ INVALID_RUN = "INVALID_RUN"
 # Any interruption in these states retries the WHOLE checkpoint from the previous
 # snapshot as a new attempt (B's TEST and IMPLEMENT are never split across attempts).
 _PRE_SUBMISSION = {QUEUED, WORKSPACE_READY, BASELINE_RUNNING, TEST_RUNNING, TEST_DIFF_VALIDATED, RED_VERIFIED,
-                   IMPLEMENT_RUNNING, GREEN_RECORDED}
+                   IMPLEMENT_RUNNING, REPAIR_RUNNING, GREEN_RECORDED}
 _QUOTA_LIKE = {cp.QUOTA_EXHAUSTED, cp.PAID_CREDIT_OFFERED}
 
 
@@ -108,7 +109,8 @@ PROGRESS: Callable[[str], None] | None = None
 _PROGRESS_LABELS = {
     WORKSPACE_READY: "workspace ready", BASELINE_RUNNING: "agent working (baseline)",
     TEST_RUNNING: "agent writing acceptance tests (ATDD TEST)", RED_VERIFIED: "RED checked",
-    IMPLEMENT_RUNNING: "agent implementing (ATDD IMPLEMENT)", GREEN_RECORDED: "GREEN checked",
+    IMPLEMENT_RUNNING: "agent implementing (ATDD IMPLEMENT)", REPAIR_RUNNING: "gate RED: agent continues (ATDD)",
+    GREEN_RECORDED: "GREEN gate checked",
     SUBMITTED: "submitted", OFFICIAL_EVALUATING: "official evaluation", COMPLETE: "checkpoint complete",
     INTERRUPTED_INFRA: "INTERRUPTED (infrastructure)", INTERRUPTED_QUOTA: "STOPPED (quota/usage limit)",
     INVALID_RUN: "INVALID (censored)",
@@ -410,7 +412,8 @@ class TrajectoryRunner:
         acc.freeze(self.workspace, adir / "pre-test")
         production_before = self._production_digest()
         tests_before = acc.analyze_tests(self.workspace, adir_)
-        test_prompt = prompts.render(self.cfg.prompts_dir, prompts.ATDD_TEST, cctx, phase_turn_budget=test_turns)
+        test_prompt = prompts.render(self.cfg.prompts_dir, prompts.ATDD_TEST, cctx, phase_turn_budget=test_turns,
+                                     gate_runs=self.cfg.atdd.gate_runs, python_version=self.cfg.atdd.python_version)
         self.state.transition(name, TEST_RUNNING, test_prompt_sha256=test_prompt.prompt_sha256,
                               phase_turn_budget=test_turns)
         test_result = self._invoke(name, entry, test_prompt, adir / "test-phase", {**identity, "phase": "atdd-test"},
@@ -427,13 +430,12 @@ class TrajectoryRunner:
 
         # ---- RED: harness runs the cumulative suite against the pre-change code (sandboxed copy)
         tests_after_test = acc.analyze_tests(self.workspace, adir_)
-        red_run = runner.run(self.workspace, adir / "red", adir_)
-        if red_run.status == "runner_error":
-            entry["infra_attempts"] += 1
-            self.state.transition(name, INTERRUPTED_INFRA, error_kind="acceptance_runner_error",
-                                  detail=red_run.detail, resume_from="agent")
-            raise StopRun(f"{self.ctx.key} {name}: acceptance runner failed: {red_run.detail}")
-        verdict = acc.red_verdict(red_run, self._previous_suite_ids(index))
+        red_runs = [runner.run(self.workspace, adir / ("red" if k == 0 else f"red-{k + 1}"), adir_)
+                    for k in range(self.cfg.atdd.gate_runs)]
+        red_run = red_runs[0]
+        if any(r.status == "runner_error" for r in red_runs):
+            self._acceptance_infra(name, entry, red_runs)
+        verdict = acc.red_determinism(acc.red_verdict(red_run, self._previous_suite_ids(index)), red_runs)
         summary = acc.red_summary(verdict, red_run)
         red_evidence = {
             "verdict": verdict, "run": red_run.to_dict(), "test_phase_diff": diff,
@@ -448,32 +450,79 @@ class TrajectoryRunner:
         self.state.transition(name, RED_VERIFIED, red_status=verdict["red_status"])
 
         # ---- IMPLEMENT: remaining budget (unused TEST turns/time carry over)
-        used_turns = test_result.num_turns if test_result.num_turns is not None else test_turns
-        impl_turns = max(1, total_turns - min(used_turns, test_turns))
-        impl_timeout = max(1.0, total_timeout - min(test_result.wall_seconds or test_timeout, test_timeout))
+        used_turns = min(test_result.num_turns if test_result.num_turns is not None else test_turns, test_turns)
+        used_wall = min(test_result.wall_seconds or test_timeout, test_timeout)
+        impl_turns = max(1, total_turns - used_turns)
+        impl_timeout = max(1.0, total_timeout - used_wall)
+        common = dict(gate_runs=self.cfg.atdd.gate_runs, python_version=self.cfg.atdd.python_version)
         impl_prompt = prompts.render(self.cfg.prompts_dir, prompts.ATDD_IMPLEMENT, cctx,
-                                     phase_turn_budget=impl_turns, red_summary=summary)
+                                     phase_turn_budget=impl_turns, red_summary=summary, **common)
         self._assert_no_leak(name, "before implement phase")
         self.state.transition(name, IMPLEMENT_RUNNING, prompt_sha256=impl_prompt.prompt_sha256,
                               phase_turn_budget=impl_turns)
-        impl_result = self._invoke(name, entry, impl_prompt, adir / "implementation",
-                                   {**identity, "phase": "atdd-implement"},
-                                   max_turns=impl_turns, timeout_seconds=impl_timeout)
+        last = self._invoke(name, entry, impl_prompt, adir / "implementation",
+                            {**identity, "phase": "atdd-implement"},
+                            max_turns=impl_turns, timeout_seconds=impl_timeout)
+        cap_turns, cap_wall = impl_turns, impl_timeout
 
-        # ---- GREEN + test-intent protection
-        self._assert_no_leak(name, "after implement phase")
+        # ---- deterministic GREEN gate: exit code 0 in every repeated run, identical results.
+        # While RED and budget remains, IMPLEMENT continues with the harness's failure report.
+        rounds, gates = 0, []
+        while True:
+            used_turns += min(last.num_turns if last.num_turns is not None else cap_turns, cap_turns)
+            used_wall += min(last.wall_seconds or cap_wall, cap_wall)
+            self._assert_no_leak(name, f"after implementation round {rounds}")
+            runs = [runner.run(self.workspace, adir / f"gate-{rounds}-{k + 1}", adir_)
+                    for k in range(self.cfg.atdd.gate_runs)]
+            gate = acc.gate_verdict(runs)
+            if gate["gate"] == acc.GATE_INFRA:
+                self._acceptance_infra(name, entry, runs)
+            gates.append({"round": rounds, **{k: v for k, v in gate.items() if k != "stats"},
+                          "tests": gate["stats"]["tests"], "failed": gate["stats"]["failed"]})
+            remaining_turns = total_turns - used_turns
+            remaining_wall = total_timeout - used_wall
+            if gate["green"]:
+                stop_reason = "green"
+                break
+            if rounds >= self.cfg.atdd.max_repair_rounds:
+                stop_reason = "max_repair_rounds"
+                break
+            if remaining_turns < 1 or remaining_wall < self.cfg.atdd.min_repair_seconds:
+                stop_reason = "budget_exhausted"
+                break
+            rounds += 1
+            report = acc.gate_report(gate, runs[0], command=prompts.DEFAULT_ACCEPTANCE_TEST_COMMAND)
+            repair_prompt = prompts.render(self.cfg.prompts_dir, prompts.ATDD_REPAIR, cctx,
+                                           phase_turn_budget=remaining_turns, gate_report=report, **common)
+            self.state.transition(name, REPAIR_RUNNING, prompt_sha256=repair_prompt.prompt_sha256, round=rounds,
+                                  gate=gate["gate"], phase_turn_budget=remaining_turns)
+            cap_turns, cap_wall = remaining_turns, remaining_wall
+            last = self._invoke(name, entry, repair_prompt, adir / f"repair-{rounds}",
+                                {**identity, "phase": f"atdd-repair-{rounds}"},
+                                max_turns=remaining_turns, timeout_seconds=remaining_wall)
+
         tests_final = acc.analyze_tests(self.workspace, adir_)
-        green_run = runner.run(self.workspace, adir / "green", adir_)
-        green = acc.green_verdict(green_run)
         flags = acc.weakening_flags(tests_after_test, tests_final)
-        green_evidence = {"verdict": green, "run": green_run.to_dict(), "weakening_flags": flags,
-                          "suite_stats": acc.suite_stats(tests_final),
-                          "budget": {"test_turn_cap": test_turns, "test_turns_used": test_result.num_turns,
-                                     "implement_turn_budget": impl_turns, "implement_turns_used": impl_result.num_turns,
-                                     "test_timeout_cap": test_timeout, "implement_timeout": impl_timeout}}
+        verdict = {**gate["stats"], "green_status": gate["gate"], "gate": gate["gate"], "green": gate["green"],
+                   "deterministic": gate["deterministic"], "flaky_ids": gate["flaky_ids"],
+                   "exit_codes": gate["exit_codes"], "repair_rounds": rounds, "stop_reason": stop_reason}
+        green_evidence = {"verdict": verdict, "run": runs[0].to_dict(), "gate_history": gates,
+                          "weakening_flags": flags, "suite_stats": acc.suite_stats(tests_final),
+                          "budget": {"total_turns": total_turns, "turns_used": used_turns,
+                                     "test_turn_cap": test_turns, "test_turns_used": test_result.num_turns,
+                                     "implement_turn_budget": impl_turns, "total_timeout": total_timeout,
+                                     "wall_used": round(used_wall, 1)}}
         atomic_write_text(adir / "green-evidence.json", json.dumps(green_evidence, indent=2, sort_keys=True))
-        self.state.transition(name, GREEN_RECORDED, green_status=green["green_status"], weakening_flags=len(flags))
-        return impl_result
+        self.state.transition(name, GREEN_RECORDED, green_status=gate["gate"], repair_rounds=rounds,
+                              stop_reason=stop_reason, weakening_flags=len(flags))
+        return last
+
+    def _acceptance_infra(self, name: str, entry: dict, runs) -> None:
+        detail = next((r.detail for r in runs if r.status == "runner_error"), None)
+        entry["infra_attempts"] += 1
+        self.state.transition(name, INTERRUPTED_INFRA, error_kind="acceptance_runner_error", detail=detail,
+                              resume_from="agent")
+        raise StopRun(f"{self.ctx.key} {name}: acceptance runner failed: {detail}")
 
     # -- evaluation phase ---------------------------------------------------------
     def _evaluation_phase(self, index: int, name: str) -> None:
@@ -499,7 +548,10 @@ class TrajectoryRunner:
         atdd = self.ctx.key.arm == "atdd"
         invocations = [inv]
         if atdd:  # B's cost includes EVERY invocation (plan §2.4)
-            invocations = [json.loads((adir / "test-phase" / "invocation.json").read_text()), inv]
+            repairs = sorted(adir.glob("repair-*/invocation.json"), key=lambda p: int(p.parent.name.split("-")[1]))
+            invocations = [json.loads((adir / "test-phase" / "invocation.json").read_text()),
+                           json.loads((adir / "implementation" / "invocation.json").read_text()),
+                           *(json.loads(p.read_text()) for p in repairs)]
         total = lambda k: (None if any(i.get(k) is None for i in invocations)  # noqa: E731
                            else sum(i[k] for i in invocations))
         atdd_fields = {"red_status": None, "green_status": None, "atdd_protocol_violation": None}
@@ -511,6 +563,10 @@ class TrajectoryRunner:
             atdd_fields = {
                 "red_status": red["verdict"]["red_status"], "red_valid": red["verdict"]["red_valid"],
                 "green_status": green["verdict"]["green_status"],
+                "green_gate_passed": bool(green["verdict"].get("green")),
+                "repair_rounds": green["verdict"].get("repair_rounds"),
+                "gate_stop_reason": green["verdict"].get("stop_reason"),
+                "red_deterministic": red["verdict"].get("red_deterministic"),
                 "atdd_protocol_violation": bool(red["test_phase_diff"]["changed_production"]
                                                 or any(i.get("protected_path_references") for i in invocations)),
                 "test_phase_changed_production": red["test_phase_diff"]["changed_production"],

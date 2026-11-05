@@ -34,11 +34,19 @@ TEMPLATE_FILES = (
     "baseline.md",
     "atdd-test.md",
     "atdd-implement.md",
+    "atdd-repair.md",
 )
 LOCK_FILE = "prompts.lock.json"
 
-BASELINE, ATDD_TEST, ATDD_IMPLEMENT = "baseline", "atdd-test", "atdd-implement"
-KINDS = (BASELINE, ATDD_TEST, ATDD_IMPLEMENT)
+BASELINE, ATDD_TEST, ATDD_IMPLEMENT, ATDD_REPAIR = "baseline", "atdd-test", "atdd-implement", "atdd-repair"
+KINDS = (BASELINE, ATDD_TEST, ATDD_IMPLEMENT, ATDD_REPAIR)
+DEFAULT_GATE_RUNS = 2
+
+
+def acceptance_environment(python_version: str = "3.12") -> str:
+    """Factual description of where the harness runs the agent's acceptance tests."""
+    return (f"a fresh Python {python_version} environment containing only pytest and the dependencies "
+            "your program declares, without network access")
 DEFAULT_ACCEPTANCE_TEST_COMMAND = "python -m pytest -q tests/acceptance"
 
 # Exact copies of upstream regexes (slop-code-bench src/slop_code/common/render.py)
@@ -151,6 +159,9 @@ def render(
     phase_turn_budget: int | None = None,
     red_summary: str | None = None,
     acceptance_test_command: str = DEFAULT_ACCEPTANCE_TEST_COMMAND,
+    gate_report: str | None = None,
+    gate_runs: int = DEFAULT_GATE_RUNS,
+    python_version: str = "3.12",
 ) -> RenderedPrompt:
     if kind not in KINDS:
         raise PromptError(f"unknown prompt kind {kind!r}")
@@ -160,7 +171,9 @@ def render(
     shared = render_shared(prompts_dir, ctx).rstrip("\n")
     values: dict[str, object] = {"entry_command": ctx.entry.entry_command,
                                  "acceptance_test_command": acceptance_test_command}
-    if kind in (ATDD_TEST, ATDD_IMPLEMENT):
+    values["gate_runs"] = gate_runs
+    values["acceptance_environment"] = acceptance_environment(python_version)
+    if kind in (ATDD_TEST, ATDD_IMPLEMENT, ATDD_REPAIR):
         if phase_turn_budget is None or phase_turn_budget <= 0:
             raise PromptError(f"{kind} requires a positive phase_turn_budget")
         values["phase_turn_budget"] = phase_turn_budget
@@ -168,6 +181,10 @@ def render(
         if not red_summary or not red_summary.strip():
             raise PromptError("atdd-implement requires the harness-generated red_summary")
         values["red_summary"] = red_summary.strip()
+    if kind == ATDD_REPAIR:
+        if not gate_report or not gate_report.strip():
+            raise PromptError("atdd-repair requires the harness-generated gate_report")
+        values["gate_report"] = gate_report.strip()
     block = _load(prompts_dir, f"{kind}.md").substitute(values)
     text = shared + "\n" + block
     hashes = template_hashes(prompts_dir)

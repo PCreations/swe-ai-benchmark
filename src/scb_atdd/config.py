@@ -119,6 +119,9 @@ class Design:
     # A crashed/interrupted invocation is retried on a reset workspace at most
     # this many times in total; afterwards the checkpoint is INVALID_RUN.
     max_attempts_per_checkpoint: int = 2
+    # Refuse to run unless every scheduled checkpoint was calibrated (`scb-atdd calibrate`) and
+    # its hidden tests gave identical results across repeated reference runs.
+    require_deterministic_problems: bool = True
 
 
 # Parent-environment variables that may be TOLERATED under an explicit waiver.
@@ -159,6 +162,12 @@ class Atdd:
     python_version: str = "3.12"  # same interpreter line as the official Docker env
     pytest_requirement: str = "pytest==8.3.5"
     test_run_timeout_seconds: float = 600.0
+    # Deterministic gate (protocol 0.2.0): GREEN iff the acceptance command exits 0 in
+    # `gate_runs` consecutive harness runs with identical results. While RED and budget
+    # remains, IMPLEMENT is re-invoked with the failure report (at most `max_repair_rounds`).
+    gate_runs: int = 2
+    max_repair_rounds: int = 5
+    min_repair_seconds: float = 60.0
 
 
 @dataclass
@@ -167,6 +176,9 @@ class Evaluation:
     # study default; local-py is the fallback when no Docker daemon exists.
     environment: Path = Path("upstream/slop-code-bench/configs/environments/docker-python3.12-uv.yaml")
     timeout_seconds: float = 1800.0
+    # `scb-atdd calibrate` evaluates each reference solution this many times; a checkpoint is
+    # deterministic only if every run gives the same outcome for every hidden test.
+    calibration_repeats: int = 2
 
 
 @dataclass
@@ -279,6 +291,12 @@ def validate(cfg: StudyConfig) -> None:
     a = cfg.atdd
     if not 0 < a.test_phase_share < 1:
         raise ConfigError("atdd.test_phase_share must be strictly between 0 and 1")
+    if cfg.evaluation.calibration_repeats < 2:
+        raise ConfigError("evaluation.calibration_repeats must be >= 2")
+    if a.gate_runs < 2:
+        raise ConfigError("atdd.gate_runs must be >= 2 (determinism is checked by repetition)")
+    if a.max_repair_rounds < 0 or a.min_repair_seconds <= 0:
+        raise ConfigError("atdd.max_repair_rounds must be >= 0 and atdd.min_repair_seconds > 0")
     if a.isolation not in ("auto", "bwrap", "sandbox-exec", "none"):
         raise ConfigError("atdd.isolation must be auto, bwrap, sandbox-exec or none")
     if a.acceptance_dir.startswith("/") or ".." in Path(a.acceptance_dir).parts:

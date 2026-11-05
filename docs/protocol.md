@@ -98,6 +98,24 @@ Skips are counted, not treated as failures.
 - **No significance claims.** A non-significant result is never presented as equivalence.
 - `scb-atdd report` recomputes everything from frozen artifacts and never calls a model.
 
+## Deterministic green gate (protocol 0.2.0, decided after pilot 01)
+
+In pilot 01, B ended 31 of 96 checkpoints with its own acceptance tests knowingly red. The harness only recorded GREEN, and the IMPLEMENT prompt discouraged correcting tests. The user decided that B must keep working code at every checkpoint, through a **deterministic gate based on the exit code of the test command**.
+
+- **GREEN** ⇔ `python -m pytest -q tests/acceptance` exits with code **0** in `atdd.gate_runs` (default 2) consecutive harness runs with **identical** per-test results. These runs use a fresh Python 3.12 venv with the program's declared dependencies, no network, and an OS sandbox. A timeout, a test whose outcome differs between runs, or any non-zero exit is RED.
+- **Repair loop.** While RED, IMPLEMENT is re-invoked (`atdd-repair.md`) with a bounded harness failure report, within the **same** per-checkpoint budget as the baseline: turns and wall clock left after TEST and the previous calls, at most `atdd.max_repair_rounds` (default 5). A checkpoint is submitted RED only when that budget is exhausted, and the reason is recorded (`gate_stop_reason`).
+- **RED reproducibility.** RED also runs twice. A new test whose outcome changes between runs makes the evidence `nondeterministic` (not valid).
+- **Prompts.**
+  - Tests must be deterministic.
+  - The exact command and environment of the check are stated.
+  - The specification is the reference: a test the agent believes contradicts it must be corrected, with a justification.
+  - Deleting, skipping or xfailing tests is forbidden.
+  - All test changes stay recorded and flagged.
+
+  The shared preamble and the baseline prompt are unchanged.
+- **Hidden tests.** The benchmark's tests cannot be modified. `calibrate` runs each reference solution `evaluation.calibration_repeats` (default 2) times, and `run` refuses a study that contains an uncalibrated or non-deterministic checkpoint (`design.require_deterministic_problems`). In the pilot, `pwd_manager` would be excluded.
+- **Mechanism caveat (H5).** The repair loop adds invocations and executable feedback to B within an equal budget. That is part of the plan's definition of the ATDD treatment, but the study cannot separate test-first from feedback loop; control D addresses this.
+
 ## Reference calibration (added after the pilot, protocol 0.2.0)
 
 `scb-atdd calibrate` evaluates the official reference solution of every scheduled checkpoint in the study's evaluation environment, without any model call.

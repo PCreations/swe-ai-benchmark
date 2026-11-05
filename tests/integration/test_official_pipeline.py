@@ -103,6 +103,7 @@ def _e2e_config(tmp_path, fake_claude, study_id="e2e"):
     cfg.evaluation.environment = LOCAL_ENV
     cfg.evaluation.timeout_seconds = 600
     cfg.safeguards.max_total_calls = 2
+    cfg.design.require_deterministic_problems = False  # calibration has its own test below
     import os
     parent_env = {k: v for k, v in os.environ.items() if k in ("PATH", "LANG", "HTTPS_PROXY", "HTTP_PROXY",
                                                                "NO_PROXY", "SSL_CERT_FILE", "UV_NATIVE_TLS")}
@@ -224,3 +225,17 @@ def test_real_scb_check_ignores_test_files_for_both_arms(tmp_path):
     assert again["metrics"] == base["metrics"]
     assert "tests/acceptance/test_extra.py" in again["removed_test_files"]
     assert base["metrics"]["erosion"] is not None and base["metrics"]["verbosity"] is not None
+
+
+def test_calibration_is_repeated_and_gates_the_preflight(tmp_path, fake_claude):
+    """Real reference solutions, real evaluator, 2 repeats each: file_backup is deterministic."""
+    cfg, _ = _e2e_config(tmp_path, fake_claude)
+    cfg.design.require_deterministic_problems = True
+    assert any("not calibrated" in x for x in st.preflight(cfg))
+    out = st.calibrate(cfg)
+    summary = json.loads((out / "summary.json").read_text())
+    assert set(summary) == {"file_backup/checkpoint_1", "file_backup/checkpoint_2"}
+    assert all(v["deterministic"] is True and v["reference_failing"] == 0 for v in summary.values())
+    rec = json.loads((out / "file_backup" / "checkpoint_1.json").read_text())
+    assert rec["repeats"] == 2 and len(rec["runs"]) == 2
+    assert st.preflight(cfg) == []

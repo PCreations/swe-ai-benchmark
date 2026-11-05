@@ -129,8 +129,10 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
     cfg = _load(args.config)
     out = study.calibrate(cfg)
     summary = json.loads((out / "summary.json").read_text())
+    nondet = sorted({k.split("/")[0] for k, v in summary.items() if v.get("deterministic") is False})
     bad = {k: v for k, v in summary.items() if v["status"] != "evaluated" or v["reference_failing"]}
-    print(f"{len(summary)} checkpoints calibrated; {len(bad)} where the REFERENCE solution does not pass every test:")
+    print(f"{len(summary)} checkpoints calibrated; non-deterministic problems: {nondet or 'none'}")
+    print(f"{len(bad)} checkpoint(s) where the REFERENCE solution does not pass every test:")
     for k, v in sorted(bad.items()):
         print(f"  {k}: {v}")
     print("(no model call made)")

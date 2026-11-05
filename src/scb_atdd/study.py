@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+from collections import defaultdict
 import hashlib
 import json
 import os
@@ -158,10 +159,34 @@ def preflight(cfg: StudyConfig) -> list[str]:
     if not (cfg.runner_dir / ".venv" / "bin" / "slop-code").exists():
         issues.append(f"official evaluator not installed (run `uv sync` in {cfg.runner_dir})")
     try:
-        load_problems(cfg)
+        problems = load_problems(cfg)
     except (KeyError, OSError) as exc:
         issues.append(str(exc))
+        return issues
+    if cfg.design.require_deterministic_problems:
+        issues += determinism_issues(cfg, problems)
     return issues
+
+
+def determinism_issues(cfg: StudyConfig, problems: dict) -> list[str]:
+    """Every scheduled checkpoint must be calibrated and deterministic (identical repeated reference runs)."""
+    limit = cfg.design.checkpoints_limit
+    missing, nondet = [], defaultdict(list)
+    for name, problem in problems.items():
+        for cp in (problem.checkpoints[:limit] if limit else problem.checkpoints):
+            path = study_dir(cfg) / "calibration" / name / f"{cp}.json"
+            rec = json.loads(path.read_text()) if path.exists() else {}
+            if "deterministic" not in rec:
+                missing.append(f"{name}/{cp}")
+            elif rec["deterministic"] is False or rec["status"] != "evaluated":
+                nondet[name].append(cp)
+    out = []
+    if missing:
+        out.append(f"{len(missing)} checkpoint(s) not calibrated: run `scb-atdd calibrate` first (no model call)")
+    for name, cps in sorted(nondet.items()):
+        out.append(f"problem {name}: hidden tests are NOT deterministic in this evaluator ({', '.join(cps)}); "
+                   "remove it from design.problems")
+    return out
 
 
 @contextmanager
@@ -308,10 +333,11 @@ def _failing_ids(evaluation_json: Path) -> list[str]:
 
 
 def calibrate(cfg: StudyConfig, evaluator: OfficialEvaluator | None = None) -> Path:
-    """Evaluate the official REFERENCE solution of every scheduled checkpoint (no model call).
+    """Evaluate the official REFERENCE solution of every scheduled checkpoint, repeatedly (no model call).
 
-    Records which hidden tests even the reference fails in this evaluation environment, so the
-    report can tell agent failures from unpassable tests. Idempotent (existing results are kept).
+    A checkpoint is ``deterministic`` only if all repeats give the same status and the same set of
+    failing hidden tests. ``reference_failing`` is the union over repeats. Idempotent: complete
+    records are kept; records from older formats (no ``deterministic`` field) are recomputed.
     """
     import shutil
     import tempfile
@@ -319,30 +345,38 @@ def calibrate(cfg: StudyConfig, evaluator: OfficialEvaluator | None = None) -> P
     evaluator = evaluator or make_evaluator(cfg)
     out = study_dir(cfg) / "calibration"
     limit = cfg.design.checkpoints_limit
+    repeats = cfg.evaluation.calibration_repeats
     summary = {}
     for name, problem in load_problems(cfg).items():
         for cp in (problem.checkpoints[:limit] if limit else problem.checkpoints):
             dest = out / name / f"{cp}.json"
-            if not dest.exists():
+            old = json.loads(dest.read_text()) if dest.exists() else {}
+            if "deterministic" not in old and old.get("status") != "no_reference_solution":
                 ref = problem.path / "solutions" / cp
                 if not ref.is_dir():
-                    record = {"status": "no_reference_solution"}
+                    record = {"status": "no_reference_solution", "deterministic": None}
                 else:
                     (out / name).mkdir(parents=True, exist_ok=True)
-                    with tempfile.TemporaryDirectory(prefix="scb-cal-", dir=out / name) as tmp:
-                        snap = Path(tmp) / "reference"
-                        shutil.copytree(ref, snap)
-                        res = evaluator.evaluate(snap, name, cp, out / name / f"{cp}-eval")
-                    record = {"status": res.status, "error_detail": res.error_detail,
-                              "pass_counts": res.pass_counts, "total_counts": res.total_counts}
-                    if res.evaluation_json_path:
-                        failing = _failing_ids(Path(res.evaluation_json_path))
-                        record.update(reference_failing=failing,
-                                      reference_passes_all=res.status == "evaluated" and not failing)
+                    runs = []
+                    for k in range(repeats):
+                        with tempfile.TemporaryDirectory(prefix="scb-cal-", dir=out / name) as tmp:
+                            snap = Path(tmp) / "reference"
+                            shutil.copytree(ref, snap)
+                            res = evaluator.evaluate(snap, name, cp, out / name / f"{cp}-eval-{k + 1}")
+                        failing = _failing_ids(Path(res.evaluation_json_path)) if res.evaluation_json_path else None
+                        runs.append({"status": res.status, "error_detail": res.error_detail,
+                                     "pass_counts": res.pass_counts, "total_counts": res.total_counts,
+                                     "failing": failing})
+                    ok = all(r["status"] == "evaluated" for r in runs)
+                    union = sorted(set().union(*(r["failing"] or [] for r in runs)))
+                    record = {"status": "evaluated" if ok else "eval_infra_error", "repeats": repeats, "runs": runs,
+                              "deterministic": ok and len({json.dumps(r["failing"]) for r in runs}) == 1,
+                              "reference_failing": union, "reference_passes_all": ok and not union,
+                              "pass_counts": runs[0]["pass_counts"], "total_counts": runs[0]["total_counts"]}
                 record["environment"] = str(cfg.evaluation.environment)
                 atomic_write_text(dest, json.dumps(record, indent=2, sort_keys=True))
             rec = json.loads(dest.read_text())
-            summary[f"{name}/{cp}"] = {"status": rec["status"],
+            summary[f"{name}/{cp}"] = {"status": rec["status"], "deterministic": rec.get("deterministic"),
                                        "reference_failing": len(rec.get("reference_failing", []))}
     atomic_write_text(out / "summary.json", json.dumps(summary, indent=2, sort_keys=True))
     return out

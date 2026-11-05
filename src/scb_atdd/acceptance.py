@@ -585,3 +585,67 @@ def suite_stats(info: Mapping[str, TestInfo]) -> dict:
             "skipped_functions": sum(i.skip for i in info.values()),
             "xfail_functions": sum(i.xfail for i in info.values()),
             "trivial_functions": sum(i.trivial for i in info.values())}
+
+
+# ============================================================ deterministic gate (protocol 0.2.0)
+
+NONDETERMINISTIC = "nondeterministic"
+GATE_GREEN, GATE_RED, GATE_TIMEOUT, GATE_INFRA = "green", "red", "timeout", "infra_error"
+
+
+def determinism(runs: Sequence[SuiteRun]) -> dict:
+    """Identical exit codes, statuses and per-test outcomes across repeated runs of the same code."""
+    maps = [{t.id: t.outcome for t in r.tests} for r in runs]
+    ids = set().union(*maps) if maps else set()
+    flaky = sorted(i for i in ids if len({m.get(i) for m in maps}) > 1)
+    same = len({r.exit_code for r in runs}) == 1 and len({r.status for r in runs}) == 1
+    return {"deterministic": same and not flaky, "flaky_ids": flaky,
+            "exit_codes": [r.exit_code for r in runs], "runs": len(runs)}
+
+
+def gate_verdict(runs: Sequence[SuiteRun]) -> dict:
+    """GREEN iff every run of the acceptance command exits 0 AND all runs agree. Nothing else."""
+    det = determinism(runs)
+    if any(r.status == "runner_error" for r in runs):
+        gate = GATE_INFRA
+    elif any(r.status == "timeout" for r in runs):
+        gate = GATE_TIMEOUT
+    elif not det["deterministic"]:
+        gate = NONDETERMINISTIC
+    elif all(r.exit_code == 0 for r in runs):
+        gate = GATE_GREEN
+    else:
+        gate = GATE_RED
+    return {"gate": gate, "green": gate == GATE_GREEN, **det, "stats": green_verdict(runs[0])}
+
+
+def gate_report(gate: dict, run: SuiteRun, *, command: str, max_lines: int = 40) -> str:
+    """Bounded, deterministic text for the repair prompt. Agent-test results only."""
+    codes = ", ".join(str(c) for c in gate["exit_codes"])
+    lines = [f"`{command}` exit codes over {gate['runs']} harness runs: {codes} -> {gate['gate'].upper()}."]
+    if gate["gate"] == NONDETERMINISTIC:
+        lines.append("These tests gave different results across identical runs (they must be deterministic):")
+        lines += [f"- {i}" for i in gate["flaky_ids"][: max_lines // 2]]
+    if gate["gate"] == GATE_TIMEOUT:
+        lines.append("The suite did not finish within the harness time limit.")
+    failing = [t for t in run.tests if t.outcome in ("failed", "error")]
+    if failing:
+        lines.append(f"Failing tests ({len(failing)}):")
+        for t in failing[: max_lines - len(lines)]:
+            msg = f": {t.message.splitlines()[0][:200]}" if t.message else ""
+            lines.append(f"- {t.id} — {t.outcome}{f' ({t.kind})' if t.kind else ''}{msg}")
+        if len(failing) > max_lines - len(lines):
+            lines.append(f"- ... {len(failing) - (max_lines - len(lines))} more")
+    elif run.status == "ran" and run.exit_code not in (0, None) and not run.tests:
+        lines.append(f"pytest exited with code {run.exit_code} without running any test (nothing collected?).")
+    return "\n".join(lines)
+
+
+def red_determinism(verdict: dict, runs: Sequence[SuiteRun]) -> dict:
+    """RED evidence must be reproducible: a new test whose outcome changes between runs voids it."""
+    det = determinism(runs)
+    flaky_new = sorted(set(det["flaky_ids"]) & set(verdict["new_test_ids"]))
+    out = {**verdict, "red_runs": det["runs"], "flaky_new_tests": flaky_new, "red_deterministic": not flaky_new}
+    if flaky_new:
+        out["red_status"], out["red_valid"] = NONDETERMINISTIC, False
+    return out

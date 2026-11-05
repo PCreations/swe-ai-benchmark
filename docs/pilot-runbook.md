@@ -134,7 +134,7 @@ The second must report `canary unreadable`. If it reports `ISOLATION BREACH`, st
 uv run scb-atdd calibrate
 ```
 
-This lists the checkpoints where even the official reference solution fails some hidden tests, in your Docker environment. The report uses it for the `strict_vs_reference` outcome.
+This evaluates every reference solution **twice** in your Docker environment. It lists the problems whose hidden tests are not deterministic, and `run` refuses them: remove them from `design.problems`. It also lists the checkpoints where even the reference fails some tests; the report uses that for `strict_vs_reference`.
 
 ## 7. Review the plan (no quota)
 

@@ -213,6 +213,10 @@ def run_study(cfg: StudyConfig, *, agent_factory: AgentFactory | None = None,
     evaluator = evaluator or make_evaluator(cfg, parent_env)
     home = Path(parent_env.get("HOME") or Path.home())
     inv = invariants(cfg)
+    from scb_atdd.upstream import git_head
+    harness_sha = git_head(cfg.project_root)
+    if harness_sha and git_is_dirty_safe(cfg.project_root):
+        harness_sha += "+dirty"
 
     outcomes: dict[str, str] = {}
     with study_lock(cfg):
@@ -234,11 +238,21 @@ def run_study(cfg: StudyConfig, *, agent_factory: AgentFactory | None = None,
                 ctx = TrajectoryContext(cfg=cfg, key=key, problem=problem, invariants=inv, agent=agent,
                                         evaluator=evaluator,
                                         entry=prompts.entry_point(cfg.eval_environment, problem.entry_file),
-                                        parent_env=parent_env, acceptance=runner)
+                                        parent_env=parent_env, acceptance=runner, harness_git_sha=harness_sha)
                 outcomes[f"{key.problem}/{key.arm}/{key.rep_dir}"] = TrajectoryRunner(ctx).run()
         finally:
             export_results(cfg)
     return outcomes
+
+
+def git_is_dirty_safe(root: Path) -> bool:
+    import subprocess
+    try:
+        out = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no"],
+                             capture_output=True, text=True, timeout=30, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return bool(out.stdout.strip())
 
 
 def atomic_manifest(cfg: StudyConfig) -> None:

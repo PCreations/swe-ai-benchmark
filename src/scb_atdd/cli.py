@@ -127,7 +127,8 @@ def cmd_status(args: argparse.Namespace) -> int:
 def cmd_calibrate(args: argparse.Namespace) -> int:
     from scb_atdd import study
     cfg = _load(args.config)
-    out = study.calibrate(cfg)
+    print("Calibrating (no model call). Already-calibrated checkpoints are skipped; Ctrl-C is safe.", flush=True)
+    out = study.calibrate(cfg, progress=lambda line: print(line, flush=True))
     summary = json.loads((out / "summary.json").read_text())
     nondet = sorted({k.split("/")[0] for k, v in summary.items() if v.get("deterministic") is False})
     bad = {k: v for k, v in summary.items() if v["status"] != "evaluated" or v["reference_failing"]}

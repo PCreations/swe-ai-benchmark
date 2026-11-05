@@ -197,3 +197,13 @@ def test_calibration_and_strict_vs_reference(study, monkeypatch):
     assert [r["reference_passes_all"] for r in rows] == [True, False, True]
     t = S.trajectory_outcomes(rows, planned, status)[0]
     assert t["strict_rate_itt"] == pytest.approx(1 / 3) and t["strict_vs_reference_itt"] == pytest.approx(2 / 3)
+
+
+def test_calibrate_reports_progress_and_skips_done(study):
+    from test_trajectory import FakeEvaluator as FE
+    lines = []
+    st.calibrate(study.cfg, FE(), progress=lines.append)
+    assert lines[0].startswith("[1/3] toy/checkpoint_1: evaluating") and "deterministic=True" in lines[1]
+    lines.clear()
+    st.calibrate(study.cfg, FE(), progress=lines.append)
+    assert lines[0] == "[1/3] toy/checkpoint_1: already calibrated"

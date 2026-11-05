@@ -364,7 +364,8 @@ def test_plan_counts_calls_and_never_calls_a_model(study):
     study.cfg.design.repetitions = 2
     p = st.plan(study.cfg)
     assert p["planned_calls"] == 2 * (3 * 1 + 3 * 2)
-    assert p["max_calls_including_retries"] == p["planned_calls"] * 2
+    assert p["max_calls_with_repairs"] == p["planned_calls"] + 2 * 3 * study.cfg.atdd.max_repair_rounds
+    assert p["max_calls_including_retries"] == p["max_calls_with_repairs"] * 2
     assert "atdd" in st.format_plan(p)
     assert not any("not implemented" in x for x in st.preflight(study.cfg))
 

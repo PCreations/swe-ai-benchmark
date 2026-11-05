@@ -84,14 +84,15 @@ def cmd_run(args: argparse.Namespace) -> int:
     if args.dry_run:
         print("\n--dry-run: no model call made.")
         return 0
-    remaining = p["planned_calls"]
+    remaining = p.get("max_calls_with_repairs", p["planned_calls"])
     cap = cfg.safeguards.max_total_calls
     if cap < p["calls_already_used"] + 1:
         print(f"\nREFUSED: safeguards.max_total_calls={cap} allows no further call. "
               "Raise it in the config only after explicit approval.")
         return 1
     if cap < remaining:
-        print(f"\nNOTE: max_total_calls={cap} is below the planned {remaining} calls; the run will stop at the cap.")
+        print(f"\nNOTE: max_total_calls={cap} is below the {remaining} calls possible with ATDD repairs; "
+              "the run will stop cleanly if it reaches the cap.")
     if not args.yes:
         print("\nREFUSED: launching model calls requires --yes (explicit authorization).")
         return 1

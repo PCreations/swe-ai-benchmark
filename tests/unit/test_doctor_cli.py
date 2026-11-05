@@ -100,7 +100,7 @@ def test_cli_probe_skipped_when_offline_checks_fail(env, fake_claude, tmp_path, 
 def test_cli_dry_run_never_calls_and_reports_preflight(fake_claude, capsys):
     rc = cli.main(["run", "--config", str(Path(__file__).resolve().parents[2] / "configs" / "pilot.yaml"), "--dry-run"])
     out = capsys.readouterr().out
-    assert rc == 1 and "PREFLIGHT FAILED (no model call made)" in out and "planned claude -p calls" in out
+    assert rc == 1 and "PREFLIGHT FAILED (no model call made)" in out and "with every repair round" in out
     assert fake_claude.calls() == []
 
 

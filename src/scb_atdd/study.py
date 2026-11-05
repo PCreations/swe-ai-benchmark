@@ -89,11 +89,13 @@ def schedule(cfg: StudyConfig) -> list[TrajectoryKey]:
 def plan(cfg: StudyConfig) -> dict:
     problems = load_problems(cfg)
     limit = cfg.design.checkpoints_limit
-    rows, planned = [], 0
+    rows, planned, with_repairs = [], 0, 0
     for i, key in enumerate(schedule(cfg)):
         n_cp = len(problems[key.problem].checkpoints[:limit] if limit else problems[key.problem].checkpoints)
         calls = n_cp * CALLS_PER_CHECKPOINT[key.arm]
         planned += calls
+        # ATDD gate: up to max_repair_rounds extra IMPLEMENT calls per checkpoint
+        with_repairs += calls + (n_cp * cfg.atdd.max_repair_rounds if key.arm == "atdd" else 0)
         rows.append({"order": i + 1, **key.as_dict(), "checkpoints": n_cp, "planned_calls": calls,
                      "status": trajectory_status(cfg, key, n_cp)})
     ledger_path = study_dir(cfg) / "ledger.json"
@@ -103,7 +105,8 @@ def plan(cfg: StudyConfig) -> dict:
         "claude_cli_version": cfg.claude.cli_version, "effort": cfg.claude.effort, "arms": cfg.design.arms,
         "problems": cfg.design.problems, "repetitions": cfg.design.repetitions,
         "checkpoints_limit": limit, "trajectories": rows, "planned_calls": planned,
-        "max_calls_including_retries": planned * cfg.design.max_attempts_per_checkpoint,
+        "max_calls_with_repairs": with_repairs,
+        "max_calls_including_retries": with_repairs * cfg.design.max_attempts_per_checkpoint,
         "calls_already_used": used,
         "per_checkpoint_budget": {"max_turns": cfg.limits.max_turns,
                                   "wall_timeout_seconds": cfg.limits.invocation_timeout_seconds},
@@ -139,8 +142,12 @@ def format_plan(p: dict) -> str:
     for r in p["trajectories"]:
         lines.append(f"{r['order']:>5}  {r['problem']:<30} {r['arm']:<9} {r['repetition']:>3}  "
                      f"{r['checkpoints']:>11}  {r['planned_calls']:>5}  {r['status']}")
-    lines += ["", f"planned claude -p calls: {p['planned_calls']} "
-                  f"(at most {p['max_calls_including_retries']} with retries); already used: {p['calls_already_used']}",
+    lines += ["", f"claude -p calls: {p['planned_calls']} without any ATDD repair; at most "
+                  f"{p.get('max_calls_with_repairs', p['planned_calls'])} with every repair round; at most "
+                  f"{p['max_calls_including_retries']} with infrastructure retries. Already used: "
+                  f"{p['calls_already_used']}",
+              f"recommended safeguards.max_total_calls: {p.get('max_calls_with_repairs', p['planned_calls'])} "
+              "(the run stops cleanly at the cap; a checkpoint interrupted by the cap restarts from scratch)",
               f"safeguards: {p['safeguards']}"]
     return "\n".join(lines)
 

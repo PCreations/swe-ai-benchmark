@@ -1,8 +1,10 @@
 # Expérience F-PLATFORM-QA — pré-enregistrement
 
-    statut : PROJET, soumis au mandant avec l'ADR-025. Il sera figé, champ
-             « code » renseigné, avant la première session de l'expérience.
-             Toute modification d'ici là est datée dans « Historique ».
+    statut : CONCEPTION ARRÊTÉE par le mandant le 06/11/2026 (« Ok
+             j'accepte l'ADR-025, lance ») ; ADR-025 accepté. Le texte est
+             figé, champ « code » renseigné, avant la première session de
+             l'expérience. Toute modification d'ici là est datée dans
+             « Historique ».
     rédigé le : 06/11/2026, à la suite de la demande du mandant : « L'agent ne
              doit PAS pouvoir avancer s'il y a des clauses qui ne fonctionnent
              plus »
@@ -138,3 +140,4 @@ l'orchestrateur prévient le mandant, sans arrêter la trajectoire.
 - 06/11/2026 : projet, d'après la demande du mandant et ses décisions du
   même jour (rapport avec reproduction, sans plafond, session neuve,
   expérience 1 d'abord).
+- 06/11/2026 : ADR-025 accepté par le mandant ; tâches T86 et T87.

@@ -166,6 +166,24 @@ ses tours. Une reprise garde les tours persistes et rejoue le tour
 interrompu. Absent ou `false` : une session par periode. Aucune option
 supplementaire.
 
+Note de controle et rapport F-PLATFORM-QA (T87, ADR-025 decisions 4, 5 et 7) :
+la ligne notee de la periode (`bench_f_platform_pilot_periods`), ecrite apres
+la porte verte sur le commit du dernier tour, est la note de controle ; elle
+est jouee (sequences ciblees et flux differentiels) avec la graine de notation
+de T76, jamais avec la graine de QA, et aucune de ses sequences n'est remise
+au candidat. Avec `"qa_gate": true`, la sortie porte `qa_analysis` : par bras
+(`arms.<bras>`), `trajectories`, `costs` (cout de livraison verte = somme des
+jetons de tous les tours, sur P1–P12, P13–P24, P1–P24), `periods` (par
+periode : clauses du ticket, `{mean, min, max}` du cout, du cout par clause,
+de la part en corrections, du nombre de tours, des clauses rouges au tour 0
+et de leurs regressions, de la note de controle, et le detail par repetition)
+et `slopes` (pente de ln(cout / clauses du ticket) par repetition, IC a
+95 %) ; `D` (ln(B/A sur P13–P24) − ln(B/A sur P1–P12), t apparie) et `G`
+(ln(B/A cumule sur P1–P24), t de Welch contre `experience1`, les valeurs de
+`docs/pilot/experience-reel-2026-11-03-f-platform.json`), avec IC a 95 %, p
+bruts, p ajustes par Holm et decisions a `alpha` = 0,05. Aucune option
+supplementaire.
+
 ### `bench background-flows generate --bundle <paquet> --candidate <entree.mjs> --seed <S> --flows-per-module <K> --length <N> [--alter <p>] [--hand <dir>] [--module <id>] --out <dir>`
 
 Modules de fond de F-PLATFORM-XL (T83, ADR-024 decisions 2 et 3). Genere les

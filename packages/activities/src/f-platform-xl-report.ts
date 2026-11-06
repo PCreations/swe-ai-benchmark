@@ -80,18 +80,18 @@ export function parseXlCells(raw: unknown, arms: readonly PilotArm[]): XlCells |
 
 /* ═══════════════════════════════════════════ statistique (pure) ═══ */
 
-function mean(xs: readonly number[]): number {
+export function mean(xs: readonly number[]): number {
   return xs.reduce((s, v) => s + v, 0) / xs.length
 }
 
 /** Ecart-type d'echantillon (denominateur n−1) ; null sous deux valeurs. */
-function sampleSd(xs: readonly number[]): number | null {
+export function sampleSd(xs: readonly number[]): number | null {
   if (xs.length < 2) return null
   const m = mean(xs)
   return Math.sqrt(xs.reduce((s, v) => s + (v - m) ** 2, 0) / (xs.length - 1))
 }
 
-function statOf(xs: readonly number[]): { mean: number; min: number; max: number } | null {
+export function statOf(xs: readonly number[]): { mean: number; min: number; max: number } | null {
   if (xs.length === 0) return null
   return { mean: mean(xs), min: Math.min(...xs), max: Math.max(...xs) }
 }
@@ -177,7 +177,7 @@ export function studentQuantile(q: number, df: number): number {
 }
 
 /** Pente des moindres carres ordinaires de y sur x et son IC a 95 % (t, n−2 ddl). */
-function olsSlope(xs: readonly number[], ys: readonly number[]): { slope: number; ci95: [number, number] } | null {
+export function olsSlope(xs: readonly number[], ys: readonly number[]): { slope: number; ci95: [number, number] } | null {
   const n = xs.length
   if (n < 3) return null
   const mx = mean(xs)
@@ -215,7 +215,7 @@ function benchRepoRoot(): string | null {
   }
 }
 
-interface Experience1 {
+export interface Experience1 {
   readonly source: string
   readonly values: number[]
   readonly mean: number | null
@@ -224,10 +224,11 @@ interface Experience1 {
 
 /**
  * Les valeurs de reference de H2 : pour chaque repetition de l'experience 1,
- * ln( Σ_{P13..P24} tokens.total(B) / Σ_{P13..P24} tokens.total(A) ), dans
- * l'ordre des repetitions. Fichier illisible : aucune valeur.
+ * ln( Σ_{Pfirst..Plast} tokens.total(B) / Σ_{Pfirst..Plast} tokens.total(A) ),
+ * dans l'ordre des repetitions (T85 : P13..P24 ; T87 : P1..P24, cumule).
+ * Fichier illisible : aucune valeur.
  */
-function readExperience1(): Experience1 {
+export function readExperience1(firstPeriod = EXPERIENCE_1_FIRST_PERIOD, lastPeriod = EXPERIENCE_1_LAST_PERIOD): Experience1 {
   const root = benchRepoRoot()
   const values: number[] = []
   if (root !== null) {
@@ -238,8 +239,8 @@ function readExperience1(): Experience1 {
       const rows = (x.periodes ?? []).filter(
         (p) =>
           typeof p.period_index === 'number' &&
-          p.period_index >= EXPERIENCE_1_FIRST_PERIOD &&
-          p.period_index <= EXPERIENCE_1_LAST_PERIOD &&
+          p.period_index >= firstPeriod &&
+          p.period_index <= lastPeriod &&
           typeof p.repetition === 'number' &&
           typeof p.tokens?.total === 'number',
       )
@@ -275,7 +276,7 @@ export interface FPlatformXlReportInput {
 }
 
 /** Clauses du ticket de la periode n : clauses de la source en vigueur dont l'entree est Pn (nouvelles ou remplacantes). */
-function ticketClauses(n: number): number {
+export function ticketClauses(n: number): number {
   return PLATFORM_CLAUSES_IN_FORCE.filter((c) => {
     const m = /^P?(\d{1,2})$/i.exec(String(c.enters).trim())
     return m !== null && Number(m[1]) === n
@@ -289,7 +290,7 @@ interface CellData {
 }
 
 /** Holm sur les hypotheses presentes (p non nul), dans l'ordre donne. */
-function holm(ps: readonly (number | null)[]): (number | null)[] {
+export function holm(ps: readonly (number | null)[]): (number | null)[] {
   const idx = ps.map((p, i) => ({ p, i })).filter((e): e is { p: number; i: number } => e.p !== null)
   idx.sort((a, b) => a.p - b.p)
   const m = idx.length

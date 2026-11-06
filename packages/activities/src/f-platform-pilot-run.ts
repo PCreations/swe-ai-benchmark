@@ -145,6 +145,10 @@ export interface FPlatformPilotPeriodRecord {
   readonly regressions: readonly string[]
   readonly tokens: Readonly<Record<string, number>>
   readonly background: BackgroundScore | null
+  /** T87 : graine de la notation (note de controle), commit note et notation ciblee. */
+  readonly seed: string
+  readonly commit_sha: string
+  readonly targeted: Readonly<Record<string, ClauseScore>>
 }
 
 export function readFPlatformPilotPeriods(db: string, trajectoryKey: string): FPlatformPilotPeriodRecord[] {
@@ -153,6 +157,9 @@ export function readFPlatformPilotPeriods(db: string, trajectoryKey: string): FP
     regressions: [...r.regressions],
     tokens: { ...r.tokens },
     background: r.background ?? null,
+    seed: r.seed,
+    commit_sha: r.commit_sha,
+    targeted: { ...r.targeted },
   }))
 }
 

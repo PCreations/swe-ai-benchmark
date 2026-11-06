@@ -710,6 +710,12 @@ export {
 } from './f-platform-xl-report.js'
 export type { FPlatformXlReportInput, XlCell, XlCells, XlReportTrajectory } from './f-platform-xl-report.js'
 
+/* ── T87 (ADR-025) : rapport de l'experience F-PLATFORM-QA (`qa_analysis`) --
+   cout de livraison verte, note de controle, D apparie, G par Welch contre
+   l'experience 1, Holm, pentes (f-platform-qa-report.ts). */
+export { QA_ALPHA, fPlatformQaReport } from './f-platform-qa-report.js'
+export type { FPlatformQaReportInput, QaReportTrajectory } from './f-platform-qa-report.js'
+
 /* ── T77 : la calibration avant toute campagne (ADR-021 decision 6,
    L222-L228) — calibration d'une source de clauses F-PLATFORM par un candidat
    de reference (notateurs de T74 + completude de docs/spec.md de T73),

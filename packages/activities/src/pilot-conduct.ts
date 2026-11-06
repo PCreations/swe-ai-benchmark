@@ -79,6 +79,7 @@ import { backgroundFrozenRootDir, readFrozenBackgroundFlows, resolveBackgroundBu
 import { PSQL_MAX_BUFFER } from './psql-buffer.js'
 import { fPlatformXlReport, parseXlCells, type XlCells } from './f-platform-xl-report.js'
 import { lastQaGateTurnCommit, runFPlatformQaGate, type QaGateDelivery } from './f-platform-qa-gate.js'
+import { fPlatformQaReport } from './f-platform-qa-report.js'
 
 type Json = Record<string, unknown>
 
@@ -1048,6 +1049,20 @@ async function conductPilotClaudeCli(
           xl_analysis: fPlatformXlReport({
             postgresDatabase: db,
             cells: xlCells,
+            arms,
+            trajectories: persistedTrajectories.filter((t) => t.scenario_id === F_PLATFORM_SCENARIO_ID),
+            startPeriod,
+            lastPeriod: manifest.periods_per_trajectory ?? 0,
+          }),
+        }
+      : {}),
+    // T87 (ADR-025 decisions 4, 5 et 7) : rapport de l'experience
+    // F-PLATFORM-QA -- present seulement quand le manifeste declare
+    // `qa_gate: true`.
+    ...(qaGateOn
+      ? {
+          qa_analysis: fPlatformQaReport({
+            postgresDatabase: db,
             arms,
             trajectories: persistedTrajectories.filter((t) => t.scenario_id === F_PLATFORM_SCENARIO_ID),
             startPeriod,

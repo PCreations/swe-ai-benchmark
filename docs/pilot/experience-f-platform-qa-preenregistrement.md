@@ -1,16 +1,17 @@
 # Expérience F-PLATFORM-QA — pré-enregistrement
 
-    statut : CONCEPTION ARRÊTÉE par le mandant le 06/11/2026 (« Ok
-             j'accepte l'ADR-025, lance ») ; ADR-025 accepté. Le texte est
-             figé, champ « code » renseigné, avant la première session de
-             l'expérience. Toute modification d'ici là est datée dans
-             « Historique ».
+    statut : FIGÉ le 06/11/2026, avant la première session de
+             l'expérience. Conception arrêtée par le mandant le 06/11/2026
+             (« Ok j'accepte l'ADR-025, lance ») ; ADR-025 accepté.
     rédigé le : 06/11/2026, à la suite de la demande du mandant : « L'agent ne
              doit PAS pouvoir avancer s'il y a des clauses qui ne fonctionnent
              plus »
     suite de : experience-f-platform-resultats.md (expérience 1) et
              experience-f-platform-xl-resultats.md
-    code : à fixer au commit où T86 et T87 sont prouvées à HEAD
+    code : 673ed599016696738709c628c0cc931c67af2e91 (88/88 tâches prouvées
+             à HEAD par `bench resume`, sortie 3)
+    R : 26, choisi par le mandant (« Va pour 26, lance ») ; voir « Taille
+             fixée »
 
 ## Pourquoi cette expérience
 
@@ -115,6 +116,40 @@ jetons, sur le forfait du mandant. Sans plafond, une période bloquée peut
 coûter beaucoup plus. Au-delà de 10 corrections pour une période,
 l'orchestrateur prévient le mandant, sans arrêter la trajectoire.
 
+## Taille fixée (06/11/2026)
+
+Passages préalables, hors analyse :
+
+| Passage | Campagne | Sessions de livraison | D par répétition | G par répétition |
+|---|---|---|---|---|
+| court | `f-platform-qa-court-1` | 48/48 | −0,131 | 0,592 |
+| variance | `f-platform-qa-var-1` | 144/144 | 0,023 ; −0,460 ; −0,311 | 0,921 ; 0,641 ; 0,616 |
+
+Corrections : 1 à 4 par trajectoire, et jamais plus de 2 tours pour une
+période. Coût moyen d'une trajectoire au passage de variance : 7,9 M de
+jetons pour A, 16,4 M pour B.
+
+Écart-type observé de D au passage de variance : **0,247** (n = 3), trois fois
+celui de l'expérience XL.
+
+Application de la règle, t apparié bilatéral, |D| = ln(1,15) = 0,1398,
+puissance estimée par simulation (20 000 tirages, graine fixe) :
+- au seuil 0,05 : 26 répétitions (puissance 0,804) ;
+- au seuil 0,025, plus prudent puisque Holm peut l'imposer : 32 répétitions
+  (puissance 0,806).
+
+La règle demande plus de 20 répétitions, donc le mandant a été consulté. On
+lui a présenté 10, 20, 26 et 32 répétitions, avec le coût et la puissance de
+chaque option. Il a retenu **R = 26** (« Va pour 26, lance »). Au seuil 0,025,
+la puissance pour |D| = ln(1,15) est donc un peu inférieure à 80 %.
+
+Coût attendu : environ 24 M de jetons par répétition (A et B), soit environ
+630 M de jetons pour les 52 trajectoires (1 248 livraisons, plus les
+corrections).
+
+Ces chiffres préalables ne sont pas des résultats : leur signe (D < 0) ne
+modifie ni les hypothèses, ni les tests, ni la lecture fixée d'avance.
+
 ## Conduite
 
 - `bench pilot-conduct --provider claude-cli --live --mode live`, depuis une
@@ -141,3 +176,6 @@ l'orchestrateur prévient le mandant, sans arrêter la trajectoire.
   même jour (rapport avec reproduction, sans plafond, session neuve,
   expérience 1 d'abord).
 - 06/11/2026 : ADR-025 accepté par le mandant ; tâches T86 et T87.
+- 06/11/2026 : passages court et de variance faits ; la règle demande R = 26
+  (seuil 0,05) ou 32 (seuil 0,025) ; le mandant, consulté, retient R = 26 ;
+  texte figé au commit de code 673ed59.

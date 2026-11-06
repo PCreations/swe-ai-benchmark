@@ -192,6 +192,11 @@ export function repetitionOfTrajectory(trajectoryKey: string): number | null {
   return m === null ? null : Number(m[1])
 }
 
+/** Jetons d'une ou plusieurs sessions, par categorie, et leur `total` (forme de la colonne `tokens`). */
+export function fPlatformTokensOf(usage: readonly ClaudeCliPeriodUsage[]): Record<string, number> {
+  return tokensOf(usage)
+}
+
 function tokensOf(usage: readonly ClaudeCliPeriodUsage[]): Record<string, number> {
   const out: Record<string, number> = {}
   let total = 0
@@ -217,6 +222,16 @@ function sessionCounts(raw: string): { turns: number | null; duration_ms: number
   return { turns: num(o['num_turns']), duration_ms: num(o['duration_ms']), cost_usd: num(o['total_cost_usd']) }
 }
 
+/** T86 : les comptes de plusieurs sessions (livraison et corrections), sommes ; null si aucune ne porte la mesure. */
+function summedSessionCounts(raws: readonly string[]): { turns: number | null; duration_ms: number | null; cost_usd: number | null } {
+  const all = raws.map(sessionCounts)
+  const sum = (k: 'turns' | 'duration_ms' | 'cost_usd'): number | null => {
+    const xs = all.map((c) => c[k]).filter((v): v is number => v !== null)
+    return xs.length === 0 ? null : xs.reduce((a, b) => a + b, 0)
+  }
+  return { turns: sum('turns'), duration_ms: sum('duration_ms'), cost_usd: sum('cost_usd') }
+}
+
 export interface ControlFPlatformPilotPeriodInput {
   readonly postgresDatabase: string
   readonly trajectoryKey: string
@@ -227,6 +242,12 @@ export interface ControlFPlatformPilotPeriodInput {
   readonly commitSha: string
   readonly usage: readonly ClaudeCliPeriodUsage[]
   readonly rawOutput: string
+  /** T86 (ADR-025 decision 4) : avec la porte de QA, les sorties brutes de
+   *  TOUS les tours de la periode (livraison puis corrections) ; leurs comptes
+   *  (tours, duree, cout) sont sommes. Absent : `rawOutput` seul. `usage`
+   *  porte alors l'usage de tous les tours, et le cout de la periode est la
+   *  somme de leurs jetons. */
+  readonly rawOutputs?: readonly string[] | undefined
   /** Durée d'horloge de la session (ms), quand la sortie ne porte pas `duration_ms`. */
   readonly sessionWallMs?: number | undefined
   /** Clé d'appariement (groupe, clone, répétition) : fixe la graine des contrôles. */
@@ -369,7 +390,7 @@ export async function controlFPlatformPilotPeriod(input: ControlFPlatformPilotPe
             cwd: input.workspaceDir,
             scratchDir: path.join(scratch, 'background'),
           })
-    const counts = sessionCounts(input.rawOutput)
+    const counts = input.rawOutputs !== undefined ? summedSessionCounts(input.rawOutputs) : sessionCounts(input.rawOutput)
     writeRow(db, {
       trajectory_key: input.trajectoryKey,
       period_index: n,

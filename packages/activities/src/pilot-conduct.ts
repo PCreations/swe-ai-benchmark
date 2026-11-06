@@ -78,6 +78,7 @@ import { assertPlatformSourceCalibrated } from './f-platform-calibration.js'
 import { backgroundFrozenRootDir, readFrozenBackgroundFlows, resolveBackgroundBundle, verifyBackgroundBundle } from './f-platform-background.js'
 import { PSQL_MAX_BUFFER } from './psql-buffer.js'
 import { fPlatformXlReport, parseXlCells, type XlCells } from './f-platform-xl-report.js'
+import { lastQaGateTurnCommit, runFPlatformQaGate, type QaGateDelivery } from './f-platform-qa-gate.js'
 
 type Json = Record<string, unknown>
 
@@ -130,6 +131,26 @@ interface ConductManifest {
    *  `{ A_Qplus, A_Qminus, B_Qplus }`, chaque valeur nommant un bras de `arms`
    *  (`./f-platform-xl-report.ts`). Present : le rapport porte `xl_analysis`. */
   readonly xl_cells?: unknown
+  /** AJOUTE par T86 (ADR-025) -- optionnel, additif : `true` active la porte
+   *  de QA bloquante de chaque periode F-PLATFORM (`./f-platform-qa-gate.ts`).
+   *  Absent ou `false` : une session par periode, comportement inchange. */
+  readonly qa_gate?: unknown
+}
+
+/** T86 : `qa_gate` valide AVANT toute ecriture et toute session (booleen, ou absent). */
+function parseQaGate(raw: unknown): boolean {
+  if (raw === undefined || raw === null) return false
+  if (typeof raw !== 'boolean') {
+    throw new Error(`bench pilot-conduct refusé : qa_gate=${JSON.stringify(raw)} doit etre un booleen (ADR-025)`)
+  }
+  return raw
+}
+
+/** T86 : ce qu'il faut a la porte de QA pour lancer une session de correction. */
+interface QaGateContext {
+  readonly model: string
+  readonly effort: string | undefined
+  readonly candidateWorkspaceRoot: string
 }
 
 /** T83 : le fond d'une campagne -- paquet et racine gelee (chemins absolus). */
@@ -654,14 +675,22 @@ async function scorePersistedUnscoredFPlatformSessions(
   arms: readonly PilotArm[],
   startPeriod: number,
   background: ConductBackground | null,
+  qaGate: QaGateContext | null,
 ): Promise<void> {
   for (const plan of plans) {
     if (plan.scenario_id !== F_PLATFORM_SCENARIO_ID) continue
     for (const session of readPersistedClaudeCliSessions(db, plan.trajectory_key)) {
       if (hasFPlatformPilotPeriod(db, plan.trajectory_key, session.period_index)) continue
       assertResumable(plan.trajectory_key, session.period_index, session.workspace_dir, session.commit_sha)
-      resetWorkspaceToCommit(session.workspace_dir, session.commit_sha)
       const arm = armOfConfiguration(arms, plan.configuration_id)
+      // T86 (ADR-025 decision 6) : avec la porte de QA, la periode reprend au
+      // premier tour non persiste (tours persistes gardes, espace remis sur le
+      // commit du dernier), puis est notee au vert.
+      if (qaGate !== null) {
+        await gateAndScoreFPlatformPeriod(db, plan, arm, session.period_index, session, undefined, true, qaGate, startPeriod, background)
+        continue
+      }
+      resetWorkspaceToCommit(session.workspace_dir, session.commit_sha)
       await controlFPlatformPilotPeriod({
         postgresDatabase: db,
         trajectoryKey: plan.trajectory_key,
@@ -692,12 +721,68 @@ function baseOfArm(arm: PilotArm | null, startPeriod: number): { archive: string
  * session persistee (fichiers modifies ou non suivis d'une session interrompue
  * retires). Sans session persistee, rien a remettre.
  */
-function resetFPlatformWorkspaceToLastSession(db: string, trajectoryKey: string): void {
+function resetFPlatformWorkspaceToLastSession(db: string, trajectoryKey: string, qaGate: boolean): void {
   const sessions = readPersistedClaudeCliSessions(db, trajectoryKey)
   const last = sessions[sessions.length - 1]
   if (last === undefined) return
   assertResumable(trajectoryKey, last.period_index, last.workspace_dir, last.commit_sha)
-  resetWorkspaceToCommit(last.workspace_dir, last.commit_sha)
+  // T86 : avec la porte de QA, le commit de la periode est celui de son
+  // dernier tour persiste (celui qui a rendu la porte verte).
+  const commit = qaGate ? (lastQaGateTurnCommit(db, trajectoryKey, last.period_index) ?? last.commit_sha) : last.commit_sha
+  resetWorkspaceToCommit(last.workspace_dir, commit)
+}
+
+/**
+ * T86 (ADR-025 decisions 1 a 4) -- la porte de QA d'une periode F-PLATFORM
+ * puis sa notation : la boucle de `runFPlatformQaGate` jusqu'au vert, puis la
+ * notation de T76 sur le commit du dernier tour, avec l'usage et les sorties de
+ * TOUS les tours (cout de la periode = somme de leurs jetons).
+ */
+async function gateAndScoreFPlatformPeriod(
+  db: string,
+  plan: ConductTrajectoryPlan,
+  arm: PilotArm | null,
+  periodIndex: number,
+  delivery: QaGateDelivery,
+  deliveryWallMs: number | undefined,
+  resume: boolean,
+  ctx: QaGateContext,
+  startPeriod: number,
+  background: ConductBackground | null,
+): Promise<void> {
+  const turns = await runFPlatformQaGate({
+    postgresDatabase: db,
+    trajectoryKey: plan.trajectory_key,
+    periodIndex,
+    pairingKey: plan.pairing_key,
+    candidateWorkspaceRoot: ctx.candidateWorkspaceRoot,
+    model: ctx.model,
+    effort: ctx.effort,
+    methodInstruction: arm?.method_instruction ?? null,
+    ...(background !== null ? { backgroundFlowsRoot: background.flowsRoot } : {}),
+    delivery,
+    deliveryWallMs,
+    resume,
+  })
+  const green = turns[turns.length - 1]
+  if (green === undefined) throw new Error(`bench pilot-conduct : porte de QA sans tour pour ${plan.trajectory_key} période ${String(periodIndex)}`)
+  const walls = turns.map((t) => t.wall_ms).filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
+  await controlFPlatformPilotPeriod({
+    postgresDatabase: db,
+    trajectoryKey: plan.trajectory_key,
+    configurationId: plan.configuration_id,
+    arm: arm?.arm ?? null,
+    periodIndex,
+    workspaceDir: green.workspace_dir,
+    commitSha: green.commit_sha,
+    usage: turns.flatMap((t) => t.usage),
+    rawOutput: green.raw_output,
+    rawOutputs: turns.map((t) => t.raw_output),
+    sessionWallMs: walls.length === 0 ? undefined : walls.reduce((a, b) => a + b, 0),
+    pairingKey: plan.pairing_key,
+    base: baseOfArm(arm, startPeriod),
+    ...(background !== null ? { backgroundFlowsRoot: background.flowsRoot } : {}),
+  })
 }
 
 /**
@@ -720,6 +805,7 @@ async function conductPilotClaudeCli(
   startPeriod: number,
   background: ConductBackground | null,
   xlCells: XlCells | null,
+  qaGateOn: boolean,
 ): Promise<Readonly<Json>> {
   if (input.live !== true) {
     throw new Error(
@@ -750,12 +836,14 @@ async function conductPilotClaudeCli(
     )
   }
   const candidateWorkspaceRoot = input.candidateWorkspaceRoot
+  // T86 (ADR-025) : la porte de QA de chaque periode F-PLATFORM.
+  const qaGate: QaGateContext | null = qaGateOn ? { model: modelName, effort, candidateWorkspaceRoot } : null
   let interrupted = false
   let totalSoFar = plans.reduce((sum, p) => sum + countClaudeCliPeriods(db, p.trajectory_key), 0)
 
   // T79.A1 (ADR-022 decision 2) : une session persistee sans notation est
   // notee sur son commit AVANT toute nouvelle session de la campagne.
-  await scorePersistedUnscoredFPlatformSessions(db, plans, arms, startPeriod, background)
+  await scorePersistedUnscoredFPlatformSessions(db, plans, arms, startPeriod, background, qaGate)
 
   outer: for (const plan of plans) {
     const already = countClaudeCliPeriods(db, plan.trajectory_key)
@@ -771,7 +859,7 @@ async function conductPilotClaudeCli(
       // premiere session de cette execution part du commit de sa derniere
       // session persistee, sur un espace sans fichier modifie ni non suivi.
       if (i === first && already > 0 && plan.scenario_id === F_PLATFORM_SCENARIO_ID) {
-        resetFPlatformWorkspaceToLastSession(db, plan.trajectory_key)
+        resetFPlatformWorkspaceToLastSession(db, plan.trajectory_key, qaGate !== null)
       }
       // T76 (ADR-021 decision 5) : la consigne de methode du bras de CETTE
       // configuration, lue dans le manifeste, ajoutee au prompt commun.
@@ -827,6 +915,21 @@ async function conductPilotClaudeCli(
           usage: outcome.candidate.usage,
           stateRoot: candidateWorkspaceRoot,
         })
+      } else if (outcome.candidate !== undefined && plan.scenario_id === F_PLATFORM_SCENARIO_ID && qaGate !== null) {
+        // ── T86 (ADR-025) : la livraison est le tour 0 ; la periode suivante
+        // ne demarre qu'au vert de la porte de QA, puis la periode est notee.
+        await gateAndScoreFPlatformPeriod(
+          db,
+          plan,
+          arm,
+          outcome.period_index ?? i,
+          outcome.candidate,
+          sessionWallMs,
+          false,
+          qaGate,
+          startPeriod,
+          background,
+        )
       } else if (outcome.candidate !== undefined && plan.scenario_id === F_PLATFORM_SCENARIO_ID) {
         // ── T76 (ADR-021 decisions 3 et 5) : le commit de la session est note
         // par les notateurs cible et differentiel de T74 (execution reelle),
@@ -1021,6 +1124,12 @@ export async function conductPilot(input: ConductPilotInput): Promise<Readonly<J
     throw new Error('bench pilot-conduct refusé : xl_cells exige --provider claude-cli')
   }
 
+  // T86 (ADR-025) : `qa_gate` valide AVANT toute ecriture et toute session.
+  const qaGate = parseQaGate(manifest.qa_gate)
+  if (qaGate && input.provider !== 'claude-cli') {
+    throw new Error('bench pilot-conduct refusé : qa_gate exige --provider claude-cli')
+  }
+
   // T77 (ADR-021 decision 6) : une campagne F-PLATFORM `--live` ne demarre
   // pas sans calibration REUSSIE de l'empreinte de la source de clauses en
   // vigueur dans le registre (BENCH_CALIBRATION_DIR, sinon le registre
@@ -1046,7 +1155,7 @@ export async function conductPilot(input: ConductPilotInput): Promise<Readonly<J
   // reel ci-dessous (voir l'en-tete de ./run-period-claude-cli.ts) — c'est ce
   // qui rend A5 (fournisseur factice inchange) vrai PAR CONSTRUCTION.
   if (input.provider === 'claude-cli') {
-    return conductPilotClaudeCli(input, manifest, plans, effort, arms, startPeriod, background, xlCells)
+    return conductPilotClaudeCli(input, manifest, plans, effort, arms, startPeriod, background, xlCells, qaGate)
   }
 
   const dsn = dsnFor(db)

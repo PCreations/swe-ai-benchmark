@@ -150,6 +150,22 @@ reelle sur des copies de cet etat. Le rapport porte alors `f_long` :
 configuration, `{mean, min, max, n}` de chaque mesure, sans intervalle de
 confiance). Aucune option supplementaire.
 
+Porte de QA bloquante (T86, ADR-025) : quand le manifeste declare
+`"qa_gate": true` (exige `--provider claude-cli`), chaque livraison d'une
+periode F-PLATFORM est suivie du controle complet de la periode (sequences
+ciblees de toutes les clauses en vigueur, flux differentiels, flux de fond
+s'il y en a), joue avec une graine de QA propre a la periode et distincte de
+la graine de notation. Rouge : le banc ecrit `qa-report.json` a la racine de
+l'espace du candidat (exclu de git par `.git/info/exclude`, jamais commis ni
+note) et lance une session `claude -p` neuve dont le prompt est celui de la
+livraison suivi d'un texte de correction fixe ; la boucle continue jusqu'au
+vert, sans plafond. Chaque tour est persiste dans `bench_qa_gate_turns`
+(numero, clauses rouges a son entree, commit, jetons, `qa_seed`) ; la periode
+est notee sur le commit du dernier tour et son cout est la somme des jetons de
+ses tours. Une reprise garde les tours persistes et rejoue le tour
+interrompu. Absent ou `false` : une session par periode. Aucune option
+supplementaire.
+
 ### `bench background-flows generate --bundle <paquet> --candidate <entree.mjs> --seed <S> --flows-per-module <K> --length <N> [--alter <p>] [--hand <dir>] [--module <id>] --out <dir>`
 
 Modules de fond de F-PLATFORM-XL (T83, ADR-024 decisions 2 et 3). Genere les

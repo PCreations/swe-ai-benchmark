@@ -390,7 +390,7 @@ function ensureClaudeConfigDir(root: string, campaignId: string): string {
  *  ecrit dans l'espace de travail, commis APRES que la session a resolu —
  *  jamais avant (A1 : `git show <commit_sha>` doit porter l'ecriture de
  *  CETTE session). */
-function commitWorkspace(dir: string, periodIndex: number): string {
+function commitWorkspace(dir: string, periodIndex: number, message?: string): string {
   execFileSync('git', ['add', '-A'], { cwd: dir, stdio: ['ignore', 'ignore', 'pipe'] })
   execFileSync(
     'git',
@@ -403,7 +403,7 @@ function commitWorkspace(dir: string, periodIndex: number): string {
       '--quiet',
       '--allow-empty',
       '-m',
-      `claude-cli period ${String(periodIndex)}`,
+      message ?? `claude-cli period ${String(periodIndex)}`,
     ],
     { cwd: dir, stdio: ['ignore', 'ignore', 'pipe'] },
   )
@@ -555,12 +555,12 @@ export async function runPeriodOnceClaudeCli(input: RunPeriodClaudeCliInput): Pr
       failure_reason: `${REASON_F_PLATFORM_EXHAUSTED} (P${String(periodIndex)})`,
     }
   }
-  const commonPrompt = fLong
-    ? buildFLongPilotPrompt(periodIndex)
-    : fPlatform
-      ? buildFPlatformPilotPrompt(periodIndex)
-      : buildPrompt(await revealedRequirementsForPeriod(scenarioId, periodIndex), periodIndex)
-  const prompt = withMethodInstruction(commonPrompt, input.methodInstruction)
+  const prompt = fPlatform
+    ? fPlatformDeliveryPrompt(periodIndex, input.methodInstruction)
+    : withMethodInstruction(
+        fLong ? buildFLongPilotPrompt(periodIndex) : buildPrompt(await revealedRequirementsForPeriod(scenarioId, periodIndex), periodIndex),
+        input.methodInstruction,
+      )
   const workspaceDir = ensureWorkspace(input.candidateWorkspaceRoot, campaignId)
   // T82 : premiere session d'une trajectoire partie d'une base -- l'espace
   // est restaure depuis l'archive (et commis), PUIS le moteur ecrit ses
@@ -621,6 +621,71 @@ export async function runPeriodOnceClaudeCli(input: RunPeriodClaudeCliInput): Pr
       workspace_dir: workspaceDir,
       usage: session.usage,
     },
+  }
+}
+
+/**
+ * T86 (ADR-025 decision 2) -- le prompt de LIVRAISON d'une periode F-PLATFORM
+ * pour un bras : le prompt commun de la periode (T73) suivi de la consigne de
+ * methode du bras (T76). UNE seule fonction pour la livraison et pour les
+ * sessions de correction de la porte de QA, qui le reprennent octet pour octet.
+ */
+export function fPlatformDeliveryPrompt(periodIndex: number, methodInstruction: string | null | undefined): string {
+  return withMethodInstruction(buildFPlatformPilotPrompt(periodIndex), methodInstruction)
+}
+
+export interface FPlatformCorrectionSessionInput {
+  /** Identite de la trajectoire (celle de la livraison : meme espace, meme CLAUDE_CONFIG_DIR). */
+  readonly campaignId: string
+  readonly candidateWorkspaceRoot: string
+  readonly model: string
+  readonly effort?: string | undefined
+  readonly prompt: string
+  /** Message du commit de fin de session. */
+  readonly commitMessage: string
+}
+
+export interface FPlatformCorrectionSessionOutcome {
+  readonly ok: boolean
+  readonly failure_reason: string | null
+  readonly session_id: string
+  readonly raw_output: string
+  readonly commit_sha: string
+  readonly workspace_dir: string
+  readonly usage: readonly ClaudeCliPeriodUsage[]
+}
+
+/**
+ * T86 (ADR-025 decision 2) -- une session de correction : une session
+ * `claude -p` NEUVE (meme lanceur que la livraison, donc meme argv au prompt
+ * pres : `--no-session-persistence`, aucune reprise), dans le MEME espace de
+ * travail et avec le MEME `CLAUDE_CONFIG_DIR` que la trajectoire (T78), puis le
+ * commit de fin de session. Rien n'est persiste ici : la porte de QA persiste
+ * le tour (`./f-platform-qa-gate.ts`).
+ */
+export async function runFPlatformCorrectionSession(input: FPlatformCorrectionSessionInput): Promise<FPlatformCorrectionSessionOutcome> {
+  const workspaceDir = ensureWorkspace(input.candidateWorkspaceRoot, input.campaignId)
+  const claudeConfigDir = ensureClaudeConfigDir(input.candidateWorkspaceRoot, input.campaignId)
+  const session = await launchClaudeCliPeriod({
+    workspaceDir,
+    model: input.model,
+    prompt: input.prompt,
+    effort: input.effort,
+    env: process.env,
+    claudeConfigDir,
+  })
+  if (!session.ok) {
+    return { ok: false, failure_reason: session.reason, session_id: '', raw_output: session.raw ?? '', commit_sha: '', workspace_dir: workspaceDir, usage: [] }
+  }
+  const commitSha = commitWorkspace(workspaceDir, 0, input.commitMessage)
+  return {
+    ok: true,
+    failure_reason: null,
+    session_id: session.sessionId,
+    raw_output: session.raw,
+    commit_sha: commitSha,
+    workspace_dir: workspaceDir,
+    usage: session.usage,
   }
 }
 

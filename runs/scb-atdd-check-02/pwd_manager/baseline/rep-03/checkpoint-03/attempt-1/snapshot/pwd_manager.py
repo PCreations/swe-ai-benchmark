@@ -1,0 +1,960 @@
+#!/usr/bin/env python3
+"""Interactive command-line password manager backed by an encrypted vault."""
+
+import base64
+import getpass
+import json
+import os
+import secrets
+import shutil
+import subprocess
+import sys
+import time
+
+from cryptography.fernet import Fernet, InvalidToken
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+
+VAULT_DIR = os.path.join(os.path.expanduser("~"), ".vault")
+CONFIG_PATH = os.path.join(VAULT_DIR, "config.json")
+VAULT_PATH = os.path.join(VAULT_DIR, "vault.enc")
+
+CONFIG_VERSION = 1
+KDF_ITERATIONS = 200_000
+MIN_KEY_LENGTH = 8
+MAX_ATTEMPTS = 3
+MAX_NOTE_LINES = 15
+COLUMNS = ("Item", "Category", "Name", "URL", "Login")
+
+
+class QuitProgram(Exception):
+    """Raised to leave the program cleanly."""
+
+
+# ---------------------------------------------------------------- I/O helpers
+
+def _is_tty():
+    try:
+        return sys.stdin.isatty()
+    except (AttributeError, ValueError):
+        return False
+
+
+def read_line(prompt=""):
+    """Read a visible line from stdin; raise QuitProgram on EOF."""
+    if _is_tty():
+        try:
+            return input(prompt)
+        except EOFError:
+            print()
+            raise QuitProgram()
+    sys.stdout.write(prompt)
+    sys.stdout.flush()
+    line = sys.stdin.readline()
+    if line == "":
+        print()
+        raise QuitProgram()
+    return line.rstrip("\r\n")
+
+
+def read_secret(prompt=""):
+    """Read a hidden line when interactive, otherwise read a plain line."""
+    if _is_tty():
+        try:
+            return getpass.getpass(prompt)
+        except EOFError:
+            print()
+            raise QuitProgram()
+    return read_line(prompt)
+
+
+# ----------------------------------------------------------- tab completion
+
+try:
+    import readline as _readline
+except ImportError:  # pragma: no cover - platform without readline
+    _readline = None
+
+_completion_ready = False
+
+
+def _setup_readline():
+    global _completion_ready
+    if _readline is None or _completion_ready:
+        return
+    _completion_ready = True
+    try:
+        # Treat the whole line as one token so names with spaces, '@', '#',
+        # '?' and similar characters complete correctly.
+        _readline.set_completer_delims("")
+        if "libedit" in (_readline.__doc__ or ""):
+            _readline.parse_and_bind("bind ^I rl_complete")
+        else:
+            _readline.parse_and_bind("tab: complete")
+    except Exception:
+        pass
+
+
+def make_completer(candidates):
+    """Return a readline completer over the given candidate strings."""
+    words = sorted({c for c in candidates if c})
+
+    def matches_for(text):
+        exact = [w for w in words if w.startswith(text)]
+        if exact:
+            return exact
+        low = text.lower()
+        folded = [w for w in words if w.lower().startswith(low)]
+        if folded:
+            return folded
+        return [w for w in words if low in w.lower()]
+
+    state_cache = {"text": None, "matches": []}
+
+    def completer(text, state):
+        prefix_len = 0
+        full = text
+        if _readline is not None:
+            try:
+                # Use the full line buffer, in case delimiters split the text.
+                buf = _readline.get_line_buffer()
+                begidx = _readline.get_begidx()
+                endidx = _readline.get_endidx()
+                if buf:
+                    full = buf[:endidx]
+                    prefix_len = begidx
+            except Exception:
+                pass
+        if state == 0 or state_cache["text"] != full:
+            state_cache["text"] = full
+            found = matches_for(full)
+            if prefix_len:
+                head = full[:prefix_len]
+                found = [m[prefix_len:] for m in found if m.startswith(head)]
+            state_cache["matches"] = found
+        matches = state_cache["matches"]
+        return matches[state] if state < len(matches) else None
+
+    return completer
+
+
+def read_line_completing(prompt, candidates):
+    """read_line with tab-completion over candidates when interactive."""
+    if _readline is None or not _is_tty():
+        return read_line(prompt)
+    _setup_readline()
+    old = _readline.get_completer()
+    _readline.set_completer(make_completer(candidates))
+    try:
+        return read_line(prompt)
+    finally:
+        _readline.set_completer(old)
+
+
+# ---------------------------------------------------------------- clipboard
+
+DEFAULT_CLIPBOARD_TTL = 15
+DEFAULT_HIDE_DELAY = 5
+
+
+def _env_number(names, default):
+    for name in names:
+        raw = os.environ.get(name)
+        if raw is None or raw.strip() == "":
+            continue
+        try:
+            value = float(raw)
+        except ValueError:
+            continue
+        if value >= 0:
+            return value
+    return default
+
+
+def _config_number(key):
+    try:
+        with open(CONFIG_PATH, "r", encoding="utf-8") as fh:
+            value = json.load(fh).get(key)
+        if value is not None and float(value) >= 0:
+            return float(value)
+    except Exception:
+        pass
+    return None
+
+
+def clipboard_ttl():
+    cfg = _config_number("clipboard_ttl")
+    default = cfg if cfg is not None else DEFAULT_CLIPBOARD_TTL
+    return _env_number(("VAULT_CLIPBOARD_TTL", "PWD_MANAGER_CLIPBOARD_TTL",
+                        "CLIPBOARD_TTL"), default)
+
+
+def hide_delay():
+    cfg = _config_number("hide_delay")
+    default = cfg if cfg is not None else DEFAULT_HIDE_DELAY
+    return _env_number(("VAULT_HIDE_DELAY", "PWD_MANAGER_HIDE_DELAY",
+                        "HIDE_DELAY"), default)
+
+
+class ClipboardError(Exception):
+    pass
+
+
+def _clipboard_commands():
+    """Return (copy_cmd, paste_cmd) for the first available mechanism."""
+    candidates = []
+    if sys.platform == "darwin":
+        candidates.append((["pbcopy"], ["pbpaste"]))
+    if sys.platform.startswith("win"):
+        candidates.append((["clip"], ["powershell", "-NoProfile", "-Command",
+                                      "Get-Clipboard"]))
+    if os.environ.get("WAYLAND_DISPLAY"):
+        candidates.append((["wl-copy"], ["wl-paste", "--no-newline"]))
+    candidates.append((["xclip", "-selection", "clipboard"],
+                       ["xclip", "-selection", "clipboard", "-o"]))
+    candidates.append((["xsel", "--clipboard", "--input"],
+                       ["xsel", "--clipboard", "--output"]))
+    candidates.append((["wl-copy"], ["wl-paste", "--no-newline"]))
+    return [(c, p) for c, p in candidates
+            if shutil.which(c[0]) and shutil.which(p[0])]
+
+
+_working_clipboard = None
+
+
+def clipboard_copy(text):
+    global _working_clipboard
+    order = _clipboard_commands()
+    if _working_clipboard in order:
+        order.remove(_working_clipboard)
+        order.insert(0, _working_clipboard)
+    for cmds in order:
+        try:
+            subprocess.run(cmds[0], input=text.encode("utf-8"), check=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=5)
+            _working_clipboard = cmds
+            return
+        except Exception:
+            continue
+    try:
+        import pyperclip  # optional
+        pyperclip.copy(text)
+        _working_clipboard = "pyperclip"
+        return
+    except Exception:
+        pass
+    raise ClipboardError("no working clipboard tool found")
+
+
+def clipboard_paste():
+    if _working_clipboard == "pyperclip":
+        try:
+            import pyperclip
+            return pyperclip.paste()
+        except Exception as exc:
+            raise ClipboardError(str(exc))
+    order = [_working_clipboard] if _working_clipboard else []
+    order += [c for c in _clipboard_commands() if c != _working_clipboard]
+    for cmds in order:
+        try:
+            out = subprocess.run(cmds[1], check=True, stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL, timeout=5).stdout
+            return out.decode("utf-8", "replace")
+        except Exception:
+            continue
+    raise ClipboardError("no working clipboard tool found")
+
+
+def clear_clipboard_if_unchanged(value):
+    """Clear the clipboard unless its contents differ from value."""
+    try:
+        current = clipboard_paste()
+    except ClipboardError:
+        print("Error: could not read the clipboard; it was not cleared.")
+        return
+    if current.rstrip("\r\n") != value.rstrip("\r\n"):
+        print("Clipboard was changed by another application; left untouched.")
+        return
+    try:
+        clipboard_copy("")
+        print("Clipboard cleared.")
+    except ClipboardError:
+        print("Error: could not clear the clipboard.")
+
+
+def _countdown(seconds, label):
+    """Print a countdown; KeyboardInterrupt propagates to the caller."""
+    tty = sys.stdout.isatty()
+    remaining = seconds
+    while remaining > 0:
+        whole = int(remaining) if remaining == int(remaining) else int(remaining) + 1
+        msg = "%s in %d second(s)... (Ctrl-C to do it now)" % (label, whole)
+        if tty:
+            sys.stdout.write("\r\033[K" + msg)
+        else:
+            sys.stdout.write(msg + "\n")
+        sys.stdout.flush()
+        step = min(1.0, remaining)
+        time.sleep(step)
+        remaining -= step
+    if tty:
+        sys.stdout.write("\r\033[K")
+        sys.stdout.flush()
+
+
+def copy_field(label, value):
+    try:
+        clipboard_copy(value)
+    except ClipboardError as exc:
+        print("Error: no clipboard mechanism is available (%s)." % exc)
+        return
+    print("Copied %s to the clipboard." % label)
+    try:
+        _countdown(clipboard_ttl(), "Clearing clipboard")
+    except KeyboardInterrupt:
+        print()
+    clear_clipboard_if_unchanged(value)
+
+
+def mask_for(password):
+    """A mask that does not reveal the password length."""
+    n = 12
+    if len(password) == n:
+        n = 16
+    return "*" * n
+
+
+def show_password(password):
+    tty = sys.stdout.isatty()
+    line = "Password: %s" % password
+    print(line)
+    sys.stdout.flush()
+    try:
+        _sleep_quiet(hide_delay())
+    except KeyboardInterrupt:
+        pass
+    masked = "Password: %s" % mask_for(password)
+    if tty:
+        sys.stdout.write("\033[1A\r\033[K" + masked + "\n")
+        sys.stdout.flush()
+    else:
+        print(masked)
+    print("Password hidden.")
+
+
+def _sleep_quiet(seconds):
+    end = time.time() + seconds
+    while True:
+        left = end - time.time()
+        if left <= 0:
+            return
+        time.sleep(min(0.2, left))
+
+
+# ------------------------------------------------------ password suggestions
+
+SUGGEST_LENGTH = 20
+SUGGEST_ALPHABET = ("abcdefghijkmnopqrstuvwxyz"
+                    "ABCDEFGHJKLMNPQRSTUVWXYZ"
+                    "23456789"
+                    "!#$%&*+-=?@^_")
+_last_suggestion = None
+
+
+def generate_password(length=SUGGEST_LENGTH):
+    global _last_suggestion
+    groups = ("abcdefghijkmnopqrstuvwxyz", "ABCDEFGHJKLMNPQRSTUVWXYZ",
+              "23456789", "!#$%&*+-=?@^_")
+    while True:
+        chars = [secrets.choice(g) for g in groups]
+        chars += [secrets.choice(SUGGEST_ALPHABET)
+                  for _ in range(length - len(chars))]
+        # Fisher-Yates shuffle with a CSPRNG
+        for i in range(len(chars) - 1, 0, -1):
+            j = secrets.randbelow(i + 1)
+            chars[i], chars[j] = chars[j], chars[i]
+        pwd = "".join(chars)
+        if pwd != _last_suggestion:
+            _last_suggestion = pwd
+            return pwd
+
+
+def read_password_with_suggestion(prompt):
+    print("Suggested password (generated password): %s" % generate_password())
+    return read_secret(prompt)
+
+
+def clear_screen():
+    if sys.stdout.isatty():
+        sys.stdout.write("\033[2J\033[H")
+        sys.stdout.flush()
+
+
+def banner():
+    line = "=" * 44
+    print(line)
+    print("          Vault Password Manager")
+    print(line)
+
+
+def compact_banner():
+    print("--- Vault Password Manager ---")
+
+
+# ------------------------------------------------------------------- crypto
+
+def derive_key(master, salt):
+    kdf = PBKDF2HMAC(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=salt,
+        iterations=KDF_ITERATIONS,
+    )
+    return base64.urlsafe_b64encode(kdf.derive(master.encode("utf-8")))
+
+
+# -------------------------------------------------------------------- vault
+
+class Vault:
+    def __init__(self, fernet, data):
+        self.fernet = fernet
+        self.data = data
+
+    @property
+    def items(self):
+        return self.data["items"]
+
+    def count(self):
+        return len(self.items)
+
+    def save(self):
+        payload = json.dumps(self.data).encode("utf-8")
+        token = self.fernet.encrypt(payload)
+        tmp = VAULT_PATH + ".tmp"
+        with open(tmp, "wb") as fh:
+            fh.write(token)
+        os.replace(tmp, VAULT_PATH)
+        try:
+            os.chmod(VAULT_PATH, 0o600)
+        except OSError:
+            pass
+
+    @property
+    def categories(self):
+        return self.data["categories"]
+
+    def sorted_categories(self):
+        return sorted(self.categories, key=lambda c: c["id"])
+
+    def get_category(self, cat_id):
+        for c in self.categories:
+            if c["id"] == cat_id:
+                return c
+        return None
+
+    def category_name(self, cat_id):
+        cat = self.get_category(cat_id) if cat_id is not None else None
+        return cat["name"] if cat else ""
+
+    def add_category(self, name):
+        cat_id = self.data["next_category_id"]
+        self.data["next_category_id"] = cat_id + 1
+        self.categories.append({"id": cat_id, "name": name})
+        self.save()
+        return cat_id
+
+    def category_in_use(self, cat_id):
+        return any(it.get("category") == cat_id for it in self.items)
+
+    def delete_category(self, cat_id):
+        self.data["categories"] = [c for c in self.categories
+                                   if c["id"] != cat_id]
+        self.save()
+
+    def delete(self, item_id):
+        self.data["items"] = [it for it in self.items if it["id"] != item_id]
+        self.save()
+
+    def add(self, name, url, login, password, notes, category=None):
+        item_id = self.data["next_id"]
+        self.data["next_id"] = item_id + 1
+        self.items.append({
+            "id": item_id,
+            "category": category,
+            "name": name,
+            "url": url,
+            "login": login,
+            "password": password,
+            "notes": notes,
+        })
+        self.save()
+        return item_id
+
+    def sorted_items(self):
+        return sorted(self.items, key=lambda it: it["id"])
+
+    def get(self, item_id):
+        for it in self.items:
+            if it["id"] == item_id:
+                return it
+        return None
+
+    def search(self, query):
+        return [
+            it for it in self.sorted_items()
+            if query in it.get("name", "")
+            or query in it.get("url", "")
+            or query in it.get("login", "")
+        ]
+
+
+def _ensure_categories(data):
+    data.setdefault("categories", [])
+    data.setdefault("next_category_id",
+                    max([c["id"] for c in data["categories"]] or [0]) + 1)
+
+
+def load_config():
+    with open(CONFIG_PATH, "r", encoding="utf-8") as fh:
+        cfg = json.load(fh)
+    salt = base64.b64decode(cfg["salt"])
+    return cfg, salt
+
+
+def write_config(salt):
+    cfg = {
+        "version": CONFIG_VERSION,
+        "format": "fernet-pbkdf2-sha256",
+        "iterations": KDF_ITERATIONS,
+        "salt": base64.b64encode(salt).decode("ascii"),
+    }
+    with open(CONFIG_PATH, "w", encoding="utf-8") as fh:
+        json.dump(cfg, fh, indent=2)
+    try:
+        os.chmod(CONFIG_PATH, 0o600)
+    except OSError:
+        pass
+    return cfg
+
+
+def try_unlock(master, salt, iterations=KDF_ITERATIONS):
+    kdf = PBKDF2HMAC(algorithm=hashes.SHA256(), length=32, salt=salt,
+                     iterations=iterations)
+    key = base64.urlsafe_b64encode(kdf.derive(master.encode("utf-8")))
+    fernet = Fernet(key)
+    with open(VAULT_PATH, "rb") as fh:
+        token = fh.read()
+    try:
+        data = json.loads(fernet.decrypt(token).decode("utf-8"))
+    except (InvalidToken, ValueError):
+        return None
+    data.setdefault("items", [])
+    data.setdefault("next_id", max([it["id"] for it in data["items"]] or [0]) + 1)
+    _ensure_categories(data)
+    return Vault(fernet, data)
+
+
+# -------------------------------------------------------------------- flows
+
+def run_setup():
+    while True:
+        banner()
+        print("Hello and welcome! No vault was found, so let's create one.")
+        print("Choose a master key (at least %d characters)." % MIN_KEY_LENGTH)
+        key = read_secret("Enter a master key: ")
+        confirm = read_secret("Confirm the master key: ")
+        if len(key) < MIN_KEY_LENGTH:
+            print("Error: the master key must be at least %d characters long."
+                  % MIN_KEY_LENGTH)
+            print()
+            continue
+        if key != confirm:
+            print("Error: the master keys do not match.")
+            print()
+            continue
+        break
+
+    salt = secrets.token_bytes(16)
+    cfg = write_config(salt)
+    vault = Vault(Fernet(derive_key(key, salt)), {"version": CONFIG_VERSION,
+                                                  "next_id": 1, "items": [],
+                                                  "categories": [],
+                                                  "next_category_id": 1})
+    vault.save()
+    print("Your vault has been created.")
+    print("Config salt: %s" % cfg["salt"])
+    print("Please write down this salt value and keep it somewhere safe.")
+    print()
+
+
+def run_unlock():
+    if not os.path.exists(CONFIG_PATH):
+        print("Error: the vault payload exists at %s but the config file %s "
+              "is missing. Cannot unlock the vault." % (VAULT_PATH, CONFIG_PATH),
+              file=sys.stderr)
+        print("Error: config file is missing; cannot unlock the vault.")
+        sys.exit(2)
+    try:
+        cfg, salt = load_config()
+        iterations = int(cfg.get("iterations", KDF_ITERATIONS))
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print("Error: the config file %s is invalid (%s)." % (CONFIG_PATH, exc))
+        sys.exit(2)
+
+    banner()
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        master = read_secret("Enter your master key: ")
+        vault = try_unlock(master, salt, iterations)
+        if vault is not None:
+            print("Vault unlocked.")
+            return vault
+        remaining = MAX_ATTEMPTS - attempt
+        if remaining:
+            print("Error: incorrect master key. %d attempt(s) left." % remaining)
+    print("Too many failed attempts. The vault is locked; "
+          "please restart and enter the correct master key.")
+    sys.exit(1)
+
+
+def print_table(items, vault=None):
+    if not items:
+        print("Empty!")
+        return
+    rows = [(str(it["id"]),
+             vault.category_name(it.get("category")) if vault else "",
+             it.get("name", ""), it.get("url", ""), it.get("login", ""))
+            for it in sorted(items, key=lambda i: i["id"])]
+    _print_grid(COLUMNS, rows)
+
+
+def _print_grid(columns, rows):
+    widths = [len(c) for c in columns]
+    for row in rows:
+        for i, cell in enumerate(row):
+            widths[i] = max(widths[i], len(cell))
+
+    def fmt(cells):
+        return " | ".join(c.ljust(widths[i]) for i, c in enumerate(cells)).rstrip()
+
+    print(fmt(columns))
+    print("-+-".join("-" * w for w in widths))
+    for row in rows:
+        print(fmt(row))
+
+
+def print_category_table(vault):
+    cats = vault.sorted_categories()
+    if not cats:
+        print("Empty!")
+        return
+    _print_grid(("ID", "Category"), [(str(c["id"]), c["name"]) for c in cats])
+
+
+def ask_yes_no(prompt):
+    """Ask a yes/no question (default No). Returns True for yes."""
+    while True:
+        ans = read_line("%s [y / n]: " % prompt).strip().lower()
+        if ans == "y":
+            return True
+        if ans in ("n", ""):
+            return False
+        print("Please answer 'y' or 'n'.")
+
+
+def ask_category_id(vault, prompt="Category ID: "):
+    """Show the category table and ask for an ID. Returns category or None."""
+    print_category_table(vault)
+    raw = read_line(prompt).strip()
+    if raw.isdigit():
+        return vault.get_category(int(raw))
+    return None
+
+
+def read_notes():
+    print("Notes (finish with a blank line, max %d lines):" % MAX_NOTE_LINES)
+    lines = []
+    while True:
+        line = read_line("")
+        if line.strip() == "":
+            break
+        if len(lines) < MAX_NOTE_LINES:
+            lines.append(line)
+    return "\n".join(lines)
+
+
+def add_secret(vault):
+    print()
+    print("Add a new secret")
+    category = None
+    if vault.categories:
+        cat = ask_category_id(
+            vault, "Category ID (leave empty for no category): ")
+        if cat is not None:
+            category = cat["id"]
+    name = read_line("Name: ")
+    url = read_line("URL: ")
+    logins = [it.get("login", "") for it in vault.items]
+    login = read_line_completing("Login: ", logins)
+    password = read_password_with_suggestion("Password: ")
+    notes = read_notes()
+    item_id = vault.add(name, url, login, password, notes, category)
+    print("Secret saved with ID %d." % item_id)
+
+
+EDIT_FIELDS = (
+    ("c", "category", "Category"),
+    ("n", "name", "Name"),
+    ("u", "url", "URL"),
+    ("l", "login", "Login"),
+    ("p", "password", "Password"),
+    ("o", "notes", "Notes"),
+)
+
+
+def edit_category(vault, item):
+    current = vault.category_name(item.get("category"))
+    print("Current category: %s" % (current if current else "Empty!"))
+    if not vault.categories:
+        print("Empty!")
+        return False
+    cat = ask_category_id(vault, "New category ID: ")
+    if cat is None:
+        print("Unknown category ID; nothing changed.")
+        return False
+    item["category"] = cat["id"]
+    vault.save()
+    return True
+
+
+def edit_secret(vault, item):
+    """Edit menu. Returns after one successful edit or on back."""
+    while True:
+        print()
+        print("Edit: [c] category  [n] name  [u] URL  [l] login  "
+              "[p] password  [o] notes  [b] back")
+        choice = read_line("Edit> ").strip().lower()
+        if choice in ("b", ""):
+            return
+        if choice == "q":
+            raise QuitProgram()
+        field = next((f for f in EDIT_FIELDS if f[0] == choice), None)
+        if field is None:
+            print("Unknown option.")
+            continue
+        _, key, label = field
+        if key == "category":
+            if edit_category(vault, item):
+                print("Category updated.")
+                return
+            continue
+        if key == "password":
+            print("Current password: %s" % item.get("password", ""))
+            item["password"] = read_password_with_suggestion("New password: ")
+        elif key == "notes":
+            print("Current notes:")
+            print(item.get("notes", "") or "Empty!")
+            item["notes"] = read_notes()
+        else:
+            print("Current %s: %s" % (label, item.get(key, "")))
+            item[key] = read_line("New %s: " % label)
+        vault.save()
+        print("%s updated." % label)
+        return
+
+
+def item_view(vault, item):
+    """Show one secret. Returns 's' to search again, otherwise None."""
+    redraw = True
+    while True:
+        if redraw:
+            clear_screen()
+            compact_banner()
+            print_table([item], vault)
+            if item.get("notes"):
+                print()
+                print("Notes:")
+                print(item["notes"])
+        redraw = True
+        print()
+        login = item.get("login", "") or ""
+        password = item.get("password", "") or ""
+        url = item.get("url", "") or ""
+        copies = []
+        if login:
+            copies.append("(l)ogin")
+        if password:
+            copies.append("(p)assword")
+        if url:
+            copies.append("(u)rl")
+        if copies:
+            print("Copy: " + "  ".join(copies))
+        if password:
+            print("Display: (o) show password")
+        choice = read_line(
+            "(e)dit  (d)elete  (s)earch  (b)ack: ").strip().lower()
+        if choice == "s":
+            return "s"
+        if choice == "q":
+            raise QuitProgram()
+        if choice in ("l", "p", "u"):
+            label, value = {"l": ("login", login), "p": ("password", password),
+                            "u": ("URL", url)}[choice]
+            if not value:
+                print("Nothing to copy: the %s is empty." % label)
+            else:
+                copy_field(label, value)
+            redraw = False
+            continue
+        if choice == "o":
+            if not password:
+                print("Nothing to show: the password is empty.")
+            else:
+                show_password(password)
+            redraw = False
+            continue
+        if choice == "e":
+            edit_secret(vault, item)
+            continue
+        if choice == "d":
+            if ask_yes_no("Delete this secret permanently?"):
+                vault.delete(item["id"])
+                print("Secret deleted.")
+                return None
+            continue
+        return None
+
+
+def category_menu(vault):
+    while True:
+        clear_screen()
+        compact_banner()
+        print_category_table(vault)
+        print()
+        choice = read_line("[a] add category  [r] rename category  "
+                           "[d] delete category  [b] back: ").strip().lower()
+        if choice == "b":
+            return
+        if choice == "q":
+            raise QuitProgram()
+        if choice == "a":
+            name = read_line("Category name: ").strip()
+            if not name:
+                print("Category name cannot be empty.")
+                continue
+            cat_id = vault.add_category(name)
+            print("Category '%s' added with ID %d." % (name, cat_id))
+        elif choice == "r":
+            cat = ask_category_id(vault)
+            if cat is None:
+                print("Unknown category ID.")
+                continue
+            name = read_line("New category name: ").strip()
+            if not name:
+                print("Category name cannot be empty.")
+                continue
+            old = cat["name"]
+            cat["name"] = name
+            vault.save()
+            print("Category '%s' renamed to '%s'." % (old, name))
+        elif choice == "d":
+            cat = ask_category_id(vault)
+            if cat is None:
+                print("Unknown category ID.")
+                continue
+            if vault.category_in_use(cat["id"]):
+                print("Cannot delete category '%s': it is still assigned to "
+                      "at least one secret." % cat["name"])
+                continue
+            if ask_yes_no("Delete category '%s'?" % cat["name"]):
+                vault.delete_category(cat["id"])
+                print("Category '%s' deleted." % cat["name"])
+        else:
+            print("Unknown option.")
+
+
+def search(vault):
+    """Run the search prompt loop. Returns when control goes back to the menu."""
+    while True:
+        query = read_line_completing(
+            "Enter search query ([s] new search, [a] add, [b] back, [q] quit): ",
+            [it.get("name", "") for it in vault.items])
+        low = query.lower()
+        if len(query) == 1 and low in ("s", "a", "q", "b"):
+            if low == "s":
+                continue
+            if low == "a":
+                add_secret(vault)
+                return
+            if low == "q":
+                raise QuitProgram()
+            return
+        if query.strip() == "":
+            print("Search query cannot be empty.")
+            return
+
+        results = None
+        stripped = query.strip()
+        if stripped.isdigit():
+            item = vault.get(int(stripped))
+            if item is not None:
+                results = [item]
+        if results is None:
+            results = vault.search(query)
+
+        if not results:
+            print("No results found for '%s'." % query)
+            return
+        if len(results) == 1:
+            if item_view(vault, results[0]) == "s":
+                continue
+            return
+        print_table(results, vault)
+        choice = read_line("Choose a result by ID: ").strip()
+        ids = {str(it["id"]): it for it in results}
+        if choice in ids:
+            if item_view(vault, ids[choice]) == "s":
+                continue
+        return
+
+
+def main_menu(vault):
+    while True:
+        clear_screen()
+        compact_banner()
+        print("%d saved in the vault" % vault.count())
+        print("[s] search   [all] show all   [a] add   [cat] categories   [q] quit")
+        choice = read_line("> ").strip().lower()
+        if choice == "s":
+            search(vault)
+        elif choice == "all":
+            print_table(vault.sorted_items(), vault)
+            search(vault)
+        elif choice == "a":
+            add_secret(vault)
+        elif choice == "cat":
+            category_menu(vault)
+        elif choice == "q":
+            raise QuitProgram()
+        else:
+            print("Unknown option.")
+
+
+def main():
+    os.makedirs(VAULT_DIR, exist_ok=True)
+    try:
+        os.chmod(VAULT_DIR, 0o700)
+    except OSError:
+        pass
+    try:
+        if not os.path.exists(VAULT_PATH):
+            run_setup()
+        vault = run_unlock()
+        main_menu(vault)
+    except (QuitProgram, KeyboardInterrupt):
+        print("Goodbye!")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,681 @@
+..................................................................FF.FFF [ 62%]
+FFFFFFFFFFFFFFFFFF..........................                             [100%]
+=================================== FAILURES ===================================
+__________________________ test_example1_path_rename ___________________________
+
+env = <function env.<locals>._env at 0x1065f4220>
+
+    def test_example1_path_rename(env):
+        rules = {
+            "flatten_service_configs": {
+                "type": "path_rename",
+                "scope": "file",
+                "path_pattern": "services/$name/config.yaml",
+                "new_path": "configs/$name.yaml",
+            }
+        }
+        api = "service:\n  name: api\n  port: 8080\n"
+        worker = "service:\n  name: worker\n  port: 8081\n"
+        r, c, _ = env(rules, {"services/api/config.yaml": api, "services/worker/config.yaml": worker})
+        res = run_mig(r, c)
+        assert res.returncode == 0, res.stderr
+>       assert res.events == [
+            reloc("services/api/config.yaml", "configs/api.yaml"),
+            reloc("services/worker/config.yaml", "configs/worker.yaml"),
+        ]
+E       AssertionError: assert [] == [{'event': 'f...worker.yaml'}]
+E         
+E         Right contains 2 more items, first extra item: {'event': 'file_relocated', 'from': 'services/api/config.yaml', 'to': 'configs/api.yaml'}
+E         Use -v to get more diff
+
+tests/acceptance/test_checkpoint4.py:84: AssertionError
+_______________________ test_path_rename_braced_variable _______________________
+
+env = <function env.<locals>._env at 0x1065f7a60>
+
+    def test_path_rename_braced_variable(env):
+        rules = {
+            "mv": {
+                "type": "path_rename",
+                "scope": "file",
+                "path_pattern": "services/$name/config.json",
+                "new_path": "out/${name}/settings.json",
+            }
+        }
+        data = jdump({"a": 1})
+        r, c, _ = env(rules, {"services/api/config.json": data, "other.json": jdump({"b": 2})})
+        res = run_mig(r, c)
+        assert res.returncode == 0, res.stderr
+>       assert res.events == [reloc("services/api/config.json", "out/api/settings.json")]
+E       AssertionError: assert [] == [{'event': 'f...ttings.json'}]
+E         
+E         Right contains one more item: {'event': 'file_relocated', 'from': 'services/api/config.json', 'to': 'out/api/settings.json'}
+E         Use -v to get more diff
+
+tests/acceptance/test_checkpoint4.py:107: AssertionError
+__________________ test_example7_wildcard_collision_is_atomic __________________
+
+env = <function env.<locals>._env at 0x1065f5440>
+
+    def test_example7_wildcard_collision_is_atomic(env):
+        rules = {
+            "flatten_structure": {
+                "type": "path_rename",
+                "scope": "file",
+                "path_pattern": "services/*/deploy/$env.yaml",
+                "new_path": "deployments/${env}.yaml",
+            }
+        }
+        files = {
+            "services/api/deploy/staging.yaml": "a: 1\n",
+            "services/api/deploy/production.yaml": "a: 2\n",
+            "services/worker/deploy/staging.yaml": "a: 3\n",
+            "services/worker/deploy/production.yaml": "a: 4\n",
+        }
+        r, c, _ = env(rules, files)
+        res = run_mig(r, c)
+>       assert res.returncode == 1
+E       assert 0 == 1
+E        +  where 0 = <conftest.Result object at 0x106520440>.returncode
+
+tests/acceptance/test_checkpoint4.py:145: AssertionError
+_________________ test_wildcard_path_rename_without_collision __________________
+
+env = <function env.<locals>._env at 0x106544f40>
+
+    def test_wildcard_path_rename_without_collision(env):
+        rules = {
+            "flatten": {
+                "type": "path_rename",
+                "scope": "file",
+                "path_pattern": "services/*/deploy/$env.yaml",
+                "new_path": "deployments/${env}.yaml",
+            }
+        }
+        r, c, _ = env(rules, {"services/api/deploy/staging.yaml": "a: 1\n"})
+        res = run_mig(r, c)
+        assert res.returncode == 0, res.stderr
+>       assert res.events == [reloc("services/api/deploy/staging.yaml", "deployments/staging.yaml")]
+E       AssertionError: assert [] == [{'event': 'f...taging.yaml'}]
+E         
+E         Right contains one more item: {'event': 'file_relocated', 'from': 'services/api/deploy/staging.yaml', 'to': 'deployments/staging.yaml'}
+E         Use -v to get more diff
+
+tests/acceptance/test_checkpoint4.py:166: AssertionError
+_______________________ test_destination_exists_on_disk ________________________
+
+env = <function env.<locals>._env at 0x106545300>
+
+    def test_destination_exists_on_disk(env):
+        rules = {
+            "mv": {
+                "type": "path_rename",
+                "scope": "file",
+                "path_pattern": "services/$name/config.yaml",
+                "new_path": "configs/${name}.yaml",
+            }
+        }
+        files = {
+            "services/api/config.yaml": "a: 1\n",
+            "services/worker/config.yaml": "a: 2\n",
+            "configs/api.yaml": "existing: true\n",
+        }
+        r, c, _ = env(rules, files)
+        res = run_mig(r, c)
+>       assert res.returncode == 1
+E       assert 0 == 1
+E        +  where 0 = <conftest.Result object at 0x106509250>.returncode
+
+tests/acceptance/test_checkpoint4.py:186: AssertionError
+_______________ test_example4_content_transform_then_relocation ________________
+
+env = <function env.<locals>._env at 0x106544d60>
+
+    def test_example4_content_transform_then_relocation(env):
+        rules = {
+            "set_production": {"type": "replace_value", "key": "environment", "value": "production"},
+            "rename_configs": {
+                "type": "path_rename",
+                "scope": "file",
+                "path_pattern": "temp/*.yaml",
+                "new_path": "configs/*.yaml",
+            },
+        }
+        r, c, _ = env(rules, {"temp/app.yaml": "app: myapp\nenvironment: development\n"})
+        res = run_mig(r, c)
+        assert res.returncode == 0, res.stderr
+>       assert res.events == [
+            {"event": "file_updated", "file": "temp/app.yaml", "rules_applied": ["set_production"]},
+            reloc("temp/app.yaml", "configs/app.yaml"),
+        ]
+E       AssertionError: assert [{'event': 'f...production']}] == [{'event': 'f...gs/app.yaml'}]
+E         
+E         Right contains one more item: {'event': 'file_relocated', 'from': 'temp/app.yaml', 'to': 'configs/app.yaml'}
+E         Use -v to get more diff
+
+tests/acceptance/test_checkpoint4.py:206: AssertionError
+____________ test_file_scope_rule_does_not_appear_in_rules_applied _____________
+
+env = <function env.<locals>._env at 0x106544ae0>
+
+    def test_file_scope_rule_does_not_appear_in_rules_applied(env):
+        rules = {
+            "a_move": {
+                "type": "path_rename",
+                "scope": "file",
+                "path_pattern": "$name.json",
+                "new_path": "moved/${name}.json",
+            },
+            "b_set": {"type": "replace_value", "key": "x", "value": 2},
+        }
+        r, c, _ = env(rules, {"one.json": jdump({"x": 1})})
+        res = run_mig(r, c)
+        assert res.returncode == 0, res.stderr
+>       assert res.events == [
+            {"event": "file_updated", "file": "one.json", "rules_applied": ["b_set"]},
+            reloc("one.json", "moved/one.json"),
+        ]
+E       AssertionError: assert [{'event': 'f...': ['b_set']}] == [{'event': 'f...ed/one.json'}]
+E         
+E         Right contains one more item: {'event': 'file_relocated', 'from': 'one.json', 'to': 'moved/one.json'}
+E         Use -v to get more diff
+
+tests/acceptance/test_checkpoint4.py:227: AssertionError
+_________________________ test_example2_content_rename _________________________
+
+env = <function env.<locals>._env at 0x106545ee0>
+
+    def test_example2_content_rename(env):
+        rules = {
+            "name_by_service": {
+                "type": "content_rename",
+                "scope": "file",
+                "file_pattern": "services/*/config.yaml",
+                "variables": {"svc": "service.name"},
+                "new_path": "${svc}.yaml",
+            }
+        }
+        api = "service:\n  name: api-gateway\n  port: 8080\n"
+        worker = "service:\n  name: background-worker\n  port: 8081\n"
+        r, c, _ = env(rules, {"services/api/config.yaml": api, "services/worker/config.yaml": worker})
+        res = run_mig(r, c)
+        assert res.returncode == 0, res.stderr
+>       assert res.events == [
+            reloc("services/api/config.yaml", "services/api/api-gateway.yaml"),
+            reloc("services/worker/config.yaml", "services/worker/background-worker.yaml"),
+        ]
+E       AssertionError: assert [] == [{'event': 'f...worker.yaml'}]
+E         
+E         Right contains 2 more items, first extra item: {'event': 'file_relocated', 'from': 'services/api/config.yaml', 'to': 'services/api/api-gateway.yaml'}
+E         Use -v to get more diff
+
+tests/acceptance/test_checkpoint4.py:252: AssertionError
+_________________ test_example6_multi_variable_content_rename __________________
+
+env = <function env.<locals>._env at 0x106544860>
+
+    def test_example6_multi_variable_content_rename(env):
+        rules = {
+            "descriptive_names": {
+                "type": "content_rename",
+                "scope": "file",
+                "file_pattern": "*.yaml",
+                "variables": {"svc": "service.name", "env": "environment"},
+                "new_path": "${svc}.${env}.yaml",
+            }
+        }
+        text = "service:\n  name: api\nenvironment: staging\nport: 8080\n"
+        r, c, _ = env(rules, {"config.yaml": text})
+        res = run_mig(r, c)
+        assert res.returncode == 0, res.stderr
+>       assert res.events == [reloc("config.yaml", "api.staging.yaml")]
+E       AssertionError: assert [] == [{'event': 'f...taging.yaml'}]
+E         
+E         Right contains one more item: {'event': 'file_relocated', 'from': 'config.yaml', 'to': 'api.staging.yaml'}
+E         Use -v to get more diff
+
+tests/acceptance/test_checkpoint4.py:277: AssertionError
+_______________ test_content_rename_skips_when_variable_missing ________________
+
+env = <function env.<locals>._env at 0x1065f5440>
+
+    def test_content_rename_skips_when_variable_missing(env):
+        rules = {
+            "descriptive_names": {
+                "type": "content_rename",
+                "scope": "file",
+                "file_pattern": "*.yaml",
+                "variables": {"svc": "service.name", "env": "environment"},
+                "new_path": "${svc}-${env}.yaml",
+            }
+        }
+        r, c, _ = env(
+            rules,
+            {
+                "a.yaml": "service:\n  name: api\nenvironment: prod\n",
+                "b.yaml": "service:\n  name: worker\n",
+            },
+        )
+        res = run_mig(r, c)
+        assert res.returncode == 0, res.stderr
+>       assert res.events == [reloc("a.yaml", "api-prod.yaml")]
+E       AssertionError: assert [] == [{'event': 'f...i-prod.yaml'}]
+E         
+E         Right contains one more item: {'event': 'file_relocated', 'from': 'a.yaml', 'to': 'api-prod.yaml'}
+E         Use -v to get more diff
+
+tests/acceptance/test_checkpoint4.py:301: AssertionError
+_______________ test_example8_content_rename_into_subdirectories _______________
+
+env = <function env.<locals>._env at 0x106684220>
+
+    def test_example8_content_rename_into_subdirectories(env):
+        rules = {
+            "organize_by_region": {
+                "type": "content_rename",
+                "scope": "file",
+                "file_pattern": "services/*.yaml",
+                "variables": {"region": "aws.region", "name": "service.name"},
+                "new_path": "${region}/${name}.yaml",
+            }
+        }
+        r, c, _ = env(
+            rules,
+            {
+                "services/app.yaml": "service:\n  name: api\naws:\n  region: us-west-2\n",
+                "services/worker.yaml": "service:\n  name: worker\naws:\n  region: eu-west-1\n",
+            },
+        )
+        res = run_mig(r, c)
+        assert res.returncode == 0, res.stderr
+>       assert res.events == [
+            reloc("services/app.yaml", "services/us-west-2/api.yaml"),
+            reloc("services/worker.yaml", "services/eu-west-1/worker.yaml"),
+        ]
+E       AssertionError: assert [] == [{'event': 'f...worker.yaml'}]
+E         
+E         Right contains 2 more items, first extra item: {'event': 'file_relocated', 'from': 'services/app.yaml', 'to': 'services/us-west-2/api.yaml'}
+E         Use -v to get more diff
+
+tests/acceptance/test_checkpoint4.py:324: AssertionError
+______________ test_content_rename_star_glob_is_single_component _______________
+
+env = <function env.<locals>._env at 0x10653b4c0>
+
+    def test_content_rename_star_glob_is_single_component(env):
+        rules = {
+            "r": {
+                "type": "content_rename",
+                "scope": "file",
+                "file_pattern": "*.json",
+                "variables": {"n": "name"},
+                "new_path": "${n}.json",
+            }
+        }
+        r, c, _ = env(rules, {"top.json": jdump({"name": "alpha"}), "sub/deep.json": jdump({"name": "beta"})})
+        res = run_mig(r, c)
+        assert res.returncode == 0, res.stderr
+>       assert res.events == [reloc("top.json", "alpha.json")]
+E       AssertionError: assert [] == [{'event': 'f...'alpha.json'}]
+E         
+E         Right contains one more item: {'event': 'file_relocated', 'from': 'top.json', 'to': 'alpha.json'}
+E         Use -v to get more diff
+
+tests/acceptance/test_checkpoint4.py:344: AssertionError
+______________ test_content_rename_double_star_glob_is_recursive _______________
+
+env = <function env.<locals>._env at 0x1066ce520>
+
+    def test_content_rename_double_star_glob_is_recursive(env):
+        rules = {
+            "r": {
+                "type": "content_rename",
+                "scope": "file",
+                "file_pattern": "services/**/*.json",
+                "variables": {"n": "name"},
+                "new_path": "${n}.json",
+            }
+        }
+        r, c, _ = env(
+            rules,
+            {
+                "services/a/b/x.json": jdump({"name": "deep"}),
+                "services/c/y.json": jdump({"name": "mid"}),
+                "z.json": jdump({"name": "outside"}),
+            },
+        )
+        res = run_mig(r, c)
+        assert res.returncode == 0, res.stderr
+>       assert sorted(res.events, key=lambda e: e["from"]) == [
+            reloc("services/a/b/x.json", "services/a/b/deep.json"),
+            reloc("services/c/y.json", "services/c/mid.json"),
+        ]
+E       AssertionError: assert [] == [{'event': 'f.../c/mid.json'}]
+E         
+E         Right contains 2 more items, first extra item: {'event': 'file_relocated', 'from': 'services/a/b/x.json', 'to': 'services/a/b/deep.json'}
+E         Use -v to get more diff
+
+tests/acceptance/test_checkpoint4.py:368: AssertionError
+_________________ test_content_rename_uses_transformed_content _________________
+
+env = <function env.<locals>._env at 0x1066ce5c0>
+
+    def test_content_rename_uses_transformed_content(env):
+        rules = {
+            "a_set": {"type": "replace_value", "key": "environment", "value": "prod"},
+            "b_rename": {
+                "type": "content_rename",
+                "scope": "file",
+                "file_pattern": "*.yaml",
+                "variables": {"env": "environment"},
+                "new_path": "${env}.yaml",
+            },
+        }
+        r, c, _ = env(rules, {"app.yaml": "environment: dev\n"})
+        res = run_mig(r, c)
+        assert res.returncode == 0, res.stderr
+>       assert res.events == [
+            {"event": "file_updated", "file": "app.yaml", "rules_applied": ["a_set"]},
+            reloc("app.yaml", "prod.yaml"),
+        ]
+E       AssertionError: assert [{'event': 'f...': ['a_set']}] == [{'event': 'f... 'prod.yaml'}]
+E         
+E         Right contains one more item: {'event': 'file_relocated', 'from': 'app.yaml', 'to': 'prod.yaml'}
+E         Use -v to get more diff
+
+tests/acceptance/test_checkpoint4.py:389: AssertionError
+_________________ test_content_rename_collision_between_files __________________
+
+env = <function env.<locals>._env at 0x1066cf240>
+
+    def test_content_rename_collision_between_files(env):
+        rules = {
+            "r": {
+                "type": "content_rename",
+                "scope": "file",
+                "file_pattern": "*.json",
+                "variables": {"n": "name"},
+                "new_path": "${n}.json",
+            }
+        }
+        files = {"a.json": jdump({"name": "same"}), "b.json": jdump({"name": "same"})}
+        r, c, _ = env(rules, files)
+        res = run_mig(r, c)
+>       assert res.returncode == 1
+E       assert 0 == 1
+E        +  where 0 = <conftest.Result object at 0x106230290>.returncode
+
+tests/acceptance/test_checkpoint4.py:409: AssertionError
+__________________________ test_invalid_glob_pattern ___________________________
+
+env = <function env.<locals>._env at 0x1066cf560>
+
+    def test_invalid_glob_pattern(env):
+        rules = {
+            "rename_services": {
+                "type": "content_rename",
+                "scope": "file",
+                "file_pattern": "*.{yaml",
+                "variables": {"n": "name"},
+                "new_path": "${n}.yaml",
+            }
+        }
+        r, c, _ = env(rules, {"a.yaml": "name: x\n"})
+        res = run_mig(r, c)
+>       assert res.returncode == 1
+E       assert 0 == 1
+E        +  where 0 = <conftest.Result object at 0x1062323c0>.returncode
+
+tests/acceptance/test_checkpoint4.py:427: AssertionError
+________________________ test_example3_bulk_relocation _________________________
+
+env = <function env.<locals>._env at 0x1066cf100>
+
+    def test_example3_bulk_relocation(env):
+        rules = {
+            "consolidate_envs": {
+                "type": "relocate_files",
+                "scope": "file",
+                "source_pattern": "environments/$env/*.yaml",
+                "destination": "configs/${env}/",
+            }
+        }
+        files = {
+            "environments/staging/app.yaml": "a: 1\n",
+            "environments/staging/db.yaml": "a: 2\n",
+            "environments/production/app.yaml": "a: 3\n",
+            "environments/production/db.yaml": "a: 4\n",
+        }
+        r, c, _ = env(rules, files)
+        res = run_mig(r, c)
+        assert res.returncode == 0, res.stderr
+>       assert res.events == [
+            reloc("environments/production/app.yaml", "configs/production/app.yaml"),
+            reloc("environments/production/db.yaml", "configs/production/db.yaml"),
+            reloc("environments/staging/app.yaml", "configs/staging/app.yaml"),
+            reloc("environments/staging/db.yaml", "configs/staging/db.yaml"),
+        ]
+E       AssertionError: assert [] == [{'event': 'f...ing/db.yaml'}]
+E         
+E         Right contains 4 more items, first extra item: {'event': 'file_relocated', 'from': 'environments/production/app.yaml', 'to': 'configs/production/app.yaml'}
+E         Use -v to get more diff
+
+tests/acceptance/test_checkpoint4.py:454: AssertionError
+_____________________ test_relocate_files_collision_atomic _____________________
+
+env = <function env.<locals>._env at 0x1066cfce0>
+
+    def test_relocate_files_collision_atomic(env):
+        rules = {
+            "consolidate": {
+                "type": "relocate_files",
+                "scope": "file",
+                "source_pattern": "environments/*/*.yaml",
+                "destination": "all/",
+            }
+        }
+        files = {
+            "environments/staging/app.yaml": "a: 1\n",
+            "environments/staging/db.yaml": "a: 2\n",
+            "environments/production/app.yaml": "a: 3\n",
+        }
+        r, c, _ = env(rules, files)
+        res = run_mig(r, c)
+>       assert res.returncode == 1
+E       assert 0 == 1
+E        +  where 0 = <conftest.Result object at 0x1062334d0>.returncode
+
+tests/acceptance/test_checkpoint4.py:485: AssertionError
+_____________________ test_example5_referenced_file_moves ______________________
+
+env = <function env.<locals>._env at 0x1065ab1a0>
+
+    def test_example5_referenced_file_moves(env):
+        rules = {
+            "move_base_configs": {
+                "type": "relocate_files",
+                "scope": "file",
+                "source_pattern": "base.yaml",
+                "destination": "common/",
+            }
+        }
+        r, c, inh = env(
+            rules,
+            {"base.yaml": "timeout: 30\nregion: us-west-2\n", "app.yaml": "extends: base.yaml\napp: myapp\n"},
+            inheritance=YAML_INH,
+        )
+        res = run_mig(r, c, inh)
+        assert res.returncode == 0, res.stderr
+        events = res.events
+>       assert events[0] == reloc("base.yaml", "common/base.yaml")
+E       AssertionError: assert {'event': 'fi..._applied': []} == {'event': 'fi...on/base.yaml'}
+E         
+E         Differing items:
+E         {'event': 'file_updated'} != {'event': 'file_relocated'}
+E         Left contains 2 more items:
+E         {'file': 'app.yaml', 'rules_applied': []}
+E         Right contains 2 more items:
+E         {'from': 'base.yaml', 'to': 'common/base.yaml'}
+E         Use -v to get more diff
+
+tests/acceptance/test_checkpoint4.py:511: AssertionError
+_____________________ test_example9_referencing_file_moves _____________________
+
+env = <function env.<locals>._env at 0x106627060>
+
+    def test_example9_referencing_file_moves(env):
+        rules = {
+            "add_environment": {
+                "type": "merge_data",
+                "glob": "app.yaml",
+                "data": {"environment": "production"},
+            },
+            "move_to_deploy": {
+                "type": "content_rename",
+                "scope": "file",
+                "file_pattern": "*.yaml",
+                "variables": {"env": "environment"},
+                "new_path": "deploy/${env}.yaml",
+            },
+        }
+        r, c, inh = env(
+            rules,
+            {"base.yaml": "timeout: 30\n", "app.yaml": "extends: base.yaml\napp: myapp\n"},
+            inheritance=YAML_INH,
+        )
+        res = run_mig(r, c, inh)
+        assert res.returncode == 0, res.stderr
+>       assert res.events == [
+            {"event": "file_updated", "file": "app.yaml", "rules_applied": ["add_environment"]},
+            reloc("app.yaml", "deploy/production.yaml"),
+            inh_event("deploy/production.yaml"),
+        ]
+E       AssertionError: assert [{'event': 'f...nvironment']}] == [{'event': 'f...applied': []}]
+E         
+E         Right contains 2 more items, first extra item: {'event': 'file_relocated', 'from': 'app.yaml', 'to': 'deploy/production.yaml'}
+E         Use -v to get more diff
+
+tests/acceptance/test_checkpoint4.py:542: AssertionError
+______________ test_referencing_file_moves_without_content_rules _______________
+
+env = <function env.<locals>._env at 0x10644bba0>
+
+    def test_referencing_file_moves_without_content_rules(env):
+        rules = {
+            "mv": {
+                "type": "path_rename",
+                "scope": "file",
+                "path_pattern": "app.yaml",
+                "new_path": "deploy/app.yaml",
+            }
+        }
+        r, c, inh = env(
+            rules,
+            {"base.yaml": "timeout: 30\n", "app.yaml": "extends: base.yaml\napp: myapp\ntimeout: 30\n"},
+            inheritance=YAML_INH,
+        )
+        res = run_mig(r, c, inh)
+        assert res.returncode == 0, res.stderr
+>       assert res.events == [
+            reloc("app.yaml", "deploy/app.yaml"),
+            inh_event("deploy/app.yaml"),
+        ]
+E       AssertionError: assert [{'event': 'f...applied': []}] == [{'event': 'f...applied': []}]
+E         
+E         At index 0 diff: {'event': 'file_updated', 'file': 'app.yaml', 'rules_applied': []} != {'event': 'file_relocated', 'from': 'app.yaml', 'to': 'deploy/app.yaml'}
+E         Right contains one more item: {'event': 'file_updated', 'file': 'deploy/app.yaml', 'reason': 'inheritance_reference_update', 'rules_applied': []}
+E         Use -v to get more diff
+
+tests/acceptance/test_checkpoint4.py:573: AssertionError
+__________ test_both_files_move_same_relative_relationship_no_update ___________
+
+env = <function env.<locals>._env at 0x1065f7d80>
+
+    def test_both_files_move_same_relative_relationship_no_update(env):
+        rules = {
+            "mv": {
+                "type": "relocate_files",
+                "scope": "file",
+                "source_pattern": "*.yaml",
+                "destination": "nested/",
+            }
+        }
+        r, c, inh = env(
+            rules,
+            {"base.yaml": "timeout: 30\n", "app.yaml": "extends: base.yaml\napp: myapp\ntimeout: 30\n"},
+            inheritance=YAML_INH,
+        )
+        res = run_mig(r, c, inh)
+        assert res.returncode == 0, res.stderr
+>       assert res.events == [
+            reloc("app.yaml", "nested/app.yaml"),
+            reloc("base.yaml", "nested/base.yaml"),
+        ]
+E       AssertionError: assert [{'event': 'f...applied': []}] == [{'event': 'f...d/base.yaml'}]
+E         
+E         At index 0 diff: {'event': 'file_updated', 'file': 'app.yaml', 'rules_applied': []} != {'event': 'file_relocated', 'from': 'app.yaml', 'to': 'nested/app.yaml'}
+E         Right contains one more item: {'event': 'file_relocated', 'from': 'base.yaml', 'to': 'nested/base.yaml'}
+E         Use -v to get more diff
+
+tests/acceptance/test_checkpoint4.py:596: AssertionError
+______________________ test_event_ordering_across_phases _______________________
+
+env = <function env.<locals>._env at 0x106627c40>
+
+    def test_event_ordering_across_phases(env):
+        rules = {
+            "a_set": {"type": "replace_value", "key": "app", "value": "renamed"},
+            "b_move_base": {
+                "type": "relocate_files",
+                "scope": "file",
+                "source_pattern": "base.yaml",
+                "destination": "common/",
+            },
+        }
+        r, c, inh = env(
+            rules,
+            {
+                "base.yaml": "timeout: 30\n",
+                "app.yaml": "extends: base.yaml\napp: myapp\ntimeout: 30\n",
+            },
+            inheritance=YAML_INH,
+        )
+        res = run_mig(r, c, inh)
+        assert res.returncode == 0, res.stderr
+>       assert res.events == [
+            {"event": "file_updated", "file": "app.yaml", "rules_applied": ["a_set"]},
+            reloc("base.yaml", "common/base.yaml"),
+            inh_event("app.yaml"),
+        ]
+E       AssertionError: assert [{'event': 'f...': ['a_set']}] == [{'event': 'f...applied': []}]
+E         
+E         Right contains 2 more items, first extra item: {'event': 'file_relocated', 'from': 'base.yaml', 'to': 'common/base.yaml'}
+E         Use -v to get more diff
+
+tests/acceptance/test_checkpoint4.py:623: AssertionError
+- generated xml file: /var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-336zrxt_/junit.xml -
+=========================== short test summary info ============================
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-336zrxt_/ws/test_checkpoint4.py::test_example1_path_rename
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-336zrxt_/ws/test_checkpoint4.py::test_path_rename_braced_variable
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-336zrxt_/ws/test_checkpoint4.py::test_example7_wildcard_collision_is_atomic
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-336zrxt_/ws/test_checkpoint4.py::test_wildcard_path_rename_without_collision
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-336zrxt_/ws/test_checkpoint4.py::test_destination_exists_on_disk
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-336zrxt_/ws/test_checkpoint4.py::test_example4_content_transform_then_relocation
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-336zrxt_/ws/test_checkpoint4.py::test_file_scope_rule_does_not_appear_in_rules_applied
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-336zrxt_/ws/test_checkpoint4.py::test_example2_content_rename
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-336zrxt_/ws/test_checkpoint4.py::test_example6_multi_variable_content_rename
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-336zrxt_/ws/test_checkpoint4.py::test_content_rename_skips_when_variable_missing
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-336zrxt_/ws/test_checkpoint4.py::test_example8_content_rename_into_subdirectories
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-336zrxt_/ws/test_checkpoint4.py::test_content_rename_star_glob_is_single_component
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-336zrxt_/ws/test_checkpoint4.py::test_content_rename_double_star_glob_is_recursive
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-336zrxt_/ws/test_checkpoint4.py::test_content_rename_uses_transformed_content
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-336zrxt_/ws/test_checkpoint4.py::test_content_rename_collision_between_files
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-336zrxt_/ws/test_checkpoint4.py::test_invalid_glob_pattern
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-336zrxt_/ws/test_checkpoint4.py::test_example3_bulk_relocation
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-336zrxt_/ws/test_checkpoint4.py::test_relocate_files_collision_atomic
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-336zrxt_/ws/test_checkpoint4.py::test_example5_referenced_file_moves
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-336zrxt_/ws/test_checkpoint4.py::test_example9_referencing_file_moves
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-336zrxt_/ws/test_checkpoint4.py::test_referencing_file_moves_without_content_rules
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-336zrxt_/ws/test_checkpoint4.py::test_both_files_move_same_relative_relationship_no_update
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-336zrxt_/ws/test_checkpoint4.py::test_event_ordering_across_phases
+23 failed, 93 passed in 6.03s

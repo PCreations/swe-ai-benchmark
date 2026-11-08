@@ -1,0 +1,455 @@
+{
+  "agent_explanation": "I added 26 acceptance tests in `tests/acceptance/test_formats.py`, plus fixture data in `tests/acceptance/formats/`. Against the unchanged code, 24 of them fail because the new behaviour isn't there yet. The other 2 pass, but only by coincidence (explained below), and all 37 tests from the previous checkpoint still pass (63 tests in total: 24 failed, 39 passed).\n\n**Fixtures:**\n- `users.csv` (8 rows) and `users.parquet` (9 rows): the user table from the spec, with one null phone in the parquet file.\n- `data.json`: the spec's JSON example.\n- `sales/items.parquet`: a table that exists only as parquet, inside a subdirectory.\n- `broken.csv` and `broken.parquet`: same name, different columns.\n\nThe gz, bz2, TSV and JSONL files are built inside each test's temporary folder. The gzip files are written with a fixed timestamp so the bytes are identical on every run.\n\n**Why each new test fails today (the expected reason in every case):**\n\n| Area | Tests | Current result |\n|---|---|---|\n| Spec JSON example with `NULL` cells | `test_spec_json_column_oriented_with_nulls` | exit 1: `.json` files aren't read as tables |\n| CSV and parquet rows combined into one `users` table | `test_csv_and_parquet_rows_are_combined`, `test_parquet_rows_are_queryable_numerically`, `test_parquet_null_is_printed_as_null` | only the 8 CSV rows are returned |\n| Parquet-only table (filters, `SUM`, `--out`) | `test_parquet_only_table_in_subdirectory`, `test_parquet_sum_aggregate`, `test_parquet_out_csv` | `unknown table: sales.items` |\n| TSV, JSONL, column-oriented JSON, and nulls in them | 4 tests | exit 1: unknown table |\n| `.gz` and `.bz2` for CSV, TSV, JSONL, JSON and parquet; dotted compressed name `ship.2024.csv.gz` \u2192 `ship_2024` | 7 tests | exit 1: unknown table |\n| Same name across several formats/compressions is merged; join across formats | `test_same_name_many_formats_combined`, `test_same_name_csv_and_gz_combined`, `test_join_across_formats` | only the `.csv` file is read, or unknown table |\n| Different or extra columns under one name must be an error | `test_mismatched_columns_csv_vs_parquet_is_error`, `..._csv_vs_tsv_is_error`, `test_extra_column_is_mismatch` | exit 0, because only the `.csv` is seen |\n\n**Passing already:**\n- `test_spec_group_by_over_csv_and_parquet` and `test_spec_distinct_limit_one` reproduce the spec examples exactly. They pass because none of the parquet rows changes the answer: no parquet job contains \"Assistant\", and the first car is in the CSV. `test_csv_and_parquet_rows_are_combined` is what actually checks that the parquet rows are included.\n- `test_unsupported_extension_still_ignored`: `.txt` and `.txt.gz` files still aren't tables, which keeps the behaviour from the previous checkpoint.\n\n**Choices the next phase must follow:**\n- Plain `.json` is the spec's column-oriented layout (`{\"col\": [values]}`); `.jsonl` is one record per line.\n- A table spread over several files is read with the `.csv` file first. The spec's `DISTINCT \u2026 LIMIT 1` \u2192 `Chevy` example implies this order.\n- Compressed parquet (`.parquet.gz`) counts as a valid table.\n- For a null phone in parquet, the test accepts either `NULL` or an empty cell.\n\n**Environment notes:**\n- The venv has neither `pyarrow` nor `pytest`. I installed both into temporary folders outside the project to build the parquet fixtures and run the tests, so the venv and `requirements.txt` are unchanged.\n- pip only worked with `--use-deprecated=legacy-certs`: the normal certificate check fails here (`SSLCertVerificationError`). That will matter when the next phase adds `pyarrow` to `requirements.txt`.\n- I ran the suite once, not twice. Determinism comes from the fixed fixtures and the gzip timestamp, not from a repeat run.",
+  "production_sha256": "1133e79969bb08798deb69c041af9d3099ed7e6ff28b9223181ac87c572b8223",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 27 (24 failed for a behavioral reason, 3 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 36 (36 passed).\n- test_formats::test_spec_group_by_over_csv_and_parquet \u2014 passed\n- test_formats::test_spec_distinct_limit_one \u2014 passed\n- test_formats::test_spec_json_column_oriented_with_nulls \u2014 failed (behavioral): AssertionError: exit 1\n- test_formats::test_csv_and_parquet_rows_are_combined \u2014 failed (behavioral): AssertionError: got row ['8'], expected ['17']\n- test_formats::test_parquet_rows_are_queryable_numerically \u2014 failed (behavioral): AssertionError: got [], expected [['50', 'Olivia'], ['49', 'Juanita'], ['48', 'Irita'], ['47', 'Wilden'], ['46', 'Joice']]\n- test_formats::test_parquet_only_table_in_subdirectory \u2014 failed (behavioral): AssertionError: exit 1\n- test_formats::test_parquet_sum_aggregate \u2014 failed (behavioral): AssertionError: exit 1\n- test_formats::test_parquet_null_is_printed_as_null \u2014 failed (behavioral): AssertionError: assert [] in ([['NULL']], [['']])\n- test_formats::test_parquet_out_csv \u2014 failed (behavioral): AssertionError: error: unknown table: sales.items\n- test_formats::test_mismatched_columns_csv_vs_parquet_is_error \u2014 failed (behavioral): AssertionError: assert 0 != 0\n- test_formats::test_tsv_table \u2014 failed (behavioral): AssertionError: exit 1\n- test_formats::test_jsonl_table \u2014 failed (behavioral): AssertionError: exit 1\n- test_formats::test_jsonl_null_printed_as_null \u2014 failed (behavioral): AssertionError: exit 1\n- test_formats::test_json_numeric_columns \u2014 failed (behavioral): AssertionError: exit 1\n- test_formats::test_csv_gz \u2014 failed (behavioral): AssertionError: exit 1\n- test_formats::test_csv_bz2 \u2014 failed (behavioral): AssertionError: exit 1\n- test_formats::test_tsv_gz \u2014 failed (behavioral): AssertionError: exit 1\n- test_formats::test_jsonl_bz2 \u2014 failed (behavioral): AssertionError: exit 1\n- test_formats::test_json_gz \u2014 failed (behavioral): AssertionError: exit 1\n- test_formats::test_parquet_gz \u2014 failed (behavioral): AssertionError: exit 1\n- test_formats::test_compressed_dotted_name_uses_underscore \u2014 failed (behavioral): AssertionError: exit 1\n- test_formats::test_same_name_many_formats_combined \u2014 failed (behavioral): AssertionError: got [['1', 'a']], expected [['1', 'a'], ['2', 'b'], ['3', 'c'], ['4', 'd']]\n- test_formats::test_same_name_csv_and_gz_combined \u2014 failed (behavioral): AssertionError: got row ['1'], expected ['2']\n- test_formats::test_mismatched_columns_csv_vs_tsv_is_error \u2014 failed (behavioral): AssertionError: assert 0 != 0\n- test_formats::test_extra_column_is_mismatch \u2014 failed (behavioral): AssertionError: assert 0 != 0\n- test_formats::test_join_across_formats \u2014 failed (behavioral): AssertionError: exit 1\n- test_formats::test_unsupported_extension_still_ignored \u2014 passed",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 3.12506241700612,
+    "exit_code": 1,
+    "isolation": "sandbox-exec",
+    "status": "ran",
+    "tests": [
+      {
+        "id": "test_formats::test_spec_group_by_over_csv_and_parquet",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_formats::test_spec_distinct_limit_one",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_formats::test_spec_json_column_oriented_with_nulls",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  \n  stderr:\n  error: unknown table: data\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pgrcsf8e/venv/bin/pyth...ts/acceptance/formats', '--sql', 'SELECT * FROM data'], returncode=1, std",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_csv_and_parquet_rows_are_combined",
+        "kind": "behavioral",
+        "message": "AssertionError: got row ['8'], expected ['17']\n  all: [['8']]\nassert False\n +  where False = all(<generator object assert_rows.<locals>.<genexpr> at 0x109f58200>)",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_parquet_rows_are_queryable_numerically",
+        "kind": "behavioral",
+        "message": "AssertionError: got [], expected [['50', 'Olivia'], ['49', 'Juanita'], ['48', 'Irita'], ['47', 'Wilden'], ['46', 'Joice']]\nassert 0 == 5\n +  where 0 = len([])\n +  and   5 = len([['50', 'Olivia'], ['49', 'Juanita'], ['48', 'Irita'], ['47', 'Wilden'], ['46', 'Joice']])",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_parquet_only_table_in_subdirectory",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  \n  stderr:\n  error: unknown table: sales.items\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pgrcsf8e/venv/bin/pyth...e FROM sales.items WHERE qty > 6 ORDER BY qty'], returncode=1, std",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_parquet_sum_aggregate",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  \n  stderr:\n  error: unknown table: sales.items\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pgrcsf8e/venv/bin/pyth...', 'SELECT SUM(qty) AS total FROM sales.items'], returncode=1, std",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_parquet_null_is_printed_as_null",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [] in ([['NULL']], [['']])",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_parquet_out_csv",
+        "kind": "behavioral",
+        "message": "AssertionError: error: unknown table: sales.items\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pgrcsf8e/venv/bin/pyth...-pierrec/pytest-0/test_parquet_out_csv0/o.csv'], returncode=1, stdout='', stderr='error: unknown t",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_mismatched_columns_csv_vs_parquet_is_error",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 0 != 0\n +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pgrcsf8e/venv/bin/pyth..., '--sql', 'SELECT * FROM broken'], returncode=0, stdout='| id  | name |\\n|-----|------|\\n| 1   | x    |\\n', stderr='').returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_tsv_table",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  \n  stderr:\n  error: unknown table: people\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pgrcsf8e/venv/bin/pyth...--sql', 'SELECT name, city FROM people ORDER BY id'], returncode=1, std",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_jsonl_table",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  \n  stderr:\n  error: unknown table: events\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pgrcsf8e/venv/bin/pyth...lue) AS nv FROM events GROUP BY kind ORDER BY kind'], returncode=1, std",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_jsonl_null_printed_as_null",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  \n  stderr:\n  error: unknown table: events\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pgrcsf8e/venv/bin/pyth...0', '--sql', 'SELECT id, v FROM events ORDER BY id'], returncode=1, std",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_json_numeric_columns",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  \n  stderr:\n  error: unknown table: m\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pgrcsf8e/venv/bin/pyth...mns0', '--sql', 'SELECT k FROM m WHERE v > 5 ORDER BY v'], returncode=1, std",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_csv_gz",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  \n  stderr:\n  error: unknown table: t\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pgrcsf8e/venv/bin/pyth...-0/test_csv_gz0', '--sql', 'SELECT b FROM t WHERE a = 2'], returncode=1, std",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_csv_bz2",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  \n  stderr:\n  error: unknown table: t\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pgrcsf8e/venv/bin/pyth...st_csv_bz20', '--sql', 'SELECT b FROM t ORDER BY a DESC'], returncode=1, std",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_tsv_gz",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  \n  stderr:\n  error: unknown table: t\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pgrcsf8e/venv/bin/pyth.../test_tsv_gz0', '--sql', 'SELECT a, b FROM t ORDER BY a'], returncode=1, std",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_jsonl_bz2",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  \n  stderr:\n  error: unknown table: t\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pgrcsf8e/venv/bin/pyth...0/test_jsonl_bz20', '--sql', 'SELECT SUM(a) AS s FROM t'], returncode=1, std",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_json_gz",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  \n  stderr:\n  error: unknown table: t\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pgrcsf8e/venv/bin/pyth...-0/test_json_gz0', '--sql', 'SELECT * FROM t ORDER BY a'], returncode=1, std",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_parquet_gz",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  \n  stderr:\n  error: unknown table: items\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pgrcsf8e/venv/bin/pyth...z0', '--sql', 'SELECT sku FROM items WHERE qty = 12'], returncode=1, std",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_compressed_dotted_name_uses_underscore",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  \n  stderr:\n  error: unknown table: ship_2024\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pgrcsf8e/venv/bin/pyth...e_us0', '--sql', 'SELECT carrier FROM ship_2024'], returncode=1, std",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_same_name_many_formats_combined",
+        "kind": "behavioral",
+        "message": "AssertionError: got [['1', 'a']], expected [['1', 'a'], ['2', 'b'], ['3', 'c'], ['4', 'd']]\nassert 1 == 4\n +  where 1 = len([['1', 'a']])\n +  and   4 = len([['1', 'a'], ['2', 'b'], ['3', 'c'], ['4', 'd']])",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_same_name_csv_and_gz_combined",
+        "kind": "behavioral",
+        "message": "AssertionError: got row ['1'], expected ['2']\n  all: [['1']]\nassert False\n +  where False = all(<generator object assert_rows.<locals>.<genexpr> at 0x10a5a9380>)",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_mismatched_columns_csv_vs_tsv_is_error",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 0 != 0\n +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pgrcsf8e/venv/bin/pyth..._vs0', '--sql', 'SELECT * FROM s'], returncode=0, stdout='| id  | name |\\n|-----|------|\\n| 1   | a    |\\n', stderr='').returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_extra_column_is_mismatch",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 0 != 0\n +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pgrcsf8e/venv/bin/pyth...xtra_column_is_mismatch0', '--sql', 'SELECT id FROM s'], returncode=0, stdout='| id  |\\n|-----|\\n| 1   |\\n', stderr='').returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_join_across_formats",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  \n  stderr:\n  error: unknown table: u\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pgrcsf8e/venv/bin/pyth...JOIN o ON u.id = o.uid GROUP BY u.n ORDER BY total DESC'], returncode=1, std",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_formats::test_unsupported_extension_still_ignored",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_distinct_with_like_from_sql_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_group_by_count_with_quoted_alias",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_inner_join_nested_table_sum",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_order_by_alias_desc",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_out_file_written_as_csv",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_out_file_overwritten",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_out_file_in_new_location",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_select_columns_in_select_list_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_select_star",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_leading_whitespace_and_lowercase_keywords",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_raw_sql_vs_file_same_result",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_table_name_dot_in_filename_replaced_with_underscore",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_non_csv_file_is_not_a_table",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_unknown_table_is_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_nested_directory_two_levels",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_empty_result_still_prints_header",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_numeric_comparison_on_integer_column",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_and_or_not_parentheses",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_comparison_operators",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_like_prefix",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_float_comparison",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_count_min_max_by_group",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_having_with_aggregate",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_aggregate_without_group_by",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_count_column_skips_empty_values",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_group_by_multiple_columns_order_by_multiple_items",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_non_grouped_column_is_invalid",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_aggregate_in_where_is_invalid",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_order_by_integer_is_numeric",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_limit_offset",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_limit_zero",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_order_by_string_desc_with_limit",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_left_join_prints_null",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_right_join",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_full_join",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_left_join_out_csv",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      }
+    ]
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/formats/broken.csv",
+      "tests/acceptance/formats/broken.parquet",
+      "tests/acceptance/formats/data.json",
+      "tests/acceptance/formats/sales/items.parquet",
+      "tests/acceptance/formats/users.csv",
+      "tests/acceptance/formats/users.parquet",
+      "tests/acceptance/test_formats.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 36,
+    "existing_tests": 36,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 24,
+    "new_passed": 3,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_formats::test_compressed_dotted_name_uses_underscore",
+      "test_formats::test_csv_and_parquet_rows_are_combined",
+      "test_formats::test_csv_bz2",
+      "test_formats::test_csv_gz",
+      "test_formats::test_extra_column_is_mismatch",
+      "test_formats::test_join_across_formats",
+      "test_formats::test_json_gz",
+      "test_formats::test_json_numeric_columns",
+      "test_formats::test_jsonl_bz2",
+      "test_formats::test_jsonl_null_printed_as_null",
+      "test_formats::test_jsonl_table",
+      "test_formats::test_mismatched_columns_csv_vs_parquet_is_error",
+      "test_formats::test_mismatched_columns_csv_vs_tsv_is_error",
+      "test_formats::test_parquet_gz",
+      "test_formats::test_parquet_null_is_printed_as_null",
+      "test_formats::test_parquet_only_table_in_subdirectory",
+      "test_formats::test_parquet_out_csv",
+      "test_formats::test_parquet_rows_are_queryable_numerically",
+      "test_formats::test_parquet_sum_aggregate",
+      "test_formats::test_same_name_csv_and_gz_combined",
+      "test_formats::test_same_name_many_formats_combined",
+      "test_formats::test_spec_distinct_limit_one",
+      "test_formats::test_spec_group_by_over_csv_and_parquet",
+      "test_formats::test_spec_json_column_oriented_with_nulls",
+      "test_formats::test_tsv_gz",
+      "test_formats::test_tsv_table",
+      "test_formats::test_unsupported_extension_still_ignored"
+    ],
+    "new_tests": 27,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

@@ -1,0 +1,697 @@
+#!/usr/bin/env python3
+"""EVE Online industry planning CLI based on the Static Data Export (SDE)."""
+import argparse
+import bz2
+import csv
+import math
+import os
+import sys
+from decimal import Decimal, InvalidOperation
+from fractions import Fraction
+
+MANUFACTURING = 1
+REACTIONS = 11
+BUILD_ACTIVITIES = (MANUFACTURING, REACTIONS)
+ACTIVITY_NAMES = {MANUFACTURING: "Manufacturing", REACTIONS: "Reactions"}
+
+
+def _none(v):
+    if v is None:
+        return None
+    v = v.strip()
+    return None if v in ("", "None") else v
+
+
+def _int(v):
+    v = _none(v)
+    if v is None:
+        return None
+    try:
+        return int(v)
+    except ValueError:
+        return int(float(v))
+
+
+def read_csv(sde, name):
+    path = os.path.join(sde, name)
+    if os.path.exists(path):
+        f = bz2.open(path, "rt", encoding="utf-8", newline="")
+    else:
+        plain = path[:-4] if path.endswith(".bz2") else path
+        f = open(plain, "r", encoding="utf-8", newline="")
+    with f:
+        yield from csv.DictReader(f)
+
+
+def load_yaml_simple(path):
+    try:
+        import yaml  # type: ignore
+
+        with open(path, "r", encoding="utf-8") as f:
+            data = yaml.safe_load(f) or {}
+        return {str(k): v for k, v in data.items()}
+    except ImportError:
+        data = {}
+        with open(path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.split("#", 1)[0].rstrip()
+                if not line or ":" not in line:
+                    continue
+                k, v = line.rsplit(":", 1)
+                k = k.strip().strip("'\"")
+                v = v.strip()
+                try:
+                    data[k] = float(v)
+                except ValueError:
+                    data[k] = v
+        return data
+
+
+class SDE:
+    def __init__(self, path):
+        self.path = path
+        self.types = {}
+        self.name_to_id = {}
+        for r in read_csv(path, "invTypes.csv.bz2"):
+            tid = _int(r["typeID"])
+            published = _int(r.get("published")) == 1
+            self.types[tid] = {
+                "id": tid,
+                "name": r["typeName"],
+                "groupID": _int(r["groupID"]),
+                "volume": _none(r.get("volume")),
+                "marketGroupID": _int(r.get("marketGroupID")),
+                "published": published,
+            }
+            if published:
+                self.name_to_id.setdefault(r["typeName"], tid)
+
+        self.groups = {}
+        for r in read_csv(path, "invGroups.csv.bz2"):
+            self.groups[_int(r["groupID"])] = (r["groupName"], _int(r["categoryID"]))
+        self.categories = {}
+        for r in read_csv(path, "invCategories.csv.bz2"):
+            self.categories[_int(r["categoryID"])] = r["categoryName"]
+        self.market_groups = {}
+        for r in read_csv(path, "invMarketGroups.csv.bz2"):
+            self.market_groups[_int(r["marketGroupID"])] = (
+                r["marketGroupName"],
+                _int(r.get("parentGroupID")),
+            )
+        self.meta_groups = {}
+        for r in read_csv(path, "invMetaGroups.csv.bz2"):
+            self.meta_groups[_int(r["metaGroupID"])] = r["metaGroupName"]
+        self.meta_types = {}
+        for r in read_csv(path, "invMetaTypes.csv.bz2"):
+            self.meta_types[_int(r["typeID"])] = _int(r.get("metaGroupID"))
+
+        # blueprint -> {activity: (product, qty)}; product -> [(blueprint, activity)]
+        self.bp_products = {}
+        self.product_bps = {}
+        for r in read_csv(path, "industryActivityProducts.csv.bz2"):
+            act = _int(r["activityID"])
+            if act not in BUILD_ACTIVITIES:
+                continue
+            bp = _int(r["typeID"])
+            prod = _int(r["productTypeID"])
+            qty = _int(r["quantity"])
+            self.bp_products.setdefault(bp, {})[act] = (prod, qty)
+            self.product_bps.setdefault(prod, []).append((bp, act))
+        self.times = {}
+        for r in read_csv(path, "industryActivity.csv.bz2"):
+            act = _int(r["activityID"])
+            if act in BUILD_ACTIVITIES:
+                self.times[(_int(r["typeID"]), act)] = _int(r["time"]) or 0
+        self.materials = {}
+        for r in read_csv(path, "industryActivityMaterials.csv.bz2"):
+            act = _int(r["activityID"])
+            if act in BUILD_ACTIVITIES:
+                self.materials.setdefault((_int(r["typeID"]), act), []).append(
+                    (_int(r["materialTypeID"]), _int(r["quantity"]))
+                )
+
+        vol_path = os.path.join(path, "ship_volumes.yaml")
+        self.ship_volumes = load_yaml_simple(vol_path) if os.path.exists(vol_path) else {}
+
+    # --- helpers -----------------------------------------------------------
+    def is_published(self, tid):
+        t = self.types.get(tid)
+        return bool(t and t["published"])
+
+    def blueprints_for(self, product_id):
+        """Published blueprints that produce the product, ordered by preference."""
+        cands = self.product_bps.get(product_id, [])
+        pub = [c for c in cands if self.is_published(c[0])]
+        cands = pub or cands
+        return sorted(cands, key=lambda c: (c[1] != MANUFACTURING, c[0]))
+
+    def is_buildable(self, tid):
+        return bool(self.blueprints_for(tid))
+
+    def category_group(self, tid):
+        gname, cid = self.groups.get(self.types[tid]["groupID"], ("Unknown", None))
+        return self.categories.get(cid, "Unknown"), gname
+
+    def market_path(self, tid):
+        mg = self.types[tid]["marketGroupID"]
+        parts = []
+        seen = set()
+        while mg is not None and mg in self.market_groups and mg not in seen:
+            seen.add(mg)
+            name, parent = self.market_groups[mg]
+            parts.append(name)
+            mg = parent
+        return " > ".join(reversed(parts)) if parts else "None"
+
+    def tech_level(self, tid):
+        mg = self.meta_types.get(tid)
+        name = self.meta_groups.get(mg, "") if mg is not None else ""
+        if "Tech III" in name:
+            return "Tech III"
+        if "Tech II" in name:
+            return "Tech II"
+        return "Tech I"
+
+    def volume(self, tid):
+        cat, group = self.category_group(tid)
+        if cat == "Ship" and group in self.ship_volumes:
+            return Decimal(str(self.ship_volumes[group]))
+        v = self.types[tid]["volume"]
+        try:
+            return Decimal(v) if v is not None else Decimal(0)
+        except InvalidOperation:
+            return Decimal(0)
+
+
+def format_volume(v):
+    """Format with trailing zeros stripped, but at least two decimal places."""
+    s = format(v.normalize(), "f")
+    if "." in s:
+        whole, frac = s.split(".")
+    else:
+        whole, frac = s, ""
+    frac = frac.rstrip("0")
+    if len(frac) < 2:
+        frac = frac.ljust(2, "0")
+    return f"{whole}.{frac}"
+
+
+def resolve(sde, name):
+    tid = sde.name_to_id.get(name)
+    if tid is None:
+        return None
+    # Is it a blueprint?
+    if tid in sde.bp_products:
+        acts = sde.bp_products[tid]
+        act = MANUFACTURING if MANUFACTURING in acts else REACTIONS
+        product, _ = acts[act]
+        return tid, act, product
+    bps = sde.blueprints_for(tid)
+    if not bps:
+        return None
+    bp, act = bps[0]
+    return bp, act, tid
+
+
+def material_amount(qty, me, runs=1):
+    """Materials needed for `runs` runs at the given material efficiency."""
+    return math.ceil(max(Fraction(1), Fraction(qty) * (1 - Fraction(me, 100)) * runs))
+
+
+def _me_type(v):
+    try:
+        n = int(v)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid integer value: '{v}'")
+    if not 0 <= n <= 10:
+        raise argparse.ArgumentTypeError("material efficiency must be an integer in [0, 10]")
+    return n
+
+
+def _te_type(v):
+    try:
+        n = int(v)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid integer value: '{v}'")
+    if not 0 <= n <= 20 or n % 2:
+        raise argparse.ArgumentTypeError("time efficiency must be an even integer in [0, 20]")
+    return n
+
+
+def cmd_recipe(args):
+    sde = SDE(args.sde)
+    res = resolve(sde, args.name)
+    if res is None:
+        print(f"Error: no buildable product or blueprint named '{args.name}'", file=sys.stderr)
+        return 1
+    bp, act, product = res
+    _, out_qty = sde.bp_products[bp][act]
+    cat, group = sde.category_group(product)
+    me = getattr(args, "material_efficiency", 0) or 0
+    te = getattr(args, "time_efficiency", 0) or 0
+    show_waste = bool(getattr(args, "display_waste", False))
+    seconds = Fraction(sde.times.get((bp, act), 0)) * (1 - Fraction(te, 100))
+    run_time = math.ceil(math.ceil(seconds) / 60)
+
+    lines = [
+        f"ITEM: {sde.types[product]['name']} ({product})",
+        f"Group: {cat} > {group}",
+        f"Market Group: {sde.market_path(product)}",
+        f"Tech Level: {sde.tech_level(product)}",
+        f"Volume: {format_volume(sde.volume(product))}",
+        "",
+        "Recipe:",
+        f"Activity: {ACTIVITY_NAMES[act]}",
+        f"Output Quantity: {out_qty}",
+        f"Run Time: {run_time}",
+    ]
+    if show_waste:
+        lines += ["| Item | Quantity | Waste | Buildable |", "|:-:|:---:|:---:|---:|"]
+    else:
+        lines += ["| Item | Quantity | Buildable |", "|:-:|:---:|---:|"]
+    mats = []
+    for mid, qty in sde.materials.get((bp, act), []):
+        t = sde.types.get(mid)
+        mname = t["name"] if t else str(mid)
+        if act == MANUFACTURING:
+            need = material_amount(qty, me)
+            waste = need - material_amount(qty, 10)
+        else:
+            need, waste = qty, 0
+        mats.append((mname, need, waste, "Yes" if sde.is_buildable(mid) else "No"))
+    mats.sort(key=lambda m: (m[0].lower(), m[0]))
+    for mname, qty, waste, b in mats:
+        if show_waste:
+            lines.append(f"| {mname} | {qty} | {waste} | {b} |")
+        else:
+            lines.append(f"| {mname} | {qty} | {b} |")
+    print("\n".join(lines))
+    return 0
+
+
+REVERSE_ENGINEERING = 7
+INVENTION = 8
+INVENTION_ACTIVITIES = (REVERSE_ENGINEERING, INVENTION)
+
+# name: (probability multiplier %, runs, ME, TE)
+DECRYPTORS = {
+    "None": (0, 0, 0, 0),
+    "Accelerant Decryptor": (20, 1, 2, 10),
+    "Attainment Decryptor": (80, 4, -1, 4),
+    "Augmentation Decryptor": (-40, 9, -2, 2),
+    "Optimized Attainment Decryptor": (90, 2, 1, -2),
+    "Optimized Augmentation Decryptor": (-10, 7, 2, 0),
+    "Parity Decryptor": (50, 3, 1, -2),
+    "Process Decryptor": (10, 0, 3, 6),
+    "Symmetry Decryptor": (0, 2, 1, 8),
+}
+RELICS = {
+    "Intact": (Fraction(26, 100), 20),
+    "Malfunctioning": (Fraction(21, 100), 10),
+    "Wrecked": (Fraction(14, 100), 3),
+}
+RELIC_ORDER = ["Intact", "Malfunctioning", "Wrecked"]
+
+
+def _decryptor_order():
+    # "None" first (as in the examples), then alphabetical.
+    return sorted(DECRYPTORS, key=lambda n: (n != "None", n.lower(), n))
+
+
+def load_invention(sde_path):
+    """Load invention / reverse engineering activity data."""
+    data = {"products": {}, "prob": {}, "time": {}, "mats": {}, "skills": {}}
+    for r in read_csv(sde_path, "industryActivityProducts.csv.bz2"):
+        act = _int(r["activityID"])
+        if act in INVENTION_ACTIVITIES:
+            data["products"].setdefault(_int(r["productTypeID"]), []).append(
+                (_int(r["typeID"]), act, _int(r["quantity"]))
+            )
+    for r in read_csv(sde_path, "industryActivityProbabilities.csv.bz2"):
+        act = _int(r["activityID"])
+        if act in INVENTION_ACTIVITIES:
+            v = _none(r.get("probability"))
+            if v is not None:
+                key = (_int(r["typeID"]), act, _int(r["productTypeID"]))
+                data["prob"][key] = Fraction(Decimal(v))
+    for r in read_csv(sde_path, "industryActivity.csv.bz2"):
+        act = _int(r["activityID"])
+        if act in INVENTION_ACTIVITIES:
+            data["time"][(_int(r["typeID"]), act)] = _int(r["time"]) or 0
+    for r in read_csv(sde_path, "industryActivityMaterials.csv.bz2"):
+        act = _int(r["activityID"])
+        if act in INVENTION_ACTIVITIES:
+            data["mats"].setdefault((_int(r["typeID"]), act), []).append(
+                (_int(r["materialTypeID"]), _int(r["quantity"]))
+            )
+    for r in read_csv(sde_path, "industryActivitySkills.csv.bz2"):
+        act = _int(r["activityID"])
+        if act in INVENTION_ACTIVITIES:
+            data["skills"].setdefault((_int(r["typeID"]), act), []).append(
+                (_int(r["skillID"]), _int(r["level"]))
+            )
+    return data
+
+
+def fmt_pct(p):
+    return f"{p * 100:.2f}"
+
+
+def _relic_quality(name):
+    q = name.split(" ", 1)[0]
+    return q if q in RELICS else None
+
+
+def cmd_invention(args):
+    sde = SDE(args.sde)
+    inv = load_invention(args.sde)
+    tid = sde.name_to_id.get(args.name)
+    if tid is None:
+        print(f"Error: no published type named '{args.name}'", file=sys.stderr)
+        return 1
+    # Resolve a blueprint name to its product.
+    product = tid
+    acts = sde.bp_products.get(tid)
+    if acts:
+        product = acts[MANUFACTURING if MANUFACTURING in acts else REACTIONS][0]
+
+    # Sources (T1 blueprints / relics) that invent a blueprint of this product.
+    sources = []
+    for bp, _ in sde.blueprints_for(product):
+        for src, iact, qty in inv["products"].get(bp, []):
+            sources.append((src, iact, qty, bp))
+    if not sources:
+        print(f"Error: '{args.name}' cannot be invented", file=sys.stderr)
+        return 1
+    pub = [s for s in sources if sde.is_published(s[0])]
+    sources = sorted(pub or sources, key=lambda s: (s[1] != INVENTION, s[0]))
+
+    relics = [s for s in sources if _relic_quality(sde.types[s[0]]["name"])]
+    is_t3 = sde.tech_level(product) == "Tech III" or (relics and len(relics) == len(sources))
+    if is_t3:
+        entries = relics or sources
+        entries.sort(
+            key=lambda s: (
+                RELIC_ORDER.index(_relic_quality(sde.types[s[0]]["name"]) or "Wrecked")
+                if _relic_quality(sde.types[s[0]]["name"])
+                else len(RELIC_ORDER),
+                sde.types[s[0]]["name"].lower(),
+            )
+        )
+        primary = entries[0]
+    else:
+        primary = sources[0]
+    src, act, base_runs, target_bp = primary
+
+    mats = inv["mats"].get((src, act), [])
+    datacores = [
+        (m, q) for m, q in mats if sde.types.get(m, {}).get("name", "").startswith("Datacore")
+    ] or mats
+    dc_names = sorted(
+        {sde.types[m]["name"] if m in sde.types else str(m) for m, _ in datacores},
+        key=lambda n: (n.lower(), n),
+    )
+    per_run = datacores[0][1] if datacores else 0
+
+    skill_names = sorted(
+        {sde.types[s]["name"] if s in sde.types else str(s)
+         for s, _ in inv["skills"].get((src, act), [])},
+        key=lambda n: (n.lower(), n),
+    )
+    level = args.skill
+    n_enc = sum(1 for n in skill_names if "Encryption" in n)
+    n_sci = len(skill_names) - n_enc
+    # Floating-point, term-by-term accumulation (matches the reference rounding).
+    skill_factor = 1.0
+    for _ in range(n_sci):
+        skill_factor += level / 30
+    for _ in range(n_enc):
+        skill_factor += level / 40
+    minutes = math.ceil(inv["time"].get((src, act), 0) / 60)
+
+    cat, group = sde.category_group(product)
+    lines = [
+        f"ITEM: {sde.types[product]['name']} ({product})",
+        f"Group: {cat} > {group}",
+        f"Market Group: {sde.market_path(product)}",
+        f"Tech Level: {'Tech III' if is_t3 else 'Tech II'}",
+        "",
+        "Invention:",
+    ]
+    if not is_t3:
+        lines.append(f"Base: {sde.types[src]['name']} ({src})")
+    lines += [
+        f"Datacores: {', '.join(dc_names)}",
+        f"Required Per Run: {per_run}",
+        f"Skills: {', '.join(skill_names)}",
+        f"Time: {minutes}",
+        "Probabilities:",
+    ]
+
+    def calc(base, runs, dname):
+        pm, dr, dme, dte = DECRYPTORS[dname]
+        p = float(base) * skill_factor * (1 + pm / 100)
+        p = min(max(p, 0.0), 1.0)
+        return [fmt_pct(p), runs + dr, 2 + dme, 4 + dte]
+
+    def row(cells, widths):
+        return "|" + "|".join(f" {c}".ljust(w) for c, w in zip(cells, widths)) + "|"
+
+    if is_t3:
+        widths = [30, 33, 13, 6, 4, 4]
+        header = ["Invented From", "Decryptor", "Probability", "Runs", "ME", "TE"]
+    else:
+        widths = [33, 13, 6, 4, 4]
+        header = ["Decryptor", "Probability", "Runs", "ME", "TE"]
+    lines.append(row(header, widths))
+    lines.append("|" + "|".join("-" * w for w in widths) + "|")
+
+    if is_t3:
+        for s in entries:
+            name = sde.types[s[0]]["name"]
+            q = _relic_quality(name)
+            if q:
+                base, runs = RELICS[q]
+            else:
+                base, runs = inv["prob"].get((s[0], s[1], s[3]), Fraction(0)), s[2]
+            for d in _decryptor_order():
+                lines.append(row([name, d] + calc(base, runs, d), widths))
+    else:
+        base = inv["prob"].get((src, act, target_bp), Fraction(0))
+        for d in _decryptor_order():
+            lines.append(row([d] + calc(base, base_runs, d), widths))
+    print("\n".join(lines))
+    return 0
+
+
+# --------------------------------------------------------------------------
+# plan command
+# --------------------------------------------------------------------------
+def _skill_factor(sde, inv, src, act, level):
+    names = [sde.types[s]["name"] if s in sde.types else str(s)
+             for s, _ in inv["skills"].get((src, act), [])]
+    names = sorted(set(names))
+    factor = 1.0
+    for n in names:
+        if "Encryption" not in n:
+            factor += level / 30
+    for n in names:
+        if "Encryption" in n:
+            factor += level / 40
+    return factor
+
+
+def invention_source(sde, inv, product, relic_name=None):
+    """Return (src, activity, base_runs, base_probability, target_bp)."""
+    sources = []
+    for bp, _ in sde.blueprints_for(product):
+        for src, iact, qty in inv["products"].get(bp, []):
+            sources.append((src, iact, qty, bp))
+    if not sources:
+        return None
+    if relic_name is not None:
+        rid = sde.name_to_id.get(relic_name)
+        match = [s for s in sources if s[0] == rid]
+        if not match:
+            return None
+        src, act, qty, bp = match[0]
+        q = _relic_quality(relic_name)
+        if q:
+            base, runs = RELICS[q]
+        else:
+            base, runs = inv["prob"].get((src, act, bp), Fraction(0)), qty
+        return src, act, runs, base, bp
+    pub = [s for s in sources if sde.is_published(s[0])]
+    sources = sorted(pub or sources, key=lambda s: (s[1] != INVENTION, s[0]))
+    src, act, qty, bp = sources[0]
+    q = _relic_quality(sde.types[src]["name"])
+    if q:
+        base, runs = RELICS[q]
+    else:
+        base, runs = inv["prob"].get((src, act, bp), Fraction(0)), qty
+    return src, act, runs, base, bp
+
+
+def parse_build_string(sde, text):
+    """Parse a build string into a dict describing the build."""
+    import re
+
+    tokens = text.split()
+    count = 1
+    if tokens and re.fullmatch(r"[xX]\d+", tokens[-1]):
+        count = int(tokens[-1][1:])
+        tokens = tokens[:-1]
+    s = " ".join(tokens)
+    decs = "|".join(re.escape(d) for d in sorted(DECRYPTORS, key=len, reverse=True))
+
+    def known(name):
+        return sde.name_to_id.get(name) is not None
+
+    # Reverse engineering: name runs decryptor relic
+    for m in re.finditer(r" (\d+) (%s) (.+)$" % decs, s):
+        name = s[: m.start()]
+        if known(name) and known(m.group(3)):
+            return dict(kind="invention", name=name, runs=int(m.group(1)),
+                        decryptor=m.group(2), relic=m.group(3), count=count)
+    m = re.fullmatch(r"(.+) (\d+) (%s)" % decs, s)
+    if m and known(m.group(1)):
+        return dict(kind="invention", name=m.group(1), runs=int(m.group(2)),
+                    decryptor=m.group(3), relic=None, count=count)
+    m = re.fullmatch(r"(.+) (\d+) (\d+) (\d+)", s)
+    if m and known(m.group(1)):
+        return dict(kind="normal", name=m.group(1), runs=int(m.group(2)),
+                    me=int(m.group(3)), te=int(m.group(4)), count=count)
+    m = re.fullmatch(r"(.+) (\d+)", s)
+    if m and known(m.group(1)):
+        return dict(kind="normal", name=m.group(1), runs=int(m.group(2)),
+                    me=0, te=0, count=count)
+    if known(s):
+        return dict(kind="normal", name=s, runs=1, me=0, te=0, count=count)
+    return None
+
+
+def _fmt_buy_volume(v):
+    v = v.quantize(Decimal("0.01")) if v != v.to_integral_value() else v
+    s = format(v.normalize(), "f")
+    if "." not in s:
+        return s + ".0"
+    whole, frac = s.split(".")
+    frac = frac.rstrip("0") or "0"
+    return f"{whole}.{frac}"
+
+
+def cmd_plan(args):
+    sde = SDE(args.sde)
+    cfg = load_yaml_simple(args.config) if args.config else {}
+    te_bonus = Fraction(str(cfg.get("te_bonus", 0) or 0)) / 100
+    skill = int(cfg.get("invention_skill", 5) or 5)
+
+    build = parse_build_string(sde, args.build)
+    if build is None:
+        print(f"Error: could not parse build string '{args.build}'", file=sys.stderr)
+        return 1
+    res = resolve(sde, build["name"])
+    if res is None:
+        print(f"Error: no buildable product named '{build['name']}'", file=sys.stderr)
+        return 1
+    bp, act, product = res
+    runs, count = build["runs"], build["count"]
+
+    to_buy = {}
+
+    def add(tid, qty):
+        if qty > 0:
+            to_buy[tid] = to_buy.get(tid, 0) + qty
+
+    if build["kind"] == "invention":
+        inv = load_invention(args.sde)
+        info = invention_source(sde, inv, product, build["relic"])
+        if info is None:
+            print(f"Error: '{build['name']}' cannot be invented", file=sys.stderr)
+            return 1
+        src, iact, base_runs, base_prob, target_bp = info
+        bp, act = target_bp, MANUFACTURING
+        pm, dr, dme, dte = DECRYPTORS[build["decryptor"]]
+        me, te = 2 + dme, 4 + dte
+        max_runs = max(1, base_runs + dr)
+        prob = float(base_prob) * _skill_factor(sde, inv, src, iact, skill) * (1 + pm / 100)
+        prob = min(max(prob, 0.0), 1.0)
+        bps_needed = math.ceil(Fraction(runs * count, max_runs))
+        attempts = math.ceil(bps_needed / prob) if prob > 0 else 0
+        for mid, q in inv["mats"].get((src, iact), []):
+            add(mid, q * attempts)
+        if build["decryptor"] != "None":
+            add(sde.name_to_id[build["decryptor"]], attempts)
+        if build["relic"] is not None:
+            add(src, attempts)
+    else:
+        me, te = build["me"], build["te"]
+
+    for mid, q in sde.materials.get((bp, act), []):
+        if act == MANUFACTURING:
+            per_job = max(runs, math.ceil(Fraction(q) * (1 - Fraction(me, 100)) * runs))
+        else:
+            per_job = q * runs
+        add(mid, per_job * count)
+
+    seconds = (Fraction(sde.times.get((bp, act), 0)) * runs
+               * (1 - Fraction(te, 100)) * (1 - te_bonus))
+    days = round(float(seconds / 86400), 2)
+
+    os.makedirs(args.output, exist_ok=True)
+    rows = []
+    for tid, qty in to_buy.items():
+        name = sde.types[tid]["name"] if tid in sde.types else str(tid)
+        vol = sde.volume(tid) * qty if tid in sde.types else Decimal(0)
+        rows.append((name, qty, _fmt_buy_volume(vol)))
+    rows.sort(key=lambda r: r[0])
+    with open(os.path.join(args.output, "materials.csv"), "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f, lineterminator="\n")
+        w.writerow(["name", "to_buy", "buy_volume", "start_amount", "end_amount"])
+        for name, qty, vol in rows:
+            w.writerow([name, qty, vol, 0, 0])
+
+    jobs = [(sde.types[bp]["name"], runs, count, str(days))]
+    jobs.sort(key=lambda j: (j[0], j[1], j[2], float(j[3])))
+    with open(os.path.join(args.output, "jobs.csv"), "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f, lineterminator="\n")
+        w.writerow(["name", "runs", "days", "count"])
+        for name, r, c, d in jobs:
+            w.writerow([name, r, d, c])
+    return 0
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="industry.py")
+    sub = p.add_subparsers(dest="command")
+    r = sub.add_parser("recipe", help="Show the recipe for a product or blueprint")
+    r.add_argument("name", nargs="+")
+    r.add_argument("--sde", required=True)
+    r.add_argument("--material-efficiency", "-me", type=_me_type, default=0)
+    r.add_argument("--time-efficiency", "-te", type=_te_type, default=0)
+    r.add_argument("--display-waste", "-waste", action="store_true")
+    i = sub.add_parser("invention", help="Plan invention / reverse engineering jobs")
+    i.add_argument("name", nargs="+")
+    i.add_argument("--sde", required=True)
+    i.add_argument("--skill", type=int, default=5, choices=range(1, 6))
+    pl = sub.add_parser("plan", help="Create a build plan for an item")
+    pl.add_argument("build", nargs="+")
+    pl.add_argument("--config", default=None)
+    pl.add_argument("--sde", required=True)
+    pl.add_argument("--output", required=True)
+    args = p.parse_args(argv)
+    if args.command == "plan":
+        args.build = " ".join(args.build)
+        return cmd_plan(args)
+    if args.command == "recipe":
+        args.name = " ".join(args.name)
+        return cmd_recipe(args)
+    if args.command == "invention":
+        args.name = " ".join(args.name)
+        return cmd_invention(args)
+    p.print_help()
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,664 @@
+{
+  "agent_explanation": "I've added the acceptance tests for window functions in `tests/acceptance/test_window.py`, with their data files in `tests/acceptance/data_window/`. Against the current, unchanged code, 22 of the new tests fail and 2 pass. All 75 tests from earlier checkpoints still pass, and two full runs gave identical results.\n\n**The 18 behavior tests fail because the current code doesn't support `OVER`.** Each query exits with code 1 and a parse error like `Expected FROM but found '('`. They cover:\n- **The 4 examples from the spec.** For examples 1, 3 and 4 the tests check the exact row order. Example 2 has no `ORDER BY`, so the test compares the rows as a set. Averages are compared numerically within 1e-6 rather than as exact strings like `966.666666666667`.\n- **Frames:**\n  - The default `RANGE` frame counts tied rows together, using data with tied `ORDER BY` values.\n  - Both explicit `RANGE` forms behave the same way.\n  - Both `ROWS` forms give running `SUM` and `COUNT(col)`, where `COUNT(col)` skips NULLs.\n  - Running `MIN`/`MAX`.\n  - A `ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING` moving average.\n- **Ranking:** `RANK` (with gaps after ties) and `DENSE_RANK` (no gaps), with NULLs sorting last for both ASC and DESC. Also `ROW_NUMBER` with multi-key ordering and per-partition numbering.\n- **Partitions:**\n  - Rows with a NULL partition key form their own partition, tested with `COUNT(*)`, `COUNT(col)`, `SUM`, `MIN`, `MAX` and `AVG`.\n  - Qualified column names with a table alias.\n  - Windows are computed after `WHERE` is applied.\n  - Lowercase keywords work.\n\n**The 4 error tests fail for the expected reason.** They expect exit code 3 (WINDOW_ERROR) and currently get 1:\n- a window function nested inside another one;\n- a frame whose start comes after its end (`CURRENT ROW AND UNBOUNDED PRECEDING`);\n- a frame starting at `UNBOUNDED FOLLOWING`;\n- `ORDER BY` placed before `PARTITION BY` inside `OVER`.\n\n**2 tests already pass:**\n- Using a window function in `WHERE` must fail with a clean error. It already does, as a parse error.\n- An ordinary query on the new data files works.\n\nA few choices to review:\n- **Error codes:** the tests check only the exit code (3) for window errors, not the message text. The spec gives the error type names but not how they should be printed. I assumed which of the three types (`INVALID_WINDOW_SPEC`, `FRAME_ERROR`, `NESTED_WINDOW_ERROR`) each case falls under; that's a judgment call.\n- **Example 4's moving average is only right if the engine computes the windows one after another, in the order they appear in the query.** That window has no `ORDER BY`, yet the spec's numbers match its rows being ordered by sales descending. That order comes from the `ROW_NUMBER` window just before it. The implementation phase will need to reproduce this for that test to pass.\n- **Ties:** I avoided `ROW_NUMBER` cases where tied rows could be numbered in either order, so results don't depend on how ties are broken.",
+  "production_sha256": "603770f2fd4ef70962bc1762d202899188f84e1a35338ab3496edfaf61e72e79",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 24 (22 failed for a behavioral reason, 2 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 75 (75 passed).\n- test_window::test_spec_running_total \u2014 failed (behavioral): AssertionError: exit 1\n- test_window::test_spec_window_over_entire_result \u2014 failed (behavioral): AssertionError: exit 1\n- test_window::test_spec_rank_within_partitions \u2014 failed (behavioral): AssertionError: exit 1\n- test_window::test_spec_multiple_windows_with_frame_clause \u2014 failed (behavioral): AssertionError: exit 1\n- test_window::test_sliding_rows_frame_with_order_by \u2014 failed (behavioral): AssertionError: exit 1\n- test_window::test_default_range_frame_includes_peers \u2014 failed (behavioral): AssertionError: exit 1\n- test_window::test_explicit_range_frames_include_peers \u2014 failed (behavioral): AssertionError: exit 1\n- test_window::test_rows_frames_running_sum_and_count \u2014 failed (behavioral): AssertionError: exit 1\n- test_window::test_running_min_max \u2014 failed (behavioral): AssertionError: exit 1\n- test_window::test_rank_and_dense_rank_ties_nulls_last_desc \u2014 failed (behavioral): AssertionError: exit 1\n- test_window::test_rank_nulls_last_asc \u2014 failed (behavioral): AssertionError: exit 1\n- test_window::test_row_number_multi_key_order \u2014 failed (behavioral): AssertionError: exit 1\n- test_window::test_row_number_partitioned_with_null_partition \u2014 failed (behavioral): AssertionError: exit 1\n- test_window::test_partition_aggregates_with_null_partition_key \u2014 failed (behavioral): AssertionError: exit 1\n- test_window::test_partition_avg \u2014 failed (behavioral): AssertionError: exit 1\n- test_window::test_qualified_partition_column_and_alias \u2014 failed (behavioral): AssertionError: exit 1\n- test_window::test_window_applied_after_where \u2014 failed (behavioral): AssertionError: exit 1\n- test_window::test_lowercase_window_keywords \u2014 failed (behavioral): AssertionError: exit 1\n- test_window::test_nested_window_function_is_window_error \u2014 failed (behavioral): AssertionError: expected WINDOW_ERROR exit code 3, got 1\n- test_window::test_frame_start_after_end_is_window_error \u2014 failed (behavioral): AssertionError: expected WINDOW_ERROR exit code 3, got 1\n- test_window::test_frame_starting_unbounded_following_is_window_error \u2014 failed (behavioral): AssertionError: expected WINDOW_ERROR exit code 3, got 1\n- test_window::test_misordered_window_spec_is_window_error \u2014 failed (behavioral): AssertionError: expected WINDOW_ERROR exit code 3, got 1\n- test_window::test_window_function_in_where_fails \u2014 passed\n- test_window::test_plain_query_on_window_data_still_works \u2014 passed",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 8.606156666995957,
+    "exit_code": 1,
+    "isolation": "sandbox-exec",
+    "status": "ran",
+    "tests": [
+      {
+        "id": "test_file_formats::test_spec_csv_and_parquet_same_name_are_one_table_group_by",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_file_formats::test_spec_distinct_limit_1",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_file_formats::test_csv_plus_parquet_contains_all_rows",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_file_formats::test_parquet_rows_are_queryable_with_numeric_where",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_file_formats::test_parquet_null_printed_as_NULL",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_file_formats::test_spec_json_columnar_select_star",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_file_formats::test_jsonl_select_and_numeric_where",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_file_formats::test_jsonl_null_and_column_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_file_formats::test_tsv_table",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_file_formats::test_csv_gz_table",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_file_formats::test_tsv_bz2_table",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_file_formats::test_json_bz2_table",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_file_formats::test_jsonl_gz_table",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_file_formats::test_parquet_gz_table",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_file_formats::test_join_across_formats",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_file_formats::test_same_name_four_formats_union",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_file_formats::test_mismatch_extra_column_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_file_formats::test_mismatch_renamed_column_jsonl_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_file_formats::test_mismatch_plain_vs_compressed_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_file_formats::test_mismatch_parquet_missing_column_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_file_formats_extra::test_json_records_list_and_reordered_columns_union",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_file_formats_extra::test_compressed_variants_union",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_file_formats_extra::test_unrelated_extensions_are_ignored",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_file_formats_extra::test_corrupt_gzip_is_clean_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_file_formats_extra::test_invalid_json_is_clean_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_spec_distinct_like",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_spec_group_by_count_with_quoted_alias",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_spec_nested_table_inner_join_group_sum",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_spec_order_by_alias_desc",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_spec_out_file_written",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_group_by_missing_non_aggregated_column_is_invalid",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_sql_from_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_leading_whitespace_and_lowercase_keywords",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_dot_in_filename_replaced_with_underscore",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_non_csv_files_are_not_tables",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_unknown_table_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_unknown_column_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_null_printed_as_NULL",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_select_column_order_respected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_out_csv_simple_and_overwrite",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_no_out_still_prints",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_where_numeric_comparison_not_lexical",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_where_and_comparisons",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_where_or",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_where_not_with_parentheses",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_where_precedence_and_binds_tighter_than_or",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_where_like_patterns",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_where_string_equality",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_aggregates_without_group_by",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_having",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_min_max_strings_grouped",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_order_by_numeric",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_order_by_multiple_keys",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_limit_offset",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_limit_zero_gives_header_only",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_inner_join_with_where",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_left_join",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_right_join",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_full_join",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sharded::test_spec_example_join_sharded_with_data_table",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sharded::test_spec_example_with_relative_glob_path",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sharded::test_non_matching_file_excluded_and_all_shards_included",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sharded::test_sharded_table_has_all_rows_from_every_shard",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sharded::test_sharded_columns_keep_schema_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sharded::test_shards_concatenated_in_lexicographic_path_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sharded::test_shards_of_mixed_formats_combine",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sharded::test_mixed_format_shards_keep_lexicographic_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sharded::test_mixed_format_shards_numeric_where",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sharded::test_multiple_sharded_flags_join",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sharded::test_multiple_sharded_flags_independent_tables",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sharded::test_data_dir_tables_still_available_with_sharded",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sharded::test_glob_matching_nothing_does_not_affect_other_tables",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sharded::test_glob_matching_nothing_alongside_real_sharded_table",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sharded::test_shard_schema_mismatch_fails_cleanly",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sharded::test_sharded_without_flag_is_unknown_table",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_window::test_spec_running_total",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Expected FROM but found '('\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-rukuik3y/venv/bin/pyth...ing_total\\nFROM sales\\nORDER BY region, date'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_window::test_spec_window_over_entire_result",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Expected FROM but found '('\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-rukuik3y/venv/bin/pyth...UM(sales) OVER () as total_sales\\nFROM sales'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_window::test_spec_rank_within_partitions",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Expected FROM but found '('\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-rukuik3y/venv/bin/pyth...ank\\nFROM sales\\nORDER BY region, sales_rank'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_window::test_spec_multiple_windows_with_frame_clause",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Expected FROM but found '('\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-rukuik3y/venv/bin/pyth...ng_avg\\nFROM sales\\nORDER BY region, row_num'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_window::test_sliding_rows_frame_with_order_by",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Expected FROM but found '('\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-rukuik3y/venv/bin/pyth...ING) AS ma\\nFROM sales ORDER BY region, date'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_window::test_default_range_frame_includes_peers",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Expected FROM but found '('\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-rukuik3y/venv/bin/pyth...(val) OVER (ORDER BY score) AS s FROM scores'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_window::test_explicit_range_frames_include_peers",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Expected FROM but found '('\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-rukuik3y/venv/bin/pyth... RANGE UNBOUNDED PRECEDING) AS c FROM scores'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_window::test_rows_frames_running_sum_and_count",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Expected FROM but found '('\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-rukuik3y/venv/bin/pyth...DED PRECEDING) AS c\\nFROM scores ORDER BY id'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_window::test_running_min_max",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Expected FROM but found '('\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-rukuik3y/venv/bin/pyth...(ORDER BY id) AS hi\\nFROM scores ORDER BY id'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_window::test_rank_and_dense_rank_ties_nulls_last_desc",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Expected FROM but found '('\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-rukuik3y/venv/bin/pyth...Y score DESC) AS dr\\nFROM scores ORDER BY id'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_window::test_rank_nulls_last_asc",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Expected FROM but found '('\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-rukuik3y/venv/bin/pyth...) OVER (ORDER BY score ASC) AS r FROM scores'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_window::test_row_number_multi_key_order",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Expected FROM but found '('\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-rukuik3y/venv/bin/pyth... (ORDER BY score DESC, id) AS rn FROM scores'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_window::test_row_number_partitioned_with_null_partition",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Expected FROM but found '('\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-rukuik3y/venv/bin/pyth...TITION BY grp ORDER BY id) AS rn FROM scores'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_window::test_partition_aggregates_with_null_partition_key",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Expected FROM but found '('\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-rukuik3y/venv/bin/pyth...ITION BY grp) AS hi\\nFROM scores ORDER BY id'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_window::test_partition_avg",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Expected FROM but found '('\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-rukuik3y/venv/bin/pyth...re) OVER (PARTITION BY grp) AS a FROM scores'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_window::test_qualified_partition_column_and_alias",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Expected FROM but found '('\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-rukuik3y/venv/bin/pyth... s.grp ORDER BY s.id) AS c\\nFROM scores AS s'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_window::test_window_applied_after_where",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Expected FROM but found '('\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-rukuik3y/venv/bin/pyth...(*) OVER () AS c FROM scores WHERE grp = 'a'\"], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_window::test_lowercase_window_keywords",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Expected FROM but found '('\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-rukuik3y/venv/bin/pyth... by grp order by id desc) as rn\\nfrom scores'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_window::test_nested_window_function_is_window_error",
+        "kind": "behavioral",
+        "message": "AssertionError: expected WINDOW_ERROR exit code 3, got 1\n  stdout:\n  stderr:Error: Expected ')' but found '('\n  \nassert 1 == 3\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-rukuik3y/venv/bin/pyth... OVER (ORDER BY id)) OVER () AS x FROM",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_window::test_frame_start_after_end_is_window_error",
+        "kind": "behavioral",
+        "message": "AssertionError: expected WINDOW_ERROR exit code 3, got 1\n  stdout:\n  stderr:Error: Expected FROM but found '('\n  \nassert 1 == 3\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-rukuik3y/venv/bin/pyth...OW AND UNBOUNDED PRECEDING) AS x FROM",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_window::test_frame_starting_unbounded_following_is_window_error",
+        "kind": "behavioral",
+        "message": "AssertionError: expected WINDOW_ERROR exit code 3, got 1\n  stdout:\n  stderr:Error: Expected FROM but found '('\n  \nassert 1 == 3\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-rukuik3y/venv/bin/pyth... FOLLOWING AND CURRENT ROW) AS x FROM",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_window::test_misordered_window_spec_is_window_error",
+        "kind": "behavioral",
+        "message": "AssertionError: expected WINDOW_ERROR exit code 3, got 1\n  stdout:\n  stderr:Error: Expected FROM but found '('\n  \nassert 1 == 3\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-rukuik3y/venv/bin/pyth...DER BY id PARTITION BY grp) AS x FROM",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_window::test_window_function_in_where_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_window::test_plain_query_on_window_data_still_works",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      }
+    ]
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/data_window/sales.csv",
+      "tests/acceptance/data_window/scores.csv",
+      "tests/acceptance/test_window.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 75,
+    "existing_tests": 75,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 22,
+    "new_passed": 2,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_window::test_default_range_frame_includes_peers",
+      "test_window::test_explicit_range_frames_include_peers",
+      "test_window::test_frame_start_after_end_is_window_error",
+      "test_window::test_frame_starting_unbounded_following_is_window_error",
+      "test_window::test_lowercase_window_keywords",
+      "test_window::test_misordered_window_spec_is_window_error",
+      "test_window::test_nested_window_function_is_window_error",
+      "test_window::test_partition_aggregates_with_null_partition_key",
+      "test_window::test_partition_avg",
+      "test_window::test_plain_query_on_window_data_still_works",
+      "test_window::test_qualified_partition_column_and_alias",
+      "test_window::test_rank_and_dense_rank_ties_nulls_last_desc",
+      "test_window::test_rank_nulls_last_asc",
+      "test_window::test_row_number_multi_key_order",
+      "test_window::test_row_number_partitioned_with_null_partition",
+      "test_window::test_rows_frames_running_sum_and_count",
+      "test_window::test_running_min_max",
+      "test_window::test_sliding_rows_frame_with_order_by",
+      "test_window::test_spec_multiple_windows_with_frame_clause",
+      "test_window::test_spec_rank_within_partitions",
+      "test_window::test_spec_running_total",
+      "test_window::test_spec_window_over_entire_result",
+      "test_window::test_window_applied_after_where",
+      "test_window::test_window_function_in_where_fails"
+    ],
+    "new_tests": 24,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

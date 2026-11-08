@@ -74,6 +74,12 @@ Per problem (mean hidden pass fraction A / B; regression failures summed over 3 
 | pwd_manager | .725 / .564 | 472 / 736 | .81 / .61 |
 | sith | .953 / .914 | 80 / 156 | .91 / .84 |
 
+**"Regression failures" are not breakages.** Upstream counts every failing test from an earlier checkpoint, at
+every later checkpoint. Comparing each test with its result at the previous checkpoint: of A's 705, 700 were already
+failing before and 5 are new breakages; of B's 1060, 1058 were already failing and 2 are new breakages. Neither arm
+breaks working behaviour. B's higher count is its earlier misses (mostly pwd_manager rep 2) counted again at each later
+checkpoint. A true-regression metric (passed at k−1, fails at k) should be added to the report.
+
 Two signals replicate across both pilots: **B has a lower core pass rate** (driven mostly by pwd_manager, then
 file_query_tool and sith; without pwd_manager the mean core Δ is about −3.4 pp) and **B produces less eroded
 production code**. B costs ~1.7× more. pwd_manager/B rep 2 is an outlier (0.38 hidden pass from cp1), which shows how

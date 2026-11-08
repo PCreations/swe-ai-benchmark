@@ -80,6 +80,15 @@ failing before and 5 are new breakages; of B's 1060, 1058 were already failing a
 breaks working behaviour. B's higher count is its earlier misses (mostly pwd_manager rep 2) counted again at each later
 checkpoint. A true-regression metric (passed at k−1, fails at k) should be added to the report.
 
+**Where B's misses come from (pwd_manager).** Checkpoint-1 hidden failures: A 7/7/7 of 55, B 7/34/9. Two of the
+three B trajectories match A; the gap is one trajectory. In B rep 2, the spec says "Setup does not leave the vault
+open; the user must unlock once more before reaching the main menu". B's tests encoded "setup ends the program, unlock
+is a new run", so its helpers start a new process for unlocking. The hidden tests expect unlocking in the same run.
+B's code followed its own tests consistently, the gate certified it, and every flow that starts with setup failed.
+That trajectory never recovered (hidden pass 0.38 → 0.33 by cp5). The agent's tests contain no information beyond the
+spec: they make the agent's reading of an ambiguity explicit and then lock it in. The sith cp4 and file_query_tool cp3
+core gaps were not inspected.
+
 Two signals replicate across both pilots: **B has a lower core pass rate** (driven mostly by pwd_manager, then
 file_query_tool and sith; without pwd_manager the mean core Δ is about −3.4 pp) and **B produces less eroded
 production code**. B costs ~1.7× more. pwd_manager/B rep 2 is an outlier (0.38 hidden pass from cp1), which shows how

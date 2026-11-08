@@ -2,13 +2,14 @@
 
 This is an experimental extension of [SlopCodeBench](https://github.com/SprocketLab/slop-code-bench). It compares a baseline agent (A) with a harness-enforced ATDD workflow (B) on the official SCBench problems, using **only** your Claude subscription through `claude -p`. It uses no API key and has no paid fallback.
 
-**Status: P0–P4 done** (audit, subscription backend + security, checkpoint execution + official evaluation, ATDD controller, metrics + report). A real smoke test (8 calls) passed on 2026-11-02 inside the hosted session, under recorded waivers: see [`docs/smoke-test-2026-11-02.md`](docs/smoke-test-2026-11-02.md). Next: P5 pilot (needs your launch decision and quota budget).
+**Status: P0–P4 done** (audit, subscription backend + security, checkpoint execution + official evaluation, ATDD controller, metrics + report). A real smoke test (8 calls) passed on 2026-11-02 inside the hosted session, under recorded waivers: see [`docs/smoke-test-2026-11-02.md`](docs/smoke-test-2026-11-02.md). Two pilots followed (6 problems × 3 repetitions each); protocol 0.3.0 adds per-test time limits after the second. Next: the main study on all 36 problems (`configs/main.yaml`).
 
 - Audit of the upstream code and the integration decision: [`docs/architecture-audit.md`](docs/architecture-audit.md)
 - Threat model and isolation layers: [`docs/security.md`](docs/security.md)
 - Protocol (prompts, execution and ATDD rules): [`docs/protocol.md`](docs/protocol.md)
 - Plan §12 test requirements → tests: [`docs/test-matrix.md`](docs/test-matrix.md)
-- **Running the pilot on your machine: [`docs/pilot-runbook.md`](docs/pilot-runbook.md)**
+- **Running the pilot on your machine: [`docs/pilot-runbook.md`](docs/pilot-runbook.md)** (§11: the main study, `configs/main.yaml`)
+- Pilot analyses: [`docs/pilot-01-analysis.md`](docs/pilot-01-analysis.md), [`docs/check-02-analysis.md`](docs/check-02-analysis.md)
 
 ## Setup (on your own machine, in a normal terminal — not inside Claude Code)
 
@@ -39,19 +40,20 @@ Then pin the CLI version and model in `configs/pilot.yaml` (`claude.cli_version`
 | `uv run scb-atdd doctor --probe-isolation` | **Yes, 1 short call.** Canary test proving protected paths are unreadable. Only after your approval. |
 | `uv run scb-atdd inspect --upstream --problems` | No. Shows pinned SHAs and the 36 problems / 196 checkpoints. |
 | `uv run scb-atdd run --dry-run` | No. Shows the schedule, planned call count, model and budget, then runs preflight. |
-| `uv run scb-atdd run --yes` | **Yes.** Requires `--yes` **and** `safeguards.max_total_calls` > 0. Only after your approval. |
-| `uv run scb-atdd resume --yes` | **Yes.** Continues a started study; completed checkpoints are never re-run. |
-| `uv run scb-atdd calibrate` | No. Runs each reference solution twice in the evaluator; `run` refuses non-deterministic or uncalibrated problems. |
+| `uv run scb-atdd run --yes [--workers N]` | **Yes.** Requires `--yes` **and** `safeguards.max_total_calls` > 0. Only after your approval. `--workers N` runs N trajectories at once in separate, mutually protected workspaces. |
+| `uv run scb-atdd resume --yes [--workers N]` | **Yes.** Continues a started study; completed checkpoints are never re-run. |
+| `uv run scb-atdd calibrate [--workers N]` | No. Runs each reference solution twice in the evaluator; `run` refuses non-deterministic or uncalibrated problems. |
 | `uv run scb-atdd eval` | No. Official evaluation of submitted-but-unevaluated snapshots. |
 | `uv run scb-atdd report` | No. Production-only scb-check, problem-paired statistics, `report.md`/CSV/SVG in `runs/<study>/report/`. |
-| `uv run pytest` | No. 273 model-free tests (fake `claude`; integration tests use the **real** official evaluator). |
+| `uv run pytest` | No. 293 model-free tests (fake `claude`; integration tests use the **real** official evaluator). |
 
 The probes run only if every offline check passes. They use a separate ledger (`runs/_probes/ledger.json`, max 5 per day).
 
 ## Layout
 
 ```text
-configs/pilot.yaml            study config (max_total_calls: 0 by default)
+configs/pilot.yaml            pilot config (max_total_calls: 0 by default)
+configs/main.yaml             main study: 36 problems, protocol 0.3.0 (max_total_calls: 0 by default)
 configs/upstream.lock.yaml    pinned runner/problems commits
 configs/prompts/              preregistered templates + prompts.lock.json
 src/scb_atdd/prompts.py       upstream-faithful spec preparation, rendering, hash lock
@@ -65,7 +67,8 @@ src/scb_atdd/workspace.py     upstream-faithful snapshots, assets, restore
 src/scb_atdd/official_eval.py official SCBench evaluator (out of process) + normalization
 src/scb_atdd/experiments.py   counterbalanced, seeded schedule
 src/scb_atdd/trajectory.py    checkpoint state machine, resume policy, records
-src/scb_atdd/study.py         plan/dry-run, preflight, run/resume, evaluation-only pass
+src/scb_atdd/study.py         plan/dry-run, preflight, run/resume (parallel workers), evaluation-only pass
+src/scb_atdd/cancel.py        cooperative cancellation of running calls across workers
 src/scb_atdd/acceptance.py    ATDD: sandboxed agent-test runs, RED/GREEN verdicts, allowlist revert, anti-weakening
 src/scb_atdd/metrics.py       production-only scb-check metrics (test files stripped, both arms)
 src/scb_atdd/statistics.py    trajectory outcomes, problem-paired deltas, problem bootstrap

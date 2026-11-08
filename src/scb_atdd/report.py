@@ -54,8 +54,48 @@ def _add_reference_comparison(cfg: StudyConfig, row: dict, adir: Path) -> None:
     row["strict_vs_reference"] = agent_failing <= set(c["reference_failing"])
 
 
+def hidden_test_status(evaluation_json: Path) -> dict[tuple[str, str], bool]:
+    """(checkpoint the test comes from, test name) -> passed. Groups are named
+    ``<checkpoint>-<Group>``, e.g. ``checkpoint_1-Core`` or, later, ``checkpoint_1-Regression``."""
+    data = json.loads(evaluation_json.read_text())
+    status: dict[tuple[str, str], bool] = {}
+    for group, outcomes in (data.get("tests") or {}).items():
+        origin = group.split("-", 1)[0]
+        for outcome, names in outcomes.items():
+            for name in names:
+                ok = outcome == "passed"
+                status[(origin, name)] = status.get((origin, name), True) and ok
+    return status
+
+
+def _add_breakages(rows_with_dirs: list[tuple[dict, Path]]) -> None:
+    """regression_breakages: hidden tests from EARLIER checkpoints that passed at checkpoint k-1 and
+    fail at k (something that worked was broken). Upstream's ``regression_failures`` instead counts
+    every failing earlier test, so a miss is counted again at every later checkpoint."""
+    by_traj: dict[tuple, dict[int, tuple[dict, Path]]] = {}
+    for row, adir in rows_with_dirs:
+        key = (row["problem_id"], row["arm"], row["repetition_id"])
+        by_traj.setdefault(key, {})[row["checkpoint_index"]] = (row, adir)
+    for cps in by_traj.values():
+        for idx, (row, adir) in cps.items():
+            row["regression_breakages"] = None
+            current = adir / "official-eval" / "evaluation.json"
+            if idx == 1:
+                row["regression_breakages"] = 0 if current.exists() else None
+                continue
+            if idx - 1 not in cps:
+                continue
+            previous = cps[idx - 1][1] / "official-eval" / "evaluation.json"
+            if not current.exists() or not previous.exists():
+                continue
+            before, now = hidden_test_status(previous), hidden_test_status(current)
+            name = row["checkpoint_name"]
+            row["regression_breakages"] = sum(1 for k, ok in now.items()
+                                              if k[0] != name and not ok and before.get(k) is True)
+
+
 def collect(cfg: StudyConfig) -> tuple[list[dict], dict, dict]:
-    rows = []
+    rows, with_dirs = [], []
     for rec, adir in _record_paths(cfg):
         row = json.loads(rec.read_text())
         q = adir / "quality.json"
@@ -65,6 +105,8 @@ def collect(cfg: StudyConfig) -> tuple[list[dict], dict, dict]:
             row["quality_removed_test_files"] = len(qd["removed_test_files"])
         _add_reference_comparison(cfg, row, adir)
         rows.append(row)
+        with_dirs.append((row, adir))
+    _add_breakages(with_dirs)
     rows.sort(key=lambda r: (r["problem_id"], r["arm"], r["repetition_id"], r["checkpoint_index"]))
     planned, status = {}, {}
     for manifest in study_dir(cfg).glob("*/*/rep-*/manifest.json"):
@@ -157,25 +199,27 @@ def render_markdown(cfg: StudyConfig, rows, trajs, stats, manifest: dict) -> str
     ]
     lines += [f"| {k} | {_fmt(v, pct=True)} |" for k, v in p["per_problem_delta"].items()]
     lines += ["", "## Trajectories", "",
-              "| problem | arm | rep | strict ITT | all strict | regressions | est. API-equiv. USD | turns | "
-              "mean erosion | mean verbosity | RED valid | GREEN | violations | weakened |",
-              "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+              "| problem | arm | rep | strict ITT | all strict | earlier-test failures | breakages | "
+              "est. API-equiv. USD | turns | mean erosion | mean verbosity | RED valid | GREEN | violations | weakened |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for t in trajs:
         lines.append(" | ".join([
             f"| {t['problem_id']}", t["arm"], str(t["repetition_id"]), _fmt(t["strict_rate_itt"], pct=True),
-            _fmt(t["all_strict"]), _fmt(t["regression_failures"], digits=0), _fmt(t["estimated_api_equivalent_usd"]),
+            _fmt(t["all_strict"]), _fmt(t["regression_failures"], digits=0),
+            _fmt(t.get("regression_breakages"), digits=0), _fmt(t["estimated_api_equivalent_usd"]),
             _fmt(t["total_turns"], digits=0), _fmt(t["mean_erosion"]), _fmt(t["mean_verbosity"]),
             _fmt(t["red_valid_fraction"], pct=True), _fmt(t["green_fraction"], pct=True),
             _fmt(t["protocol_violations"]), _fmt(t["weakened_checkpoints"])]) + " |")
     lines += ["", "## Checkpoints", "",
-              "| problem | arm | rep | cp | strict | isolated | core | regr. fail | agent status | RED | GREEN | "
-              "tokens out | est. USD | erosion | verbosity |",
-              "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+              "| problem | arm | rep | cp | strict | isolated | core | earlier-test failures | breakages | agent status | "
+              "RED | GREEN | tokens out | est. USD | erosion | verbosity |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
         lines.append(" | ".join([
             f"| {r['problem_id']}", r["arm"], str(r["repetition_id"]), str(r["checkpoint_index"]),
             _fmt(r.get("official_strict_pass")), _fmt(r.get("official_isolated_pass")),
-            _fmt(r.get("official_core_pass")), _fmt(r.get("regression_failures")), str(r.get("agent_status")),
+            _fmt(r.get("official_core_pass")), _fmt(r.get("regression_failures")),
+            _fmt(r.get("regression_breakages")), str(r.get("agent_status")),
             str(r.get("red_status") or "—"), str(r.get("green_status") or "—"), _fmt(r.get("output_tokens")),
             _fmt(r.get("estimated_api_equivalent_usd")), _fmt(r.get("erosion")), _fmt(r.get("verbosity"))]) + " |")
     lines += ["", "## Secondary comparisons (B − A, per-problem means)", "", "| metric | Δ_global | 95% CI |",
@@ -190,6 +234,9 @@ def render_markdown(cfg: StudyConfig, rows, trajs, stats, manifest: dict) -> str
               "- Erosion/verbosity: `scb-check` 0.1.3 on production code only (test files removed by the same rule "
               "for both arms).",
               "- RED/GREEN measure workflow adherence on the agent's own tests, not correctness.",
+              "- `earlier-test failures` (upstream `regression_failures`): failing hidden tests from earlier "
+              "checkpoints, so one miss is counted again at every later checkpoint. `breakages`: earlier hidden "
+              "tests that passed at the previous checkpoint and fail now (something that worked was broken).",
               "- Threats to validity and limits: see docs/protocol.md and docs/security.md.", ""]
     return "\n".join(lines)
 

@@ -13,7 +13,12 @@ Agent-written tests are UNTRUSTED code. The harness runs them:
 Failure kinds (from pytest's JUnit XML, ``--continue-on-collection-errors``):
 ``behavioral`` (assertions and any runtime error of the behaviour under test),
 ``structural`` (ImportError / SyntaxError / NameError ...), ``setup``
-(fixture errors), ``collection`` (file could not be collected).
+(fixture errors), ``collection`` (file could not be collected), ``timeout``
+(stopped by the harness per-test time limit; counts as behavioral for RED).
+
+Time limits (protocol 0.3.0): a harness pytest plugin stops any single test after
+``per_test_timeout_seconds`` (the test fails and the suite continues) and logs which
+test is running, so a whole-suite timeout can name the test that was running.
 """
 
 from __future__ import annotations
@@ -32,6 +37,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from scb_atdd import cancel
 from scb_atdd.workspace import iter_files
 
 ACCEPTANCE_DIR = "tests/acceptance"
@@ -43,6 +49,83 @@ TEST_PHASE_IGNORE = frozenset({
 STRUCTURAL_EXCEPTIONS = frozenset({"ImportError", "ModuleNotFoundError", "SyntaxError", "IndentationError",
                                    "TabError", "NameError"})
 MESSAGE_LIMIT = 300
+TIMEOUT_MARK = "[harness per-test time limit]"
+HARNESS_PLUGIN = "scb_harness_plugin"
+# Loaded with `-p` from a directory outside the workspace copy. SIGALRM-based, main thread
+# only (POSIX). Setup+call share one deadline; teardown gets its own.
+HARNESS_PLUGIN_SOURCE = f'''"""scb-atdd harness plugin: per-test time limit and progress log."""
+import os
+import signal
+import time
+
+import pytest
+
+LIMIT = float(os.environ.get("SCB_TEST_TIME_LIMIT") or 0)
+PROGRESS = os.environ.get("SCB_PROGRESS_FILE")
+MARK = {TIMEOUT_MARK!r}
+
+
+def _log(line):
+    if PROGRESS:
+        with open(PROGRESS, "a", encoding="utf-8") as fh:
+            fh.write(line + "\\n")
+
+
+def _expired(signum, frame):
+    pytest.fail(f"{{MARK}} the test was stopped after {{LIMIT:g}} seconds", pytrace=False)
+
+
+def _arm(seconds):
+    if LIMIT > 0:
+        signal.signal(signal.SIGALRM, _expired)
+        signal.setitimer(signal.ITIMER_REAL, max(seconds, 0.001))
+
+
+def _disarm():
+    if LIMIT > 0:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+
+
+def pytest_runtest_logstart(nodeid, location):
+    _log("start " + nodeid)
+
+
+def pytest_runtest_logfinish(nodeid, location):
+    _log("end " + nodeid)
+
+
+def pytest_runtest_logreport(report):
+    if report.failed and MARK in str(report.longrepr):
+        _log("timeout " + report.nodeid)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_setup(item):
+    item._scb_deadline = time.monotonic() + LIMIT
+    _arm(LIMIT)
+    try:
+        return (yield)
+    finally:
+        _disarm()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call(item):
+    _arm(getattr(item, "_scb_deadline", time.monotonic() + LIMIT) - time.monotonic())
+    try:
+        return (yield)
+    finally:
+        _disarm()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown(item, nextitem):
+    _arm(LIMIT)
+    try:
+        return (yield)
+    finally:
+        _disarm()
+'''
 
 # RED statuses (plan §5.2 / §8.1)
 RED_BEHAVIORAL = "red_behavioral"
@@ -79,6 +162,12 @@ class SuiteRun:
     detail: str | None = None
     deps_installed: bool | None = None
     isolation: str = "none"
+    # From the harness progress log (pytest node ids); filled for every run.
+    running_when_stopped: str | None = None  # whole-suite timeout: the test that was running
+    finished_tests: int | None = None
+    timed_out_tests: list[str] = field(default_factory=list)  # stopped by the per-test limit
+    suite_limit_seconds: float | None = None
+    test_limit_seconds: float | None = None
 
     def by_id(self) -> dict[str, TestOutcome]:
         return {t.id: t for t in self.tests}
@@ -108,6 +197,8 @@ def parse_junit(path: Path) -> list[TestOutcome]:
         msg = ((child.get("message") if child is not None else "") or "")[:MESSAGE_LIMIT]
         if child is None or child.tag in ("system-out", "system-err", "properties"):
             out.append(TestOutcome(tid, "passed", None))
+        elif child.tag in ("failure", "error") and TIMEOUT_MARK in msg:
+            out.append(TestOutcome(tid, "failed" if child.tag == "failure" else "error", "timeout", msg))
         elif child.tag == "failure":
             out.append(TestOutcome(tid, "failed", classify_failure(msg), msg))
         elif child.tag == "error":
@@ -161,7 +252,7 @@ def sandbox_exec_profile(*, root: Path, hide: Iterable[Path]) -> str:
 def _kill_group(proc: subprocess.Popen) -> None:
     try:
         os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         pass
     proc.wait()
 
@@ -169,6 +260,7 @@ def _kill_group(proc: subprocess.Popen) -> None:
 class AcceptanceRunner:
     def __init__(self, *, isolation: str, hide_paths: Sequence[Path], python_version: str = "3.12",
                  pytest_requirement: str = "pytest==8.3.5", timeout_seconds: float = 600.0,
+                 per_test_timeout_seconds: float = 60.0,
                  parent_env: Mapping[str, str] | None = None, python: Path | None = None) -> None:
         if isolation == "auto":
             isolation = "bwrap" if sys.platform.startswith("linux") else "sandbox-exec" if sys.platform == "darwin" else "none"
@@ -179,6 +271,7 @@ class AcceptanceRunner:
         self.python_version = python_version
         self.pytest_requirement = pytest_requirement
         self.timeout = timeout_seconds
+        self.per_test_timeout = per_test_timeout_seconds
         self.parent_env = dict(os.environ if parent_env is None else parent_env)
         self.python = python  # tests/dev only: reuse an interpreter that already has pytest
 
@@ -240,16 +333,29 @@ class AcceptanceRunner:
                 if python is None:
                     return SuiteRun("runner_error", None, time.monotonic() - t0, [], err, isolation=self.isolation)
             junit = root / "junit.xml"
-            argv = [str(python), "-m", "pytest", "-q", "-p", "no:cacheprovider", "--continue-on-collection-errors",
-                    f"--junitxml={junit}", "-o", "junit_family=xunit2", f"--rootdir={ws}", acceptance_dir]
+            plugin_dir = root / "harness"
+            plugin_dir.mkdir()
+            (plugin_dir / f"{HARNESS_PLUGIN}.py").write_text(HARNESS_PLUGIN_SOURCE)
+            progress = root / "progress.log"
+            argv = [str(python), "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", HARNESS_PLUGIN,
+                    "--continue-on-collection-errors", f"--junitxml={junit}", "-o", "junit_family=xunit2",
+                    f"--rootdir={ws}", acceptance_dir]
             home = root / "home"
             home.mkdir()
             env = {"PATH": f"{Path(python).parent}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
                    "HOME": str(home), "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1",
-                   "TMPDIR": str(root / "tmp")}
+                   "TMPDIR": str(root / "tmp"), "PYTHONPATH": str(plugin_dir),
+                   "SCB_TEST_TIME_LIMIT": f"{self.per_test_timeout:g}", "SCB_PROGRESS_FILE": str(progress)}
             (root / "tmp").mkdir()
             argv, env = self._wrap(argv, root=root, cwd=ws, env=env)
             log = root / "pytest.log"
+            limits = {"suite_limit_seconds": self.timeout, "test_limit_seconds": self.per_test_timeout}
+
+            def done(status, code, tests, detail):
+                running, finished, timed_out = read_progress(progress)
+                return SuiteRun(status, code, time.monotonic() - t0, tests, detail, deps, self.isolation,
+                                running if status == "timeout" else None, finished, timed_out, **limits)
+
             with log.open("wb") as fh:
                 try:
                     proc = subprocess.Popen(argv, cwd=ws, env=env or None, stdout=fh, stderr=subprocess.STDOUT,
@@ -257,23 +363,44 @@ class AcceptanceRunner:
                 except OSError as exc:
                     return SuiteRun("runner_error", None, time.monotonic() - t0, [], str(exc), isolation=self.isolation)
                 try:
-                    proc.wait(timeout=self.timeout)
-                except subprocess.TimeoutExpired:
+                    finished_in_time = cancel.wait(proc, self.timeout)
+                except BaseException:
+                    _kill_group(proc)
+                    raise
+                if not finished_in_time:
                     _kill_group(proc)
                     shutil.copy2(log, out_dir / "pytest.log")
-                    return SuiteRun("timeout", None, time.monotonic() - t0, [], f"exceeded {self.timeout}s",
-                                    deps, self.isolation)
+                    return done("timeout", None, [], f"exceeded {self.timeout:g}s")
+                _kill_group(proc)  # leftovers of the tests (pytest itself has exited)
             shutil.copy2(log, out_dir / "pytest.log")
+            if progress.exists():
+                shutil.copy2(progress, out_dir / "progress.log")
             if not junit.exists():
                 tail = log.read_text(errors="replace")[-500:]
                 if proc.returncode in (4, 5):  # usage error / nothing collected
-                    return SuiteRun("ran", proc.returncode, time.monotonic() - t0, [], tail, deps, self.isolation)
-                return SuiteRun("runner_error", proc.returncode, time.monotonic() - t0, [], tail, deps, self.isolation)
+                    return done("ran", proc.returncode, [], tail)
+                return done("runner_error", proc.returncode, [], tail)
             shutil.copy2(junit, out_dir / "junit.xml")
-            return SuiteRun("ran", proc.returncode, time.monotonic() - t0, parse_junit(junit), None, deps,
-                            self.isolation)
+            return done("ran", proc.returncode, parse_junit(junit), None)
         finally:
             shutil.rmtree(root, ignore_errors=True)
+
+
+def read_progress(path: Path) -> tuple[str | None, int | None, list[str]]:
+    """(test running at the end, finished test count, tests stopped by the per-test limit)."""
+    if not path.exists():
+        return None, None, []
+    running, finished, timed_out = None, 0, []
+    for line in path.read_text(errors="replace").splitlines():
+        kind, _, nodeid = line.partition(" ")
+        if kind == "start":
+            running = nodeid
+        elif kind == "end":
+            finished += 1
+            running = None
+        elif kind == "timeout" and nodeid not in timed_out:
+            timed_out.append(nodeid)
+    return running, finished, timed_out
 
 
 # ============================================================ sandbox self-test (no model)
@@ -350,7 +477,9 @@ def red_verdict(run: SuiteRun, previous_ids: Iterable[str]) -> dict:
     new = [t for t in run.tests if t.id not in prev]
     existing = [t for t in run.tests if t.id in prev]
     counts = lambda ts, pred: sum(1 for t in ts if pred(t))  # noqa: E731
-    behavioral = counts(new, lambda t: t.outcome == "failed" and t.kind == "behavioral")
+    # A test stopped by the per-test limit failed because of the code's behaviour (e.g. the old
+    # program waits for input the new feature would consume): behavioral for RED.
+    behavioral = counts(new, lambda t: (t.outcome == "failed" and t.kind == "behavioral") or t.kind == "timeout")
     passed = counts(new, lambda t: t.outcome == "passed")
     collection = counts(new, lambda t: t.kind == "collection")
     structural = counts(new, lambda t: t.kind in ("structural", "setup"))
@@ -378,6 +507,7 @@ def red_verdict(run: SuiteRun, previous_ids: Iterable[str]) -> dict:
         "new_structural_or_setup": structural, "new_collection_errors": collection,
         "new_skipped": counts(new, lambda t: t.outcome == "skipped"),
         "new_xfailed": counts(new, lambda t: t.outcome == "xfailed"),
+        "new_timed_out": counts(new, lambda t: t.kind == "timeout"),
         "existing_tests": len(existing), "existing_passed": counts(existing, lambda t: t.outcome == "passed"),
         "new_test_ids": sorted(t.id for t in new),
     }
@@ -417,6 +547,7 @@ def red_summary(verdict: dict, run: SuiteRun, max_lines: int = 40) -> str:
         f"Acceptance tests from earlier checkpoints: {verdict['existing_tests']} "
         f"({verdict['existing_passed']} passed).",
     ]
+    lines += time_limit_lines(run)
     new = set(verdict["new_test_ids"])
     detail = [t for t in run.tests if t.id in new]
     for t in detail[: max_lines - len(lines)]:
@@ -684,6 +815,31 @@ def gate_verdict(runs: Sequence[SuiteRun]) -> dict:
     return {"gate": gate, "green": gate == GATE_GREEN, **det, "stats": green_verdict(runs[0])}
 
 
+def time_limit_lines(run: SuiteRun, max_ids: int = 10) -> list[str]:
+    """What the harness time limits did in this run: names the stopped tests and the limits."""
+    lines = []
+    limits = (f" (limits: {run.test_limit_seconds:g} s per test, {run.suite_limit_seconds:g} s for the whole suite)"
+              if run.test_limit_seconds and run.suite_limit_seconds else "")
+    if run.status == "timeout":
+        where = (f"while `{run.running_when_stopped}` was running" if run.running_when_stopped
+                 else "before any test started (collection or a fixture hangs?)" if not run.finished_tests
+                 else "between tests")
+        lines.append(f"The harness stopped the whole suite after {run.suite_limit_seconds or 0:g} s {where}; "
+                     f"{run.finished_tests or 0} tests had finished{limits}.")
+    if run.timed_out_tests:
+        lines.append(f"Tests stopped by the per-test time limit ({len(run.timed_out_tests)}), usually because they "
+                     f"wait for input or output that never comes{limits}:")
+        lines += [f"- {i}" for i in run.timed_out_tests[:max_ids]]
+        if len(run.timed_out_tests) > max_ids:
+            lines.append(f"- ... {len(run.timed_out_tests) - max_ids} more")
+    return lines
+
+
+def representative_run(runs: Sequence[SuiteRun]) -> SuiteRun:
+    """The run the repair report describes: the first one that did not complete, else the first."""
+    return next((r for r in runs if r.status != "ran"), runs[0])
+
+
 def gate_report(gate: dict, run: SuiteRun, *, command: str, max_lines: int = 40) -> str:
     """Bounded, deterministic text for the repair prompt. Agent-test results only."""
     codes = ", ".join(str(c) for c in gate["exit_codes"])
@@ -691,8 +847,7 @@ def gate_report(gate: dict, run: SuiteRun, *, command: str, max_lines: int = 40)
     if gate["gate"] == NONDETERMINISTIC:
         lines.append("These tests gave different results across identical runs (they must be deterministic):")
         lines += [f"- {i}" for i in gate["flaky_ids"][: max_lines // 2]]
-    if gate["gate"] == GATE_TIMEOUT:
-        lines.append("The suite did not finish within the harness time limit.")
+    lines += time_limit_lines(run)
     failing = [t for t in run.tests if t.outcome in ("failed", "error")]
     if failing:
         lines.append(f"Failing tests ({len(failing)}):")

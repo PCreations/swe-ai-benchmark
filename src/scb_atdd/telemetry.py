@@ -12,6 +12,7 @@ import json
 import os
 import re
 import tempfile
+import threading
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -110,6 +111,7 @@ class UsageLedger:
         self.max_total_usd = max_total_usd
         self.daily_call_limit = daily_call_limit
         self._today = today
+        self._lock = threading.RLock()  # parallel workers share one ledger
         self.state = self._load()
 
     def _load(self) -> LedgerState:
@@ -122,6 +124,10 @@ class UsageLedger:
         atomic_write_text(self.path, json.dumps(asdict(self.state), indent=2, sort_keys=True))
 
     def check(self) -> None:
+        with self._lock:
+            self._check()
+
+    def _check(self) -> None:
         s = self.state
         if s.total_calls + 1 > self.max_total_calls:
             raise BudgetExceeded(
@@ -137,15 +143,17 @@ class UsageLedger:
             raise BudgetExceeded(f"daily_call_limit={self.daily_call_limit} reached for {today}")
 
     def reserve(self) -> None:
-        """Check caps and count one call. Persisted before the call starts."""
-        self.check()
-        today = self._today()
-        self.state.total_calls += 1
-        self.state.calls_by_day[today] = self.state.calls_by_day.get(today, 0) + 1
-        self._save()
+        """Check caps and count one call (atomically). Persisted before the call starts."""
+        with self._lock:
+            self._check()
+            today = self._today()
+            self.state.total_calls += 1
+            self.state.calls_by_day[today] = self.state.calls_by_day.get(today, 0) + 1
+            self._save()
 
     def settle(self, *, status: str, estimated_usd: float | None) -> None:
-        self.state.calls_by_status[status] = self.state.calls_by_status.get(status, 0) + 1
-        if estimated_usd is not None:
-            self.state.total_estimated_api_equivalent_usd += float(estimated_usd)
-        self._save()
+        with self._lock:
+            self.state.calls_by_status[status] = self.state.calls_by_status.get(status, 0) + 1
+            if estimated_usd is not None:
+                self.state.total_estimated_api_equivalent_usd += float(estimated_usd)
+            self._save()

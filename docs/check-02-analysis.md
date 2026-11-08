@@ -96,6 +96,8 @@ noisy a 3-rep cell is.
 
 ## 5. Recommendations before the main study
 
+Status: 1, 3 (`calibrate --workers`), the breakage metric and the `+dirty` fix are implemented in protocol 0.3.0; `configs/main.yaml` follows 4–5.
+
 1. **Timeout feedback (protocol change, pre-register before the main study).** On a suite timeout, the gate report
    should name the limit and the test that was running (per-test timeout, e.g. pytest's own `faulthandler_timeout`
    or a harness-side per-test limit, and a `-v` progress tail). The TEST and IMPLEMENT prompts should state the suite

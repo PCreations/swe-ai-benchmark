@@ -174,6 +174,38 @@ uv run scb-atdd report
 
 The output goes to `runs/<study_id>/report/`: `report.md`, `results.csv`, `trajectories.csv`, `stats.json` and `strict_by_checkpoint.svg`.
 
+## 11. Main study (all 36 problems, `configs/main.yaml`)
+
+`configs/main.yaml` is a committed, complete config: protocol 0.3.0, `claude-opus-5-5`, CLI 2.1.317, the 36 problems, 2 repetitions, study `scb-atdd-main-01`. You no longer need to edit `configs/pilot.yaml`; if `git pull` refuses because of your local copy, discard it first with `git checkout configs/pilot.yaml`.
+
+Keep Claude Code from updating itself during the study (`export DISABLE_AUTOUPDATER=1` in the shell that runs it), then:
+
+```bash
+uv run scb-atdd doctor --config configs/main.yaml
+```
+
+```bash
+uv run scb-atdd calibrate --config configs/main.yaml --workers 4
+```
+
+Calibration evaluates 196 reference solutions twice in Docker (no quota). Remove from `design.problems` only the problems it reports as non-deterministic, before any model call.
+
+```bash
+uv run scb-atdd run --config configs/main.yaml --dry-run
+```
+
+Set `safeguards.max_total_calls` to the recommended value it prints (with every repair round), then launch in tmux:
+
+```bash
+uv run scb-atdd run --config configs/main.yaml --workers 3 --yes
+```
+
+`--workers 3` runs 3 trajectories at once: the subscription is used about 3 times faster, so expect more usage-limit stops; each stop is clean and `resume` continues. Resume with the same number of workers:
+
+```bash
+uv run scb-atdd resume --config configs/main.yaml --workers 3 --yes
+```
+
 ## Keep `runs/` private
 
 `runs/` is git-ignored on purpose: it contains hidden-test names and expected outputs from the evaluator, the agents' code, and transcripts. Back it up to private storage only; never push it to a public repository. The SCBench data carries a "never in training corpora" canary.

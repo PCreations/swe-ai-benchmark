@@ -72,6 +72,7 @@ def trajectory_outcomes(rows: Sequence[Mapping], planned: Mapping[tuple, int],
                                   if n_planned else None),
             "core_rate_itt": sum(1 for r in rs if r.get("official_core_pass")) / n_planned if n_planned else None,
             "regression_failures": _sum(r.get("regression_failures") for r in rs),
+            "regression_breakages": _sum(r.get("regression_breakages") for r in rs),
             "estimated_api_equivalent_usd": _sum(cost),
             "input_tokens": _sum(r.get("input_tokens") for r in rs),
             "output_tokens": _sum(r.get("output_tokens") for r in rs),
@@ -135,6 +136,7 @@ def paired_comparison(trajs: Sequence[Mapping], metric: str, **kw) -> dict:
 
 PRIMARY = "strict_rate_itt"
 SECONDARY = ("strict_vs_reference_itt", "strict_rate_evaluated", "isolated_rate_itt", "core_rate_itt", "regression_failures",
+             "regression_breakages",
              "estimated_api_equivalent_usd", "output_tokens", "total_turns", "wall_seconds",
              "cost_slope_per_checkpoint", "mean_erosion", "mean_verbosity", "final_erosion", "final_verbosity")
 

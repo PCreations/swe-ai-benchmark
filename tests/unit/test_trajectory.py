@@ -89,7 +89,7 @@ class FakeAgent:
 
     def run(self, prompt, cwd, artifacts_dir, identity, **limits):
         i = len(self.calls)
-        work_root = cwd.parent.parent
+        work_root = cwd.parents[2]  # <workspaces_dir>/<study>/slot-N/workspace
         self.calls.append({"prompt": prompt, "cwd": cwd, "identity": dict(identity),
                            "files": sorted(p.relative_to(cwd).as_posix() for p in cwd.rglob("*") if p.is_file()),
                            "workspaces": sorted(p.relative_to(work_root).as_posix() for p in work_root.rglob("*")
@@ -333,7 +333,7 @@ def test_run_study_isolates_trajectories(study, monkeypatch):
     for agent, protected in seen:
         assert study.project.resolve() in {p.resolve() for p in protected}
         for call in agent.calls:
-            assert call["workspaces"] == ["t/active"]  # the other repetition's workspace does not exist
+            assert call["workspaces"] == ["t/slot-1"]  # one slot when sequential
     first_call_rep2 = seen[1][0].calls[0]
     assert "main.py" not in first_call_rep2["files"]  # rep 2 starts from scratch, not from rep 1's code
     assert len(T.export_results(study.cfg).read_text().splitlines()) == 6

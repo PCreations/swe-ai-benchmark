@@ -98,12 +98,18 @@ def cmd_run(args: argparse.Namespace) -> int:
         return 1
     from scb_atdd import trajectory as traj_mod
     traj_mod.PROGRESS = lambda line: print(line, flush=True)
-    print("\nRunning. Progress lines appear below; `scb-atdd status` works from another terminal.\n", flush=True)
+    workers = f" --workers {args.workers}" if args.workers > 1 else ""
+    print(f"\nRunning with {args.workers} worker(s). Progress lines appear below; `scb-atdd status` works from "
+          "another terminal.\n", flush=True)
+    resume = f"`scb-atdd resume --config {args.config}{workers} --yes`"
     try:
-        outcomes = study.run_study(cfg)
+        outcomes = study.run_study(cfg, workers=args.workers)
     except StopRun as exc:
-        print(f"\nSTOPPED cleanly: {exc}\nResume later with `scb-atdd resume --config {args.config} --yes`.")
+        print(f"\nSTOPPED cleanly: {exc}\nResume later with {resume}.")
         return 3
+    except KeyboardInterrupt:
+        print(f"\nINTERRUPTED: running calls were stopped and recorded as interrupted.\nResume later with {resume}.")
+        return 130
     except (IsolationBreach, ManifestMismatch, study.StudyError) as exc:
         print(f"\nBLOCKED: {exc}")
         return 1
@@ -129,7 +135,7 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
     from scb_atdd import study
     cfg = _load(args.config)
     print("Calibrating (no model call). Already-calibrated checkpoints are skipped; Ctrl-C is safe.", flush=True)
-    out = study.calibrate(cfg, progress=lambda line: print(line, flush=True))
+    out = study.calibrate(cfg, progress=lambda line: print(line, flush=True), workers=args.workers)
     summary = json.loads((out / "summary.json").read_text())
     nondet = sorted({k.split("/")[0] for k, v in summary.items() if v.get("deterministic") is False})
     bad = {k: v for k, v in summary.items() if v["status"] != "evaluated" or v["reference_failing"]}
@@ -162,6 +168,13 @@ def cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def _workers(value: str) -> int:
+    n = int(value)
+    if not 1 <= n <= 8:
+        raise argparse.ArgumentTypeError("--workers must be between 1 and 8")
+    return n
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="scb-atdd", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -186,12 +199,16 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
         p.add_argument("--dry-run", action="store_true", help="print the plan; never calls a model")
         p.add_argument("--yes", action="store_true", help="explicitly authorize model calls")
+        p.add_argument("--workers", type=_workers, default=1,
+                       help="trajectories run at once (default 1). N workers use the subscription about N "
+                            "times faster; agent-test runs and evaluations then share the machine")
         p.set_defaults(func=cmd_run)
     stt = sub.add_parser("status", help="progress of a running or stopped study (no model call)")
     stt.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     stt.set_defaults(func=cmd_status)
     cal = sub.add_parser("calibrate", help="evaluate the official reference solutions (no model call)")
     cal.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    cal.add_argument("--workers", type=_workers, default=1, help="checkpoints evaluated at once (default 1)")
     cal.set_defaults(func=cmd_calibrate)
     e = sub.add_parser("eval", help="official evaluation of submitted snapshots (no model call)")
     e.add_argument("--config", type=Path, default=DEFAULT_CONFIG)

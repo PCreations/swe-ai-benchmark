@@ -7,12 +7,14 @@ from collections import defaultdict
 import hashlib
 import json
 import os
+import queue
+import threading
 from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 
-from scb_atdd import prompts
+from scb_atdd import cancel, prompts
 from scb_atdd.acceptance import AcceptanceRunner
 from scb_atdd.claude_print import ClaudePrintSubscriptionAgent
 from scb_atdd.config import StudyConfig
@@ -22,7 +24,8 @@ from scb_atdd.sandbox import default_protected_paths
 from scb_atdd.telemetry import UsageLedger
 from scb_atdd.trajectory import (
     COMPLETE, METRICS_RECORDED, OFFICIAL_EVALUATING, SUBMITTED, AgentBackend, StateStore, TrajectoryContext,
-    TrajectoryRunner, export_results, other_workspace_paths, study_dir, trajectory_dir,
+    StopRun, TrajectoryRunner, active_workspace, export_results, other_workspace_paths, slot_dir, study_dir,
+    trajectory_dir,
 )
 from scb_atdd.upstream import ProblemInfo, load_lock, load_problem_by_name, verify_pins
 
@@ -38,7 +41,7 @@ def make_acceptance(cfg: StudyConfig, hide: tuple[Path, ...], parent_env: Mappin
     a = cfg.atdd
     return AcceptanceRunner(isolation=a.isolation, hide_paths=hide, python_version=a.python_version,
                             pytest_requirement=a.pytest_requirement, timeout_seconds=a.test_run_timeout_seconds,
-                            parent_env=parent_env)
+                            per_test_timeout_seconds=a.per_test_timeout_seconds, parent_env=parent_env)
 
 
 class StudyError(RuntimeError):
@@ -71,7 +74,6 @@ def invariants(cfg: StudyConfig) -> dict:
         "allow_api_fallback": False,
         "hidden_evaluator_visible_to_agent": False,
         "claude_bare_mode": False,
-        "max_parallel_agent_calls": 1,
         "waivers": asdict(cfg.waivers),
         "accepted_auth_methods": list(cfg.claude.accepted_auth_methods),
     }
@@ -198,7 +200,7 @@ def determinism_issues(cfg: StudyConfig, problems: dict) -> list[str]:
 
 @contextmanager
 def study_lock(cfg: StudyConfig):
-    """One run per study at a time (sequential execution, concurrency=1)."""
+    """One `run` process per study at a time (it may run several workers)."""
     path = study_dir(cfg) / ".run.lock"
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -234,8 +236,16 @@ def make_evaluator(cfg: StudyConfig, parent_env: Mapping[str, str] | None = None
 
 def run_study(cfg: StudyConfig, *, agent_factory: AgentFactory | None = None,
               evaluator: OfficialEvaluator | None = None, parent_env: Mapping[str, str] | None = None,
-              acceptance_factory: AcceptanceFactory | None = None) -> dict:
-    """Run (or resume) every scheduled trajectory in order. Idempotent."""
+              acceptance_factory: AcceptanceFactory | None = None, workers: int = 1) -> dict:
+    """Run (or resume) every scheduled trajectory. Idempotent.
+
+    ``workers`` > 1 runs that many trajectories at once, started in schedule order, each in
+    its own persistent workspace slot. Every slot is protected from the others (agent sandbox
+    and agent-test sandbox). The first ``StopRun`` stops the other workers at their next
+    checkpoint boundary; Ctrl-C/SIGTERM cancels running calls (recorded as interrupted).
+    """
+    if workers < 1:
+        raise StudyError("workers must be >= 1")
     issues = preflight(cfg)
     if issues:
         raise StudyError("preflight failed: " + "; ".join(issues))
@@ -251,36 +261,99 @@ def run_study(cfg: StudyConfig, *, agent_factory: AgentFactory | None = None,
         harness_sha += "+dirty"
 
     outcomes: dict[str, str] = {}
+    stop = threading.Event()
+
+    def run_one(key: TrajectoryKey, slot: int) -> str:
+        workspace = active_workspace(cfg, slot)
+        # Protected paths are recomputed per trajectory; they are the same for the agent's
+        # sandbox and for the harness-run agent tests. Slots exist before any worker starts.
+        protected = (*default_protected_paths(cfg.project_root, home, cfg.sandbox.extra_deny_read, env=parent_env),
+                     *other_workspace_paths(cfg, workspace))
+        agent = (agent_factory(ledger, protected) if agent_factory else
+                 ClaudePrintSubscriptionAgent(cfg, ledger, protected_paths=protected, parent_env=parent_env))
+        runner = None
+        if key.arm == "atdd":
+            runner = (acceptance_factory(protected) if acceptance_factory
+                      else make_acceptance(cfg, protected, parent_env))
+        problem = problems[key.problem]
+        ctx = TrajectoryContext(cfg=cfg, key=key, problem=problem, invariants=inv, agent=agent,
+                                evaluator=evaluator,
+                                entry=prompts.entry_point(cfg.eval_environment, problem.entry_file),
+                                parent_env=parent_env, acceptance=runner, harness_git_sha=harness_sha,
+                                workspace=workspace, parallel_workers=workers, should_stop=stop.is_set)
+        return TrajectoryRunner(ctx).run()
+
     with study_lock(cfg):
         atomic_manifest(cfg)
+        for slot in range(1, workers + 1):
+            slot_dir(cfg, slot).mkdir(parents=True, exist_ok=True)
         try:
-            for key in schedule(cfg):
-                # Protected paths are recomputed per trajectory; they are the same for
-                # the agent's sandbox and for the harness-run agent tests.
-                protected = (*default_protected_paths(cfg.project_root, home, cfg.sandbox.extra_deny_read,
-                                                      env=parent_env),
-                             *other_workspace_paths(cfg))
-                agent = (agent_factory(ledger, protected) if agent_factory else
-                         ClaudePrintSubscriptionAgent(cfg, ledger, protected_paths=protected, parent_env=parent_env))
-                runner = None
-                if key.arm == "atdd":
-                    runner = (acceptance_factory(protected) if acceptance_factory
-                              else make_acceptance(cfg, protected, parent_env))
-                problem = problems[key.problem]
-                ctx = TrajectoryContext(cfg=cfg, key=key, problem=problem, invariants=inv, agent=agent,
-                                        evaluator=evaluator,
-                                        entry=prompts.entry_point(cfg.eval_environment, problem.entry_file),
-                                        parent_env=parent_env, acceptance=runner, harness_git_sha=harness_sha)
-                outcomes[f"{key.problem}/{key.arm}/{key.rep_dir}"] = TrajectoryRunner(ctx).run()
+            if workers == 1:
+                for key in schedule(cfg):
+                    outcomes[f"{key.problem}/{key.arm}/{key.rep_dir}"] = run_one(key, 1)
+            else:
+                outcomes = _run_parallel(schedule(cfg), run_one, workers, stop)
         finally:
             export_results(cfg)
     return outcomes
 
 
+def _run_parallel(keys: list[TrajectoryKey], run_one: Callable[[TrajectoryKey, int], str], workers: int,
+                  stop: threading.Event) -> dict:
+    """Trajectories start in schedule order; each worker keeps its slot. Re-raises the first error."""
+    slots: queue.Queue[int] = queue.Queue()
+    for slot in range(1, workers + 1):
+        slots.put(slot)
+    pending = list(keys)
+    lock = threading.Lock()
+    outcomes: dict[str, str] = {}
+    errors: list[BaseException] = []
+
+    def worker() -> None:
+        slot = slots.get()
+        while True:
+            with lock:
+                if stop.is_set() or not pending:
+                    return
+                key = pending.pop(0)
+            try:
+                result = run_one(key, slot)
+            except BaseException as exc:  # StopRun, cancellation, crash: stop the others
+                with lock:
+                    errors.append(exc)
+                stop.set()
+                return
+            with lock:
+                outcomes[f"{key.problem}/{key.arm}/{key.rep_dir}"] = result
+
+    threads = [threading.Thread(target=worker, name=f"scb-worker-{i + 1}", daemon=True) for i in range(workers)]
+    for t in threads:
+        t.start()
+    try:
+        for t in threads:
+            while t.is_alive():
+                t.join(timeout=0.5)
+    except BaseException:  # Ctrl-C / SIGTERM reach the main thread only
+        stop.set()
+        cancel.CANCEL.set()
+        for t in threads:
+            t.join()
+        raise
+    finally:
+        cancel.CANCEL.clear()
+    if errors:
+        # A StopRun explains the stop better than the cancellations it caused.
+        raise next((e for e in errors if isinstance(e, StopRun)), errors[0])
+    return outcomes
+
+
 def git_is_dirty_safe(root: Path) -> bool:
+    """Tracked code or prompts modified. Study configs (configs/*.yaml) are excluded: the user edits
+    them locally, and their content is frozen in the study manifest (config_sha256) anyway."""
     import subprocess
     try:
-        out = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no"],
+        out = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no", "--",
+                              ".", ":(exclude,glob)configs/*.yaml"],
                              capture_output=True, text=True, timeout=30, check=False)
     except (OSError, subprocess.SubprocessError):
         return False
@@ -340,61 +413,72 @@ def _failing_ids(evaluation_json: Path) -> list[str]:
 
 
 def calibrate(cfg: StudyConfig, evaluator: OfficialEvaluator | None = None,
-              progress: Callable[[str], None] | None = None) -> Path:
+              progress: Callable[[str], None] | None = None, workers: int = 1) -> Path:
     """Evaluate the official REFERENCE solution of every scheduled checkpoint, repeatedly (no model call).
 
     A checkpoint is ``deterministic`` only if all repeats give the same status and the same set of
     failing hidden tests. ``reference_failing`` is the union over repeats. Idempotent: complete
     records are kept; records from older formats (no ``deterministic`` field) are recomputed.
+    ``workers`` > 1 evaluates that many checkpoints at once (repeats of one checkpoint stay sequential).
     """
-    import shutil
-    import tempfile
-    from scb_atdd.telemetry import atomic_write_text
+    from concurrent.futures import ThreadPoolExecutor
     evaluator = evaluator or make_evaluator(cfg)
     out = study_dir(cfg) / "calibration"
     limit = cfg.design.checkpoints_limit
-    repeats = cfg.evaluation.calibration_repeats
-    summary = {}
     problems = load_problems(cfg)
     todo = [(n, cp) for n, pb in problems.items() for cp in (pb.checkpoints[:limit] if limit else pb.checkpoints)]
     say = progress or (lambda _msg: None)
-    for i, (name, cp) in enumerate(todo, 1):
-        problem = problems[name]
-        dest = out / name / f"{cp}.json"
-        old = json.loads(dest.read_text()) if dest.exists() else {}
-        if "deterministic" in old or old.get("status") == "no_reference_solution":
-            say(f"[{i}/{len(todo)}] {name}/{cp}: already calibrated")
-        else:
-            say(f"[{i}/{len(todo)}] {name}/{cp}: evaluating the reference solution x{repeats} ...")
-        if "deterministic" not in old and old.get("status") != "no_reference_solution":
-            ref = problem.path / "solutions" / cp
-            if not ref.is_dir():
-                record = {"status": "no_reference_solution", "deterministic": None}
-            else:
-                (out / name).mkdir(parents=True, exist_ok=True)
-                runs = []
-                for k in range(repeats):
-                    with tempfile.TemporaryDirectory(prefix="scb-cal-", dir=out / name) as tmp:
-                        snap = Path(tmp) / "reference"
-                        shutil.copytree(ref, snap)
-                        res = evaluator.evaluate(snap, name, cp, out / name / f"{cp}-eval-{k + 1}")
-                    failing = _failing_ids(Path(res.evaluation_json_path)) if res.evaluation_json_path else None
-                    runs.append({"status": res.status, "error_detail": res.error_detail,
-                                 "pass_counts": res.pass_counts, "total_counts": res.total_counts,
-                                 "failing": failing})
-                ok = all(r["status"] == "evaluated" for r in runs)
-                union = sorted(set().union(*(r["failing"] or [] for r in runs)))
-                record = {"status": "evaluated" if ok else "eval_infra_error", "repeats": repeats, "runs": runs,
-                          "deterministic": ok and len({json.dumps(r["failing"]) for r in runs}) == 1,
-                          "reference_failing": union, "reference_passes_all": ok and not union,
-                          "pass_counts": runs[0]["pass_counts"], "total_counts": runs[0]["total_counts"]}
-            record["environment"] = str(cfg.evaluation.environment)
-            atomic_write_text(dest, json.dumps(record, indent=2, sort_keys=True))
-            say(f"[{i}/{len(todo)}] {name}/{cp}: status={record['status']} "
-                f"deterministic={record.get('deterministic')} "
-                f"reference_failing={len(record.get('reference_failing', []))}")
-        rec = json.loads(dest.read_text())
+    jobs = [(i, len(todo), problems[name], name, cp) for i, (name, cp) in enumerate(todo, 1)]
+    if workers <= 1:
+        for job in jobs:
+            _calibrate_one(cfg, evaluator, out, say, *job)
+    else:
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="scb-cal") as pool:
+            list(pool.map(lambda job: _calibrate_one(cfg, evaluator, out, say, *job), jobs))
+    summary = {}
+    for name, cp in todo:
+        rec = json.loads((out / name / f"{cp}.json").read_text())
         summary[f"{name}/{cp}"] = {"status": rec["status"], "deterministic": rec.get("deterministic"),
                                    "reference_failing": len(rec.get("reference_failing", []))}
+    from scb_atdd.telemetry import atomic_write_text
     atomic_write_text(out / "summary.json", json.dumps(summary, indent=2, sort_keys=True))
     return out
+
+
+def _calibrate_one(cfg: StudyConfig, evaluator: OfficialEvaluator, out: Path, say: Callable[[str], None],
+                   i: int, n: int, problem: ProblemInfo, name: str, cp: str) -> None:
+    import shutil
+    import tempfile
+    from scb_atdd.telemetry import atomic_write_text
+    repeats = cfg.evaluation.calibration_repeats
+    dest = out / name / f"{cp}.json"
+    old = json.loads(dest.read_text()) if dest.exists() else {}
+    if "deterministic" in old or old.get("status") == "no_reference_solution":
+        say(f"[{i}/{n}] {name}/{cp}: already calibrated")
+        return
+    say(f"[{i}/{n}] {name}/{cp}: evaluating the reference solution x{repeats} ...")
+    ref = problem.path / "solutions" / cp
+    if not ref.is_dir():
+        record = {"status": "no_reference_solution", "deterministic": None}
+    else:
+        (out / name).mkdir(parents=True, exist_ok=True)
+        runs = []
+        for k in range(repeats):
+            with tempfile.TemporaryDirectory(prefix="scb-cal-", dir=out / name) as tmp:
+                snap = Path(tmp) / "reference"
+                shutil.copytree(ref, snap)
+                res = evaluator.evaluate(snap, name, cp, out / name / f"{cp}-eval-{k + 1}")
+            failing = _failing_ids(Path(res.evaluation_json_path)) if res.evaluation_json_path else None
+            runs.append({"status": res.status, "error_detail": res.error_detail,
+                         "pass_counts": res.pass_counts, "total_counts": res.total_counts,
+                         "failing": failing})
+        ok = all(r["status"] == "evaluated" for r in runs)
+        union = sorted(set().union(*(r["failing"] or [] for r in runs)))
+        record = {"status": "evaluated" if ok else "eval_infra_error", "repeats": repeats, "runs": runs,
+                  "deterministic": ok and len({json.dumps(r["failing"]) for r in runs}) == 1,
+                  "reference_failing": union, "reference_passes_all": ok and not union,
+                  "pass_counts": runs[0]["pass_counts"], "total_counts": runs[0]["total_counts"]}
+    record["environment"] = str(cfg.evaluation.environment)
+    atomic_write_text(dest, json.dumps(record, indent=2, sort_keys=True))
+    say(f"[{i}/{n}] {name}/{cp}: status={record['status']} deterministic={record.get('deterministic')} "
+        f"reference_failing={len(record.get('reference_failing', []))}")

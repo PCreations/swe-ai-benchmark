@@ -1,7 +1,7 @@
 
 ## Your task: implementation phase (continued)
 
-The harness checked the cumulative acceptance suite after your last changes. The checkpoint is accepted only when `$acceptance_test_command` exits with code 0 in $gate_runs consecutive harness runs with identical results, in $acceptance_environment. Result:
+The harness checked the cumulative acceptance suite after your last changes. The checkpoint is accepted only when `$acceptance_test_command` exits with code 0 in $gate_runs consecutive harness runs with identical results, in $acceptance_environment. Each test is stopped after $test_time_limit seconds and the whole suite after $suite_time_limit seconds; a stopped test fails. Result:
 
 $gate_report
 

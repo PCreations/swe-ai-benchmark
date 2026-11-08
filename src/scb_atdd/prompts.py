@@ -162,6 +162,8 @@ def render(
     gate_report: str | None = None,
     gate_runs: int = DEFAULT_GATE_RUNS,
     python_version: str = "3.12",
+    test_time_limit: float = 60,
+    suite_time_limit: float = 600,
 ) -> RenderedPrompt:
     if kind not in KINDS:
         raise PromptError(f"unknown prompt kind {kind!r}")
@@ -173,6 +175,8 @@ def render(
                                  "acceptance_test_command": acceptance_test_command}
     values["gate_runs"] = gate_runs
     values["acceptance_environment"] = acceptance_environment(python_version)
+    values["test_time_limit"] = f"{test_time_limit:g}"
+    values["suite_time_limit"] = f"{suite_time_limit:g}"
     if kind in (ATDD_TEST, ATDD_IMPLEMENT, ATDD_REPAIR):
         if phase_turn_budget is None or phase_turn_budget <= 0:
             raise PromptError(f"{kind} requires a positive phase_turn_budget")

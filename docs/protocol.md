@@ -1,4 +1,4 @@
-# Protocol — prompts (draft, protocol_version 0.1.0, not frozen)
+# Protocol (current: protocol_version 0.3.0)
 
 ## Decision (2026-11-02)
 
@@ -94,7 +94,7 @@ Skips are counted, not treated as failures.
 - **Unit:** the trajectory. **Primary outcome:** strict passes / **planned** checkpoints (intention to treat; censored or unreached = not passed). The sensitivity analysis divides by evaluated checkpoints instead.
 - **Effect:** `Δ_p = mean_reps(B) − mean_reps(A)` per problem; `Δ_global = mean_p Δ_p` over problems that have both arms. Problems missing an arm are counted and reported.
 - **Uncertainty:** 95% percentile bootstrap resampling **problems** (10,000 draws, seed = `run_order_seed`). With fewer than 2 problems, no interval is produced.
-- **Secondary outcomes:** isolated/core rates, regression failures, estimated API-equivalent cost, tokens, turns, wall clock, the per-trajectory OLS slope of cost vs checkpoint index (H3), and mean/final erosion and verbosity. For B only: RED-valid fraction, GREEN fraction, violations, weakened checkpoints, and TEST share of turns.
+- **Secondary outcomes:** isolated/core rates, regression failures (upstream: every failing hidden test from an earlier checkpoint, so one miss is counted again at each later checkpoint), regression breakages (added after the control pilot: earlier hidden tests that passed at checkpoint k−1 and fail at k), estimated API-equivalent cost, tokens, turns, wall clock, the per-trajectory OLS slope of cost vs checkpoint index (H3), and mean/final erosion and verbosity. For B only: RED-valid fraction, GREEN fraction, violations, weakened checkpoints, and TEST share of turns.
 - **No significance claims.** A non-significant result is never presented as equivalence.
 - `scb-atdd report` recomputes everything from frozen artifacts and never calls a model.
 
@@ -115,6 +115,26 @@ In pilot 01, B ended 31 of 96 checkpoints with its own acceptance tests knowingl
   The shared preamble and the baseline prompt are unchanged.
 - **Hidden tests.** The benchmark's tests cannot be modified. `calibrate` runs each reference solution `evaluation.calibration_repeats` (default 2) times, and `run` refuses a study that contains an uncalibrated or non-deterministic checkpoint (`design.require_deterministic_problems`). In the pilot, `pwd_manager` would be excluded.
 - **Mechanism caveat (H5).** The repair loop adds invocations and executable feedback to B within an equal budget. That is part of the plan's definition of the ATDD treatment, but the study cannot separate test-first from feedback loop; control D addresses this.
+
+## Time limits for agent tests (protocol 0.3.0, decided after the control pilot)
+
+In the control pilot (`scb-atdd-check-02`), the 4 B checkpoints that ended non-green were all pwd_manager suites that hung until the 600 s suite limit. The repair report only said "The suite did not finish within the harness time limit", so the agent could not tell which test hung and spent its repairs guessing.
+
+- **Per-test limit.** A harness pytest plugin (loaded with `-p`, from outside the workspace copy) stops any single test after `atdd.per_test_timeout_seconds` (default 60 s; the longest legitimate test in both pilots took 30 s). The stopped test fails with a `[harness per-test time limit]` message and the suite continues. Setup and call share one deadline; teardown has its own.
+- **Suite limit** unchanged: `atdd.test_run_timeout_seconds` (600 s); a suite killed at that limit is still a gate `timeout`.
+- **Named in the reports.** The plugin logs which test is running. The repair report and the RED summary give the limits, the test that was running when the suite was killed, how many tests had finished, and the tests stopped by the per-test limit. The run described is the first one that did not complete.
+- **RED.** A new test stopped by the per-test limit counts as a behavioral failure (the old code does not produce the expected interaction); a whole-suite timeout still voids the RED evidence.
+- **Prompts.** TEST, IMPLEMENT and REPAIR state both limits; TEST also asks for a timeout on every subprocess interaction and for never waiting on input or output that may not come. The shared preamble and the baseline prompt are unchanged.
+
+## Parallel trajectories (`--workers N`, added with protocol 0.3.0)
+
+Execution only; the treatment is unchanged.
+
+- Trajectories start in schedule order; at most N run at once. Each worker keeps one persistent, arm-neutral workspace slot (`<workspaces_dir>/<study>/slot-K/workspace`), and every other slot is a protected path for the agent's sandbox and for the agent-test sandbox. Slots exist before any worker starts and are never deleted, so a masked slot stays masked while its workspace is recreated.
+- The usage ledger is shared and thread-safe: the call cap holds across workers.
+- The first clean stop (quota, auth, infrastructure) stops the other workers before their next checkpoint; the checkpoint they are in finishes normally. Ctrl-C/SIGTERM cancels the running calls and agent-test runs of every worker; each is recorded as interrupted and is retried on resume.
+- Each checkpoint record has `parallel_workers`. Wall-clock outcomes are affected by machine load and are not comparable between runs with different N; the agents' outcomes are not.
+- `calibrate --workers N` evaluates N checkpoints at once (repeats of one checkpoint stay sequential).
 
 ## Reference calibration (added after the pilot, protocol 0.2.0)
 

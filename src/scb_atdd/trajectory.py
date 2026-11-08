@@ -157,13 +157,21 @@ def trajectory_dir(cfg: StudyConfig, key: TrajectoryKey) -> Path:
     return study_dir(cfg) / key.problem / key.arm / key.rep_dir
 
 
-def active_workspace(cfg: StudyConfig) -> Path:
-    return cfg.workspaces_dir / cfg.study_id / "active"
+def slot_dir(cfg: StudyConfig, slot: int = 1) -> Path:
+    """One persistent directory per parallel worker. It is never deleted, so a protected
+    slot stays masked in the other workers' sandboxes while its workspace is recreated."""
+    return cfg.workspaces_dir / cfg.study_id / f"slot-{slot}"
 
 
-def other_workspace_paths(cfg: StudyConfig) -> list[Path]:
-    """Everything under workspaces_dir except the active workspace and its ancestors."""
-    active = active_workspace(cfg)
+def active_workspace(cfg: StudyConfig, slot: int = 1) -> Path:
+    """Arm-neutral path: the agent's cwd never reveals the arm, problem or repetition."""
+    return slot_dir(cfg, slot) / "workspace"
+
+
+def other_workspace_paths(cfg: StudyConfig, active: Path | None = None) -> list[Path]:
+    """Everything under workspaces_dir except the active workspace and its ancestors
+    (other studies, other workers' slots, stale workspaces)."""
+    active = active or active_workspace(cfg)
     ancestors = {active, *active.parents}
     out: list[Path] = []
     root = cfg.workspaces_dir
@@ -211,6 +219,9 @@ class TrajectoryContext:
     parent_env: Mapping[str, str]
     acceptance: acc.AcceptanceRunner | None = None  # required for the atdd arm
     harness_git_sha: str | None = None  # recorded per checkpoint (fixes may land mid-study)
+    workspace: Path | None = None  # default: slot 1
+    parallel_workers: int = 1  # recorded per checkpoint
+    should_stop: Callable[[], bool] | None = None  # another worker stopped the run
 
 
 class TrajectoryRunner:
@@ -220,7 +231,7 @@ class TrajectoryRunner:
         self.ctx = ctx
         self.cfg = ctx.cfg
         self.dir = trajectory_dir(ctx.cfg, ctx.key)
-        self.workspace = active_workspace(ctx.cfg)
+        self.workspace = ctx.workspace or active_workspace(ctx.cfg)
         self.state = StateStore(self.dir / "state.json",
                                 label=f"{ctx.key.problem}/{ctx.key.arm}/{ctx.key.rep_dir}")
         self.assets = ctx.problem.static_assets
@@ -263,6 +274,8 @@ class TrajectoryRunner:
                 if st == INVALID_RUN:
                     self.state.set_status("censored", censored_at=name)
                     return "censored"
+                if self.ctx.should_stop is not None and self.ctx.should_stop():
+                    raise StopRun(f"{self.ctx.key} {name}: not started (another worker stopped the run)")
                 if not self._run_checkpoint(index, name):
                     self.state.set_status("censored", censored_at=name)
                     return "censored"
@@ -413,8 +426,11 @@ class TrajectoryRunner:
         production_before_files = self._production_files()
         production_before = sha256_text(json.dumps(production_before_files, sort_keys=True))
         tests_before = acc.analyze_tests(self.workspace, adir_)
+        a = self.cfg.atdd
+        common = dict(gate_runs=a.gate_runs, python_version=a.python_version,
+                      test_time_limit=a.per_test_timeout_seconds, suite_time_limit=a.test_run_timeout_seconds)
         test_prompt = prompts.render(self.cfg.prompts_dir, prompts.ATDD_TEST, cctx, phase_turn_budget=test_turns,
-                                     gate_runs=self.cfg.atdd.gate_runs, python_version=self.cfg.atdd.python_version)
+                                     **common)
         self.state.transition(name, TEST_RUNNING, test_prompt_sha256=test_prompt.prompt_sha256,
                               phase_turn_budget=test_turns)
         test_result = self._invoke(name, entry, test_prompt, adir / "test-phase", {**identity, "phase": "atdd-test"},
@@ -437,7 +453,7 @@ class TrajectoryRunner:
         tests_after_test = acc.analyze_tests(self.workspace, adir_)
         red_runs = [runner.run(self.workspace, adir / ("red" if k == 0 else f"red-{k + 1}"), adir_)
                     for k in range(self.cfg.atdd.gate_runs)]
-        red_run = red_runs[0]
+        red_run = acc.representative_run(red_runs)  # a timed-out run is the one to describe
         if any(r.status == "runner_error" for r in red_runs):
             self._acceptance_infra(name, entry, red_runs)
         verdict = acc.red_determinism(acc.red_verdict(red_run, self._previous_suite_ids(index)), red_runs)
@@ -459,7 +475,6 @@ class TrajectoryRunner:
         used_wall = min(test_result.wall_seconds or test_timeout, test_timeout)
         impl_turns = max(1, total_turns - used_turns)
         impl_timeout = max(1.0, total_timeout - used_wall)
-        common = dict(gate_runs=self.cfg.atdd.gate_runs, python_version=self.cfg.atdd.python_version)
         impl_prompt = prompts.render(self.cfg.prompts_dir, prompts.ATDD_IMPLEMENT, cctx,
                                      phase_turn_budget=impl_turns, red_summary=summary, **common)
         self._assert_no_leak(name, "before implement phase")
@@ -496,7 +511,8 @@ class TrajectoryRunner:
                 stop_reason = "budget_exhausted"
                 break
             rounds += 1
-            report = acc.gate_report(gate, runs[0], command=prompts.DEFAULT_ACCEPTANCE_TEST_COMMAND)
+            report = acc.gate_report(gate, acc.representative_run(runs),
+                                     command=prompts.DEFAULT_ACCEPTANCE_TEST_COMMAND)
             repair_prompt = prompts.render(self.cfg.prompts_dir, prompts.ATDD_REPAIR, cctx,
                                            phase_turn_budget=remaining_turns, gate_report=report, **common)
             self.state.transition(name, REPAIR_RUNNING, prompt_sha256=repair_prompt.prompt_sha256, round=rounds,
@@ -616,6 +632,7 @@ class TrajectoryRunner:
             "invocations": len(invocations),
             "protected_path_references": sum(len(i.get("protected_path_references") or []) for i in invocations),
             "harness_git_sha": self.ctx.harness_git_sha,
+            "parallel_workers": self.ctx.parallel_workers,
             "waivers_active": bool((self.ctx.invariants.get("waivers") or {}).get("allow_nested_claude_session")
                                    or (self.ctx.invariants.get("waivers") or {}).get("tolerated_parent_env_vars")),
             "erosion": None, "verbosity": None,  # P4: scb-check on test-stripped snapshot, both arms

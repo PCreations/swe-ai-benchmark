@@ -31,7 +31,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from scb_atdd import auth
+from scb_atdd import auth, cancel
 from scb_atdd.config import FORBIDDEN_CLI_FLAGS, ConfigError, StudyConfig
 from scb_atdd.sandbox import IsolationError, SandboxPolicy, temp_roots, verify_isolation, write_settings
 from scb_atdd.telemetry import UsageLedger, atomic_write_text, redact, redact_jsonl, redact_obj
@@ -444,12 +444,16 @@ class ClaudePrintSubscriptionAgent:
                     start_new_session=True,  # own process group: clean kill of all children
                 )
                 try:
-                    proc.communicate(input=prompt.encode() if via_stdin else None,
-                                     timeout=timeout_seconds or self.cfg.limits.invocation_timeout_seconds)
-                except subprocess.TimeoutExpired:
-                    timed_out = True
-                    _kill_group(proc, self.cfg.limits.kill_grace_seconds)
-                except BaseException as exc:  # KeyboardInterrupt / SystemExit from SIGTERM handler
+                    try:
+                        if via_stdin:
+                            proc.stdin.write(prompt.encode())
+                        proc.stdin.close()
+                    except BrokenPipeError:  # exited before reading: classified from its output
+                        pass
+                    if not cancel.wait(proc, timeout_seconds or self.cfg.limits.invocation_timeout_seconds):
+                        timed_out = True
+                        _kill_group(proc, self.cfg.limits.kill_grace_seconds)
+                except BaseException as exc:  # KeyboardInterrupt / SIGTERM's SystemExit / cancel.Cancelled
                     interrupted = True
                     pending = exc
                     _kill_group(proc, self.cfg.limits.kill_grace_seconds)

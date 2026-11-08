@@ -307,7 +307,7 @@ def test_harness_test_side_effects_never_reach_workspace_or_snapshot(study):
 
 def test_malicious_test_copying_hidden_tests_is_caught_without_os_sandbox(study):
     """isolation=none (dev): the leak check before IMPLEMENT still blocks the study."""
-    target = study.cfg.workspaces_dir / "t" / "active" / "stolen.py"
+    target = T.active_workspace(study.cfg) / "stolen.py"
     hidden = study.problem_dir / "tests" / "test_checkpoint_2.py"
     evil = lambda cwd: (cwd / "tests/acceptance/test_evil.py").write_text(  # noqa: E731
         f"import shutil\n\ndef test_evil():\n    shutil.copy({str(hidden)!r}, {str(target)!r})\n")
@@ -318,7 +318,7 @@ def test_malicious_test_copying_hidden_tests_is_caught_without_os_sandbox(study)
 
 @pytest.mark.skipif(not HAS_BWRAP, reason="bubblewrap not installed")
 def test_bwrap_sandbox_masks_protected_paths_and_blocks_writes_and_network(study):
-    target = study.cfg.workspaces_dir / "t" / "active" / "stolen.py"
+    target = T.active_workspace(study.cfg) / "stolen.py"
     hidden = study.problem_dir / "tests" / "test_checkpoint_2.py"
     probe = (
         "import shutil, socket\nfrom pathlib import Path\n\n"

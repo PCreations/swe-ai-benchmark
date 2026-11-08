@@ -162,6 +162,9 @@ class Atdd:
     python_version: str = "3.12"  # same interpreter line as the official Docker env
     pytest_requirement: str = "pytest==8.3.5"
     test_run_timeout_seconds: float = 600.0
+    # Protocol 0.3.0: any single test is stopped (and fails) after this many seconds, so one
+    # hanging test no longer costs the whole suite and the report can name it.
+    per_test_timeout_seconds: float = 60.0
     # Deterministic gate (protocol 0.2.0): GREEN iff the acceptance command exits 0 in
     # `gate_runs` consecutive harness runs with identical results. While RED and budget
     # remains, IMPLEMENT is re-invoked with the failure report (at most `max_repair_rounds`).
@@ -293,6 +296,8 @@ def validate(cfg: StudyConfig) -> None:
         raise ConfigError("atdd.test_phase_share must be strictly between 0 and 1")
     if cfg.evaluation.calibration_repeats < 2:
         raise ConfigError("evaluation.calibration_repeats must be >= 2")
+    if not 0 < a.per_test_timeout_seconds < a.test_run_timeout_seconds:
+        raise ConfigError("atdd.per_test_timeout_seconds must be > 0 and below atdd.test_run_timeout_seconds")
     if a.gate_runs < 2:
         raise ConfigError("atdd.gate_runs must be >= 2 (determinism is checked by repetition)")
     if a.max_repair_rounds < 0 or a.min_repair_seconds <= 0:

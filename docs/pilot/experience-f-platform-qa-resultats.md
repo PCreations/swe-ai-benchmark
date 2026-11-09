@@ -30,7 +30,8 @@
   pour B) : tout le surcoût vient des corrections. Au tarif public annoncé
   par `claude -p`, l'expérience coûte 408 $ (A 173,80 $, B 234,34 $), et B/A
   vaut 1,35. La QA ne change pas la forme du code : A reste sans tests, en
-  gros fichiers, et B reste testé, à 98,6 % de couverture à P24.
+  gros fichiers, et B reste testé (couverture de 98,6 % à P24, hors une
+  mesure faussée).
 
 ## Conduite
 

@@ -408,3 +408,30 @@ def test_account_without_identity_is_refused_unless_explicitly_allowed(env, fake
     assert ledger.state.total_calls == 0
     env.cfg.claude.require_account_identity = False
     assert agent.run("p", env.workspace, env.artifacts, ID).account_fingerprint_observed is None
+
+
+# ------------------------------------------------------------------ dedicated bench login
+
+def test_bench_config_dir_is_forced_for_every_claude_process_and_protected(env, fake_claude, tmp_path):
+    from scb_atdd.sandbox import default_protected_paths
+    bench = tmp_path / "bench-login"
+    bench.mkdir()
+    env.cfg.claude.config_dir = str(bench)
+    agent, _ = make_agent(env, parent_env={**env.parent_env, "CLAUDE_CONFIG_DIR": str(tmp_path / "everyday")})
+    agent.run("p", env.workspace, env.artifacts, ID)
+    calls = fake_claude.calls()
+    assert calls and all(c["env"]["CLAUDE_CONFIG_DIR"] == str(bench) for c in calls)  # version, auth, -p
+    protected = default_protected_paths(env.project, env.home, env.cfg.deny_read_extra,
+                                        env={"CLAUDE_CONFIG_DIR": str(tmp_path / "everyday")})
+    assert bench.resolve() in protected and (tmp_path / "everyday").resolve() in protected
+    assert env.home / ".claude" in protected  # the everyday login stays hidden too
+
+
+def test_bench_config_dir_must_be_outside_project_and_workspaces(env):
+    from scb_atdd.config import validate
+    env.cfg.claude.config_dir = str(env.cfg.workspaces_dir / "login")
+    with pytest.raises(ConfigError, match="outside workspaces_dir"):
+        validate(env.cfg)
+    env.cfg.claude.config_dir = str(env.project / "login")
+    with pytest.raises(ConfigError, match="outside the project"):
+        validate(env.cfg)

@@ -104,7 +104,10 @@ def default_protected_paths(project_root: Path, home: Path, extra: Iterable[str 
     """Project tree (upstream clones, runs, evaluator output) + credential stores + host secrets."""
     paths = [project_root.resolve()]
     paths += [home / p for p in SENSITIVE_HOME_PATHS]
-    paths += host_secret_paths(os.environ if env is None else env)
+    env = os.environ if env is None else env
+    paths += host_secret_paths(env)
+    if env.get("CLAUDE_CONFIG_DIR"):  # a non-default Claude login of the calling shell
+        paths.append(Path(env["CLAUDE_CONFIG_DIR"]).expanduser().resolve())
     paths += [Path(p).expanduser().resolve() for p in extra]
     seen: dict[str, Path] = {}
     for p in paths:

@@ -180,6 +180,22 @@ The output goes to `runs/<study_id>/report/`: `report.md`, `results.csv`, `traje
 
 `configs/main.yaml` is a committed, complete config: protocol 0.3.0, `claude-opus-5-5`, CLI 2.1.317, the 36 problems, 2 repetitions, study `scb-atdd-main-01`. You no longer need to edit `configs/pilot.yaml`; if `git pull` refuses because of your local copy, discard it first with `git checkout configs/pilot.yaml`.
 
+**Bench account, separate from your everyday one.** `configs/main.yaml` uses its own login directory, `~/.claude-scb`. Log the bench account in there once:
+
+```bash
+CLAUDE_CONFIG_DIR=~/.claude-scb claude auth login
+```
+
+Then check that the two logins are really separate: the first command must show the bench account, the second your everyday account.
+
+```bash
+CLAUDE_CONFIG_DIR=~/.claude-scb claude auth status --text
+```
+
+```bash
+claude auth status --text
+```
+
 Keep Claude Code from updating itself during the study (`export DISABLE_AUTOUPDATER=1` in the shell that runs it), then:
 
 ```bash

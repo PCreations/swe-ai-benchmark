@@ -120,10 +120,17 @@ def scan_environment(env: Mapping[str, str], *, tolerated: Iterable[str] = (),
 def build_child_env(
     parent: Mapping[str, str],
     passthrough: Iterable[str] = (),
+    config_dir: Path | str | None = None,
 ) -> dict[str, str]:
-    """Allowlist-based child environment. Billing variables can never pass."""
+    """Allowlist-based child environment. Billing variables can never pass.
+
+    ``config_dir`` (the study's ``claude.config_dir``) forces ``CLAUDE_CONFIG_DIR``: the bench then
+    always uses its own Claude login, whatever the calling shell has set.
+    """
     allowed = set(BASE_ENV_ALLOWLIST) | set(passthrough)
     env = {k: v for k, v in parent.items() if k in allowed or k.startswith("LC_")}
+    if config_dir is not None:
+        env["CLAUDE_CONFIG_DIR"] = str(config_dir)
     env.update(FIXED_CHILD_ENV)
     assert_env_is_clean(env)
     return env

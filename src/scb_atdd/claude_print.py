@@ -401,7 +401,7 @@ class ClaudePrintSubscriptionAgent:
                                                   allow_nested=w.allow_nested_claude_session) if f.level == "FAIL"]
         if fails:
             raise auth.AuthError("; ".join(f.message for f in fails))
-        env = auth.build_child_env(self.parent_env, self.cfg.claude.env_passthrough)
+        env = self.cfg.child_env(self.parent_env)
         version = read_cli_version(self.cfg.claude.binary, env)
         if version is None:
             raise FileNotFoundError(f"cannot run `{self.cfg.claude.binary} --version`")

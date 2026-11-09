@@ -272,7 +272,7 @@ def run_study(cfg: StudyConfig, *, agent_factory: AgentFactory | None = None,
         workspace = active_workspace(cfg, slot)
         # Protected paths are recomputed per trajectory; they are the same for the agent's
         # sandbox and for the harness-run agent tests. Slots exist before any worker starts.
-        protected = (*default_protected_paths(cfg.project_root, home, cfg.sandbox.extra_deny_read, env=parent_env),
+        protected = (*default_protected_paths(cfg.project_root, home, cfg.deny_read_extra, env=parent_env),
                      *other_workspace_paths(cfg, workspace))
         agent = (agent_factory(ledger, protected) if agent_factory else
                  ClaudePrintSubscriptionAgent(cfg, ledger, protected_paths=protected, parent_env=parent_env,

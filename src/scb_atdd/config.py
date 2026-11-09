@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, fields, is_dataclass
 from pathlib import Path
+from collections.abc import Mapping
 from typing import Any
 
 import yaml
@@ -54,6 +55,10 @@ class ClaudeSettings:
     # first call and checked before every call. Without identity fields, calls are refused unless
     # this is false (then the account cannot be verified; diagnostic runs only).
     require_account_identity: bool = True
+    # Dedicated Claude Code config directory for the bench (e.g. "~/.claude-scb"): its own login,
+    # separate from your everyday account in ~/.claude. Forced as CLAUDE_CONFIG_DIR for every
+    # claude process the harness starts, and protected from the agents. None = default login.
+    config_dir: str | None = None
     output_format: str = "stream-json"  # stream-json keeps a tool trace
     prompt_via: str = "stdin"  # "stdin" or "argv"
     restricted: bool = True  # --restricted: ignore user/project/local settings files
@@ -208,6 +213,21 @@ class StudyConfig:
         return path if path.is_absolute() else (self.project_root / path)
 
     @property
+    def claude_config_dir(self) -> Path | None:
+        c = self.claude.config_dir
+        return Path(c).expanduser().absolute() if c else None
+
+    def child_env(self, parent: Mapping[str, str]) -> dict[str, str]:
+        """Environment for every claude process: allowlisted, with the bench's own config dir."""
+        from scb_atdd.auth import build_child_env
+        return build_child_env(parent, self.claude.env_passthrough, self.claude_config_dir)
+
+    @property
+    def deny_read_extra(self) -> tuple[str | Path, ...]:
+        """Extra protected paths: configured ones plus the bench's Claude config dir."""
+        return (*self.sandbox.extra_deny_read, *([self.claude_config_dir] if self.claude_config_dir else []))
+
+    @property
     def upstream_dir(self) -> Path:
         return self.resolve(self.paths.upstream_dir)
 
@@ -270,6 +290,11 @@ def validate(cfg: StudyConfig) -> None:
         raise ConfigError("claude.prompt_via must be 'stdin' or 'argv'")
     if c.output_format not in ("json", "stream-json"):
         raise ConfigError("claude.output_format must be 'json' or 'stream-json'")
+    cdir = cfg.claude_config_dir
+    if cdir is not None:
+        for name, root in (("the project", cfg.project_root.absolute()), ("workspaces_dir", cfg.workspaces_dir)):
+            if cdir == root or root in cdir.parents:
+                raise ConfigError(f"claude.config_dir must be outside {name} ({root})")
     missing = [t for t in ALWAYS_DISALLOWED_TOOLS if t not in c.disallowed_tools]
     if missing:
         raise ConfigError(f"claude.disallowed_tools must include {missing}")

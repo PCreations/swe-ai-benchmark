@@ -85,6 +85,8 @@ Before every `claude -p` call the harness already checks that the session is a s
 - If the CLI reports no identity field, calls are refused (`account_unidentified`) unless `claude.require_account_identity: false` (diagnostic configs only, e.g. the hosted smoke test).
 - `doctor` shows the account masked (`p***@example.com`, plan) with its fingerprint, and FAILs if it differs from the study's pin. `claude auth status --text` shows it in full.
 
+**Dedicated login (`claude.config_dir`).** With several Anthropic accounts, give the bench its own Claude Code config directory (`configs/main.yaml`: `~/.claude-scb`) and log the bench account in there once (`CLAUDE_CONFIG_DIR=~/.claude-scb claude auth login`). The harness forces `CLAUDE_CONFIG_DIR` to it for every `claude` process it starts (`--version`, `auth status`, `-p`), whatever the shell has set, so logging in or out of your everyday account in `~/.claude` does not affect the bench. Both directories, and any `CLAUDE_CONFIG_DIR` of the calling shell, are protected paths for the agents. On macOS the login token lives in the Keychain; `doctor` and the account pin show whether the two logins really are separate on your CLI version (see the runbook).
+
 Limit: the check runs just before each call. A logout/login during a call does not change the token that call already holds; the next call sees the change.
 
 ## Residual risks (documented, not hidden)

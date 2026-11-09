@@ -28,6 +28,8 @@ def test_nested_session_fails_doctor(env, fake_claude):
 
 
 def test_clean_fake_setup_passes_cli_and_auth_checks(env, fake_claude):
+    (env.home / ".claude-scb").mkdir()
+    env.cfg.claude.config_dir = str(env.home / ".claude-scb")
     checks = doctor.run_offline_checks(env.cfg, env.parent_env, env.home)
     for prefix in ("env.", "settings.", "auth.", "claude."):
         relevant = [c for c in by_name(checks, prefix) if c.name != "claude.flags_hidden"]
@@ -198,3 +200,11 @@ def test_doctor_flags_an_account_other_than_the_pinned_one(env, fake_claude):
     checks = doctor.run_offline_checks(env.cfg, env.parent_env, env.home)
     [c] = [c for c in checks if c.name == "auth.account_pin"]
     assert c.level == "FAIL" and "log back in" in c.detail
+
+
+def test_doctor_explains_the_bench_login_directory(env, fake_claude):
+    checks = {c.name: c for c in doctor.run_offline_checks(env.cfg, env.parent_env, env.home)}
+    assert checks["claude.config_dir"].level == "WARN" and "shared with" in checks["claude.config_dir"].detail
+    env.cfg.claude.config_dir = str(env.home / ".claude-scb")
+    checks = {c.name: c for c in doctor.run_offline_checks(env.cfg, env.parent_env, env.home)}
+    assert checks["claude.config_dir"].level == "FAIL" and "claude auth login" in checks["claude.config_dir"].detail

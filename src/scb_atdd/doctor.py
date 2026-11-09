@@ -94,7 +94,8 @@ def check_auth(cfg: StudyConfig, parent_env: Mapping[str, str], home: Path) -> l
         out.append(Check(WARN, "waivers", f"ACTIVE ({w.reason}); results are diagnostic, not study data"))
     if not out:
         out.append(Check(PASS, "env.billing_vars", "no API-key, gateway or provider variables; not nested"))
-    files = auth.settings_files(home, sys.platform, parent_env.get("CLAUDE_CONFIG_DIR"))
+    config_dir = cfg.claude_config_dir or parent_env.get("CLAUDE_CONFIG_DIR")
+    files = auth.settings_files(home, sys.platform, str(config_dir) if config_dir else None)
     dropins = Path("/etc/claude-code/managed-settings.d")
     if sys.platform.startswith("linux") and dropins.is_dir():
         files += sorted(dropins.glob("*.json"))
@@ -103,13 +104,28 @@ def check_auth(cfg: StudyConfig, parent_env: Mapping[str, str], home: Path) -> l
     if not any(f.level == FAIL for f in sfind):
         out.append(Check(PASS, "settings.api_overrides", f"no apiKeyHelper/provider overrides in {len(files)} file(s)"))
     if shutil.which(cfg.claude.binary, path=parent_env.get("PATH")):
-        child_env = auth.build_child_env(parent_env, cfg.claude.env_passthrough)
+        out.append(check_config_dir(cfg, parent_env, home))
+        child_env = cfg.child_env(parent_env)
         v = auth.check_subscription_auth(cfg.claude.binary, child_env, cfg.claude.accepted_auth_methods)
         safe = json.dumps(v.observed, sort_keys=True)
         out.append(Check(PASS if v.ok else FAIL, f"auth.{v.code}", f"{v.message} | observed={safe}"))
         if v.ok:
             out += check_account(cfg, v)
     return out
+
+
+def check_config_dir(cfg: StudyConfig, parent_env: Mapping[str, str], home: Path) -> Check:
+    """Which Claude login the bench uses: its own config dir, or the default one."""
+    cdir = cfg.claude_config_dir
+    if cdir is None:
+        current = parent_env.get("CLAUDE_CONFIG_DIR") or str(home / ".claude")
+        return Check(WARN, "claude.config_dir", f"not set: the bench uses the login of {current}, shared with "
+                     "your other Claude sessions. Set claude.config_dir (e.g. ~/.claude-scb) to give it its own")
+    if not cdir.is_dir():
+        return Check(FAIL, "claude.config_dir", f"{cdir} does not exist: log the bench account in with "
+                     f"`CLAUDE_CONFIG_DIR={cdir} claude auth login`")
+    return Check(PASS, "claude.config_dir", f"bench login in {cdir} (forced for every claude process, "
+                 "protected from the agents)")
 
 
 def check_account(cfg: StudyConfig, v: auth.AuthVerdict) -> list[Check]:
@@ -267,7 +283,7 @@ def run_offline_checks(cfg: StudyConfig, parent_env: Mapping[str, str] | None = 
                        home: Path | None = None) -> list[Check]:
     parent_env = dict(os.environ if parent_env is None else parent_env)
     home = home or Path.home()
-    child_env = auth.build_child_env(parent_env, cfg.claude.env_passthrough)
+    child_env = cfg.child_env(parent_env)
     return (check_auth(cfg, parent_env, home) + check_cli(cfg, child_env) + check_sandbox(cfg, child_env)
             + check_toolchain(cfg, child_env) + check_repository(cfg) + check_evaluator(cfg, parent_env)
             + check_atdd_isolation(cfg, child_env) + check_host_secrets(parent_env) + check_safeguards(cfg))
@@ -278,7 +294,7 @@ def run_offline_checks(cfg: StudyConfig, parent_env: Mapping[str, str] | None = 
 def _probe_agent(cfg: StudyConfig, max_turns: int) -> tuple[ClaudePrintSubscriptionAgent, StudyConfig]:
     probe_cfg = replace(cfg, limits=replace(cfg.limits, max_turns=max_turns, invocation_timeout_seconds=300))
     ledger = UsageLedger(cfg.runs_dir / "_probes" / "ledger.json", max_total_calls=50, daily_call_limit=5)
-    protected = default_protected_paths(cfg.project_root, Path.home(), cfg.sandbox.extra_deny_read)
+    protected = default_protected_paths(cfg.project_root, Path.home(), cfg.deny_read_extra)
     return ClaudePrintSubscriptionAgent(probe_cfg, ledger, protected_paths=protected), probe_cfg
 
 
@@ -301,7 +317,7 @@ def probe_connectivity(cfg: StudyConfig) -> list[Check]:
               f"est_api_equiv_usd={res.estimated_api_equivalent_usd} models={res.models_observed} "
               f"artifacts={art}")
     checks = [Check(PASS if ok else FAIL, "probe", detail)]
-    v = auth.check_subscription_auth(cfg.claude.binary, auth.build_child_env(os.environ, cfg.claude.env_passthrough),
+    v = auth.check_subscription_auth(cfg.claude.binary, cfg.child_env(os.environ),
                                      cfg.claude.accepted_auth_methods)
     checks.append(Check(PASS if v.ok else FAIL, "probe.auth_recheck", v.message))
     return checks

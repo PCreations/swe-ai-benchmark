@@ -230,7 +230,7 @@ function sessionCounts(raw: string): { turns: number | null; duration_ms: number
 }
 
 /** T86 : les comptes de plusieurs sessions (livraison et corrections), sommes ; null si aucune ne porte la mesure. */
-function summedSessionCounts(raws: readonly string[]): { turns: number | null; duration_ms: number | null; cost_usd: number | null } {
+export function summedSessionCounts(raws: readonly string[]): { turns: number | null; duration_ms: number | null; cost_usd: number | null } {
   const all = raws.map(sessionCounts)
   const sum = (k: 'turns' | 'duration_ms' | 'cost_usd'): number | null => {
     const xs = all.map((c) => c[k]).filter((v): v is number => v !== null)

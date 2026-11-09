@@ -716,6 +716,12 @@ export type { FPlatformXlReportInput, XlCell, XlCells, XlReportTrajectory } from
 export { QA_ALPHA, fPlatformQaReport } from './f-platform-qa-report.js'
 export type { FPlatformQaReportInput, QaReportTrajectory } from './f-platform-qa-report.js'
 
+/* ── T88 (ADR-026) : rapport de l'experience F-PLATFORM-XL sous porte de QA
+   (`xl_qa_analysis`) -- E1Q et E2Q par Welch contre l'experience XL, Holm,
+   criteres secondaires par cellule (f-platform-xl-qa-report.ts). */
+export { XL_QA_ALPHA, XL_QA_EXPERIENCE_XL_SOURCE, fPlatformXlQaReport } from './f-platform-xl-qa-report.js'
+export type { FPlatformXlQaReportInput, XlQaReportTrajectory } from './f-platform-xl-qa-report.js'
+
 /* ── T77 : la calibration avant toute campagne (ADR-021 decision 6,
    L222-L228) — calibration d'une source de clauses F-PLATFORM par un candidat
    de reference (notateurs de T74 + completude de docs/spec.md de T73),

@@ -80,6 +80,7 @@ import { PSQL_MAX_BUFFER } from './psql-buffer.js'
 import { fPlatformXlReport, parseXlCells, type XlCells } from './f-platform-xl-report.js'
 import { lastQaGateTurnCommit, runFPlatformQaGate, type QaGateDelivery } from './f-platform-qa-gate.js'
 import { fPlatformQaReport } from './f-platform-qa-report.js'
+import { fPlatformXlQaReport } from './f-platform-xl-qa-report.js'
 
 type Json = Record<string, unknown>
 
@@ -1063,6 +1064,21 @@ async function conductPilotClaudeCli(
       ? {
           qa_analysis: fPlatformQaReport({
             postgresDatabase: db,
+            arms,
+            trajectories: persistedTrajectories.filter((t) => t.scenario_id === F_PLATFORM_SCENARIO_ID),
+            startPeriod,
+            lastPeriod: manifest.periods_per_trajectory ?? 0,
+          }),
+        }
+      : {}),
+    // T88 (ADR-026) : rapport de l'experience F-PLATFORM-XL sous porte de QA
+    // -- present seulement quand le manifeste declare `xl_cells` ET
+    // `qa_gate: true`.
+    ...(xlCells !== null && qaGateOn
+      ? {
+          xl_qa_analysis: fPlatformXlQaReport({
+            postgresDatabase: db,
+            cells: xlCells,
             arms,
             trajectories: persistedTrajectories.filter((t) => t.scenario_id === F_PLATFORM_SCENARIO_ID),
             startPeriod,

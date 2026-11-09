@@ -75,7 +75,7 @@ const ENTERS = new Map<string, number>(
   }),
 )
 
-interface RepetitionPeriod {
+export interface RepetitionPeriod {
   readonly repetition: number
   /** Jetons de chaque tour, dans l'ordre des tours (tour 0 = livraison). */
   readonly turnTokens: readonly number[]
@@ -85,7 +85,7 @@ interface RepetitionPeriod {
 }
 
 /** Les mesures d'une répétition à une période, depuis les tours et la ligne notée. */
-function repetitionPeriod(repetition: number, row: FPlatformPilotPeriodRecord, turns: readonly QaGateTurn[]): RepetitionPeriod {
+export function repetitionPeriod(repetition: number, row: FPlatformPilotPeriodRecord, turns: readonly QaGateTurn[]): RepetitionPeriod {
   const n = row.period_index
   // Sans tour persisté (aucune porte), la période coûte les jetons de sa ligne.
   const turnTokens = turns.length > 0 ? turns.map((t) => fPlatformSessionCost(t.tokens)) : [fPlatformSessionCost(row.tokens)]
@@ -123,7 +123,7 @@ function oneSampleT(values: readonly { repetition: number; value: number }[]): J
 }
 
 /** G : IC de sa moyenne seule, puis t de Welch (ddl de Welch-Satterthwaite) contre l'expérience 1. */
-function welchAgainst(values: readonly { repetition: number; value: number }[], reference: readonly number[]): Json {
+export function welchAgainst(values: readonly { repetition: number; value: number }[], reference: readonly number[]): Json {
   const xs = values.map((v) => v.value)
   const nG = xs.length
   const mG = nG > 0 ? mean(xs) : null

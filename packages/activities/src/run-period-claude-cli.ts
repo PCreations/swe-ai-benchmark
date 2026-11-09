@@ -57,7 +57,7 @@
 // ecrit par la session est COMMIS, jamais DEPLOYE ni EXERCE par ce fichier.
 // ─────────────────────────────────────────────────────────────────────────────
 import { execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
@@ -386,6 +386,50 @@ function ensureClaudeConfigDir(root: string, campaignId: string): string {
   return dir
 }
 
+/** T89 (ADR-026 decision 6) -- racine, DANS le `.git` de l'espace de
+ *  travail, des dossiers temporaires des sessions du candidat : sous l'espace
+ *  (strictement), mais hors de l'arbre suivi -- git n'y regarde jamais, si bien
+ *  que ni `git status` ni `git add -A` (du candidat ou du commit de fin) ne les
+ *  voient, et le candidat ne voit aucune difference dans son depot. */
+const SESSION_TMP_ROOT_SEGMENTS = ['.git', 'bench-tmp'] as const
+
+/** Retire un dossier et tout son contenu, sans jamais lever : un reste
+ *  (droits retires par le candidat, par exemple) est retente au balayage de
+ *  la session suivante, et ne fait jamais echouer une periode. */
+function removeQuietly(dir: string): void {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
+  } catch {
+    /* retente au prochain balayage */
+  }
+}
+
+/**
+ * T89 (ADR-026 decision 6) -- execute UNE session `claude -p` du candidat
+ * (livraison ou correction) avec son dossier temporaire PROPRE :
+ *   1. balaie `<espace>/.git/bench-tmp/` : les restes d'une session sortie en
+ *      erreur sans nettoyage ou dont le processus a ete tue (avec celui du
+ *      banc, le `finally` ci-dessous n'a alors jamais couru) sont retires au
+ *      plus tard ICI, avant la session suivante ;
+ *   2. cree `<espace>/.git/bench-tmp/<uuid>` -- un nom neuf a chaque session,
+ *      y compris une session rejouee, donc distinct et vide au demarrage ;
+ *   3. le rend a `run` (qui le transmet a `launchClaudeCliPeriod`, donc a
+ *      `TMPDIR`, `TMP` et `TEMP` de la session), puis le retire dans un
+ *      `finally`, que la session ait abouti ou non.
+ * Chemin ABSOLU (`os.tmpdir()` du candidat doit y mener depuis tout cwd).
+ */
+async function withSessionTmpDir<T>(workspaceDir: string, run: (sessionTmpDir: string) => Promise<T>): Promise<T> {
+  const root = path.resolve(workspaceDir, ...SESSION_TMP_ROOT_SEGMENTS)
+  removeQuietly(root)
+  const dir = path.join(root, randomUUID())
+  fs.mkdirSync(dir, { recursive: true })
+  try {
+    return await run(dir)
+  } finally {
+    removeQuietly(dir)
+  }
+}
+
 /** Commit de FIN de periode (ADR-008 L86-87) : TOUT ce que la session a
  *  ecrit dans l'espace de travail, commis APRES que la session a resolu —
  *  jamais avant (A1 : `git show <commit_sha>` doit porter l'ecriture de
@@ -576,14 +620,19 @@ export async function runPeriodOnceClaudeCli(input: RunPeriodClaudeCliInput): Pr
   // T78 : `process.env` n'est que la SOURCE des variables admises par la
   // liste blanche de `@bench/agents` ; CLAUDE_CONFIG_DIR est celui de la
   // trajectoire, jamais celui de l'appelant.
-  const session = await launchClaudeCliPeriod({
-    workspaceDir,
-    model: input.model,
-    prompt,
-    effort: input.effort,
-    env: process.env,
-    claudeConfigDir,
-  })
+  // T89 : TMPDIR, TMP et TEMP de la session sur un dossier qui lui est
+  // propre, sous l'espace et hors de l'arbre suivi, vide apres la session.
+  const session = await withSessionTmpDir(workspaceDir, (sessionTmpDir) =>
+    launchClaudeCliPeriod({
+      workspaceDir,
+      model: input.model,
+      prompt,
+      effort: input.effort,
+      env: process.env,
+      claudeConfigDir,
+      sessionTmpDir,
+    }),
+  )
 
   if (!session.ok) {
     return {
@@ -666,14 +715,18 @@ export interface FPlatformCorrectionSessionOutcome {
 export async function runFPlatformCorrectionSession(input: FPlatformCorrectionSessionInput): Promise<FPlatformCorrectionSessionOutcome> {
   const workspaceDir = ensureWorkspace(input.candidateWorkspaceRoot, input.campaignId)
   const claudeConfigDir = ensureClaudeConfigDir(input.candidateWorkspaceRoot, input.campaignId)
-  const session = await launchClaudeCliPeriod({
-    workspaceDir,
-    model: input.model,
-    prompt: input.prompt,
-    effort: input.effort,
-    env: process.env,
-    claudeConfigDir,
-  })
+  // T89 : meme dossier temporaire propre a la session que la livraison.
+  const session = await withSessionTmpDir(workspaceDir, (sessionTmpDir) =>
+    launchClaudeCliPeriod({
+      workspaceDir,
+      model: input.model,
+      prompt: input.prompt,
+      effort: input.effort,
+      env: process.env,
+      claudeConfigDir,
+      sessionTmpDir,
+    }),
+  )
   if (!session.ok) {
     return { ok: false, failure_reason: session.reason, session_id: '', raw_output: session.raw ?? '', commit_sha: '', workspace_dir: workspaceDir, usage: [] }
   }

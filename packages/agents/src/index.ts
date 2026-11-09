@@ -1316,7 +1316,8 @@ const REASON_SESSION_REPORTED_ERROR =
  * seule `*` finale (`FOO_*` admet tout nom qui commence par `FOO_`) -- forme
  * fixee par acceptance/T78.spec.ts (II.1). Ce qu'elle couvre :
  *   - le strict necessaire d'un processus et de ses outils (PATH, HOME,
- *     USER/LOGNAME, SHELL, TERM, TMPDIR, TZ, LANG/LC_ALL) ;
+ *     USER/LOGNAME, SHELL, TERM, TMPDIR, TZ, LANG/LC_ALL), plus TMP et TEMP
+ *     (T89 : avec TMPDIR, le dossier temporaire propre a la session) ;
  *   - l'acces a l'API a travers le mandataire de l'environnement
  *     (HTTPS_PROXY/HTTP_PROXY/NO_PROXY et leurs formes minuscules,
  *     NODE_EXTRA_CA_CERTS, SSL_CERT_FILE, NODE_OPTIONS) ;
@@ -1339,6 +1340,10 @@ export const CANDIDATE_SESSION_ENV_ALLOWLIST: readonly string[] = Object.freeze(
   'SHELL',
   'TERM',
   'TMPDIR',
+  // T89 (ADR-026 decision 6) : TMP et TEMP accompagnent TMPDIR, que le banc
+  // fixe tous trois sur le dossier temporaire propre a chaque session.
+  'TMP',
+  'TEMP',
   'TZ',
   'LANG',
   'LC_ALL',
@@ -1419,6 +1424,18 @@ export function buildCandidateSessionEnv(
     if (v !== undefined) out[name] = v
   }
   if (claudeConfigDir !== undefined) out[ENV_KEY_CLAUDE_CONFIG_DIR] = claudeConfigDir
+  return out
+}
+
+/** T89 (ADR-026 decision 6) -- les trois variables du dossier temporaire
+ * d'une session du candidat : `TMPDIR` (POSIX, `os.tmpdir()` de Node), `TMP`
+ * et `TEMP` (outils qui suivent la convention Windows), toutes trois sur le
+ * MEME dossier. */
+export const CANDIDATE_SESSION_TMP_ENV_NAMES: readonly string[] = Object.freeze(['TMPDIR', 'TMP', 'TEMP'])
+
+function sessionTmpEnv(dir: string): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = {}
+  for (const name of CANDIDATE_SESSION_TMP_ENV_NAMES) out[name] = dir
   return out
 }
 
@@ -1610,6 +1627,13 @@ export interface LaunchClaudeCliPeriodOptions {
    *  la trajectoire et fixe par l'appelant (le banc). Absent : la session ne
    *  recoit AUCUN `CLAUDE_CONFIG_DIR` (jamais celui de `env`). */
   readonly claudeConfigDir?: string | undefined
+  /** T89 (ADR-026 decision 6) -- dossier temporaire PROPRE a la session,
+   *  fixe par l'appelant (le banc, qui le cree et le vide) : la session
+   *  `claude -p` recoit `TMPDIR`, `TMP` et `TEMP` qui le designent tous trois,
+   *  a la place de ceux de `env`. Absent : environnement de T78 inchange.
+   *  `claude auth status` n'est pas une session du candidat et n'en recoit
+   *  rien. */
+  readonly sessionTmpDir?: string | undefined
 }
 
 /** Usage par modele declare par `modelUsage` (acceptance/T47.spec.ts, section III.1). */
@@ -1653,7 +1677,7 @@ export type ClaudeCliPeriodResult =
 export async function launchClaudeCliPeriod(
   options: LaunchClaudeCliPeriodOptions,
 ): Promise<ClaudeCliPeriodResult> {
-  const { workspaceDir, model, prompt, effort } = options
+  const { workspaceDir, model, prompt, effort, sessionTmpDir } = options
   // T78 : environnement CONSTRUIT depuis la liste blanche declaree, jamais
   // par soustraction de l'environnement ambiant (`options.env`).
   const env = buildCandidateSessionEnv(options.env, options.claudeConfigDir)
@@ -1663,6 +1687,12 @@ export async function launchClaudeCliPeriod(
   if (authMethod === 'api_key') {
     return { ok: false, reason: REASON_AUTH_METHOD_API_KEY, raw: null }
   }
+
+  // T89 : hors TMPDIR, TMP et TEMP, l'environnement de la session est
+  // EXACTEMENT celui de T78 ; ces trois variables designent le dossier propre
+  // a la session quand le banc en fournit un.
+  const sessionEnv: NodeJS.ProcessEnv =
+    sessionTmpDir === undefined ? env : { ...env, ...sessionTmpEnv(sessionTmpDir) }
 
   // `prompt`, AJOUTE par acceptance/T49.spec.ts (II.4) : litteralement
   // l'argument qui suit `-p`, omis quand `prompt` est absent -- comportement
@@ -1683,7 +1713,7 @@ export async function launchClaudeCliPeriod(
       ...(effort !== undefined ? [CLAUDE_FLAG_EFFORT, effort] : []),
     ],
     workspaceDir,
-    env,
+    sessionEnv,
   )
 
   return interpretClaudeSessionResult(session)

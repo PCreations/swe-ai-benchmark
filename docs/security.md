@@ -75,6 +75,18 @@ On Linux the official evaluator also copied hidden tests into `/tmp` during eval
 - the evaluator's `TMPDIR` lives under `runs/`;
 - `doctor --probe-isolation` plants a second canary in a shared temp location.
 
+## Account pin (added 2026-11-09)
+
+Before every `claude -p` call the harness already checks that the session is a subscription login (`claude auth status --json`: `authMethod` accepted, first-party provider, no API-key source). It now also checks **which** account:
+
+- The identity fields reported by `claude auth status --json` (email, organization or account ids) are reduced to a 16-hex **fingerprint** (salted SHA-256). Only the fingerprint is stored, never the email or organization.
+- The first call of a study writes `runs/<study>/account.json`. Every later call, in every worker, compares the current fingerprint with it and is **refused before it starts** if it differs (`account_changed`): the run stops cleanly, nothing is sent, and `resume` works once you are logged back in to the original account.
+- Every invocation records `account_fingerprint_observed` and `subscription_type_observed`; every checkpoint record lists `account_fingerprints`.
+- If the CLI reports no identity field, calls are refused (`account_unidentified`) unless `claude.require_account_identity: false` (diagnostic configs only, e.g. the hosted smoke test).
+- `doctor` shows the account masked (`p***@example.com`, plan) with its fingerprint, and FAILs if it differs from the study's pin. `claude auth status --text` shows it in full.
+
+Limit: the check runs just before each call. A logout/login during a call does not change the token that call already holds; the next call sees the change.
+
 ## Residual risks (documented, not hidden)
 
 - **Shared temporary directories.** The sandbox may allow writes to system temp directories. An agent could leave notes there that a later trajectory reads. Mitigation for the main study: a dedicated OS user, with temp directories cleared between trajectories.

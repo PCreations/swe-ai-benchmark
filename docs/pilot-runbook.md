@@ -88,6 +88,8 @@ claude auth status --text
 claude --version
 ```
 
+`claude auth status --text` shows which account is logged in. The study freezes that account at its first call and refuses any call from another one (see docs/security.md, account pin); `doctor` shows it masked with its fingerprint.
+
 Keep the CLI version **fixed for the whole study**. Do not update Claude Code until the pilot is finished. `doctor` and every call refuse on a version mismatch.
 
 ## 4. Edit `configs/pilot.yaml` (choose BEFORE seeing any comparative result)

@@ -26,6 +26,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
@@ -86,6 +87,37 @@ class CliVersionMismatch(RuntimeError):
     pass
 
 
+_PIN_LOCK = threading.Lock()
+
+
+def check_account_pin(path: Path, verdict: auth.AuthVerdict) -> None:
+    """Freeze the account at the study's first call; refuse any later call from another account.
+
+    The pin holds only the fingerprint (a hash), never the email or organization.
+    """
+    fp = verdict.account_fingerprint
+    with _PIN_LOCK:
+        if not path.exists():
+            if fp is None:
+                return  # require_account_identity=false: nothing to pin
+            path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            except FileExistsError:
+                pass  # another process pinned it first: compare below
+            else:
+                with os.fdopen(fd, "w") as fh:
+                    json.dump({"account_fingerprint": fp, "subscription_type": verdict.observed.get("subscriptionType"),
+                               "pinned_at": _now()}, fh, indent=2, sort_keys=True)
+                return
+        pinned = json.loads(path.read_text()).get("account_fingerprint")
+    if pinned != fp:
+        raise auth.AuthError(
+            f"account_changed: the logged-in Claude account (fingerprint {fp}) is not the one this study "
+            f"started with ({pinned}). Log back in to the original account (`claude auth login`) and resume; "
+            "a different account needs a new study_id.")
+
+
 # ---------------------------------------------------------------- result
 
 @dataclass
@@ -102,6 +134,8 @@ class ClaudeRunResult:
     models_observed: list[str]
     auth_mode_observed: str | None
     api_key_source_observed: str | None
+    account_fingerprint_observed: str | None  # hash only, checked against the study pin
+    subscription_type_observed: str | None
     num_turns: int | None
     input_tokens: int | None
     output_tokens: int | None
@@ -349,8 +383,10 @@ class ClaudePrintSubscriptionAgent:
         protected_paths: tuple[Path, ...],
         parent_env: Mapping[str, str] | None = None,
         auth_checker: AuthChecker | None = None,
+        account_pin: Path | None = None,
     ) -> None:
         self.cfg = cfg
+        self.account_pin = account_pin  # runs/<study>/account.json; None = no study (probes, tests)
         self.ledger = ledger
         self.protected_paths = protected_paths
         self.parent_env = dict(os.environ if parent_env is None else parent_env)
@@ -377,6 +413,13 @@ class ClaudePrintSubscriptionAgent:
         verdict = self._auth_checker(env)
         if not verdict.ok:
             raise auth.AuthError(f"{verdict.code}: {verdict.message}")
+        if verdict.account_fingerprint is None and self.cfg.claude.require_account_identity:
+            raise auth.AuthError(
+                "account_unidentified: `claude auth status --json` reports no account identity "
+                f"(fields: {sorted(verdict.observed)}), so the account cannot be checked between calls. "
+                "Run `scb-atdd doctor`; see docs/security.md (account pin).")
+        if self.account_pin is not None:
+            check_account_pin(self.account_pin, verdict)
         return env, version, verdict
 
     def run(self, prompt: str, cwd: Path, artifacts_dir: Path, identity: Mapping[str, str], *,
@@ -496,6 +539,8 @@ class ClaudePrintSubscriptionAgent:
             exit_code=exit_code, status=status, error_detail=detail,
             cli_version=version, model_requested=self.cfg.claude.model, models_observed=observed,
             auth_mode_observed=str(verdict.observed.get("authMethod")),
+            account_fingerprint_observed=verdict.account_fingerprint,
+            subscription_type_observed=verdict.observed.get("subscriptionType"),
             api_key_source_observed=(parsed.init or {}).get("apiKeySource"),
             num_turns=usage["num_turns"],
             input_tokens=usage["input_tokens"], output_tokens=usage["output_tokens"],

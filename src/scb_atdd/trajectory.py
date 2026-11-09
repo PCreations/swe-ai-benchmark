@@ -612,6 +612,7 @@ class TrajectoryRunner:
             "repetition_id": self.ctx.key.repetition, "checkpoint_index": index + 1, "checkpoint_name": name,
             "status": "complete", "protocol_version": self.ctx.invariants["protocol_version"],
             "model_id": self.ctx.invariants["model"], "claude_cli_version": inv.get("cli_version"),
+            "account_fingerprints": sorted({str(i.get("account_fingerprint_observed")) for i in invocations}),
             "runner_git_sha": self.ctx.invariants["runner_git_sha"],
             "problems_git_sha": self.ctx.invariants["problems_git_sha"],
             "prompt_sha256": prompt_sha,

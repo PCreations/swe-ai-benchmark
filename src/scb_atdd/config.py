@@ -50,6 +50,10 @@ class ClaudeSettings:
     # `claude auth status --json` authMethod values accepted as a subscription
     # session. Anything else fails closed (see docs/security.md).
     accepted_auth_methods: list[str] = field(default_factory=lambda: ["claude.ai"])
+    # The account (a hash of the identity fields of `claude auth status`) is frozen at the study's
+    # first call and checked before every call. Without identity fields, calls are refused unless
+    # this is false (then the account cannot be verified; diagnostic runs only).
+    require_account_identity: bool = True
     output_format: str = "stream-json"  # stream-json keeps a tool trace
     prompt_via: str = "stdin"  # "stdin" or "argv"
     restricted: bool = True  # --restricted: ignore user/project/local settings files

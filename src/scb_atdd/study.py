@@ -223,6 +223,11 @@ def study_lock(cfg: StudyConfig):
         path.unlink(missing_ok=True)
 
 
+def account_pin_path(cfg: StudyConfig) -> Path:
+    """Fingerprint of the Claude account, frozen at the study's first call (see check_account_pin)."""
+    return study_dir(cfg) / "account.json"
+
+
 def make_ledger(cfg: StudyConfig) -> UsageLedger:
     s = cfg.safeguards
     return UsageLedger(study_dir(cfg) / "ledger.json", max_total_calls=s.max_total_calls,
@@ -270,7 +275,8 @@ def run_study(cfg: StudyConfig, *, agent_factory: AgentFactory | None = None,
         protected = (*default_protected_paths(cfg.project_root, home, cfg.sandbox.extra_deny_read, env=parent_env),
                      *other_workspace_paths(cfg, workspace))
         agent = (agent_factory(ledger, protected) if agent_factory else
-                 ClaudePrintSubscriptionAgent(cfg, ledger, protected_paths=protected, parent_env=parent_env))
+                 ClaudePrintSubscriptionAgent(cfg, ledger, protected_paths=protected, parent_env=parent_env,
+                                              account_pin=account_pin_path(cfg)))
         runner = None
         if key.arm == "atdd":
             runner = (acceptance_factory(protected) if acceptance_factory

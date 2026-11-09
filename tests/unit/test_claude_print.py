@@ -376,3 +376,35 @@ def test_each_invocation_gets_a_fresh_private_tmpdir_and_shared_temp_is_protecte
         assert Path(fake_claude.calls()[0]["env"]["TMPDIR"]) != tmp  # never shared between invocations
     finally:
         stale.rmdir()
+
+
+# ------------------------------------------------------------------ account pin
+
+SUB_AUTH = {"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty", "subscriptionType": "max"}
+
+
+def test_account_is_pinned_at_first_call_and_a_switch_is_refused_before_any_call(env, fake_claude, tmp_path):
+    pin = tmp_path / "study" / "account.json"
+    fake_claude.set(mode="success", auth={**SUB_AUTH, "email": "me@example.com", "orgId": "org-a"})
+    agent, ledger = make_agent(env)
+    agent.account_pin = pin
+    res = agent.run("p", env.workspace, env.artifacts, ID)
+    stored = pin.read_text()
+    assert "me@example.com" not in stored and "org-a" not in stored  # hash only
+    assert json.loads(stored)["account_fingerprint"] == res.account_fingerprint_observed
+    assert res.subscription_type_observed == "max"
+    agent.run("p", env.workspace, env.artifacts, ID)  # same account: fine
+    fake_claude.set(mode="success", auth={**SUB_AUTH, "email": "other@example.com", "orgId": "org-b"})
+    with pytest.raises(AuthError, match="account_changed"):
+        agent.run("p", env.workspace, env.artifacts, ID)
+    assert ledger.state.total_calls == 2  # refused before the call: nothing counted, nothing sent
+
+
+def test_account_without_identity_is_refused_unless_explicitly_allowed(env, fake_claude):
+    fake_claude.set(mode="success", auth=SUB_AUTH)
+    agent, ledger = make_agent(env)
+    with pytest.raises(AuthError, match="account_unidentified"):
+        agent.run("p", env.workspace, env.artifacts, ID)
+    assert ledger.state.total_calls == 0
+    env.cfg.claude.require_account_identity = False
+    assert agent.run("p", env.workspace, env.artifacts, ID).account_fingerprint_observed is None

@@ -45,7 +45,7 @@ Then pin the CLI version and model in `configs/pilot.yaml` (`claude.cli_version`
 | `uv run scb-atdd calibrate [--workers N]` | No. Runs each reference solution twice in the evaluator; `run` refuses non-deterministic or uncalibrated problems. |
 | `uv run scb-atdd eval` | No. Official evaluation of submitted-but-unevaluated snapshots. |
 | `uv run scb-atdd report` | No. Production-only scb-check, problem-paired statistics, `report.md`/CSV/SVG in `runs/<study>/report/`. |
-| `uv run pytest` | No. 293 model-free tests (fake `claude`; integration tests use the **real** official evaluator). |
+| `uv run pytest` | No. 297 model-free tests (fake `claude`; integration tests use the **real** official evaluator). |
 
 The probes run only if every offline check passes. They use a separate ledger (`runs/_probes/ledger.json`, max 5 per day).
 

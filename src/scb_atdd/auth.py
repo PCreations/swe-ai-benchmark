@@ -15,6 +15,7 @@ and never retrieves, prints or copies tokens.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -181,6 +182,10 @@ class AuthVerdict:
     code: str
     message: str
     observed: dict[str, object] = field(default_factory=dict)
+    # One-way fingerprint of the logged-in account (see account_fingerprint); never the identity itself.
+    account_fingerprint: str | None = None
+    # Human-readable account, for `doctor` output only: never stored in artifacts.
+    account_label: str | None = None
 
 
 # Documented authMethod values (code.claude.com/docs/en/cli-reference):
@@ -189,6 +194,39 @@ API_KEY_AUTH_METHODS = frozenset({"api_key", "api_key_helper"})
 
 # Only these keys of `claude auth status --json` are ever retained or printed.
 SAFE_STATUS_KEYS = ("loggedIn", "authMethod", "apiProvider", "subscriptionType", "apiKeySource")
+
+
+# Identity fields `claude auth status --json` may report for a claude.ai login. Only a hash of them
+# is ever stored; `doctor` shows them masked. `claude auth status` shows them in full.
+IDENTITY_KEYS = ("email", "emailAddress", "accountUuid", "accountId", "orgId", "organizationId", "orgUuid",
+                 "organizationUuid")
+LABEL_KEYS = ("email", "emailAddress", "orgName", "organizationName")
+
+
+def account_fingerprint(payload: Mapping) -> str | None:
+    """Stable one-way fingerprint of the account identity fields (None if none is reported)."""
+    pairs = sorted((k, str(payload[k]).strip().lower()) for k in IDENTITY_KEYS
+                   if isinstance(payload.get(k), str) and payload[k].strip())
+    if not pairs:
+        return None
+    blob = "scb-atdd-account-v1\n" + json.dumps(pairs)
+    return hashlib.sha256(blob.encode()).hexdigest()[:16]
+
+
+def _mask(value: str) -> str:
+    """`person@example.com` -> `p***@example.com`; `Secret Org` -> `Se***`. Recognizable, not copyable."""
+    if "@" in value:
+        local, _, domain = value.partition("@")
+        return f"{local[:1]}***@{domain}"
+    return f"{value[:2]}***"
+
+
+def account_label(payload: Mapping) -> str | None:
+    """Masked, for terminal output only (doctor output gets pasted into chats and issues)."""
+    parts = [_mask(str(payload[k])) for k in LABEL_KEYS if isinstance(payload.get(k), str) and payload[k]]
+    if payload.get("subscriptionType"):
+        parts.append(f"plan {payload['subscriptionType']}")
+    return " · ".join(parts) or None
 
 
 def classify_auth_status(payload: object, accepted_methods: Iterable[str]) -> AuthVerdict:
@@ -219,7 +257,8 @@ def classify_auth_status(payload: object, accepted_methods: Iterable[str]) -> Au
             "add the value to claude.accepted_auth_methods in your config.",
             observed,
         )
-    return AuthVerdict(True, "subscription_session", f"authMethod={method!r}, apiProvider='firstParty'", observed)
+    return AuthVerdict(True, "subscription_session", f"authMethod={method!r}, apiProvider='firstParty'", observed,
+                       account_fingerprint(payload), account_label(payload))
 
 
 def read_auth_status(binary: str, env: Mapping[str, str], timeout: float = 30.0) -> object:

@@ -107,6 +107,30 @@ def check_auth(cfg: StudyConfig, parent_env: Mapping[str, str], home: Path) -> l
         v = auth.check_subscription_auth(cfg.claude.binary, child_env, cfg.claude.accepted_auth_methods)
         safe = json.dumps(v.observed, sort_keys=True)
         out.append(Check(PASS if v.ok else FAIL, f"auth.{v.code}", f"{v.message} | observed={safe}"))
+        if v.ok:
+            out += check_account(cfg, v)
+    return out
+
+
+def check_account(cfg: StudyConfig, v: auth.AuthVerdict) -> list[Check]:
+    """Which account is logged in, and whether it is the one this study is pinned to."""
+    if v.account_fingerprint is None:
+        level = FAIL if cfg.claude.require_account_identity else WARN
+        return [Check(level, "auth.account", "`claude auth status --json` reports no account identity, so the "
+                      "account cannot be checked between calls (claude.require_account_identity="
+                      f"{cfg.claude.require_account_identity})")]
+    # Masked label (email/organization), printed only; artifacts keep the fingerprint alone.
+    out = [Check(INFO, "auth.account", f"{v.account_label or 'account'} | fingerprint {v.account_fingerprint}")]
+    pin = cfg.runs_dir / cfg.study_id / "account.json"
+    if not pin.exists():
+        out.append(Check(INFO, "auth.account_pin", f"study {cfg.study_id} not started: this account is pinned "
+                         "at its first call, and every later call must come from it"))
+    else:
+        pinned = json.loads(pin.read_text()).get("account_fingerprint")
+        ok = pinned == v.account_fingerprint
+        out.append(Check(PASS if ok else FAIL, "auth.account_pin",
+                         f"study {cfg.study_id} is pinned to {pinned}" + ("" if ok else
+                         f"; logged in as {v.account_fingerprint}: log back in to the original account")))
     return out
 
 

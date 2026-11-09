@@ -31,8 +31,10 @@ def test_clean_fake_setup_passes_cli_and_auth_checks(env, fake_claude):
     checks = doctor.run_offline_checks(env.cfg, env.parent_env, env.home)
     for prefix in ("env.", "settings.", "auth.", "claude."):
         relevant = [c for c in by_name(checks, prefix) if c.name != "claude.flags_hidden"]
-        assert all(c.level == "PASS" for c in relevant), doctor.format_checks(checks)
+        assert all(c.level == "PASS" or (c.name.startswith("auth.account") and c.level == "INFO")
+                   for c in relevant), doctor.format_checks(checks)
     assert "person@example.com" not in doctor.format_checks(checks)
+    assert "p***@example.com" in doctor.format_checks(checks)  # recognizable account, masked
     assert fake_claude.calls() == []  # default doctor makes no model call
 
 
@@ -187,3 +189,12 @@ def test_evaluator_checks(env, fake_claude, tmp_path):
     assert levels["eval.installed"] == "FAIL" and levels["eval.docker_daemon"] == "FAIL"
     envfile.write_text(_y.safe_dump({"type": "local"}))
     assert {c.name: c.level for c in doctor.check_evaluator(env.cfg, {})}["eval.isolation"] == "WARN"
+
+
+def test_doctor_flags_an_account_other_than_the_pinned_one(env, fake_claude):
+    pin = env.cfg.runs_dir / env.cfg.study_id / "account.json"
+    pin.parent.mkdir(parents=True)
+    pin.write_text(json.dumps({"account_fingerprint": "0000000000000000"}))
+    checks = doctor.run_offline_checks(env.cfg, env.parent_env, env.home)
+    [c] = [c for c in checks if c.name == "auth.account_pin"]
+    assert c.level == "FAIL" and "log back in" in c.detail

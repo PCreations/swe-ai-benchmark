@@ -156,3 +156,16 @@ def test_waived_findings_become_warnings_and_credentials_still_fail():
     assert f["billing_env_var"] == "FAIL"  # the API key is never waived
     child = auth.build_child_env({"ANTHROPIC_BASE_URL": "https://gw", "CLAUDECODE": "1", "PATH": "/bin"})
     assert "ANTHROPIC_BASE_URL" not in child and "CLAUDECODE" not in child
+
+
+# ------------------------------------------------------------------ account pin
+
+def test_account_fingerprint_is_stable_one_way_and_case_insensitive():
+    a = {"loggedIn": True, "authMethod": "claude.ai", "email": "Person@Example.com", "orgId": "org-1"}
+    b = {**a, "email": "person@example.com"}
+    v = auth.classify_auth_status(a, ["claude.ai"])
+    assert v.ok and v.account_fingerprint == auth.classify_auth_status(b, ["claude.ai"]).account_fingerprint
+    assert len(v.account_fingerprint) == 16 and "person" not in v.account_fingerprint
+    assert auth.classify_auth_status({**a, "orgId": "org-2"}, ["claude.ai"]).account_fingerprint != v.account_fingerprint
+    assert v.account_label == "P***@Example.com" and "erson" not in v.account_label
+    assert auth.classify_auth_status({"loggedIn": True, "authMethod": "claude.ai"}, ["claude.ai"]).account_fingerprint is None

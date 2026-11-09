@@ -26,6 +26,11 @@
   jetons, contre 6,8 M dans l'expérience 1. B coûte 16,3 M, contre 14,0 M.
 - Les deux bras livrent un code juste. À P24, la note de contrôle, sur une
   graine jamais montrée, donne 78,9 clauses sur 79 pour A et 79 sur 79 pour B.
+- La livraison elle-même coûte autant que sans QA (× 1,01 pour A, × 1,00
+  pour B) : tout le surcoût vient des corrections. Au tarif public annoncé
+  par `claude -p`, l'expérience coûte 408 $ (A 173,80 $, B 234,34 $), et B/A
+  vaut 1,35. La QA ne change pas la forme du code : A reste sans tests, en
+  gros fichiers, et B reste testé, à 98,6 % de couverture à P24.
 
 ## Conduite
 
@@ -221,6 +226,122 @@ environ 13 régressions à P24.
   Le détail par répétition (minimum, maximum, coût par clause) est dans
   l'archive JSON (`analyse_qa.arms.*.periods`).
 
+### Comparaison feature par feature avec l'expérience 1
+
+*Produit le 09/11/2026 à la demande du mandant. Descriptif, non testé.*
+
+Jetons par période en milliers (moyenne sur les répétitions). Exp. 1 : la
+session unique de l'expérience 1, sans QA. Livraison : la première session
+(tour 0) de cette expérience. Verte : livraison et toutes ses corrections.
+
+| période | clauses | exp. 1 A | livr. A | verte A | verte A / exp. 1 | exp. 1 B | livr. B | verte B | verte B / exp. 1 | B/A verte | B/A exp. 1 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| P1 | 8 | 94 | 91 | 177 | 1,89 | 189 | 183 | 490 | 2,60 | 2,78 | 2,01 |
+| P2 | 4 | 144 | 148 | 148 | 1,02 | 249 | 237 | 248 | 0,99 | 1,68 | 1,73 |
+| P3 | 3 | 135 | 134 | 134 | 0,99 | 178 | 190 | 212 | 1,19 | 1,59 | 1,32 |
+| P4 | 4 | 201 | 192 | 192 | 0,95 | 392 | 410 | 410 | 1,05 | 2,14 | 1,95 |
+| P5 | 3 | 197 | 203 | 221 | 1,12 | 292 | 358 | 366 | 1,25 | 1,66 | 1,48 |
+| P6 | 4 | 204 | 223 | 234 | 1,15 | 325 | 360 | 383 | 1,18 | 1,64 | 1,59 |
+| P7 | 5 | 220 | 202 | 225 | 1,02 | 488 | 514 | 532 | 1,09 | 2,37 | 2,22 |
+| P8 | 4 | 270 | 274 | 301 | 1,12 | 609 | 576 | 660 | 1,08 | 2,19 | 2,26 |
+| P9 | 5 | 292 | 283 | 297 | 1,02 | 734 | 690 | 690 | 0,94 | 2,32 | 2,51 |
+| P10 | 3 | 226 | 222 | 222 | 0,98 | 589 | 486 | 560 | 0,95 | 2,53 | 2,61 |
+| P11 | 5 | 282 | 297 | 307 | 1,09 | 500 | 530 | 552 | 1,10 | 1,80 | 1,77 |
+| P12 | 1 | 361 | 368 | 368 | 1,02 | 293 | 351 | 363 | 1,24 | 0,99 | 0,81 |
+| P13 | 3 | 201 | 237 | 237 | 1,18 | 505 | 544 | 558 | 1,10 | 2,35 | 2,51 |
+| P14 | 6 | 402 | 394 | 560 | 1,39 | 761 | 822 | 1 027 | 1,35 | 1,84 | 1,89 |
+| P15 | 6 | 326 | 346 | 378 | 1,16 | 655 | 649 | 659 | 1,01 | 1,74 | 2,01 |
+| P16 | 3 | 259 | 288 | 312 | 1,21 | 491 | 543 | 543 | 1,11 | 1,74 | 1,90 |
+| P17 | 4 | 408 | 391 | 402 | 0,98 | 982 | 1 023 | 1 074 | 1,09 | 2,68 | 2,41 |
+| P18 | 3 | 398 | 394 | 446 | 1,12 | 817 | 812 | 812 | 0,99 | 1,82 | 2,05 |
+| P19 | 3 | 330 | 326 | 353 | 1,07 | 536 | 374 | 374 | 0,70 | 1,06 | 1,62 |
+| P20 | 4 | 457 | 483 | 1 773 | 3,88 | 951 | 996 | 1 658 | 1,74 | 0,93 | 2,08 |
+| P21 | 4 | 310 | 305 | 846 | 2,73 | 693 | 675 | 1 168 | 1,68 | 1,38 | 2,24 |
+| P22 | 4 | 436 | 462 | 780 | 1,79 | 1 317 | 1 329 | 1 430 | 1,09 | 1,83 | 3,02 |
+| P23 | 5 | 443 | 383 | 606 | 1,37 | 1 114 | 963 | 1 166 | 1,05 | 1,92 | 2,51 |
+| P24 | 4 | 230 | 235 | 295 | 1,28 | 325 | 316 | 375 | 1,15 | 1,27 | 1,41 |
+
+- **La livraison coûte la même chose qu'en l'absence de QA.** Sur les 24
+  périodes, la livraison (tour 0) coûte 6,88 M par répétition pour A, contre
+  6,83 M dans l'expérience 1 (× 1,01), et 13,93 M pour B, contre 13,99 M
+  (× 1,00). Tout le surcoût de la QA vient des corrections.
+- **La livraison verte renchérit A plus que B** : × 1,44 pour A (9,81 M) et
+  × 1,17 pour B (16,31 M). Le rapport médian par feature est plus modeste,
+  × 1,12 pour A et × 1,10 pour B. Le surcoût est concentré sur quelques
+  tickets.
+- **Le surcoût se loge dans la seconde moitié**, surtout pour A : sur P1–P12,
+  × 1,08 pour A et × 1,13 pour B ; sur P13–P24, × 1,66 pour A et × 1,19 pour
+  B.
+- **Les tickets où la QA coûte le plus** sont P20 (volume), P21
+  (concurrence), P22 (retraits) et P23 (transferts) pour A, et P1, P20 et P21
+  pour B. La moyenne de P20 est gonflée par les deux longues boucles. En
+  médiane, P20 coûte 564 k pour A et 928 k pour B. Sur P20, P21 et P23, le
+  rapport B/A vert passe sous celui de l'expérience 1 : B paie moins de
+  corrections que A sur les tickets les plus durs. C'est ce qui fait baisser
+  D et G, sans que l'effet soit significatif.
+- **P1 est le seul ticket où B paie plus de corrections que A** (490 k contre
+  177 k, une période B à 12 tours). Ses premiers tests ne suffisent pas à le
+  faire livrer vert du premier coup.
+
+### Structure du coût et coût au tarif public
+
+*Produit le 09/11/2026 à la demande du mandant.* Le coût au tarif public est
+le `total_cost_usd` annoncé par `claude -p` pour chaque session (base
+« list »). Toutes les sessions sont comptées, corrections comprises.
+
+| | sessions | jetons | dont lecture de cache | tours par session | durée cumulée | coût annoncé |
+|---|---|---|---|---|---|---|
+| A, livraison | 624 | 178,9 M | 86,1 % | 8,0 | 8,0 h | 137,03 $ |
+| A, corrections | 190 | 76,3 M | 91,8 % | 11,3 | 3,1 h | 36,77 $ |
+| **A, total** | 814 | 255,2 M | 87,8 % | 8,8 | 11,1 h | **173,80 $** |
+| B, livraison | 624 | 362,1 M | 90,8 % | 12,7 | 17,7 h | 204,50 $ |
+| B, corrections | 161 | 61,9 M | 91,8 % | 10,8 | 2,3 h | 29,83 $ |
+| **B, total** | 785 | 424,1 M | 90,9 % | 12,3 | 19,9 h | **234,34 $** |
+
+Total : 679,2 M de jetons, 408,13 $ au tarif annoncé, sur le forfait du
+mandant. Par répétition :
+- A : 6,68 $, contre 5,25 $ dans l'expérience 1 ;
+- B : 9,01 $, contre 7,77 $.
+
+Au tarif public, B/A vaut 1,35, contre 1,66 en jetons. Comme dans
+l'expérience 1, B lit davantage depuis le cache, et ses jetons coûtent donc
+moins cher. Une correction coûte en moyenne 0,19 $ pour A et 0,19 $ pour B.
+Durée cumulée des sessions : 31,1 h. La sortie de `claude -p` ne permet pas
+de compter les fichiers lus.
+
+### Qualité du code
+
+*Produit le 09/11/2026 à la demande du mandant.* Mesures du banc au
+commit noté de la période, moyennes sur les répétitions, comparées à
+l'expérience 1 :
+
+| mesure | A, P12 | A exp. 1, P12 | B, P12 | B exp. 1, P12 | A, P24 | A exp. 1, P24 | B, P24 | B exp. 1, P24 |
+|---|---|---|---|---|---|---|---|---|
+| tests écrits | 0,04 | 0 | 43,7 | 46,2 | 0,04 | 0 | 98,1 (102,0) | 91,2 |
+| couverture | 0,03 | 0 | 0,987 | 0,987 | 0,03 | 0 | 0,948 (0,986) | 0,888 |
+| taille moyenne des fichiers (lignes) | 405 | 410 | 57,9 | 58,9 | 1 003 | 1 025 | 79,1 | 79,8 |
+| complexité moyenne | 7,86 | 7,38 | 4,09 | 3,96 | 11,3 | 10,7 | 4,92 | 4,80 |
+| taille moyenne des fonctions | 11,1 | 9,95 | 7,36 | 7,17 | 14,2 | 13,0 | 8,69 | 8,44 |
+| duplication | 0 | 0 | 0,0008 | 0 | 0,0005 | 0 | 0,0003 | 0,0008 |
+
+- **La QA ne change pas la forme du code.** A écrit toujours de gros fichiers
+  sans tests : 1 003 lignes par fichier à P24, contre 1 025 sans
+  QA. Un seul test dans une seule répétition. B garde des fichiers courts et
+  testés. Les écarts avec l'expérience 1 sont de l'ordre de quelques pour
+  cent, avec une complexité un peu plus haute dans les deux bras.
+- **La couverture de B progresse à P24** : 0,986 contre 0,888, et 102 tests
+  contre 91 (hors répétition 9, voir ci-dessous). Les corrections exigées par
+  la porte semblent l'amener à compléter ses tests.
+- **Artefact de mesure, entre parenthèses.** Cinq mesures de B donnent
+  0 test et une couverture de 0 : rép. 9 P21, P22 et P24, et rép. 19 P23.
+  Pourtant, les commits concernés contiennent 20 à 23 fichiers de test. Le
+  banc lance `node --test` avec un délai de 300 s et lit le nombre de tests
+  dans le résumé final. Ici, la suite du candidat reste suspendue sur un
+  `candidate.mjs` qui ne se termine pas (le défaut décrit plus bas). Elle est
+  tuée au délai, sans résumé, et compte donc 0. La valeur entre parenthèses
+  exclut la répétition 9 à P24 (25 répétitions). Ces mesures ne touchent ni
+  le coût ni la note de contrôle.
+
 ### Boucles de correction
 
 Trois périodes ont dépassé 10 corrections. Elles se sont toutes terminées
@@ -273,11 +394,13 @@ du temps, mais presque aucun jeton.
    processus qui l'orchestre, ce qui est un défaut d'isolation du banc à
    examiner (une correction demanderait un ADR). Le tour concerné a été rejoué par la
    reprise du banc.
-3. **Critères secondaires non produits.** Trois critères ne figurent pas dans
-   ce rapport : les mesures de qualité du code, le coût au tarif public et la
-   comparaison feature par feature avec l'expérience 1. Le rapport
-   `qa_analysis` du banc (T87) ne les calcule pas. Ils restent à produire et
-   ne touchent pas les critères principaux.
+3. **Critères secondaires produits après coup.** La comparaison feature par
+   feature avec l'expérience 1, le coût au tarif public et la qualité du code
+   n'étaient pas dans le rapport `qa_analysis` du banc (T87). Ils ont été
+   calculés le 09/11/2026, à la demande du mandant, à partir des mêmes
+   données : la table `bench_qa_gate_turns` et la sortie de `pilot-conduct`.
+   Ils ne touchent pas les critères principaux. Cinq mesures de qualité de B
+   sont faussées par un délai de mesure (voir « Qualité du code »).
 4. **Répétition 13 et sensibilité.** Aucune répétition n'a été écartée. La
    moyenne de D sans la répétition 13 (−0,041) est donnée à titre descriptif
    seulement.
@@ -302,3 +425,6 @@ du temps, mais presque aucun jeton.
 
 - 08/11/2026 : campagne terminée (22:29 UTC), rapport rédigé à partir de la
   sortie de `bench pilot-conduct` @ 673ed59 (`qa_analysis`, rapport T33).
+- 09/11/2026 : ajout des critères secondaires manquants (comparaison
+  feature par feature avec l'expérience 1, coût au tarif public, qualité du
+  code), à la demande du mandant.

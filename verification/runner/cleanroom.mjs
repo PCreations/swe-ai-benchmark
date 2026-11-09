@@ -42,8 +42,9 @@ function nonce(tag) {
  * 67 taches au registre, et la commande adjugee l'enveloppe (verify:task,
  * empreintes). Elle doit rester au-dessus de CHAIN_TIMEOUT_MS (chains.mjs).
  * Portee a 180 min a ba276fc, avec CHAIN_TIMEOUT_MS porte a 120 min.
+ * Portee a 300 min a 744856a, avec CHAIN_TIMEOUT_MS porte a 240 min (T88).
  */
-export const CLEANROOM_TIMEOUT_MS = 180 * 60 * 1000
+export const CLEANROOM_TIMEOUT_MS = 300 * 60 * 1000
 
 /**
  * PREPARATION FIGEE d'un checkout neuf — UNE SEULE, partagee par `bench accept`

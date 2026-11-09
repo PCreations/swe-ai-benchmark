@@ -91,8 +91,13 @@ function runDir(tag) {
  * refuse deux fois de suite (PROOF_INVALIDATED, sondes non nettoyees) apres
  * 50 min tout juste — la borne, de nouveau. La duree de T01 croit avec le
  * registre (ses sondes relancent verify:task en cascade) ; la marge est large.
+ *
+ * Portee a 240 min a 744856a : `bench red T88` a ete refuse
+ * (SUITE_FAILED_TO_RUN, aucun rapport Jest) apres 120 min tout juste. La suite
+ * T88 rejoue trois campagnes F-PLATFORM-XL sous porte de QA et dure ~115 min
+ * sur une machine peu chargee ; sous charge elle depasse la borne.
  */
-export const CHAIN_TIMEOUT_MS = 120 * 60 * 1000
+export const CHAIN_TIMEOUT_MS = 240 * 60 * 1000
 
 function exec(command, cwd, env = undefined) {
   try {

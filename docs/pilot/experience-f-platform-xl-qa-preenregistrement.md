@@ -1,14 +1,14 @@
 # Expérience F-PLATFORM-XL-QA — pré-enregistrement
 
-    statut : PROJET — conception arrêtée par le mandant le 09/11/2026
-             (« J'accepte l'ADR-026, lance ») ; ADR-026 accepté. Sera figé
-             avant la première session de l'expérience, une fois R fixé.
+    statut : FIGÉ le 10/11/2026, avant la première session de l'expérience
+             (conception arrêtée par le mandant le 09/11/2026 : « J'accepte
+             l'ADR-026, lance » ; ADR-026 accepté)
     rédigé le : 09/11/2026, à la demande du mandant (« Lance la même
              expérience QA sur la base XL »)
     suite de : experience-f-platform-xl-resultats.md (expérience XL) et
              experience-f-platform-qa-resultats.md (expérience QA)
-    code : à fixer au gel (T88 et T89 prouvées à HEAD)
-    R : à fixer (voir « Taille »)
+    code : 39a6a48 (T88 et T89 prouvées à HEAD)
+    R : 10 (voir « Taille fixée »)
 
 ## Pourquoi cette expérience
 
@@ -123,6 +123,41 @@ de l'expérience :
 Ordre de grandeur : l'expérience XL a coûté 400 M de jetons. Avec la porte,
 il faut compter 1,2 à 1,6 fois plus, soit 500 à 650 M pour R = 10, plus
 environ 150 M pour les deux passages, sur le forfait du mandant.
+
+## Taille fixée (10/11/2026)
+
+Passages préalables, hors analyse :
+
+| Passage | Campagne | Sessions de livraison | E₁ᴽ par répétition | E₂ᴽ par répétition |
+|---|---|---|---|---|
+| court | `f-platform-xl-qa-court` | 36/36 | −0,098 | 0,298 |
+| variance | `f-platform-xl-qa-var` | 108/108 | −0,183 ; −0,343 ; −0,275 | 0,285 ; 0,379 ; 0,327 |
+
+Corrections au passage de variance : 28 tours de correction pour 108
+livraisons, jamais plus d'un par période. Coût moyen d'une trajectoire
+(P13 à P24) : 14,1 M de jetons pour A·Q+, 10,9 M pour A·Q−, 19,7 M pour B·Q+.
+
+Écarts-types observés au passage de variance (n = 3) : **0,080** pour E₁ᴽ
+(0,084 dans l'expérience XL) et **0,047** pour E₂ᴽ (0,117 dans l'expérience XL).
+
+Application de la règle, t de Welch bilatéral contre les 10 valeurs de
+l'expérience XL, écart ln(1,15) = 0,1398, puissance estimée par simulation
+(20 000 tirages, graine fixe) :
+- E₁ᴽ : 6 répétitions au seuil 0,05 (puissance 0,840), 8 au seuil 0,025 (0,838) ;
+- E₂ᴽ : 4 répétitions au seuil 0,05 (puissance 0,810), 13 au seuil 0,025 (0,805).
+
+La règle demande 6 répétitions, sous le minimum : **R = 10**. Aucune
+consultation n'est nécessaire, puisque R ≤ 20. Au seuil 0,025, que Holm peut
+imposer, la puissance pour E₂ᴽ est donc un peu inférieure à 80 %. Pour
+information, avec le passage court en plus (n = 4), les écarts-types sont
+0,107 et 0,042, et la règle donne 9 répétitions au seuil 0,05.
+
+Coût attendu : environ 45 M de jetons par répétition (trois cellules), soit
+environ 450 M de jetons pour les 30 trajectoires (360 livraisons, plus les
+corrections).
+
+Ces chiffres préalables ne sont pas des résultats : ils ne modifient ni les
+hypothèses, ni les tests, ni la lecture fixée d'avance.
 
 ## Conduite
 

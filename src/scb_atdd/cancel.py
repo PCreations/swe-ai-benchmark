@@ -21,6 +21,38 @@ class Cancelled(KeyboardInterrupt):
     """The run was cancelled from the main thread."""
 
 
+def acquire(lock: threading.Lock) -> None:
+    """Take ``lock``, giving up with ``Cancelled`` once ``CANCEL`` is set."""
+    while not lock.acquire(timeout=POLL_SECONDS):
+        if CANCEL.is_set():
+            raise Cancelled("run cancelled")
+
+
+class Serialized:
+    """Proxy that runs ``method`` of ``target`` under a lock shared by all workers.
+
+    Hidden-test evaluations and agent-test runs are timing-sensitive (interactive tests wait for
+    output with deadlines): run concurrently, the reference solution itself becomes flaky
+    (calibration 2026-11-10). So only the agents run in parallel; test execution never overlaps.
+    """
+
+    def __init__(self, target, method: str, lock: threading.Lock) -> None:
+        self._target, self._method, self._lock = target, method, lock
+
+    def __getattr__(self, name):
+        attr = getattr(self._target, name)
+        if name != self._method:
+            return attr
+
+        def locked(*args, **kwargs):
+            acquire(self._lock)
+            try:
+                return attr(*args, **kwargs)
+            finally:
+                self._lock.release()
+        return locked
+
+
 def wait(proc: subprocess.Popen, timeout: float) -> bool:
     """Wait for ``proc`` up to ``timeout`` seconds. True if it exited, False on timeout.
 

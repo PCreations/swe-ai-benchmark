@@ -131,10 +131,11 @@ In the control pilot (`scb-atdd-check-02`), the 4 B checkpoints that ended non-g
 Execution only; the treatment is unchanged.
 
 - Trajectories start in schedule order; at most N run at once. Each worker keeps one persistent, arm-neutral workspace slot (`<workspaces_dir>/<study>/slot-K/workspace`), and every other slot is a protected path for the agent's sandbox and for the agent-test sandbox. Slots exist before any worker starts and are never deleted, so a masked slot stays masked while its workspace is recreated.
+- **Only the agents run in parallel.** Official evaluations and agent-test runs (RED, gate) share one lock: test execution never overlaps. Calibration on 2026-11-10 showed why: with 4 evaluations at once, the reference solution of pwd_manager (interactive tests with deadlines) became non-deterministic, while the same Mac calibrated it as fully deterministic, with no failure, sequentially.
 - The usage ledger is shared and thread-safe: the call cap holds across workers.
 - The first clean stop (quota, auth, infrastructure) stops the other workers before their next checkpoint; the checkpoint they are in finishes normally. Ctrl-C/SIGTERM cancels the running calls and agent-test runs of every worker; each is recorded as interrupted and is retried on resume.
 - Each checkpoint record has `parallel_workers`. Wall-clock outcomes are affected by machine load and are not comparable between runs with different N; the agents' outcomes are not.
-- `calibrate --workers N` evaluates N checkpoints at once (repeats of one checkpoint stay sequential).
+- `calibrate --workers N` evaluates N checkpoints at once (repeats of one checkpoint stay sequential). It is a fast first pass only: a problem it flags as non-deterministic must be recalibrated sequentially (`--workers 1`) before it is excluded, because the study evaluates one checkpoint at a time.
 
 ## Reference calibration (added after the pilot, protocol 0.2.0)
 

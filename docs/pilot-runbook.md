@@ -206,7 +206,17 @@ uv run scb-atdd doctor --config configs/main.yaml
 uv run scb-atdd calibrate --config configs/main.yaml --workers 4
 ```
 
-Calibration evaluates 196 reference solutions twice in Docker (no quota). Remove from `design.problems` only the problems it reports as non-deterministic, before any model call.
+Calibration evaluates 196 reference solutions twice in Docker (no quota). Running 4 evaluations at once can make timing-sensitive problems look non-deterministic, so recheck every flagged problem sequentially: delete its calibration records and calibrate again with one worker (the other checkpoints are skipped), e.g.
+
+```bash
+rm -rf runs/scb-atdd-main-01/calibration/pwd_manager
+```
+
+```bash
+uv run scb-atdd calibrate --config configs/main.yaml --workers 1
+```
+
+Remove from `design.problems` only the problems that are still non-deterministic (or not evaluable) sequentially, before any model call.
 
 ```bash
 uv run scb-atdd run --config configs/main.yaml --dry-run

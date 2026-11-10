@@ -208,7 +208,9 @@ def build_parser() -> argparse.ArgumentParser:
     stt.set_defaults(func=cmd_status)
     cal = sub.add_parser("calibrate", help="evaluate the official reference solutions (no model call)")
     cal.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
-    cal.add_argument("--workers", type=_workers, default=1, help="checkpoints evaluated at once (default 1)")
+    cal.add_argument("--workers", type=_workers, default=1,
+                     help="checkpoints evaluated at once (default 1). A fast first pass: under load, timing-"
+                          "sensitive problems can look non-deterministic; recheck those with --workers 1")
     cal.set_defaults(func=cmd_calibrate)
     e = sub.add_parser("eval", help="official evaluation of submitted snapshots (no model call)")
     e.add_argument("--config", type=Path, default=DEFAULT_CONFIG)

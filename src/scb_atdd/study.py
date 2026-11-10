@@ -245,7 +245,8 @@ def run_study(cfg: StudyConfig, *, agent_factory: AgentFactory | None = None,
     """Run (or resume) every scheduled trajectory. Idempotent.
 
     ``workers`` > 1 runs that many trajectories at once, started in schedule order, each in
-    its own persistent workspace slot. Every slot is protected from the others (agent sandbox
+    its own persistent workspace slot. Only the agents run in parallel: official evaluations and
+    agent-test runs share one lock, so test execution never overlaps (timing-sensitive tests). Every slot is protected from the others (agent sandbox
     and agent-test sandbox). The first ``StopRun`` stops the other workers at their next
     checkpoint boundary; Ctrl-C/SIGTERM cancels running calls (recorded as interrupted).
     """
@@ -267,6 +268,9 @@ def run_study(cfg: StudyConfig, *, agent_factory: AgentFactory | None = None,
 
     outcomes: dict[str, str] = {}
     stop = threading.Event()
+    tests_lock = threading.Lock()  # one test execution (official or agent-written) at a time
+    if workers > 1:
+        evaluator = cancel.Serialized(evaluator, "evaluate", tests_lock)
 
     def run_one(key: TrajectoryKey, slot: int) -> str:
         workspace = active_workspace(cfg, slot)
@@ -281,6 +285,8 @@ def run_study(cfg: StudyConfig, *, agent_factory: AgentFactory | None = None,
         if key.arm == "atdd":
             runner = (acceptance_factory(protected) if acceptance_factory
                       else make_acceptance(cfg, protected, parent_env))
+            if workers > 1:
+                runner = cancel.Serialized(runner, "run", tests_lock)
         problem = problems[key.problem]
         ctx = TrajectoryContext(cfg=cfg, key=key, problem=problem, invariants=inv, agent=agent,
                                 evaluator=evaluator,

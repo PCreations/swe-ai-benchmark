@@ -359,3 +359,37 @@ def test_calibrate_in_parallel_matches_sequential(study, monkeypatch):
     assert sorted(summary) == ["toy/checkpoint_1", "toy/checkpoint_2", "toy/checkpoint_3"]
     assert len(calls) == 3 * study.cfg.evaluation.calibration_repeats
     assert all(v["deterministic"] for v in summary.values())
+
+
+def test_workers_never_overlap_test_execution(study, monkeypatch):
+    monkeypatch.setattr(st, "preflight", lambda cfg: [])
+    active, peak, lock = [0], [0], threading.Lock()
+
+    class SlowEvaluator(FakeEvaluator):
+        def evaluate(self, snapshot, problem, checkpoint, out_dir):
+            with lock:
+                active[0] += 1
+                peak[0] = max(peak[0], active[0])
+            time.sleep(0.2)
+            try:
+                return super().evaluate(snapshot, problem, checkpoint, out_dir)
+            finally:
+                with lock:
+                    active[0] -= 1
+
+    outcomes = _run(study, 3, lambda ledger, protected: FakeAgent(), SlowEvaluator())
+    assert set(outcomes.values()) == {"complete"}
+    assert peak[0] == 1  # agents ran in parallel, evaluations one at a time
+
+
+def test_serialized_proxy_gives_up_when_cancelled():
+    gate = threading.Lock()
+    gate.acquire()
+    proxy = cancel.Serialized(type("T", (), {"run": lambda self: "ran", "x": 1})(), "run", gate)
+    assert proxy.x == 1
+    threading.Timer(0.3, cancel.CANCEL.set).start()
+    try:
+        with pytest.raises(cancel.Cancelled):
+            proxy.run()
+    finally:
+        cancel.CANCEL.clear()

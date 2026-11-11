@@ -145,6 +145,14 @@ In the pilot, `pwd_manager` checkpoints 3–5 were not strictly passable even by
 
 The report adds `strict_vs_reference`: a checkpoint counts as passed when the agent fails no test that the reference passes. It is a **secondary** outcome. Run `calibrate` before the main study, in Docker, and keep the strict ITT rate as the primary outcome, as preregistered.
 
+## Main study problem set (frozen 2026-11-11, before any model call)
+
+`configs/main.yaml`, study `scb-atdd-main-01`: 35 of the 36 problems (188 checkpoints), 2 repetitions, 140 trajectories.
+
+- Calibration in Docker on the study machine, 2 runs per reference solution. A first pass with 4 parallel evaluations flagged eve_market_tools, pwd_manager and test_translator; rechecked sequentially, eve_market_tools and pwd_manager are deterministic with no reference failure.
+- **Excluded: test_translator.** Its reference solution is non-deterministic at checkpoint 8 sequentially, and fails 25–459 hidden tests per checkpoint in this environment. The rule is the preregistered one: only non-deterministic (or non-evaluable) problems are removed.
+- Reference failures kept (deterministic, handled by `strict_vs_reference`): dynamic_buffer checkpoints 2–4, env_manager checkpoint 3.
+
 ## Still open
 
 - Optional "A-upstream" sanity control (`just-solve.jinja` verbatim), outside the primary analysis, only if quota allows.

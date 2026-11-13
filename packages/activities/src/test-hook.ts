@@ -23,6 +23,11 @@
 //   ni le commit du candidat (`git add -A`) ni celui de fin de session ne le
 //   portent.
 //
+//   REGLAGES LOCAUX (II.2, durcissement, tous les bras).
+//   `<espace>/.claude/settings.local.json` est supprime avant chaque session :
+//   la CLI y lit aussi des reglages, dont `"disableAllHooks": true`, qui
+//   couperait le hook du projet.
+//
 // ET APRES LA SESSION (II.6) : les appels interceptes, que le hook consigne un
 // par fichier dans `<dossier du hook>/calls/`, sont persistes dans
 // `bench_test_hook_calls` puis retires.
@@ -392,6 +397,23 @@ export function purgeCliMemory(claudeConfigDir: string): void {
   walk(path.join(claudeConfigDir, 'projects'))
 }
 
+/** Reglages locaux du projet, lus par la CLI (dont `disableAllHooks`). */
+export const PROJECT_LOCAL_SETTINGS = path.join('.claude', 'settings.local.json')
+
+/** II.2 (durcissement) : `<espace>/.claude/settings.local.json` absent, quel
+ *  qu'il soit (fichier, lien ou dossier), avant chaque session, dans tous les
+ *  bras. Un `.claude` qui n'est pas un dossier ne peut pas le contenir ; il
+ *  n'est pas touche ici (le hook, s'il y en a un, le retablit). */
+export function removeProjectLocalSettings(workspaceDir: string): void {
+  const claudeDir = path.join(workspaceDir, '.claude')
+  try {
+    if (!fs.lstatSync(claudeDir).isDirectory()) return
+  } catch {
+    return
+  }
+  fs.rmSync(path.join(workspaceDir, PROJECT_LOCAL_SETTINGS), { recursive: true, force: true, maxRetries: 3 })
+}
+
 /** Avant chaque session du candidat (livraison et correction, tous bras). */
 export function prepareCandidateSessionConfig(input: {
   readonly workspaceDir: string
@@ -400,6 +422,7 @@ export function prepareCandidateSessionConfig(input: {
 }): void {
   writeAutoMemoryDisabled(input.claudeConfigDir)
   purgeCliMemory(input.claudeConfigDir)
+  removeProjectLocalSettings(input.workspaceDir)
   if (input.testHook !== null) installTestHook(input.workspaceDir, input.testHook)
 }
 

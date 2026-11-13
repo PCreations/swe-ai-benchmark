@@ -1,0 +1,522 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// @bench/activities — T95, ADR-027 (decisions 3, 4 et 6) : le rapport de
+// l'experience F-PLATFORM-NET a trois bras T (temoin), M (methode), H (methode
+// + hook), `net_analysis`, produit APRES COUP par `bench net-analysis` depuis la
+// seule campagne en base (aucune session, aucun service, aucun broker).
+//
+// LA CAMPAGNE : les trajectoires de `bench_pilot_conduct_trajectories` de la
+// campagne (et RIEN d'une autre campagne de la meme base) ; bras et repetition
+// d'une trajectoire : colonnes `arm` et `repetition` de ses lignes notees
+// (`bench_f_platform_pilot_periods`) ; periodes : les `period_index` distincts
+// de ces lignes ; tours : `bench_qa_gate_turns` (T86) ; ventilation, outils et
+// hook : `bench_token_ledger_costs`, `bench_token_ledger_tools` (T90) et
+// `bench_test_hook_calls` (T91) des sessions de TOUS les tours.
+//
+// LES MESURES d'une periode sont celles de T87 (`repetitionPeriod` : cout de
+// livraison verte = somme des jetons de tous les tours, rouges a l'entree du
+// tour 1 dont regressions, note de controle de la ligne notee) ; s'y ajoutent
+// le hook (appels interceptes, commandes chainees perdues) et les sous-agents.
+//
+// LE PRE-ENREGISTREMENT (ADR-027 decision 6) : H1_r = ln(cout M_r / cout T_r),
+// H2_r = ln(cout H_r / cout M_r), apparies par repetition ; t apparie
+// bilateral, IC a 95 % par Student (`oneSampleT`, T87) ; Holm sur deux
+// hypotheses (`holm`, T85).
+//
+// LA VENTILATION (ADR-027 decision 3) : par categorie, cout direct (sortie +
+// cache ecrit) et cout de persistance (cache lu), plus l'entree non cachee ;
+// onze categories toujours presentes ; somme = cout du perimetre.
+// ─────────────────────────────────────────────────────────────────────────────
+import { openS3ArtifactStore, putArtifact, s3TestServiceConfig } from '@bench/storage'
+
+import { runPlatformPsql, sqlLiteral } from './f-platform-checks-scoring.js'
+import { repetitionOfTrajectory, type FPlatformPilotPeriodRecord } from './f-platform-pilot-run.js'
+import type { QaGateTurn } from './f-platform-qa-gate.js'
+import { oneSampleT, repetitionPeriod, type RepetitionPeriod } from './f-platform-qa-report.js'
+import { holm, statOf } from './f-platform-xl-report.js'
+import { TOKEN_LEDGER_CATEGORIES } from './token-ledger.js'
+
+type Json = Record<string, unknown>
+
+/** Alpha global du pre-enregistrement. */
+export const NET_ALPHA = 0.05
+/** Schema de la sortie de `bench net-analysis`. */
+export const NET_ANALYSIS_RESULT_SCHEMA = 'bench.net_analysis.result/1'
+/** Bras de l'experience, dans l'ordre du rapport. */
+export const NET_ARMS = ['T', 'M', 'H'] as const
+
+export interface NetReportInput {
+  readonly postgresDatabase: string
+  readonly campaignId: string
+}
+
+/* ═══════════════════════════════════════════ lecture de la campagne ═══ */
+
+function rowsOf<T>(db: string, sql: string): T[] {
+  const out = runPlatformPsql(db, sql)
+  if (out === '') return []
+  return out
+    .split('\n')
+    .filter((l) => l.trim() !== '')
+    .map((l) => JSON.parse(l) as T)
+}
+
+/** Tables presentes dans la base (une table absente se lit vide). */
+function existingTables(db: string, names: readonly string[]): Set<string> {
+  const list = names.map((n) => sqlLiteral(n)).join(', ')
+  const out = runPlatformPsql(
+    db,
+    `SELECT c.relname FROM pg_class c JOIN pg_namespace s ON s.oid = c.relnamespace
+      WHERE c.relname IN (${list}) AND s.nspname = ANY (current_schemas(false)) AND c.relkind IN ('r', 'p', 'v')`,
+  )
+  return new Set(out.split('\n').map((l) => l.trim()).filter((l) => l !== ''))
+}
+
+interface PeriodRow extends FPlatformPilotPeriodRecord {
+  readonly trajectory_key: string
+  readonly arm: string | null
+  readonly repetition: number | null
+}
+
+interface SessionCost {
+  input: number
+  direct_output: number
+  direct_cache_creation: number
+  persistence: number
+}
+
+interface CampaignData {
+  readonly rows: PeriodRow[]
+  readonly turns: QaGateTurn[]
+  /** session -> categorie -> cout */
+  readonly costs: Map<string, Map<string, SessionCost>>
+  /** session -> { explore, other } */
+  readonly subagents: Map<string, { explore: number; other: number }>
+  /** session -> { intercepted, chained_lost } */
+  readonly hook: Map<string, { intercepted: number; chained_lost: number }>
+}
+
+function readCampaign(db: string, campaignId: string): CampaignData {
+  const T_TRAJ = 'bench_pilot_conduct_trajectories'
+  const T_ROWS = 'bench_f_platform_pilot_periods'
+  const T_TURNS = 'bench_qa_gate_turns'
+  const T_COSTS = 'bench_token_ledger_costs'
+  const T_TOOLS = 'bench_token_ledger_tools'
+  const T_HOOK = 'bench_test_hook_calls'
+  const present = existingTables(db, [T_TRAJ, T_ROWS, T_TURNS, T_COSTS, T_TOOLS, T_HOOK])
+  const empty: CampaignData = { rows: [], turns: [], costs: new Map(), subagents: new Map(), hook: new Map() }
+  if (!present.has(T_TRAJ) || !present.has(T_ROWS)) return empty
+
+  // Les trajectoires de LA campagne, seule table qui les y rattache.
+  const ofCampaign = `SELECT trajectory_key FROM ${T_TRAJ} WHERE campaign_id = ${sqlLiteral(campaignId)}`
+
+  const rows = rowsOf<PeriodRow>(
+    db,
+    `SELECT row_to_json(x) FROM (
+       SELECT p.trajectory_key, p.period_index, p.arm, p.repetition, p.seed, p.commit_sha, p.targeted, p.regressions, p.tokens, p.background
+         FROM ${T_ROWS} p
+        WHERE p.trajectory_key IN (${ofCampaign})
+        ORDER BY p.trajectory_key, p.period_index
+     ) x`,
+  ).map((r) => ({ ...r, regressions: [...(r.regressions ?? [])], targeted: { ...(r.targeted ?? {}) }, background: r.background ?? null }))
+
+  if (!present.has(T_TURNS)) return { ...empty, rows }
+  const turns = rowsOf<QaGateTurn>(
+    db,
+    `SELECT row_to_json(x) FROM (
+       SELECT trajectory_key, period_index, turn, red_clauses, commit_sha, tokens, qa_seed, session_id, workspace_dir, usage, raw_output, wall_ms
+         FROM ${T_TURNS}
+        WHERE trajectory_key IN (${ofCampaign})
+        ORDER BY trajectory_key, period_index, turn
+     ) x`,
+  )
+  // Les sessions de TOUS les tours de la campagne.
+  const sessions = `SELECT session_id FROM ${T_TURNS} WHERE trajectory_key IN (${ofCampaign})`
+
+  const costs = new Map<string, Map<string, SessionCost>>()
+  if (present.has(T_COSTS)) {
+    for (const r of rowsOf<{ session_id: string; category: string; i: number; o: number; w: number; r: number }>(
+      db,
+      `SELECT row_to_json(x) FROM (
+         SELECT session_id, category, SUM(input_tokens)::bigint AS i, SUM(direct_output_tokens)::bigint AS o,
+                SUM(direct_cache_creation_tokens)::bigint AS w, SUM(persistence_cache_read_tokens)::bigint AS r
+           FROM ${T_COSTS} WHERE session_id IN (${sessions})
+          GROUP BY session_id, category
+       ) x`,
+    )) {
+      const m = costs.get(r.session_id) ?? new Map<string, SessionCost>()
+      m.set(r.category, { input: Number(r.i), direct_output: Number(r.o), direct_cache_creation: Number(r.w), persistence: Number(r.r) })
+      costs.set(r.session_id, m)
+    }
+  }
+
+  const subagents = new Map<string, { explore: number; other: number }>()
+  if (present.has(T_TOOLS)) {
+    for (const r of rowsOf<{ session_id: string; explore: number; other: number }>(
+      db,
+      `SELECT row_to_json(x) FROM (
+         SELECT session_id,
+                COUNT(*) FILTER (WHERE category = 'Task:Explore') AS explore,
+                COUNT(*) FILTER (WHERE category = 'Task:autre') AS other
+           FROM ${T_TOOLS} WHERE session_id IN (${sessions})
+          GROUP BY session_id
+       ) x`,
+    )) {
+      subagents.set(r.session_id, { explore: Number(r.explore), other: Number(r.other) })
+    }
+  }
+
+  const hook = new Map<string, { intercepted: number; chained_lost: number }>()
+  if (present.has(T_HOOK)) {
+    for (const r of rowsOf<{ session_id: string; intercepted: number; chained_lost: number }>(
+      db,
+      `SELECT row_to_json(x) FROM (
+         SELECT session_id, COUNT(*) AS intercepted,
+                COALESCE(SUM(CASE WHEN jsonb_typeof(chained_lost) = 'array' THEN jsonb_array_length(chained_lost) ELSE 0 END), 0)::bigint AS chained_lost
+           FROM ${T_HOOK} WHERE session_id IN (${sessions})
+          GROUP BY session_id
+       ) x`,
+    )) {
+      hook.set(r.session_id, { intercepted: Number(r.intercepted), chained_lost: Number(r.chained_lost) })
+    }
+  }
+
+  return { rows, turns, costs, subagents, hook }
+}
+
+/* ═══════════════════════════════════════════ la ventilation ═══ */
+
+type Breakdown = { total: number; categories: Record<string, Json> }
+
+function emptyQuads(): Map<string, SessionCost> {
+  return new Map(TOKEN_LEDGER_CATEGORIES.map((c) => [c, { input: 0, direct_output: 0, direct_cache_creation: 0, persistence: 0 }]))
+}
+
+function addSession(acc: Map<string, SessionCost>, costs: Map<string, SessionCost> | undefined): void {
+  if (costs === undefined) return
+  for (const [c, q] of costs) {
+    const a = acc.get(c) ?? { input: 0, direct_output: 0, direct_cache_creation: 0, persistence: 0 }
+    a.input += q.input
+    a.direct_output += q.direct_output
+    a.direct_cache_creation += q.direct_cache_creation
+    a.persistence += q.persistence
+    acc.set(c, a)
+  }
+}
+
+function breakdownOf(acc: Map<string, SessionCost>): Breakdown {
+  const totalOf = (q: SessionCost): number => q.input + q.direct_output + q.direct_cache_creation + q.persistence
+  let total = 0
+  for (const q of acc.values()) total += totalOf(q)
+  // Les onze categories d'abord, dans l'ordre de T90 ; une categorie inconnue suit.
+  const names = [...TOKEN_LEDGER_CATEGORIES, ...[...acc.keys()].filter((c) => !(TOKEN_LEDGER_CATEGORIES as readonly string[]).includes(c)).sort()]
+  const categories: Record<string, Json> = {}
+  for (const c of names) {
+    const q = acc.get(c) ?? { input: 0, direct_output: 0, direct_cache_creation: 0, persistence: 0 }
+    const t = totalOf(q)
+    categories[c] = {
+      input: q.input,
+      direct_output: q.direct_output,
+      direct_cache_creation: q.direct_cache_creation,
+      direct: q.direct_output + q.direct_cache_creation,
+      persistence: q.persistence,
+      total: t,
+      share: total > 0 ? t / total : 0,
+    }
+  }
+  return { total, categories }
+}
+
+function testShareOf(b: Breakdown): { tokens: number; total: number; share: number } {
+  const e = b.categories['Bash:tests']
+  const tokens = typeof e?.['total'] === 'number' ? e['total'] : 0
+  return { tokens, total: b.total, share: b.total > 0 ? tokens / b.total : 0 }
+}
+
+/* ═══════════════════════════════════════════ le rapport ═══ */
+
+interface NetPeriod extends RepetitionPeriod {
+  readonly sessions: readonly string[]
+}
+
+interface ArmData {
+  readonly byRepetition: Map<number, { trajectory_key: string; periods: Map<number, NetPeriod> }>
+}
+
+const sum = (xs: readonly number[]): number => xs.reduce((a, b) => a + b, 0)
+const costOf = (e: RepetitionPeriod): number => sum(e.turnTokens)
+
+export function fPlatformNetReport(input: NetReportInput): Json {
+  const data = readCampaign(input.postgresDatabase, input.campaignId)
+  const periods = [...new Set(data.rows.map((r) => r.period_index))].sort((a, b) => a - b)
+
+  const turnsOf = new Map<string, QaGateTurn[]>()
+  for (const t of data.turns) {
+    const k = `${t.trajectory_key}\u0000${String(t.period_index)}`
+    const l = turnsOf.get(k) ?? []
+    l.push(t)
+    turnsOf.set(k, l)
+  }
+
+  /* ── bras -> repetition -> periode ── */
+  const arms = new Map<string, ArmData>()
+  for (const row of data.rows) {
+    const arm = row.arm
+    if (arm === null || arm === '') continue
+    const r = row.repetition ?? repetitionOfTrajectory(row.trajectory_key)
+    if (r === null) continue
+    const d = arms.get(arm) ?? { byRepetition: new Map() }
+    arms.set(arm, d)
+    const e = d.byRepetition.get(r) ?? { trajectory_key: row.trajectory_key, periods: new Map<number, NetPeriod>() }
+    d.byRepetition.set(r, e)
+    const turns = [...(turnsOf.get(`${row.trajectory_key}\u0000${String(row.period_index)}`) ?? [])].sort((a, b) => a.turn - b.turn)
+    e.periods.set(row.period_index, { ...repetitionPeriod(r, row, turns), sessions: turns.map((t) => t.session_id) })
+  }
+  const armNames = [...NET_ARMS, ...[...arms.keys()].filter((a) => !(NET_ARMS as readonly string[]).includes(a)).sort()]
+  const repsOf = (d: ArmData | undefined): number[] => (d === undefined ? [] : [...d.byRepetition.keys()].sort((a, b) => a - b))
+
+  /** Cout d'une trajectoire : somme sur les periodes de la campagne ; null si une periode manque. */
+  const trajectoryCost = (d: ArmData | undefined, r: number): number | null => {
+    const e = d?.byRepetition.get(r)
+    if (e === undefined || periods.length === 0) return null
+    let s = 0
+    for (const n of periods) {
+      const p = e.periods.get(n)
+      if (p === undefined) return null
+      s += costOf(p)
+    }
+    return s
+  }
+
+  const hookOf = (e: NetPeriod): { intercepted: number; chained_lost: number } => {
+    let intercepted = 0
+    let chained = 0
+    for (const s of e.sessions) {
+      const h = data.hook.get(s)
+      if (h === undefined) continue
+      intercepted += h.intercepted
+      chained += h.chained_lost
+    }
+    return { intercepted, chained_lost: chained }
+  }
+  const subagentsOf = (e: NetPeriod): { explore: number; other: number } => {
+    let explore = 0
+    let other = 0
+    for (const s of e.sessions) {
+      const x = data.subagents.get(s)
+      if (x === undefined) continue
+      explore += x.explore
+      other += x.other
+    }
+    return { explore, other }
+  }
+  const controlSatisfied = (e: RepetitionPeriod): number => Object.values(e.row.targeted).filter((v) => v.score === 1).length
+  const correctionShare = (e: RepetitionPeriod): number => (costOf(e) > 0 ? sum(e.turnTokens.slice(1)) / costOf(e) : 0)
+
+  /* ── par bras ── */
+  const costsOut: Json = {}
+  const byArm: Json = {}
+  const armBreakdowns = new Map<string, Breakdown>()
+  const periodBreakdowns = new Map<string, Map<number, Breakdown>>()
+  for (const a of armNames) {
+    const d = arms.get(a)
+    const reps = repsOf(d)
+    costsOut[a] = reps.map((r) => ({ repetition: r, trajectory_key: d?.byRepetition.get(r)?.trajectory_key, tokens: trajectoryCost(d, r) }))
+    const armAcc = emptyQuads()
+    const perPeriod = new Map<number, Breakdown>()
+    const periodsOut: Json[] = []
+    for (const n of periods) {
+      const entries = reps.map((r) => d?.byRepetition.get(r)?.periods.get(n)).filter((e): e is NetPeriod => e !== undefined)
+      const acc = emptyQuads()
+      for (const e of entries) for (const s of e.sessions) addSession(acc, data.costs.get(s))
+      for (const e of entries) for (const s of e.sessions) addSession(armAcc, data.costs.get(s))
+      const breakdown = breakdownOf(acc)
+      perPeriod.set(n, breakdown)
+      periodsOut.push({
+        period: n,
+        period_key: `P${String(n).padStart(2, '0')}`,
+        cost: statOf(entries.map(costOf)),
+        delivery_cost: statOf(entries.map((e) => e.turnTokens[0] ?? 0)),
+        correction_share: statOf(entries.map(correctionShare)),
+        turns: statOf(entries.map((e) => e.turnTokens.length)),
+        red_at_turn0: statOf(entries.map((e) => e.red.length)),
+        regressions_at_turn0: statOf(entries.map((e) => e.regressions.length)),
+        control_satisfied: statOf(entries.map(controlSatisfied)),
+        control_regressions: statOf(entries.map((e) => e.row.regressions.length)),
+        hook_intercepted: statOf(entries.map((e) => hookOf(e).intercepted)),
+        hook_chained_lost: statOf(entries.map((e) => hookOf(e).chained_lost)),
+        subagent_explore: statOf(entries.map((e) => subagentsOf(e).explore)),
+        subagent_other: statOf(entries.map((e) => subagentsOf(e).other)),
+        breakdown,
+        repetitions: entries.map((e) => ({
+          repetition: e.repetition,
+          trajectory_key: d?.byRepetition.get(e.repetition)?.trajectory_key,
+          tokens: costOf(e),
+          delivery_tokens: e.turnTokens[0] ?? 0,
+          correction_tokens: sum(e.turnTokens.slice(1)),
+          correction_share: correctionShare(e),
+          turns: e.turnTokens.length,
+          red_at_turn0: [...e.red],
+          regressions_at_turn0: [...e.regressions],
+          control: {
+            seed: e.row.seed,
+            commit_sha: e.row.commit_sha,
+            satisfied: controlSatisfied(e),
+            total: Object.keys(e.row.targeted).length,
+            regressions: [...e.row.regressions],
+          },
+          hook: hookOf(e),
+          subagents: subagentsOf(e),
+        })),
+      })
+    }
+    const breakdown = breakdownOf(armAcc)
+    armBreakdowns.set(a, breakdown)
+    periodBreakdowns.set(a, perPeriod)
+    byArm[a] = {
+      trajectories: reps.map((r) => ({ repetition: r, trajectory_key: d?.byRepetition.get(r)?.trajectory_key })),
+      total_cost: sum(reps.map((r) => sum(periods.map((n) => {
+        const p = d?.byRepetition.get(r)?.periods.get(n)
+        return p === undefined ? 0 : costOf(p)
+      })))),
+      breakdown,
+      periods: periodsOut,
+    }
+  }
+
+  /* ── H1 et H2, apparies par repetition ── */
+  const logRatio = (num: string, den: string): { repetition: number; value: number }[] => {
+    const dn = arms.get(num)
+    const dd = arms.get(den)
+    const out: { repetition: number; value: number }[] = []
+    for (const r of repsOf(dd)) {
+      const x = trajectoryCost(dn, r)
+      const y = trajectoryCost(dd, r)
+      if (x === null || y === null || !(x > 0) || !(y > 0)) continue
+      out.push({ repetition: r, value: Math.log(x / y) })
+    }
+    return out
+  }
+  const h1 = oneSampleT(logRatio('M', 'T'))
+  const h2 = oneSampleT(logRatio('H', 'M'))
+  const pOf = (x: Json): number | null => (typeof x['p'] === 'number' ? x['p'] : null)
+  const [p1, p2] = holm([pOf(h1), pOf(h2)])
+  const decide = (p: number | null | undefined): boolean | null => (typeof p === 'number' ? p < NET_ALPHA : null)
+
+  /* ── part de Bash:tests dans M contre celle du hook dans H ── */
+  const shareOf = (b: Breakdown | undefined): { tokens: number; total: number; share: number } =>
+    b === undefined ? { tokens: 0, total: 0, share: 0 } : testShareOf(b)
+  const tsM = shareOf(armBreakdowns.get('M'))
+  const tsH = shareOf(armBreakdowns.get('H'))
+
+  return {
+    alpha: NET_ALPHA,
+    campaign_id: input.campaignId,
+    arms: armNames,
+    hypotheses: ['H1', 'H2'],
+    correction: 'holm',
+    cost_measure: 'tokens_total_all_turns',
+    periods,
+    categories: [...TOKEN_LEDGER_CATEGORIES],
+    definitions: {
+      cost: 'cout de livraison verte : somme des jetons (total) de tous les tours persistes de la periode (livraison et corrections) ; cout d une trajectoire : somme sur les periodes de la campagne ; cout total d un bras : somme de ses trajectoires',
+      correction_share: 'jetons des tours >= 1 / cout de livraison verte',
+      red_at_turn0: 'clauses rouges a l entree du tour 1 ([] sans tour 1) ; regressions : celles entrees en vigueur avant la periode',
+      control: 'note de controle : ligne notee de la periode ; satisfied = clauses ciblees de score 1 ; total = clauses ciblees',
+      hook: 'intercepted = appels de bench_test_hook_calls des sessions de la periode ; chained_lost = somme des longueurs de chained_lost',
+      subagents: 'explore / other = appels de categorie Task:Explore / Task:autre des sessions de la periode',
+      H1: 'ln(cout M / cout T) par repetition (apparie) ; t apparie bilateral, ddl n-1, IC a 95 % par Student',
+      H2: 'ln(cout H / cout M) par repetition (apparie) ; t apparie bilateral, ddl n-1, IC a 95 % par Student',
+      holm: 'Holm sur deux hypotheses (H1, H2) ; reject = p_holm < alpha',
+      breakdown: 'par categorie : input (entree non cachee), direct = sortie + cache ecrit, persistence = cache lu ; total = input + direct + persistence',
+      test_share: 'jetons de Bash:tests / cout total du perimetre, bras M (methode) contre bras H (hook)',
+    },
+    costs: costsOut,
+    H1: { ...h1, p_holm: p1 ?? null, reject: decide(p1) },
+    H2: { ...h2, p_holm: p2 ?? null, reject: decide(p2) },
+    by_arm: byArm,
+    test_share: {
+      M: tsM,
+      H: tsH,
+      difference: tsH.share - tsM.share,
+      periods: periods.map((n) => ({
+        period: n,
+        M: shareOf(periodBreakdowns.get('M')?.get(n)),
+        H: shareOf(periodBreakdowns.get('H')?.get(n)),
+      })),
+    },
+  }
+}
+
+/* ═══════════════════════════════════════════ le rapport texte ═══ */
+
+const fmt = (v: unknown, digits = 6): string => (typeof v === 'number' && Number.isFinite(v) ? (Number.isInteger(v) ? String(v) : v.toFixed(digits)) : 'n/a')
+
+/** Rapport en texte ; ses lignes fixes (II.1 de la suite T95) y sont telles quelles. */
+export function netAnalysisText(na: Json): string {
+  const lines: string[] = []
+  lines.push(`Rapport net_analysis -- campagne ${String(na['campaign_id'] ?? '')}`)
+  lines.push(`alpha ${fmt(na['alpha'], 2)} ; periodes ${JSON.stringify(na['periods'])}`)
+  lines.push('')
+  const hyp = (key: 'H1' | 'H2', label: string): void => {
+    const h = (na[key] ?? {}) as Json
+    lines.push(`${key} ${label} : ${h['reject'] === true ? 'rejetee' : 'non rejetee'}`)
+    const ci = Array.isArray(h['ci95']) ? (h['ci95'] as unknown[]) : []
+    lines.push(
+      `  n ${fmt(h['n'])}, moyenne ${fmt(h['mean'])}, sd ${fmt(h['sd'])}, IC95 [${fmt(ci[0])} ; ${fmt(ci[1])}], t ${fmt(h['t'])}, ddl ${fmt(h['df'])}, p ${fmt(h['p'])}, p Holm ${fmt(h['p_holm'])}`,
+    )
+    if (typeof h['p'] !== 'number') lines.push('  (non calculable : moins de deux repetitions appariees ou ecart-type nul)')
+  }
+  hyp('H1', 'ln(M/T)')
+  hyp('H2', 'ln(H/M)')
+  lines.push('')
+  const byArm = (na['by_arm'] ?? {}) as Record<string, Json>
+  const arms = Array.isArray(na['arms']) ? (na['arms'] as string[]) : Object.keys(byArm)
+  for (const a of arms) {
+    const e = byArm[a]
+    if (e === undefined) continue
+    lines.push(`bras ${a} : cout total ${fmt(e['total_cost'])}`)
+  }
+  lines.push('')
+  for (const a of arms) {
+    const e = byArm[a]
+    if (e === undefined) continue
+    lines.push(`== bras ${a}`)
+    for (const p of (Array.isArray(e['periods']) ? e['periods'] : []) as Json[]) {
+      const m = (k: string): string => fmt(((p[k] ?? {}) as Json)['mean'], 4)
+      lines.push(
+        `  ${String(p['period_key'])} : cout ${m('cost')}, corrections ${m('correction_share')}, tours ${m('turns')}, rouges ${m('red_at_turn0')} dont regressions ${m('regressions_at_turn0')}, controle ${m('control_satisfied')} (regressions ${m('control_regressions')}), hook ${m('hook_intercepted')} appels / ${m('hook_chained_lost')} chainees perdues, Explore ${m('subagent_explore')}, autres sous-agents ${m('subagent_other')}`,
+      )
+    }
+    const b = (e['breakdown'] ?? {}) as Json
+    const cats = (b['categories'] ?? {}) as Record<string, Json>
+    lines.push(`  ventilation (total ${fmt(b['total'])}) :`)
+    for (const [c, q] of Object.entries(cats)) {
+      lines.push(`    ${c} : entree ${fmt(q['input'])}, direct ${fmt(q['direct'])}, persistance ${fmt(q['persistence'])}, total ${fmt(q['total'])} (${fmt(q['share'], 4)})`)
+    }
+  }
+  const ts = (na['test_share'] ?? {}) as Json
+  lines.push('')
+  lines.push(`part de Bash:tests : M ${fmt((ts['M'] as Json | undefined)?.['share'])}, H ${fmt((ts['H'] as Json | undefined)?.['share'])}, difference H - M ${fmt(ts['difference'])}`)
+  return `${lines.join('\n')}\n`
+}
+
+/* ═══════════════════════════════════════════ la commande ═══ */
+
+export interface NetAnalysisInput extends NetReportInput {
+  readonly s3Bucket: string
+}
+
+/** `bench net-analysis` : rapport depuis la base, artefacts JSON et texte dans le stockage objet reel. */
+export async function runNetAnalysis(input: NetAnalysisInput): Promise<Json> {
+  const netAnalysis = fPlatformNetReport(input)
+  const cfg = await s3TestServiceConfig()
+  const store = await openS3ArtifactStore({ ...cfg, prefix: `t95/${input.s3Bucket}/${input.campaignId}` })
+  const json = await putArtifact(store, Buffer.from(JSON.stringify(netAnalysis), 'utf8'))
+  const text = await putArtifact(store, Buffer.from(netAnalysisText(netAnalysis), 'utf8'))
+  return {
+    schema: NET_ANALYSIS_RESULT_SCHEMA,
+    campaign_id: input.campaignId,
+    net_analysis: netAnalysis,
+    artifacts: { json: json.ref, text: text.ref },
+  }
+}

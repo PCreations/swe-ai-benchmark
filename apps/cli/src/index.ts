@@ -76,6 +76,7 @@ import {
   runCampaignOps,
   runDistributionBounded,
   runDoctorProbes,
+  runNetAnalysis,
   runPeriodOnce,
   runPeriodOnceClaudeCli,
   runPilot,
@@ -349,6 +350,16 @@ const USAGE = `bench — commandes de campagne
 
         --campaign-id                   identite de la TRAJECTOIRE
         --postgres-database             base PostgreSQL reelle a utiliser
+
+  net-analysis --campaign-id <id> --postgres-database <db> --s3-bucket <seau>
+        Rapport de l'experience F-PLATFORM-NET a trois bras T, M, H (T95,
+        ADR-027), produit apres coup depuis la SEULE campagne en base :
+        H1 = ln(M/T) et H2 = ln(H/M) apparies (t, IC a 95 %, Holm),
+        ventilation des jetons par bras, periode et categorie (cout direct et
+        de persistance), hook et sous-agents. Rend sur stdout
+        { schema: 'bench.net_analysis.result/1', net_analysis, artifacts } et
+        depose le JSON et le texte dans le stockage objet reel
+        (prefixe t95/<seau>/<id>).
 
   plan-distribution --campaign-id <id> --mode <mode> --parents <N>
                      --scenarios <N> --configurations <N> --repetitions <N>
@@ -1537,6 +1548,22 @@ async function commandCandidateControlReport(argv: readonly string[]): Promise<n
   return 0
 }
 
+/* ──────────────────────────────── `net-analysis` (T95, ADR-027) */
+
+async function commandNetAnalysis(argv: readonly string[]): Promise<number> {
+  const flags = parseFlags(argv)
+  const campaignId = flags.get('campaign-id')
+  const postgresDatabase = flags.get('postgres-database')
+  const s3Bucket = flags.get('s3-bucket')
+  if (campaignId === undefined || postgresDatabase === undefined || s3Bucket === undefined) {
+    process.stderr.write('bench net-analysis exige --campaign-id, --postgres-database et --s3-bucket\n')
+    return 1
+  }
+  const result = await runNetAnalysis({ campaignId, postgresDatabase, s3Bucket })
+  process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
+  return 0
+}
+
 /* ──────────────────────────────── `plan-distribution` (T40, L505-L512) */
 //
 // Lit les dix drapeaux requis, refuse si l'un manque (même discipline que
@@ -1907,6 +1934,7 @@ async function main(): Promise<number> {
   if (command === 'candidate-period') return commandCandidatePeriod(rest)
   if (command === 'candidate-control-period') return commandCandidateControlPeriod(rest)
   if (command === 'candidate-control-report') return commandCandidateControlReport(rest)
+  if (command === 'net-analysis') return commandNetAnalysis(rest)
   if (command === 'plan-distribution') return commandPlanDistribution(rest)
   if (command === 'distribution-run-bounded') return commandDistributionRunBounded(rest)
   if (command === 'distribution-resume') return commandDistributionResume(rest)

@@ -722,6 +722,20 @@ export type { FPlatformQaReportInput, QaReportTrajectory } from './f-platform-qa
 export { XL_QA_ALPHA, XL_QA_EXPERIENCE_XL_SOURCE, fPlatformXlQaReport } from './f-platform-xl-qa-report.js'
 export type { FPlatformXlQaReportInput, XlQaReportTrajectory } from './f-platform-xl-qa-report.js'
 
+/* ── T95 (ADR-027) : rapport de l'experience F-PLATFORM-NET a trois bras
+   (`net_analysis`, `bench net-analysis`) -- H1 = ln(M/T) et H2 = ln(H/M)
+   apparies, Holm, ventilation des jetons en cout direct et de persistance,
+   hook et sous-agents (f-platform-net-report.ts). */
+export {
+  NET_ALPHA,
+  NET_ANALYSIS_RESULT_SCHEMA,
+  NET_ARMS,
+  fPlatformNetReport,
+  netAnalysisText,
+  runNetAnalysis,
+} from './f-platform-net-report.js'
+export type { NetAnalysisInput, NetReportInput } from './f-platform-net-report.js'
+
 /* ── T77 : la calibration avant toute campagne (ADR-021 decision 6,
    L222-L228) — calibration d'une source de clauses F-PLATFORM par un candidat
    de reference (notateurs de T74 + completude de docs/spec.md de T73),

@@ -108,8 +108,8 @@ interface ArmData {
   readonly byRepetition: Map<number, { trajectory_key: string; periods: Map<number, RepetitionPeriod> }>
 }
 
-/** t apparié (un échantillon) : moyenne, sd, IC, t, ddl, p ; champs nuls sous deux valeurs ou sd nulle. */
-function oneSampleT(values: readonly { repetition: number; value: number }[]): Json {
+/** t apparié (un échantillon) : moyenne, sd, IC, t, ddl, p ; champs nuls sous deux valeurs ou sd nulle. Repris par T95. */
+export function oneSampleT(values: readonly { repetition: number; value: number }[]): Json {
   const xs = values.map((v) => v.value)
   const n = xs.length
   const m = n > 0 ? mean(xs) : null

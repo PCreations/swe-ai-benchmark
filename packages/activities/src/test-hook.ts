@@ -41,6 +41,10 @@ export const TEST_HOOK_MESSAGE_MAX_BYTES = 1500
 /** II.3 (= T90 II.3, `Bash:tests`). */
 export const TEST_HOOK_COMMAND_PATTERN = /\bnpm (run )?test\b|\bnode --test\b|\bnpx (vitest|jest)\b/
 
+/** T93 : fichier, dans le dossier du hook (hors de l'espace), des variables
+ *  du service de la trajectoire que le hook ajoute a l'environnement des tests. */
+export const TEST_HOOK_SERVICE_ENV_FILENAME = 'service-env.json'
+
 /** Dossier, sous `--candidate-workspace-root`, des hooks des trajectoires :
  *  un FRERE des espaces de travail, jamais dans l'un d'eux. */
 const TEST_HOOK_ROOT_DIRNAME = '.bench-test-hook'
@@ -57,8 +61,9 @@ const TEST_HOOK_TIMEOUT_S = 900
  * texte brut. Lu par la CLI comme un hook `PreToolUse` sur `Bash` :
  *   - commande sans maillon de tests (II.3) : sortie 0, stdout vide ;
  *   - sinon : execute le PREMIER maillon de tests, tel qu'ecrit, par `sh -c`
- *     dans l'espace (cwd recu sur stdin) avec l'environnement de la session ;
- *     consigne l'appel ; rend `deny` et le message de II.5 ; sortie 0.
+ *     dans l'espace (cwd recu sur stdin) avec l'environnement de la session
+ *     (plus, T93, les variables de `service-env.json` du dossier du hook quand
+ *     le banc en a ecrit un : PORT, DATABASE_URL, KAFKA_BROKERS) ; consigne l'appel ; rend `deny` et le message de II.5 ; sortie 0.
  */
 export const TEST_HOOK_SCRIPT = String.raw`#!/usr/bin/env node
 // Hook PreToolUse du banc (T91, ADR-027 decision 4) : ecrit par le moteur, hors
@@ -73,6 +78,9 @@ const RE_TESTS = /\bnpm (run )?test\b|\bnode --test\b|\bnpx (vitest|jest)\b/;
 const MAX_OCTETS = 1500;
 const ACCENT = String.fromCharCode(96);
 const APPELS = join(dirname(fileURLToPath(import.meta.url)), 'calls');
+// T93 : variables du service de la trajectoire (PORT, DATABASE_URL,
+// KAFKA_BROKERS), ecrites par le banc a cote du script, hors de l'espace.
+const SERVICE_ENV = join(dirname(fileURLToPath(import.meta.url)), 'service-env.json');
 const octets = (s) => Buffer.byteLength(s, 'utf8');
 
 /** Maillons de la commande : decoupe sur &&, ||, ;, | et fins de ligne, hors guillemets. */
@@ -193,7 +201,17 @@ const autres = ms.filter((_, i) => i !== iTests);
 const cwd = typeof entree.cwd === 'string' && entree.cwd !== '' ? entree.cwd : process.cwd();
 
 const t0 = process.hrtime.bigint();
-const r = spawnSync('sh', ['-c', maillonTests], { cwd, env: process.env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024, timeout: 840000 });
+let envTests = process.env;
+try {
+  const v = JSON.parse(readFileSync(SERVICE_ENV, 'utf8'));
+  if (v !== null && typeof v === 'object' && !Array.isArray(v)) {
+    envTests = { ...process.env };
+    for (const [k, x] of Object.entries(v)) if (typeof x === 'string') envTests[k] = x;
+  }
+} catch {
+  /* aucun service declare pour la trajectoire : environnement de la session seul */
+}
+const r = spawnSync('sh', ['-c', maillonTests], { cwd, env: envTests, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024, timeout: 840000 });
 const duree = Math.max(1, Math.round(Number(process.hrtime.bigint() - t0) / 1e6));
 const sortie = r.stdout === null || r.stdout === undefined ? '' : r.stdout;
 const erreurs = r.stderr === null || r.stderr === undefined ? '' : r.stderr;
@@ -253,6 +271,11 @@ export interface TestHookInstall {
   readonly dir: string
   readonly script: string
   readonly callsDir: string
+}
+
+/** T93 : chemin du fichier des variables du service d'une installation. */
+export function testHookServiceEnvFile(install: TestHookInstall): string {
+  return path.join(install.dir, TEST_HOOK_SERVICE_ENV_FILENAME)
 }
 
 /** Dossier du hook d'une trajectoire : `<racine>/.bench-test-hook/<sous-dossier>`

@@ -18,7 +18,17 @@
 //                   compris, acks = -1 (acquitté par toutes les répliques en
 //                   synchronisation) ;
 //   Fetch v4        lecture d'une partition à partir d'un offset ;
-//   ListOffsets v1  premier offset disponible (reprise après une rétention).
+//   ListOffsets v1  premier offset disponible (reprise après une rétention)
+//                   et dernier offset ;
+//
+// T93 (ADR-027, ressources de la trajectoire) y ajoute l'ADMINISTRATION des
+// topics par le BANC (le service du candidat n'en crée aucun), toujours en
+// versions non flexibles servies par Kafka 4.x :
+//
+//   Metadata v4       liste de tous les topics (topics = null) ;
+//   CreateTopics v4   création (une partition, facteur de réplication 1) ;
+//   DeleteTopics v3   suppression ;
+//   DeleteRecords v1  vidage d'une partition jusqu'à son dernier offset.
 //
 // Ce que ce client NE fait PAS : groupes de consommateurs, transactions,
 // compression autre que gzip à la lecture, SASL/TLS. Le service n'en a pas
@@ -233,13 +243,18 @@ const KAFKA_ERROR_NAMES: Record<number, string> = {
   19: 'NOT_ENOUGH_REPLICAS',
   20: 'NOT_ENOUGH_REPLICAS_AFTER_APPEND',
   35: 'UNSUPPORTED_VERSION',
+  36: 'TOPIC_ALREADY_EXISTS',
+  37: 'INVALID_PARTITIONS',
+  38: 'INVALID_REPLICATION_FACTOR',
+  41: 'NOT_CONTROLLER',
 }
 export const KAFKA_OFFSET_OUT_OF_RANGE = 1
 export const KAFKA_UNKNOWN_TOPIC_OR_PARTITION = 3
+export const KAFKA_TOPIC_ALREADY_EXISTS = 36
 
 /* ═══════════════════════════════════════════════════════ une connexion */
 
-const API = { produce: 0, fetch: 1, listOffsets: 2, metadata: 3 } as const
+const API = { produce: 0, fetch: 1, listOffsets: 2, metadata: 3, createTopics: 19, deleteTopics: 20, deleteRecords: 21 } as const
 
 interface Pending {
   resolve: (b: Buffer) => void
@@ -651,6 +666,99 @@ export class KafkaWireClient {
       }
     }
     return offset
+  }
+
+  /** Dernier offset (high watermark) de la partition 0 (ListOffsets v1, temps -1). */
+  async latestOffset(topic: string): Promise<bigint> {
+    const body = new Writer().int32(-1).int32(1).string(topic).int32(1).int32(0).int64(-1n).build()
+    const r = await this.onLeader(topic, API.listOffsets, 1, body)
+    let offset = 0n
+    for (const t of r.array(() => ({ name: r.string(), parts: r.array(() => ({ index: r.int32(), error: r.int16(), ts: r.int64(), offset: r.int64() })) }))) {
+      for (const p of t.parts) {
+        if (p.error !== 0) throw new KafkaBrokerError(p.error, `listOffsets ${topic}`)
+        offset = p.offset
+      }
+    }
+    return offset
+  }
+
+  /* ── administration des topics (T93) ── */
+
+  /** Tous les topics du broker (Metadata v4, topics = null), hors topics
+   *  internes, avec leurs partitions (index et leader, -1 sans leader). */
+  async listTopics(): Promise<Array<{ name: string; partitions: Array<{ index: number; leader: number; error: number }> }>> {
+    const body = new Writer().int32(-1).int8(0).build()
+    const r = await this.bootstrapRequest(API.metadata, 4, body)
+    r.int32() // throttle
+    r.array(() => ({ id: r.int32(), host: r.string(), port: r.int32(), rack: r.string() }))
+    r.string() // cluster_id
+    r.int32() // controller_id
+    const topics = r.array(() => {
+      const error = r.int16()
+      const name = r.string() ?? ''
+      const internal = r.int8() !== 0
+      const partitions = r.array(() => {
+        const perr = r.int16()
+        const index = r.int32()
+        const leader = r.int32()
+        r.array(() => r.int32())
+        r.array(() => r.int32())
+        return { index, leader, error: perr }
+      })
+      return { error, name, internal, partitions }
+    })
+    return topics.filter((t) => !t.internal && t.error === 0).map((t) => ({ name: t.name, partitions: t.partitions }))
+  }
+
+  /** Crée les topics absents (CreateTopics v4) ; un topic déjà présent n'est
+   *  pas une erreur. Rend les noms effectivement créés. */
+  async createTopics(names: readonly string[], numPartitions = 1, replicationFactor = 1): Promise<string[]> {
+    if (names.length === 0) return []
+    const w = new Writer().int32(names.length)
+    for (const n of names) w.string(n).int32(numPartitions).int16(replicationFactor).int32(0).int32(0)
+    w.int32(this.timeoutMs).int8(0)
+    const r = await this.bootstrapRequest(API.createTopics, 4, w.build())
+    r.int32() // throttle
+    const crees: string[] = []
+    for (const t of r.array(() => ({ name: r.string() ?? '', error: r.int16(), message: r.string() }))) {
+      if (t.error === 0) crees.push(t.name)
+      else if (t.error !== KAFKA_TOPIC_ALREADY_EXISTS) throw new KafkaBrokerError(t.error, `createTopics ${t.name}${t.message === null ? '' : ` : ${t.message}`}`)
+    }
+    return crees
+  }
+
+  /** Supprime les topics (DeleteTopics v3) ; un topic absent n'est pas une erreur. */
+  async deleteTopics(names: readonly string[]): Promise<void> {
+    if (names.length === 0) return
+    const w = new Writer().int32(names.length)
+    for (const n of names) w.string(n)
+    w.int32(this.timeoutMs)
+    const r = await this.bootstrapRequest(API.deleteTopics, 3, w.build())
+    r.int32() // throttle
+    for (const t of r.array(() => ({ name: r.string() ?? '', error: r.int16() }))) {
+      if (t.error !== 0 && t.error !== KAFKA_UNKNOWN_TOPIC_OR_PARTITION) throw new KafkaBrokerError(t.error, `deleteTopics ${t.name}`)
+      this.leaders.delete(t.name)
+    }
+  }
+
+  /** Vide les partitions données d'un topic jusqu'à leur dernier offset
+   *  (DeleteRecords v1, offset -1 = high watermark). Nœud unique : la requête
+   *  part vers le leader de la partition 0. */
+  async deleteAllRecords(topic: string, partitions: readonly number[] = [0]): Promise<void> {
+    if (partitions.length === 0) return
+    const w = new Writer().int32(1).string(topic).int32(partitions.length)
+    for (const p of partitions) w.int32(p).int64(-1n)
+    w.int32(this.timeoutMs)
+    const r = await this.onLeader(topic, API.deleteRecords, 1, w.build())
+    r.int32() // throttle
+    for (const t of r.array(() => ({ name: r.string(), parts: r.array(() => ({ index: r.int32(), low: r.int64(), error: r.int16() })) }))) {
+      for (const p of t.parts) {
+        if (p.error !== 0) {
+          this.leaders.delete(topic)
+          throw new KafkaBrokerError(p.error, `deleteRecords ${topic}[${String(p.index)}]`)
+        }
+      }
+    }
   }
 
   close(): void {

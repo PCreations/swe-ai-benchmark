@@ -803,6 +803,8 @@ export {
   PLATFORM_NET_CORRESPONDENCE_SCHEMA,
   PLATFORM_NET_FROZEN_ROOT,
   PLATFORM_NET_PERIOD_COUNT,
+  PLATFORM_NET_SERVICE_DOC,
+  PLATFORM_NET_SERVICE_DOC_PATH,
   PlatformNetSourceError,
   loadPlatformNetSource,
   platformNetFrozenRootDir,
@@ -819,3 +821,31 @@ export {
 export type { PlatformNetServeOptions, PlatformNetServer } from './f-platform-net-service.js'
 export { KafkaBrokerError, KafkaProtocolError, KafkaWireClient, crc32c, decodeRecordBatches, encodeRecordBatch } from './kafka-wire.js'
 export type { FetchResult, KafkaClientOptions, KafkaRecordIn, KafkaRecordOut } from './kafka-wire.js'
+
+/* ── T93 (ADR-027 decisions 1, 2 et 4) : le service du candidat -- role, base
+   et topics propres a la trajectoire, `npm start` pret apres GET /health 200,
+   arret propre puis force, remise a zero, `.env` et hook de T91 avec les
+   valeurs de la trajectoire. */
+export {
+  CANDIDATE_SERVICE_ENV_FILE,
+  CANDIDATE_SERVICE_NOT_READY,
+  CANDIDATE_SERVICE_READY_TIMEOUT_MS,
+  CANDIDATE_SERVICE_STOP_GRACE_MS,
+  CandidateServiceNotReadyError,
+  TRAJECTORY_SERVICE_REGISTRY_TABLE,
+  candidateServiceEnvText,
+  prepareCandidateServiceSession,
+  provisionTrajectoryService,
+  releaseTrajectoryService,
+  resetTrajectoryService,
+  startCandidateService,
+  trajectoryServiceName,
+} from './candidate-service.js'
+export type {
+  CandidateService,
+  CandidateServiceStopResult,
+  PrepareCandidateServiceSessionInput,
+  ProvisionTrajectoryServiceInput,
+  StartCandidateServiceInput,
+  TrajectoryService,
+} from './candidate-service.js'

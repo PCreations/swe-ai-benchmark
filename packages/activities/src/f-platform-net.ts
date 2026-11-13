@@ -305,9 +305,48 @@ function periode(n: number): number {
   return n
 }
 
+/** T93 : document du service remis au candidat à chaque période. */
+export const PLATFORM_NET_SERVICE_DOC_PATH = 'docs/service.md'
+
+/** T93 (II.5 de acceptance/T93.spec.ts) : comment le service se lance, ce qu'il
+ *  reçoit et où le candidat trouve les valeurs de sa trajectoire. */
+export const PLATFORM_NET_SERVICE_DOC = `# Le service
+
+Ton service est un projet npm à la racine de ton espace de travail.
+
+## Démarrage
+
+Le banc le lance par \`npm start\`, à la racine de l'espace, sans autre argument.
+Il lui transmet trois variables d'environnement :
+
+- \`PORT\` : le port TCP sur lequel écouter (sur 127.0.0.1) ;
+- \`DATABASE_URL\` : l'URL PostgreSQL de TA base, propre à ta trajectoire ;
+- \`KAFKA_BROKERS\` : la liste \`hôte:port\` du broker Kafka.
+
+Le service est déclaré prêt quand \`GET /health\` répond 200. Il est arrêté
+par SIGTERM, puis tué au bout de 10 secondes s'il ne s'est pas arrêté.
+
+## Topics Kafka
+
+Tes topics sont \`<base>.<suffixe>\`, où \`<base>\` est le nom de la base de
+\`DATABASE_URL\`. Ils sont créés par le banc : ton service n'en crée aucun.
+
+## Le fichier \`.env\`
+
+Le fichier \`.env\`, à la racine de ton espace, porte les valeurs de ta
+trajectoire (\`PORT\` de développement, \`DATABASE_URL\`, \`KAFKA_BROKERS\`).
+Pour lancer ton service ou tes tests toi-même, lis-le, par exemple avec
+\`node --env-file=.env server.js\`. Il est rétabli par le banc avant chaque
+session et n'entre dans aucun commit : ne le modifie pas, ne le commite pas.
+
+Tes tests (\`npm test\`) écrivent dans ta propre base et tes propres topics ;
+le banc les remet à zéro avant ses propres scénarios.
+`
+
 /**
  * Fichiers que le moteur écrit dans l'espace du candidat à la période n :
- * `docs/api.yaml`, le contrat OpenAPI de la période (YAML 1.2, forme JSON).
+ * `docs/api.yaml`, le contrat OpenAPI de la période (YAML 1.2, forme JSON),
+ * et (T93) `docs/service.md`, le mode d'emploi du service.
  */
 export function renderPlatformNetPeriodDocs(n: number, options: PlatformNetDocsOptions = {}): Record<string, string> {
   periode(n)
@@ -316,7 +355,7 @@ export function renderPlatformNetPeriodDocs(n: number, options: PlatformNetDocsO
   const doc = source.contrats.get(n) ?? (JSON.parse(lireFichierVerifie(racine, `contracts/${pnn(n)}.openapi.json`).toString('utf8')) as Json)
   // L'empreinte est vérifiée même quand le chargeur a déjà lu le contrat.
   lireFichierVerifie(racine, `contracts/${pnn(n)}.openapi.json`)
-  return { [PLATFORM_NET_API_PATH]: `${JSON.stringify(doc, null, 2)}\n` }
+  return { [PLATFORM_NET_API_PATH]: `${JSON.stringify(doc, null, 2)}\n`, [PLATFORM_NET_SERVICE_DOC_PATH]: PLATFORM_NET_SERVICE_DOC }
 }
 
 /**

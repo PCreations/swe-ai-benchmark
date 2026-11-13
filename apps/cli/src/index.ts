@@ -79,6 +79,7 @@ import {
   runPeriodOnce,
   runPeriodOnceClaudeCli,
   runPilot,
+  servePlatformNet,
 } from '@bench/activities'
 import { NotImplemented } from '@bench/contracts'
 import { runDemo } from '@bench/scenario'
@@ -497,6 +498,16 @@ const USAGE = `bench — commandes de campagne
 
         --live-receipts     fichier JSON de recus { model, date,
                              budget_micro_usd, invoice_id } (optionnel)
+
+  platform-net serve [--reference <dossier>]
+        Sert le modele attendu F-PLATFORM-NET (T92, ADR-027) : HTTP sur PORT
+        (127.0.0.1), etat entierement dans la base de DATABASE_URL, commandes
+        et evenements sur les topics <base>.<suffixe> du broker KAFKA_BROKERS
+        (crees par l'appelant). Pret quand GET /health repond 200 ; arret
+        propre sur SIGTERM ou SIGINT.
+
+        --reference   racine de reference (defaut :
+                      acceptance/reference-platform-net)
 
   Sorties : 0 la trajectoire a produit un resultat · 1 refus ou erreur
             2 commande inconnue
@@ -1835,8 +1846,54 @@ function commandBaseArchive(name: string, argv: readonly string[], run: (from: s
   }
 }
 
+/**
+ * `bench platform-net serve` (T92, ADR-027) : le modele attendu F-PLATFORM-NET.
+ * Lit PORT, DATABASE_URL et KAFKA_BROKERS dans l'environnement, comme le futur
+ * service candidat (T93). Ne rend qu'a l'arret (SIGTERM ou SIGINT).
+ */
+async function commandPlatformNet(argv: readonly string[]): Promise<number> {
+  const [sub = '', ...rest] = argv
+  if (sub !== 'serve') {
+    process.stderr.write(`bench platform-net : sous-commande inconnue ${JSON.stringify(sub)} (serve)\n`)
+    return 2
+  }
+  const flags = parseFlags(rest)
+  const port = Number(process.env['PORT'] ?? '')
+  const databaseUrl = process.env['DATABASE_URL'] ?? ''
+  const kafkaBrokers = process.env['KAFKA_BROKERS'] ?? ''
+  if (!Number.isInteger(port) || port < 0 || port > 65535 || databaseUrl === '' || kafkaBrokers === '') {
+    process.stderr.write('bench platform-net serve exige PORT, DATABASE_URL et KAFKA_BROKERS dans l\'environnement\n')
+    return 1
+  }
+  const reference = flags.get('reference')
+  const log = (l: string): void => {
+    process.stderr.write(`${l}\n`)
+  }
+  let serveur: Awaited<ReturnType<typeof servePlatformNet>>
+  try {
+    serveur = await servePlatformNet({ port, databaseUrl, kafkaBrokers, log, ...(reference === undefined ? {} : { referenceDir: path.resolve(reference) }) })
+  } catch (e) {
+    process.stderr.write(`bench platform-net serve : ${e instanceof Error ? e.message : String(e)}\n`)
+    return 1
+  }
+  await new Promise<void>((ok) => {
+    const arreter = (signal: string): void => {
+      log(`platform-net : ${signal} recu, arret propre`)
+      serveur.stop().then(ok, (e: unknown) => {
+        log(`platform-net : arret en erreur : ${e instanceof Error ? e.message : String(e)}`)
+        ok()
+      })
+    }
+    process.once('SIGTERM', () => arreter('SIGTERM'))
+    process.once('SIGINT', () => arreter('SIGINT'))
+  })
+  // Aucune poignee ne doit retenir le processus apres l'arret propre.
+  process.exit(0)
+}
+
 async function main(): Promise<number> {
   const [command = '', ...rest] = process.argv.slice(2)
+  if (command === 'platform-net') return commandPlatformNet(rest)
   if (command === 'demo') return commandDemo(rest)
   if (command === 'run-period') return commandRunPeriod(rest)
   if (command === 'run-trajectory') return commandRunTrajectory(rest)

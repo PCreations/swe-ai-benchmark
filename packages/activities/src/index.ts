@@ -793,3 +793,29 @@ export {
   ustarArchive,
 } from './base-derivation.js'
 export type { BaseArchiveResult, DeriveBaseResult } from './base-derivation.js'
+
+/* ── T92 (ADR-027 decision 1) : la reference F-PLATFORM-NET -- chargeur et
+   validateur de la correspondance operation <-> route, documents de periode
+   (docs/api.yaml) et modele attendu servi par HTTP, PostgreSQL et Kafka
+   (`bench platform-net serve`, client Kafka minimal de kafka-wire.ts). */
+export {
+  PLATFORM_NET_API_PATH,
+  PLATFORM_NET_CORRESPONDENCE_SCHEMA,
+  PLATFORM_NET_FROZEN_ROOT,
+  PLATFORM_NET_PERIOD_COUNT,
+  PlatformNetSourceError,
+  loadPlatformNetSource,
+  platformNetFrozenRootDir,
+  renderPlatformNetPeriodDocs,
+  writePlatformNetPeriodDocs,
+} from './f-platform-net.js'
+export type { PlatformNetDocsOptions, PlatformNetOperation, PlatformNetSource } from './f-platform-net.js'
+export {
+  PLATFORM_NET_DEFAULT_TENANT,
+  PLATFORM_NET_KAFKA_CORRELATION_HEADER,
+  platformNetDatabaseName,
+  servePlatformNet,
+} from './f-platform-net-service.js'
+export type { PlatformNetServeOptions, PlatformNetServer } from './f-platform-net-service.js'
+export { KafkaBrokerError, KafkaProtocolError, KafkaWireClient, crc32c, decodeRecordBatches, encodeRecordBatch } from './kafka-wire.js'
+export type { FetchResult, KafkaClientOptions, KafkaRecordIn, KafkaRecordOut } from './kafka-wire.js'

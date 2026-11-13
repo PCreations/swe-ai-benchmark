@@ -244,3 +244,9 @@ export type {
   PlatformVolumePlan,
   PlatformVolumeProfile,
 } from './f-platform-perf.js'
+
+// ── T92 : le modele attendu F-PLATFORM (T70-T72), reexporte tel quel pour le
+//    service F-PLATFORM-NET de @bench/activities (`bench platform-net serve`),
+//    qui le sert par HTTP et par Kafka sans en reecrire aucune regle.
+export { createPlatformModel } from '@bench/oracle'
+export type { PlatformModel, PlatformStep } from '@bench/oracle'

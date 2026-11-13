@@ -323,6 +323,21 @@ implementee a l'issue de T41 : leve `NOT_IMPLEMENTED`.
 Construit le rapport final a partir d'un resultat d'analyse. Pas encore
 implementee a l'issue de T41 : leve `NOT_IMPLEMENTED`.
 
+### `bench platform-net serve [--reference]`
+
+Sert le modele attendu F-PLATFORM-NET (T92, ADR-027) en HTTP, avec son etat
+dans PostgreSQL et ses evenements sur Kafka. Lit `PORT`, `DATABASE_URL` et
+`KAFKA_BROKERS` ; pret quand `GET /health` repond 200. Les topics
+`<base>.<suffixe>` doivent exister ; le service n'en cree aucun.
+
+### `bench net-analysis --campaign-id <id> --postgres-database <db> --s3-bucket <bucket>`
+
+Rapport `net_analysis` d'une campagne F-PLATFORM-NET a trois bras T, M, H
+(T95, ADR-027) : H1 = ln(M/T) et H2 = ln(H/M) apparies par repetition, IC a
+95 % et Holm, ventilation des jetons par categorie en cout direct et de
+persistance, mesures par bras et par periode. Depose le JSON et un texte par
+`putArtifact`.
+
 ## CI de qualification et nettoyage cible (livrable L515)
 
 `infra/ci/qualify.sh [jest-args...]` — sans argument, execute la batterie

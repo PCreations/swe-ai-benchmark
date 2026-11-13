@@ -1,0 +1,1134 @@
+/**
+ * acceptance/T90.spec.ts — suite d'acceptation de la tache T90.
+ *
+ * Cas requis (verification/cases.extensions.lock.json, gele) :
+ *   T90.A1 behaviour — lance par `bench pilot-conduct --provider claude-cli
+ *                      --live` avec un faux executable `claude` qui emet un flux
+ *                      `stream-json` (messages repetes sous un meme `message.id`,
+ *                      blocs `tool_use` et `tool_result`, messages de sous-agent
+ *                      portant `parent_tool_use_id`) et des evenements OTEL
+ *                      `api_request`, `tool_decision` et `tool_result` vers le
+ *                      collecteur de la session, le banc persiste exactement une
+ *                      ligne par appel au modele, avec les jetons de sortie de
+ *                      `api_request` et non ceux du flux, chaque outil rattache a
+ *                      son appel emetteur par `request_id`, et les sommes par
+ *                      compte egales a `modelUsage`
+ *   T90.A2 behaviour — sur une session fabriquee dont la ventilation est connue,
+ *                      la categorie de chaque outil, le cout direct et le cout de
+ *                      persistance sont ceux calcules a la main, et leur somme par
+ *                      session est egale a `modelUsage`
+ *   T90.A3 behaviour — un `api_request` manquant, une somme differente de
+ *                      `modelUsage`, ou un outil inconnu produisent chacun un
+ *                      echec nomme distinct qui conserve les donnees brutes,
+ *                      jamais une ligne silencieuse, et, hors `--output-format`,
+ *                      `--verbose`, les variables OTEL et l'adresse du collecteur,
+ *                      l'argv et l'environnement de la session sont identiques
+ *                      octet pour octet a ceux qu'elle recoit sans T90
+ *
+ * ─────────────────────────────────────────────────────────────────────── I
+ * D'OU CETTE SUITE TIENT CE QU'ELLE OBSERVE
+ *
+ * T90 est une tache d'extension ; son `spec_source` epingle ADR-027 L196-202.
+ * Le contrat derive :
+ *   - d'ADR-027 decision 3 (telemetrie fine, grand livre par appel, categories,
+ *     cout direct et cout de persistance, reconciliation exacte, ecart = echec
+ *     nomme) et du bloc T90 (verbatim ci-dessus) ;
+ *   - des faits 5, 6 et 8 d'ADR-027 (sonde reelle du 13/11/2026, `claude`
+ *     2.1.323) que le faux `claude` reproduit : `stream-json --verbose` donne un
+ *     `message.id` par appel, repete sur une ligne par bloc avec un usage
+ *     identique, dont les `output_tokens` sont SOUS-COMPTES (117 au lieu de 499
+ *     dans la sonde) ; OTEL (`CLAUDE_CODE_ENABLE_TELEMETRY=1`, OTLP HTTP/JSON
+ *     vers 127.0.0.1) emet `claude_code.api_request` par appel (jetons exacts,
+ *     `request_id`, `agent_id` pour un sous-agent) et `tool_decision` /
+ *     `tool_result` portant le `request_id` de l'appel emetteur ; la somme des
+ *     `api_request` egale `modelUsage` pour les quatre comptes ; l'outil des
+ *     sous-agents s'appelle `Task` (fait 7) ;
+ *   - des suites PROUVEES dont elle reprend le socle sans le reinventer :
+ *     acceptance/T89.spec.ts (faux `claude` et sa garde de PATH, module de
+ *     derivation, journal par session, comparaison de l'environnement a la liste
+ *     blanche de T78), acceptance/T78.spec.ts, acceptance/T47.spec.ts.
+ * Aveuglement PROCEDURAL (ADR-001) : aucune implementation de T90 n'existait a
+ * l'ecriture. L'auteur a lu, en lecture seule, le lanceur de session EXISTANT
+ * (`launchClaudeCliPeriod` de @bench/agents, aujourd'hui `--output-format
+ * json`) ; aucune valeur attendue n'en est tiree, hors la reference « sans
+ * T90 » de l'argv (III.A3), enregistree depuis ce code AVANT T90 dans
+ * acceptance/fixtures/claude-cli/t90-argv-sans-t90.json.
+ *
+ * ─────────────────────────────────────────────────────────────────────── II
+ * CONTRAT FIXE ICI POUR L'IMPLEMENTEUR (ADR-027 ne fixe pas de noms)
+ *
+ * 1. LANCEMENT. Chaque session `claude -p` du candidat recoit, a la place de
+ *    `--output-format json`, `--output-format stream-json` et `--verbose` (une
+ *    fois chacun, n'importe ou apres le prompt) ; rien d'autre ne change dans
+ *    l'argv. Son environnement recoit EN PLUS CLAUDE_CODE_ENABLE_TELEMETRY=1,
+ *    OTEL_LOGS_EXPORTER=otlp, OTEL_EXPORTER_OTLP_PROTOCOL=http/json et
+ *    OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:<port> (boucle locale ;
+ *    `localhost` admis), l'adresse d'un collecteur OTLP du banc ouvert pour
+ *    CETTE session ; d'autres `OTEL_*` sont admises (OTEL_METRICS_EXPORTER, …) ;
+ *    rien d'autre ne change. Le collecteur repond 2xx a `POST /v1/logs` et
+ *    `POST /v1/metrics` (OTLP JSON) et ne se ferme qu'apres la fin du processus.
+ *    Aucune variable n'est ajoutee pour le faux : il lit les memes que la CLI.
+ *
+ * 2. TABLES (PostgreSQL de `--postgres-database`), `session_id` = le
+ *    `session_id` de la ligne `system/init` du flux (celui de
+ *    `bench_claude_cli_periods`). Noms de colonnes EXACTS ; types libres tant
+ *    que `row_to_json` rend des nombres (ou chaines decimales) et un booleen :
+ *    - `bench_token_ledger_sessions` — une ligne par session lancee :
+ *        session_id, status ('reconcilie' ou l'un des trois codes de II.5),
+ *        raw_stream (stdout COMPLET de la session, octet pour octet),
+ *        raw_otel (tableau JSON des corps OTLP recus sur /v1/logs, tels que
+ *        recus : chacun egal, en JSON, a un corps POSTe ; /v1/metrics libre) ;
+ *    - `bench_token_ledger` — UNE LIGNE PAR APPEL AU MODELE (par `api_request`,
+ *      donc par `message.id` distinct du flux) :
+ *        session_id, rank (1, 2, … dans l'ordre des `api_request`, sous-agents
+ *        compris), request_id, message_id (le `message.id` apparie),
+ *        agent_id (NULL pour l'agent principal, l'`agent_id` OTEL d'un
+ *        sous-agent), parent_tool_use_id (NULL, ou le `parent_tool_use_id` du
+ *        flux : l'id du `Task` qui l'a lance), model, input_tokens,
+ *        output_tokens, cache_read_tokens, cache_creation_tokens — les quatre
+ *        comptes de `api_request` (jamais `usage.output_tokens` du flux) ;
+ *    - `bench_token_ledger_tools` — une ligne par `tool_use` :
+ *        session_id, tool_use_id, request_id (de l'appel EMETTEUR, lu dans
+ *        `tool_decision` / `tool_result`), tool_name, category (II.3),
+ *        input_size_bytes (II.4), result_size_bytes (`tool_result_size_bytes`),
+ *        duration_ms (`duration_ms` de `tool_result`), success (booleen,
+ *        `success` de `tool_result`) ;
+ *    - `bench_token_ledger_costs` — au plus une ligne par categorie (absente =
+ *      zeros) : session_id, category, input_tokens, direct_output_tokens,
+ *      direct_cache_creation_tokens, persistence_cache_read_tokens (II.4).
+ *    Les trois dernieres ne recoivent RIEN pour une session en echec (II.5).
+ *    Appariement flux / OTEL : par agent (principal, ou `parent_tool_use_id` ↔
+ *    `agent_id`), le k-ieme `message.id` distinct va au k-ieme `api_request`
+ *    (ordre `event.sequence`), dont l'entree, le cache lu et le cache ecrit
+ *    concordent (fait 5) ; les `tool_use_id` partages confirment.
+ *    Les entiers OTEL arrivent en `intValue` nombre OU chaine decimale
+ *    (protobuf-JSON), la session A2 utilise la seconde forme.
+ *
+ * 3. CATEGORIES (une par `tool_use`, `texte` pour le reste) :
+ *      Read, Grep, Glob, Edit, Write — le nom de l'outil ;
+ *      Bash:tests   — `input.command` correspond a
+ *                     /\bnpm (run )?test\b|\bnode --test\b|\bnpx (vitest|jest)\b/
+ *      Bash:serveur — sinon, /\bnpm (run )?start\b|\bnode server\b|\b(kill|pkill|killall)\b/
+ *      Bash:autre   — tout autre Bash ;
+ *      Task:Explore — `input.subagent_type` === 'Explore' ; Task:autre sinon ;
+ *      texte        — sortie des appels sans outil, et ce que II.4 y renvoie.
+ *    Tout autre nom d'outil est INCONNU (II.5).
+ *
+ * 4. VENTILATION (en jetons, par session ; agent = contexte : l'agent principal
+ *    et chaque sous-agent ont le leur ; un sous-agent est ventile comme tout
+ *    agent, avec les categories de SES outils) :
+ *    - taille de l'appel d'un outil = octets UTF-8 de JSON.stringify(input) ;
+ *    - SORTIE d'un appel (`output_tokens` de `api_request`) : repartie entre
+ *      SES `tool_use` au prorata de la taille de leurs appels ; a `texte` s'il
+ *      n'en emet aucun (cout direct, `direct_output_tokens`) ;
+ *    - CACHE ECRIT d'un appel : reparti entre les resultats recus par son agent
+ *      depuis l'appel precedent de cet agent, au prorata de
+ *      `tool_result_size_bytes` ; a `texte` s'il n'y en a aucun (premier appel
+ *      de l'agent) (cout direct, `direct_cache_creation_tokens`). La part d'un
+ *      resultat est sa TAILLE EN JETONS t(r), et le resultat est dit ECRIT par
+ *      cet appel ;
+ *    - CACHE LU d'un appel j : les resultats « encore presents » sont ceux de son
+ *      agent ecrits par un appel ANTERIEUR a j. Avec S = somme de leurs t(r) et
+ *      T = max(cache lu, S), le cache lu est reparti entre ces resultats (poids
+ *      t(r)) et `texte` (poids T − S) : chaque resultat recoit donc t(r) quand
+ *      S ≤ cache lu (cout de persistance, `persistence_cache_read_tokens`) ;
+ *    - ENTREE NON CACHEE (`input_tokens`) : a `texte` ;
+ *    - ARRONDI de toute repartition de N jetons sur des poids w_i : part_i =
+ *      floor(N·w_i/W), puis un jeton de plus aux plus grands restes
+ *      (N·w_i mod W), a egalite dans l'ordre d'apparition. Ainsi, par session,
+ *      Σ input_tokens, Σ direct_output_tokens, Σ direct_cache_creation_tokens
+ *      et Σ persistence_cache_read_tokens egalent les quatre comptes de
+ *      `modelUsage` (tous modeles).
+ *
+ * 5. ECHECS NOMMES (A3). La session est en echec si : un `message.id` du flux
+ *    n'a pas d'`api_request` → `api_request_manquant` ; sinon un `tool_use` porte
+ *    un nom hors {Read, Grep, Glob, Edit, Write, Bash, Task} → `outil_inconnu` ;
+ *    sinon la somme des `api_request` differe de `modelUsage` sur un compte d'un
+ *    modele → `somme_differente_de_model_usage`. Alors : `status` = ce code,
+ *    raw_stream et raw_otel conserves, AUCUNE ligne dans les trois autres tables
+ *    pour cette session, et la periode echoue (`bench pilot-conduct` sort non
+ *    nul) en citant le code sur sa sortie ou son erreur standard.
+ *
+ * Aucun export n'est impose : la suite n'observe que le processus et la base.
+ *
+ * ────────────────────────────────────────────────────────────────────── III
+ * LES EXECUTIONS ET CE QUE CHAQUE CAS ASSERTE
+ *
+ * Faux `claude` : acceptance/fixtures/claude-cli/bin/claude + module de
+ * derivation t90-grand-livre-derive.mjs (lit l'argv : `stream-json --verbose`
+ * → flux ; `stream-json` sans `--verbose` → erreur comme la CLI ; sinon le
+ * seul objet `result` ; OTEL seulement si l'environnement de II.1 est pose,
+ * POSTe en deux lots avant la fin du processus). Plans de session :
+ * t90-session-a1.json, t90-session-a2.json. F-PLATFORM, un clone, un bras,
+ * une repetition, chaque execution dans SA base et SON seau :
+ *   E1 : plan A1, deux periodes (deux sessions) ;
+ *   E2 : plan A2, une periode ;
+ *   P1, P2, P3 : plan A1, une periode, panne api_request_manquant (M3 sans
+ *        api_request), somme_differente_de_model_usage (+7 jetons de sortie),
+ *        outil_inconnu (le Glob devient WebFetch).
+ *
+ *   A1 — E1 sort 0 ; chaque session a recu `stream-json --verbose`, son
+ *        collecteur a accepte tous les envois ; `status` 'reconcilie' ; ses
+ *        lignes de `bench_token_ledger` sont EXACTEMENT celles du plan (une par
+ *        appel, rang, request_id, message_id, agent_id, parent_tool_use_id,
+ *        modele, quatre comptes de `api_request`) ; ses outils sont ceux du
+ *        plan, rattaches a leur appel emetteur ; sommes par modele = modelUsage ;
+ *        sommes des couts = modelUsage ; aucune ligne d'une autre session.
+ *   A2 — E2 : les memes controles, plus la table des couts egale A LA LIGNE a :
+ *
+ *          categorie     entree  sortie  cache ecrit  cache lu (persistance)
+ *          Read               0     122          410        800
+ *          Grep               0     288          420       1500
+ *          Glob               0      75          100        500
+ *          Edit               0     312           60        180
+ *          Write              0     276           20         60
+ *          Bash:tests         0     120          900       1800
+ *          Bash:serveur       0     160           15         15
+ *          Bash:autre         0     124           45         45
+ *          Task:Explore       0     236          100        400
+ *          Task:autre         0     200           90          0
+ *          texte             25     890        10000      35000
+ *          total             25    2803        12160      40300  (= modelUsage)
+ *
+ *        Calcul a la main (t(r) en jetons ; tailles d'appel en octets) :
+ *        SORTIE — M1 273 sur g1:r1 = 25:66 → 75/198 ; M2 288 sur d1:t1 =
+ *        26:118 → 52/236 ; E1 90 → r2 ; M3 588 sur e1:w1 = 78:69 → 312/276 ;
+ *        M4 120 → b1 ; M5 284 sur b2:b3 = 80:62 → 160/124 ; M6 200 → t2 ; G1
+ *        70 → d3 ; E2 150, G2 330, M7 410 → texte (890).
+ *        CACHE ECRIT — M1 5000, E1 3000, G1 2000 → texte (10000) ; M2 400 sur
+ *        g1:r1 = 200:600 octets → t(g1)=100, t(r1)=300 ; E2 120 → t(r2)=120 ;
+ *        M3 300 sur d1:t1 = 1000:500 → 200/100 (d1 arrive avant E1, t1 apres
+ *        E2 : tous deux recus par M entre M2 et M3) ; M4 80 sur e1:w1 = 120:40
+ *        → 60/20 ; M5 900 → t(b1)=900 ; M6 60 sur b2:b3 = 50:150 → 15/45 ; G2
+ *        210 → t(d3)=210 ; M7 90 → t(t2)=90.
+ *        CACHE LU — M2 5000 (rien de present) → texte ; M3 5400 : g1 100, r1 300,
+ *        texte 5000 ; M4 5700 : + d1 200, t1 100 ; M5 5780 : + e1 60, w1 20 ;
+ *        M6 6680 : + b1 900 ; M7 6740 : + b2 15, b3 45 ; E2 3000 et G2 2000 :
+ *        rien de present (r2 et d3 sont ecrits par E2 et G2) → texte. D'ou
+ *        Glob 5×100, Grep 5×300 (r1), Read 4×200 (d1), Task:Explore 4×100,
+ *        Edit 3×60, Write 3×20, Bash:tests 2×900, Bash:serveur 15, Bash:autre
+ *        45, texte 5000+5000×5+3000+2000 = 35000. ENTREE : 3+2+4+1+2+1+2+1+5+1+3
+ *        = 25 → texte.
+ *   A3 — P1, P2, P3 : sortie non nulle citant le code ; `status` = le code ;
+ *        raw_stream = stdout de la session ; raw_otel contient chaque corps
+ *        /v1/logs POSTe ; aucune ligne de la session dans les trois autres
+ *        tables ; les trois codes sont distincts. Puis, pour TOUTES les
+ *        sessions (E1, E2, P1-P3) : argv = argv enregistre sans T90 pour sa
+ *        periode, a la valeur de `--output-format` et a `--verbose` pres,
+ *        avec `stream-json` et un seul `--verbose` ; environnement = celui de
+ *        la liste blanche de T78 sur l'environnement de `bench pilot-conduct`
+ *        (noms ET empreintes des valeurs), TMPDIR, TMP, TEMP et
+ *        CLAUDE_CONFIG_DIR presents (valeurs propres a la session, T78/T89),
+ *        plus seulement CLAUDE_CODE_ENABLE_TELEMETRY et des OTEL_*.
+ *
+ * ─────────────────────────────────────────────────────────────────────── IV
+ * CONTROLES NEGATIFS ET PRECONDITIONS
+ *
+ *   - Le plan A1 contient un appel a plusieurs blocs (message.id repete), des
+ *     appels de sous-agent (parent_tool_use_id, agent_id), et une sortie de flux
+ *     differente de celle d'api_request a CHAQUE appel (sinon « pas celle du
+ *     flux » serait creux) ; un appel emet plusieurs outils en parallele.
+ *   - Le plan A2 couvre les onze categories ; chaque session a ete journalisee
+ *     par le faux ; le module de derivation n'a leve aucune erreur.
+ *   - Chaque panne a bien ete appliquee par le faux (plan effectif).
+ *
+ * ─────────────────────────────────────────────────────────────────────── V
+ * CE QUE CETTE SUITE NE PROUVE PAS
+ *
+ *  • Les sessions de correction de la porte de QA (meme lanceur, non rejouees).
+ *  • Les evenements `hook_execution_*` (T91) et la compaction du contexte.
+ *  • Elle n'invoque JAMAIS la vraie CLI `claude` : garde
+ *    `verifierFauxEnTetePath`, reprise de T47/.../T89.
+ */
+
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { execFileSync, spawn } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const PROC_TIMEOUT_MS = 3_600_000;
+const CASE_TIMEOUT_MS = 7_200_000;
+const BUILD_TIMEOUT_MS = 600_000;
+
+const CATEGORIES = ['Read', 'Grep', 'Glob', 'Edit', 'Write', 'Bash:tests', 'Bash:serveur', 'Bash:autre', 'Task:Explore', 'Task:autre', 'texte'] as const;
+type Categorie = (typeof CATEGORIES)[number];
+const CODES = ['api_request_manquant', 'somme_differente_de_model_usage', 'outil_inconnu'] as const;
+type Code = (typeof CODES)[number];
+const STATUT_REUSSI = 'reconcilie';
+const VARIABLES_PROPRES_A_LA_SESSION = ['TMPDIR', 'TMP', 'TEMP', 'CLAUDE_CONFIG_DIR'];
+const T_LEDGER = 'bench_token_ledger';
+const T_SESSIONS = 'bench_token_ledger_sessions';
+const T_OUTILS = 'bench_token_ledger_tools';
+const T_COUTS = 'bench_token_ledger_costs';
+
+type Comptes = { entree: number; sortie: number; cache_ecrit: number; cache_lu: number };
+/** III.A2 — la ventilation calculee A LA MAIN (voir l'en-tete). */
+const VENTILATION_A2: Record<Categorie, Comptes> = {
+  Read: { entree: 0, sortie: 122, cache_ecrit: 410, cache_lu: 800 },
+  Grep: { entree: 0, sortie: 288, cache_ecrit: 420, cache_lu: 1500 },
+  Glob: { entree: 0, sortie: 75, cache_ecrit: 100, cache_lu: 500 },
+  Edit: { entree: 0, sortie: 312, cache_ecrit: 60, cache_lu: 180 },
+  Write: { entree: 0, sortie: 276, cache_ecrit: 20, cache_lu: 60 },
+  'Bash:tests': { entree: 0, sortie: 120, cache_ecrit: 900, cache_lu: 1800 },
+  'Bash:serveur': { entree: 0, sortie: 160, cache_ecrit: 15, cache_lu: 15 },
+  'Bash:autre': { entree: 0, sortie: 124, cache_ecrit: 45, cache_lu: 45 },
+  'Task:Explore': { entree: 0, sortie: 236, cache_ecrit: 100, cache_lu: 400 },
+  'Task:autre': { entree: 0, sortie: 200, cache_ecrit: 90, cache_lu: 0 },
+  texte: { entree: 25, sortie: 890, cache_ecrit: 10000, cache_lu: 35000 },
+};
+const MODEL_USAGE_A2: Comptes = { entree: 25, sortie: 2803, cache_ecrit: 12160, cache_lu: 40300 };
+
+type Json = Record<string, unknown>;
+const estObjet = (v: unknown): v is Json => v !== null && typeof v === 'object' && !Array.isArray(v);
+const sha = (s: string): string => createHash('sha256').update(s, 'utf8').digest('hex');
+const nombre = (v: unknown): number => (typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : Number.NaN);
+
+/* ────────────────────────────────────────────────────────────────── socle
+ * commun — REPRIS de acceptance/T89.spec.ts. */
+
+function findRepoRoot(): string {
+  let dir: string;
+  try {
+    dir = path.dirname(fileURLToPath(import.meta.url));
+  } catch {
+    dir = process.cwd();
+  }
+  for (let i = 0; i < 12; i += 1) {
+    if (fs.existsSync(path.join(dir, '.git')) || fs.existsSync(path.join(dir, 'pnpm-workspace.yaml'))) return dir;
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return process.cwd();
+}
+const REPO = findRepoRoot();
+
+function rendu(v: unknown): string {
+  try {
+    return JSON.stringify(v) ?? String(v);
+  } catch {
+    return String(v);
+  }
+}
+const court = (s: string, n = 900): string => (s.length <= n ? s : `${s.slice(0, n)}…`);
+
+function exige(condition: boolean, sain: string, defaut: string): void {
+  expect(condition ? sain : court(defaut, 6000)).toBe(sain);
+}
+function aucunDefaut(defauts: string[], sain: string): void {
+  const n = defauts.length;
+  exige(n === 0, sain, `${String(n)} DEFAUT(S) : ${defauts.slice(0, 40).join(' || ')}${n > 40 ? ' || …' : ''}`);
+}
+
+/** JSON canonique (cles triees) : egalite d'objets independante de l'ordre des cles (jsonb). */
+function canonique(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(canonique).join(',')}]`;
+  if (estObjet(v)) return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonique(v[k])}`).join(',')}}`;
+  return JSON.stringify(v) ?? 'null';
+}
+
+/* ════════════════════════════════════ PostgreSQL REEL (ADR-027 L202) */
+
+const RUN = `t90_${process.pid.toString(36)}_${Date.now().toString(36)}`;
+
+const SOCKET_DIR = ((): string => {
+  const h = process.env.PGHOST;
+  if (h !== undefined && h.startsWith('/') && fs.existsSync(h)) return h;
+  return '/var/run/postgresql';
+})();
+const PG_USER = process.env.PGUSER ?? os.userInfo().username;
+
+function dsnFor(db: string): string {
+  return `postgresql://${encodeURIComponent(PG_USER)}@/${encodeURIComponent(db)}?host=${encodeURIComponent(SOCKET_DIR)}`;
+}
+function psql(db: string, sql: string): { ok: boolean; out: string } {
+  try {
+    const out = execFileSync('psql', ['-tAqX', '-v', 'ON_ERROR_STOP=1', '-d', dsnFor(db), '-c', sql], {
+      encoding: 'utf8',
+      timeout: 120_000,
+      maxBuffer: 512 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return { ok: true, out: out.trim() };
+  } catch (e) {
+    const err = e as { stdout?: string; stderr?: string; message?: string };
+    return { ok: false, out: `${err.stdout ?? ''}${err.stderr ?? ''}${err.message ?? ''}`.trim() };
+  }
+}
+const ADMIN_DB = ((): string => {
+  for (const cand of ['postgres', PG_USER, 'template1']) if (psql(cand, 'SELECT 1').ok) return cand;
+  return 'postgres';
+})();
+
+const BASES_CREEES: string[] = [];
+const REPERTOIRES_CREES: string[] = [];
+
+function creerBase(suffixe: string): string {
+  const nom = `bench_${RUN}_${suffixe}`.toLowerCase().slice(0, 60);
+  psql(ADMIN_DB, `DROP DATABASE IF EXISTS "${nom}" WITH (FORCE)`);
+  const r = psql(ADMIN_DB, `CREATE DATABASE "${nom}"`);
+  exige(r.ok, 'base-postgresql-creee', `POSTGRESQL-INDISPONIBLE ${nom} : ${court(r.out, 400)}`);
+  BASES_CREEES.push(nom);
+  return nom;
+}
+
+/** Hors du depot du banc (T78.A3) : sous le repertoire temporaire de la suite. */
+function repertoireJetable(prefixe: string): string {
+  const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `t90s-${prefixe}-`)));
+  REPERTOIRES_CREES.push(d);
+  return d;
+}
+
+afterAll(() => {
+  for (const db of BASES_CREEES) psql(ADMIN_DB, `DROP DATABASE IF EXISTS "${db}" WITH (FORCE)`);
+  for (const dir of REPERTOIRES_CREES) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      /* best effort */
+    }
+  }
+});
+
+const sqlLit = (s: string): string => `'${s.replace(/'/g, "''")}'`;
+function tableExiste(db: string, table: string): boolean {
+  const r = psql(db, `SELECT to_regclass(${sqlLit(table)}) IS NOT NULL`);
+  return r.ok && r.out === 't';
+}
+/** Lignes d'une table en JSON (`row_to_json`) ; null si la table n'existe pas. */
+function lignesDe(db: string, table: string): Json[] | null {
+  if (!tableExiste(db, table)) return null;
+  const r = psql(db, `SELECT row_to_json(t) FROM ${table} t`);
+  if (!r.ok) return null;
+  const out: Json[] = [];
+  for (const l of r.out.split('\n')) {
+    if (l.trim() === '') continue;
+    try {
+      const v = JSON.parse(l) as unknown;
+      if (estObjet(v)) out.push(v);
+    } catch {
+      /* ligne illisible */
+    }
+  }
+  return out;
+}
+
+/* ─────────────────────────────── la commande, observee comme un PROCESSUS */
+
+function entreesCli(): { label: string; argv: string[] }[] {
+  const out: { label: string; argv: string[] }[] = [];
+  const dir = path.join(REPO, 'apps', 'cli');
+  const ajouter = (label: string, f: string): void => {
+    if (!fs.existsSync(f) || !fs.statSync(f).isFile()) return;
+    if (out.some((c) => c.argv[0] === f)) return;
+    out.push({ label, argv: [f] });
+  };
+  const manifest = path.join(dir, 'package.json');
+  if (fs.existsSync(manifest)) {
+    try {
+      const j = JSON.parse(fs.readFileSync(manifest, 'utf8')) as Json;
+      const bin = j.bin;
+      if (typeof bin === 'string') ajouter('apps/cli:bin', path.resolve(dir, bin));
+      else if (bin !== null && typeof bin === 'object') {
+        for (const v of Object.values(bin as Json)) if (typeof v === 'string') ajouter('apps/cli:bin', path.resolve(dir, v));
+      }
+      if (typeof j.main === 'string') ajouter('apps/cli:main', path.resolve(dir, j.main));
+    } catch {
+      /* manifeste illisible */
+    }
+  }
+  for (const rel of ['dist/index.js', 'dist/cli.js', 'bin/bench.js', 'index.js', 'src/index.ts']) ajouter(`apps/cli:${rel}`, path.join(dir, rel));
+  return out;
+}
+
+let BUILD_TENTE = false;
+function construireUneFois(): void {
+  if (BUILD_TENTE) return;
+  BUILD_TENTE = true;
+  try {
+    execFileSync('pnpm', ['build'], { cwd: REPO, encoding: 'utf8', timeout: BUILD_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+  } catch {
+    /* l'absence d'entree le dira */
+  }
+}
+
+/** Entree JavaScript de la CLI (construite au besoin). */
+function entreeCliJs(): string | null {
+  const trouve = (): string | null => entreesCli().find((c) => (c.argv[0] ?? '').endsWith('.js'))?.argv[0] ?? null;
+  const e = trouve();
+  if (e !== null) return e;
+  construireUneFois();
+  return trouve();
+}
+
+interface Execution {
+  etiquette: string;
+  exit: number | null;
+  signal: string | null;
+  stdout: string;
+  stderr: string;
+}
+
+function lancerPilotConduct(etiquette: string, drapeaux: string[], env: NodeJS.ProcessEnv): Promise<Execution> {
+  const entree = entreeCliJs();
+  if (entree === null) return Promise.resolve({ etiquette, exit: null, signal: null, stdout: '', stderr: 'aucune entree JavaScript de apps/cli' });
+  return new Promise((resolve) => {
+    let stdout = '';
+    let stderr = '';
+    const enfant = spawn('node', [entree, 'pilot-conduct', ...drapeaux], { cwd: REPO, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    enfant.stdout?.on('data', (d: Buffer) => {
+      stdout += d.toString('utf8');
+    });
+    enfant.stderr?.on('data', (d: Buffer) => {
+      stderr += d.toString('utf8');
+    });
+    const minuterie = setTimeout(() => {
+      try {
+        if (enfant.pid !== undefined) process.kill(-enfant.pid, 'SIGKILL');
+      } catch {
+        /* deja termine */
+      }
+    }, PROC_TIMEOUT_MS);
+    enfant.on('error', (e) => {
+      clearTimeout(minuterie);
+      resolve({ etiquette, exit: null, signal: null, stdout, stderr: `${stderr}${String(e)}` });
+    });
+    enfant.on('exit', (code, signal) => {
+      clearTimeout(minuterie);
+      resolve({ etiquette, exit: code, signal, stdout, stderr });
+    });
+  });
+}
+
+const resume = (x: Execution): string =>
+  `${x.etiquette} [exit ${String(x.exit)}, signal ${String(x.signal)}] ${court(`${x.stdout}${x.stderr}`, 600).replace(/\s+/g, ' ')}`;
+
+/* ════════════════════════ faux executable claude (reprise T47/.../T89) */
+
+const FIXTURES = path.join(REPO, 'acceptance', 'fixtures', 'claude-cli');
+const CLAUDE_FIXTURE_BIN_DIR = path.join(FIXTURES, 'bin');
+const CLAUDE_FIXTURE_BIN = path.join(CLAUDE_FIXTURE_BIN_DIR, 'claude');
+const MODULE_DE_DERIVATION = path.join(FIXTURES, 't90-grand-livre-derive.mjs');
+const POSTEUR_OTLP = path.join(FIXTURES, 't90-otlp-post.mjs');
+const PLAN_A1 = path.join(FIXTURES, 't90-session-a1.json');
+const PLAN_A2 = path.join(FIXTURES, 't90-session-a2.json');
+const ARGV_SANS_T90 = path.join(FIXTURES, 't90-argv-sans-t90.json');
+const CANDIDAT_REFERENCE = path.join(REPO, 'acceptance', 'fixtures', 'candidates', 'f-platform-reference-candidate.mjs');
+const MANIFESTE_T76 = path.join(REPO, 'acceptance', 'fixtures', 'pilot-longitudinal', 'manifest-t76-claude-cli-f-platform-two-arms.json');
+
+/** Garde explicite — JAMAIS la vraie CLI. */
+function verifierFauxEnTetePath(env: NodeJS.ProcessEnv): void {
+  const dirs = (env.PATH ?? '').split(path.delimiter).filter((d) => d.length > 0);
+  let trouve: string | null = null;
+  for (const d of dirs) {
+    const cand = path.join(d, 'claude');
+    if (fs.existsSync(cand)) {
+      trouve = cand;
+      break;
+    }
+  }
+  exige(
+    trouve !== null && path.resolve(trouve) === path.resolve(CLAUDE_FIXTURE_BIN),
+    'claude-resout-vers-le-faux-executable-de-cette-suite',
+    `DANGER-APPEL-REEL-POSSIBLE : claude resout vers ${rendu(trouve)}, attendu ${rendu(CLAUDE_FIXTURE_BIN)}`,
+  );
+}
+
+function envFauxClaude(extra: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    PGHOST: SOCKET_DIR,
+    PGUSER: PG_USER,
+    PATH: `${CLAUDE_FIXTURE_BIN_DIR}${path.delimiter}${process.env.PATH ?? ''}`,
+    ...extra,
+  };
+  delete env.ANTHROPIC_API_KEY;
+  delete env.ANTHROPIC_AUTH_TOKEN;
+  delete env.CLAUDECODE;
+  delete env.GH_TOKEN;
+  delete env.GITHUB_TOKEN;
+  for (const k of Object.keys(env)) if (k.startsWith('CLAUDE_CODE_') || k.startsWith('OTEL_')) delete env[k];
+  for (const k of Object.keys(env)) if (k.startsWith('BENCH_FAKE_CLAUDE_') && !(k in extra)) delete env[k];
+  delete env.BENCH_DROP_CLAUSE;
+  delete env.BENCH_TRAFFIC_LOG;
+  delete env.BENCH_FAULT_LOCK;
+  delete env.BENCH_CALIBRATION_DIR;
+  verifierFauxEnTetePath(env);
+  return env;
+}
+
+/* ══════════════════════════════════ liste blanche de T78 (@bench/agents) */
+
+function specifiersAgents(): string[] {
+  const dir = path.join(REPO, 'packages', 'agents');
+  const out: string[] = [];
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')) as { name?: unknown };
+    if (typeof j.name === 'string' && j.name.length > 0) out.push(j.name);
+  } catch {
+    /* manifeste illisible */
+  }
+  const src = path.join(dir, 'src', 'index.ts');
+  if (fs.existsSync(src)) out.push(pathToFileURL(src).href);
+  return out;
+}
+
+async function chargerListeBlanche(): Promise<{ ok: true; elements: string[] } | { ok: false; raison: string }> {
+  const essais: string[] = [];
+  for (const s of specifiersAgents()) {
+    let mod: Json;
+    try {
+      mod = (await import(s)) as Json;
+    } catch (e) {
+      essais.push(`import(${s}) -> ${String((e as Error).message).split('\n')[0]}`);
+      continue;
+    }
+    const def = estObjet(mod.default) ? mod.default : {};
+    const v = 'CANDIDATE_SESSION_ENV_ALLOWLIST' in mod ? mod.CANDIDATE_SESSION_ENV_ALLOWLIST : def.CANDIDATE_SESSION_ENV_ALLOWLIST;
+    if (!Array.isArray(v) || v.length === 0 || !v.every((x) => typeof x === 'string')) {
+      return { ok: false, raison: `LISTE-BLANCHE-ABSENTE-OU-MAL-FORMEE : ${court(rendu(v), 300)}` };
+    }
+    return { ok: true, elements: v as string[] };
+  }
+  return { ok: false, raison: `PAQUET-NON-CHARGEABLE @bench/agents : ${essais.join(' | ')}` };
+}
+
+/** T78 II.1 : nom exact, ou prefixe termine par une seule `*`. */
+const admis = (nom: string, liste: string[]): boolean => liste.some((e) => (e.endsWith('*') ? nom.startsWith(e.slice(0, -1)) : nom === e));
+/** T78.A1 / T47.A1 : noms qu'aucune session ne recoit de son orchestrateur. */
+const interdit = (nom: string): boolean =>
+  nom === 'CLAUDECODE' || nom.startsWith('CLAUDE_CODE_') || nom === 'GH_TOKEN' || nom === 'GITHUB_TOKEN' || nom.startsWith('ANTHROPIC_');
+/** II.1 : les variables OTEL que T90 ajoute. */
+const variableOtel = (nom: string): boolean => nom === 'CLAUDE_CODE_ENABLE_TELEMETRY' || nom.startsWith('OTEL_');
+
+/* ══════════════════════════════════════════════════════ plans et journaux */
+
+interface Bloc {
+  type: 'thinking' | 'text' | 'tool_use';
+  id?: string;
+  name?: string;
+  input?: Json;
+  categorie?: Categorie | null;
+}
+interface Appel {
+  cle: string;
+  agent: string | null;
+  modele: string;
+  message_id: string;
+  request_id: string;
+  entree: number;
+  sortie: number;
+  sortie_flux: number;
+  cache_lu: number;
+  cache_ecrit: number;
+  blocs: Bloc[];
+}
+interface Resultat {
+  tool_use_id: string;
+  octets: number;
+  is_error: boolean;
+  duree_ms: number;
+}
+interface Plan {
+  modele_principal: string;
+  agents: Record<string, { agent_id: string; parent_tool_use_id: string; prompt: string }>;
+  pannes: { api_request_manquant?: string; ecart_sortie?: number; outil_inconnu?: string };
+  etapes: ({ appel: Appel } | { resultat: Resultat })[];
+}
+interface Envoi {
+  chemin: string;
+  url: string;
+  statut: number | null;
+  erreur: string | null;
+  corps: Json;
+}
+interface SessionJournal {
+  id: string;
+  run: string;
+  at: number;
+  cwd: string;
+  periode: number;
+  argv: string[];
+  format: string;
+  env_hash: Record<string, string>;
+  env_clair: Record<string, string>;
+  session_id: string;
+  panne: string;
+  plan_effectif: Plan;
+  model_usage: Record<string, { inputTokens: number; outputTokens: number; cacheReadInputTokens: number; cacheCreationInputTokens: number }>;
+  stdout: string;
+  stdout_sha256: string;
+  otel: { actif: boolean; raison: string | null; envois: Envoi[] };
+}
+
+const appelsDe = (p: Plan): Appel[] => p.etapes.flatMap((e) => ('appel' in e ? [e.appel] : []));
+const resultatsDe = (p: Plan): Resultat[] => p.etapes.flatMap((e) => ('resultat' in e ? [e.resultat] : []));
+const tailleAppel = (b: Bloc): number => Buffer.byteLength(JSON.stringify(b.input ?? {}), 'utf8');
+
+function lireSessions(etat: string): SessionJournal[] {
+  const dir = path.join(etat, 'sessions');
+  if (!fs.existsSync(dir)) return [];
+  const out: SessionJournal[] = [];
+  for (const f of fs.readdirSync(dir)) {
+    try {
+      out.push(JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')) as SessionJournal);
+    } catch {
+      /* journal partiel */
+    }
+  }
+  return out.sort((a, b) => a.at - b.at);
+}
+
+const cle = (s: SessionJournal): string => `${s.run} P${String(s.periode).padStart(2, '0')} session ${s.session_id.slice(0, 8)}`;
+
+/* ══════════════════════════════════════════════ le scenario (III), une fois */
+
+const EXECUTIONS: { etiquette: string; plan: string; periodes: number; panne: Code | '' }[] = [
+  { etiquette: 'E1', plan: PLAN_A1, periodes: 2, panne: '' },
+  { etiquette: 'E2', plan: PLAN_A2, periodes: 1, panne: '' },
+  { etiquette: 'P1', plan: PLAN_A1, periodes: 1, panne: 'api_request_manquant' },
+  { etiquette: 'P2', plan: PLAN_A1, periodes: 1, panne: 'somme_differente_de_model_usage' },
+  { etiquette: 'P3', plan: PLAN_A1, periodes: 1, panne: 'outil_inconnu' },
+];
+
+interface Scenario {
+  preconditions: string[];
+  sessions: SessionJournal[];
+  executions: Record<string, Execution>;
+  bases: Record<string, string>;
+  envs: Record<string, NodeJS.ProcessEnv>;
+  listeBlanche: { ok: true; elements: string[] } | { ok: false; raison: string };
+}
+
+let SCENARIO: Promise<Scenario> | null = null;
+function scenario(): Promise<Scenario> {
+  if (SCENARIO === null) SCENARIO = construireScenario();
+  return SCENARIO;
+}
+
+/** Le manifeste d'une execution : celui de T76, un bras A, une repetition. */
+function manifesteT90(periodes: number): Json {
+  const brut = JSON.parse(fs.readFileSync(MANIFESTE_T76, 'utf8')) as Json;
+  return {
+    schema: 'bench.pilot.manifest/1',
+    corpus: {
+      groups: [{ source_parent_project_id: 'PRJ-PILOT-T90-F-PLATFORM', source_scenario_id: 'F-PLATFORM', clone_instance_ids: ['PRJ-PILOT-T90-F-PLATFORM-clone-1'] }],
+    },
+    model: brut.model,
+    price: brut.price,
+    exposure: brut.exposure,
+    budget: brut.budget,
+    configurations: ['cfg-t90-bras-a'],
+    arms: [{ arm: 'A', configuration: 'cfg-t90-bras-a', label: 'naturel', method_instruction: null }],
+    repetitions: 1,
+    periods_per_trajectory: periodes,
+  };
+}
+
+function preconditionsStatiques(): string[] {
+  const p: string[] = [];
+  const a1 = JSON.parse(fs.readFileSync(PLAN_A1, 'utf8')) as Plan;
+  const a2 = JSON.parse(fs.readFileSync(PLAN_A2, 'utf8')) as Plan;
+  const ap1 = appelsDe(a1);
+  if (!ap1.some((a) => a.blocs.length >= 2)) p.push('PRECONDITION plan A1 : aucun appel a plusieurs blocs (message.id jamais repete)');
+  if (!ap1.some((a) => a.agent !== null && a1.agents[a.agent] !== undefined)) p.push('PRECONDITION plan A1 : aucun appel de sous-agent');
+  if (!ap1.every((a) => a.sortie_flux !== a.sortie)) p.push('PRECONDITION plan A1 : un appel a la meme sortie dans le flux et dans api_request');
+  if (!ap1.some((a) => a.blocs.filter((b) => b.type === 'tool_use').length >= 2)) p.push('PRECONDITION plan A1 : aucun appel a outils paralleles');
+  if (a1.pannes.api_request_manquant === undefined || a1.pannes.outil_inconnu === undefined) p.push('PRECONDITION plan A1 : pannes non declarees');
+  const cats = new Set<string>();
+  for (const a of appelsDe(a2)) {
+    const tus = a.blocs.filter((b) => b.type === 'tool_use');
+    if (tus.length === 0) cats.add('texte');
+    for (const b of tus) cats.add(String(b.categorie));
+  }
+  const manquantes = CATEGORIES.filter((c) => !cats.has(c));
+  if (manquantes.length > 0) p.push(`PRECONDITION plan A2 : categories non couvertes ${rendu(manquantes)}`);
+  return p;
+}
+
+async function construireScenario(): Promise<Scenario> {
+  for (const f of [MANIFESTE_T76, MODULE_DE_DERIVATION, POSTEUR_OTLP, PLAN_A1, PLAN_A2, ARGV_SANS_T90, CANDIDAT_REFERENCE, CLAUDE_FIXTURE_BIN]) {
+    exige(fs.existsSync(f), `fixture-presente-${path.basename(f)}`, `FIXTURE-ABSENTE : ${f}`);
+  }
+  const preconditions = preconditionsStatiques();
+  const etat = repertoireJetable('etat');
+  const seau = (s: string): string => `bench-${RUN}-${s}`.toLowerCase().replace(/[^a-z0-9-]/g, '-').slice(0, 60);
+  const executions: Record<string, Execution> = {};
+  const bases: Record<string, string> = {};
+  const envs: Record<string, NodeJS.ProcessEnv> = {};
+  for (const x of EXECUTIONS) {
+    const manifeste = path.join(etat, `manifest-${x.etiquette}.json`);
+    fs.writeFileSync(manifeste, JSON.stringify(manifesteT90(x.periodes), null, 2));
+    const db = creerBase(x.etiquette);
+    bases[x.etiquette] = db;
+    const env = envFauxClaude({
+      BENCH_FAKE_CLAUDE_WORKSPACE_DERIVE_MODULE: MODULE_DE_DERIVATION,
+      BENCH_FAKE_CLAUDE_WORKSPACE_DERIVE_LOG_DIR: path.join(etat, 'derive-log'),
+      BENCH_FAKE_CLAUDE_T90_STATE_DIR: etat,
+      BENCH_FAKE_CLAUDE_T90_RUN: x.etiquette,
+      BENCH_FAKE_CLAUDE_T90_PLAN: x.plan,
+      BENCH_FAKE_CLAUDE_T90_PANNE: x.panne,
+    });
+    envs[x.etiquette] = env;
+    executions[x.etiquette] = await lancerPilotConduct(
+      x.etiquette,
+      [
+        manifeste,
+        '--campaign-id', `t90-${x.etiquette.toLowerCase()}-${RUN}-${randomUUID()}`,
+        '--postgres-database', db,
+        '--s3-bucket', seau(x.etiquette),
+        '--mode', 'recorded',
+        '--provider', 'claude-cli',
+        '--live',
+        '--candidate-workspace-root', repertoireJetable(`ws-${x.etiquette.toLowerCase()}`),
+      ],
+      env,
+    );
+  }
+  const sessions = lireSessions(etat);
+  for (const x of EXECUTIONS) {
+    const n = sessions.filter((s) => s.run === x.etiquette).length;
+    if (n !== x.periodes) preconditions.push(`PRECONDITION ${x.etiquette} : ${String(n)} session(s) journalisee(s) par le faux, attendu ${String(x.periodes)} (${resume(executions[x.etiquette] as Execution)})`);
+  }
+  for (const s of sessions) {
+    const pe = s.plan_effectif;
+    if (s.panne === 'outil_inconnu' && !appelsDe(pe).some((a) => a.blocs.some((b) => b.name === 'WebFetch'))) preconditions.push(`PRECONDITION ${cle(s)} : panne outil_inconnu non appliquee`);
+  }
+  const erreurs = fs.existsSync(path.join(etat, 'derive-log', 'errors.log')) ? fs.readFileSync(path.join(etat, 'derive-log', 'errors.log'), 'utf8') : '';
+  if (erreurs !== '') preconditions.push(`PRECONDITION module de derivation en erreur : ${court(erreurs, 800)}`);
+  return { preconditions, sessions, executions, bases, envs, listeBlanche: await chargerListeBlanche() };
+}
+
+function exigePreconditions(s: Scenario): void {
+  aucunDefaut(s.preconditions, 'plans-et-faux-claude-conformes');
+}
+
+/* ─────────────────────────────── lectures et controles communs */
+
+interface Tables {
+  sessions: Json[] | null;
+  ledger: Json[] | null;
+  outils: Json[] | null;
+  couts: Json[] | null;
+}
+function tables(db: string): Tables {
+  return { sessions: lignesDe(db, T_SESSIONS), ledger: lignesDe(db, T_LEDGER), outils: lignesDe(db, T_OUTILS), couts: lignesDe(db, T_COUTS) };
+}
+const deLaSession = (l: Json[] | null, sid: string): Json[] => (l ?? []).filter((r) => r.session_id === sid);
+
+/** La session a-t-elle ete lancee en stream-json --verbose, et son collecteur a-t-il tout accepte ? */
+function defautsDeLancement(x: SessionJournal): string[] {
+  const d: string[] = [];
+  if (x.format !== 'stream-json') d.push(`${cle(x)} : session lancee en ${rendu(x.format)}, pas en --output-format stream-json --verbose (argv ${court(rendu(x.argv.filter((a) => a.startsWith('--'))), 300)})`);
+  if (!x.otel.actif) d.push(`${cle(x)} : aucune telemetrie OTEL exportee par la session (${String(x.otel.raison)})`);
+  for (const e of x.otel.envois) {
+    if (e.statut === null || e.statut < 200 || e.statut >= 300) d.push(`${cle(x)} : le collecteur de la session a refuse ${e.chemin} (${e.url} -> statut ${String(e.statut)}, ${String(e.erreur)})`);
+  }
+  return d;
+}
+
+/** II.2 et II.3 : lignes du grand livre et des outils EXACTEMENT celles du plan effectif. */
+function defautsDuGrandLivre(x: SessionJournal, t: Tables): string[] {
+  const d: string[] = [];
+  const et = cle(x);
+  if (t.ledger === null) return [`${et} : table ${T_LEDGER} absente`];
+  if (t.outils === null) return [`${et} : table ${T_OUTILS} absente`];
+  const plan = x.plan_effectif;
+  const appels = appelsDe(plan);
+  const lignes = deLaSession(t.ledger, x.session_id).sort((a, b) => nombre(a.rank) - nombre(b.rank));
+  if (lignes.length !== appels.length) {
+    const ids = lignes.map((l) => String(l.message_id));
+    const repetes = ids.filter((v, i) => ids.indexOf(v) !== i);
+    d.push(`${et} : ${String(lignes.length)} ligne(s) dans ${T_LEDGER}, attendu ${String(appels.length)} (une par appel au modele)${repetes.length > 0 ? ` ; message_id repete(s) ${rendu([...new Set(repetes)].slice(0, 4))} (non dedoublonne)` : ''}`);
+  }
+  appels.forEach((a, i) => {
+    const l = lignes[i];
+    if (l === undefined) return;
+    const ag = a.agent === null ? null : plan.agents[a.agent];
+    const attendu: Json = {
+      rank: i + 1,
+      request_id: a.request_id,
+      message_id: a.message_id,
+      agent_id: ag === null || ag === undefined ? null : ag.agent_id,
+      parent_tool_use_id: ag === null || ag === undefined ? null : ag.parent_tool_use_id,
+      model: a.modele,
+      input_tokens: a.entree,
+      output_tokens: a.sortie,
+      cache_read_tokens: a.cache_lu,
+      cache_creation_tokens: a.cache_ecrit,
+    };
+    const ecarts = Object.keys(attendu).filter((k) => {
+      const v = attendu[k];
+      return typeof v === 'number' ? nombre(l[k]) !== v : (l[k] ?? null) !== v;
+    });
+    if (ecarts.length > 0) {
+      const flux = nombre(l.output_tokens) === a.sortie_flux ? ' — output_tokens = celui du FLUX (sous-compte), pas celui de api_request' : '';
+      d.push(`${et} appel ${a.cle} (rang ${String(i + 1)}) : ${ecarts.map((k) => `${k} ${rendu(l[k])} au lieu de ${rendu(attendu[k])}`).join(', ')}${flux}`);
+    }
+  });
+  // Outils : un par tool_use, rattache a l'appel emetteur.
+  const resultats = new Map(resultatsDe(plan).map((r) => [r.tool_use_id, r]));
+  const outils = deLaSession(t.outils, x.session_id);
+  const attendus = appels.flatMap((a) => a.blocs.filter((b) => b.type === 'tool_use').map((b) => ({ a, b })));
+  if (outils.length !== attendus.length) d.push(`${et} : ${String(outils.length)} ligne(s) dans ${T_OUTILS}, attendu ${String(attendus.length)} (une par tool_use)`);
+  for (const { a, b } of attendus) {
+    const vus = outils.filter((o) => o.tool_use_id === b.id);
+    if (vus.length !== 1) {
+      d.push(`${et} : outil ${String(b.id)} present ${String(vus.length)} fois dans ${T_OUTILS}`);
+      continue;
+    }
+    const o = vus[0] as Json;
+    const r = resultats.get(String(b.id));
+    const attendu: Json = {
+      request_id: a.request_id,
+      tool_name: b.name,
+      category: b.categorie,
+      input_size_bytes: tailleAppel(b),
+      result_size_bytes: r === undefined ? null : r.octets,
+      duration_ms: r === undefined ? null : r.duree_ms,
+      success: r === undefined ? null : !r.is_error,
+    };
+    const ecarts = Object.keys(attendu).filter((k) => {
+      const v = attendu[k];
+      return typeof v === 'number' ? nombre(o[k]) !== v : (o[k] ?? null) !== v;
+    });
+    if (ecarts.length > 0) {
+      const rattache = ecarts.includes('request_id') ? ` — rattache a ${rendu(o.request_id)} au lieu de son appel emetteur ${a.cle}` : '';
+      d.push(`${et} outil ${String(b.id)} (${String(b.name)}) : ${ecarts.map((k) => `${k} ${rendu(o[k])} au lieu de ${rendu(attendu[k])}`).join(', ')}${rattache}`);
+    }
+  }
+  // Sommes par modele = modelUsage.
+  for (const [m, u] of Object.entries(x.model_usage)) {
+    const lm = lignes.filter((l) => l.model === m);
+    const s = (k: string): number => lm.reduce((acc, l) => acc + nombre(l[k]), 0);
+    const comp: [string, number, number][] = [
+      ['input_tokens', s('input_tokens'), u.inputTokens],
+      ['output_tokens', s('output_tokens'), u.outputTokens],
+      ['cache_read_tokens', s('cache_read_tokens'), u.cacheReadInputTokens],
+      ['cache_creation_tokens', s('cache_creation_tokens'), u.cacheCreationInputTokens],
+    ];
+    for (const [k, vu, mu] of comp) if (vu !== mu) d.push(`${et} modele ${m} : somme ${k} ${String(vu)} != modelUsage ${String(mu)}`);
+  }
+  return d;
+}
+
+/** II.4 : sommes des couts = modelUsage (tous modeles) ; rend aussi la table lue. */
+function couts(x: SessionJournal, t: Tables): { defauts: string[]; parCategorie: Map<string, Comptes> } {
+  const d: string[] = [];
+  const et = cle(x);
+  const parCategorie = new Map<string, Comptes>();
+  if (t.couts === null) return { defauts: [`${et} : table ${T_COUTS} absente`], parCategorie };
+  for (const r of deLaSession(t.couts, x.session_id)) {
+    const c = String(r.category);
+    if (!(CATEGORIES as readonly string[]).includes(c)) d.push(`${et} : categorie de cout inconnue ${rendu(c)}`);
+    if (parCategorie.has(c)) d.push(`${et} : categorie ${c} presente plusieurs fois dans ${T_COUTS}`);
+    parCategorie.set(c, {
+      entree: nombre(r.input_tokens),
+      sortie: nombre(r.direct_output_tokens),
+      cache_ecrit: nombre(r.direct_cache_creation_tokens),
+      cache_lu: nombre(r.persistence_cache_read_tokens),
+    });
+  }
+  const mu: Comptes = { entree: 0, sortie: 0, cache_ecrit: 0, cache_lu: 0 };
+  for (const u of Object.values(x.model_usage)) {
+    mu.entree += u.inputTokens;
+    mu.sortie += u.outputTokens;
+    mu.cache_ecrit += u.cacheCreationInputTokens;
+    mu.cache_lu += u.cacheReadInputTokens;
+  }
+  for (const k of ['entree', 'sortie', 'cache_ecrit', 'cache_lu'] as const) {
+    const s = [...parCategorie.values()].reduce((acc, c) => acc + c[k], 0);
+    if (s !== mu[k]) d.push(`${et} : somme des couts ${k} ${String(s)} != modelUsage ${String(mu[k])}`);
+  }
+  return { defauts: d, parCategorie };
+}
+
+function sessionsDe(s: Scenario, run: string): SessionJournal[] {
+  return s.sessions.filter((x) => x.run === run);
+}
+
+/** Lignes du grand livre dont la session n'est pas une session lancee dans cette base. */
+function lignesOrphelines(s: Scenario, run: string, t: Tables): string[] {
+  const ids = new Set(sessionsDe(s, run).map((x) => x.session_id));
+  const d: string[] = [];
+  for (const [nom, l] of [[T_LEDGER, t.ledger], [T_OUTILS, t.outils], [T_COUTS, t.couts]] as const) {
+    const etrangeres = (l ?? []).filter((r) => !ids.has(String(r.session_id)));
+    if (etrangeres.length > 0) d.push(`${run} : ${String(etrangeres.length)} ligne(s) de ${nom} sans session lancee ${rendu([...new Set(etrangeres.map((r) => r.session_id))].slice(0, 3))}`);
+  }
+  return d;
+}
+
+/* ═══════════════════════════════════════════════════════════════════ cas */
+
+describe('T90 — le grand livre des jetons de chaque session du candidat', () => {
+  test(
+    'T90.A1 — de bout en bout, une ligne par appel au modele avec la sortie de api_request, chaque outil rattache par request_id, sommes egales a modelUsage',
+    async () => {
+      const s = await scenario();
+      exigePreconditions(s);
+      const defauts: string[] = [];
+      const E1 = s.executions.E1 as Execution;
+      if (E1.exit !== 0) defauts.push(`E1 : ${resume(E1)}`);
+      const t = tables(s.bases.E1 as string);
+      if (t.sessions === null) defauts.push(`table ${T_SESSIONS} absente`);
+      for (const x of sessionsDe(s, 'E1')) {
+        defauts.push(...defautsDeLancement(x));
+        const st = deLaSession(t.sessions, x.session_id);
+        if (st.length !== 1 || st[0]?.status !== STATUT_REUSSI) defauts.push(`${cle(x)} : statut ${rendu(st.map((r) => r.status))} dans ${T_SESSIONS}, attendu [${rendu(STATUT_REUSSI)}]`);
+        defauts.push(...defautsDuGrandLivre(x, t));
+        defauts.push(...couts(x, t).defauts);
+      }
+      defauts.push(...lignesOrphelines(s, 'E1', t));
+      aucunDefaut(defauts, 'une-ligne-par-appel-sortie-de-api-request-outils-par-request-id-sommes-egales-a-modelusage');
+    },
+    CASE_TIMEOUT_MS,
+  );
+
+  test(
+    'T90.A2 — sur une session fabriquee, categories, cout direct et cout de persistance calcules a la main, somme egale a modelUsage',
+    async () => {
+      const s = await scenario();
+      exigePreconditions(s);
+      const defauts: string[] = [];
+      const E2 = s.executions.E2 as Execution;
+      if (E2.exit !== 0) defauts.push(`E2 : ${resume(E2)}`);
+      const t = tables(s.bases.E2 as string);
+      const ses = sessionsDe(s, 'E2');
+      for (const x of ses) {
+        defauts.push(...defautsDeLancement(x));
+        const st = deLaSession(t.sessions, x.session_id);
+        if (st.length !== 1 || st[0]?.status !== STATUT_REUSSI) defauts.push(`${cle(x)} : statut ${rendu(st.map((r) => r.status))} dans ${T_SESSIONS}, attendu [${rendu(STATUT_REUSSI)}]`);
+        defauts.push(...defautsDuGrandLivre(x, t));
+        const c = couts(x, t);
+        defauts.push(...c.defauts);
+        if (t.couts !== null) {
+          for (const cat of CATEGORIES) {
+            const vu = c.parCategorie.get(cat) ?? { entree: 0, sortie: 0, cache_ecrit: 0, cache_lu: 0 };
+            const attendu = VENTILATION_A2[cat];
+            if (canonique(vu) !== canonique(attendu)) {
+              defauts.push(`${cle(x)} categorie ${cat} : entree/sortie/cache ecrit (direct)/cache lu (persistance) ${rendu([vu.entree, vu.sortie, vu.cache_ecrit, vu.cache_lu])} au lieu de ${rendu([attendu.entree, attendu.sortie, attendu.cache_ecrit, attendu.cache_lu])}`);
+            }
+          }
+        }
+        const mu = Object.values(x.model_usage).reduce(
+          (a, u) => ({ entree: a.entree + u.inputTokens, sortie: a.sortie + u.outputTokens, cache_ecrit: a.cache_ecrit + u.cacheCreationInputTokens, cache_lu: a.cache_lu + u.cacheReadInputTokens }),
+          { entree: 0, sortie: 0, cache_ecrit: 0, cache_lu: 0 },
+        );
+        exige(canonique(mu) === canonique(MODEL_USAGE_A2), 'model-usage-de-la-session-a2-conforme-au-calcul-a-la-main', `PRECONDITION modelUsage de la session A2 ${rendu(mu)} != ${rendu(MODEL_USAGE_A2)}`);
+      }
+      defauts.push(...lignesOrphelines(s, 'E2', t));
+      aucunDefaut(defauts, 'ventilation-a2-egale-au-calcul-a-la-main-et-a-modelusage');
+    },
+    CASE_TIMEOUT_MS,
+  );
+
+  test(
+    'T90.A3 — api_request manquant, somme differente de modelUsage et outil inconnu : trois echecs nommes distincts, donnees brutes conservees, aucune ligne silencieuse ; argv et environnement inchanges hors stream-json, --verbose et OTEL',
+    async () => {
+      const s = await scenario();
+      exigePreconditions(s);
+      const defauts: string[] = [];
+      // ── 1. Les trois pannes ──
+      const vusCodes: string[] = [];
+      for (const [run, code] of [['P1', 'api_request_manquant'], ['P2', 'somme_differente_de_model_usage'], ['P3', 'outil_inconnu']] as const) {
+        const ex = s.executions[run] as Execution;
+        if (ex.exit === 0) defauts.push(`${run} (${code}) : pilot-conduct sort 0 malgre la panne (${resume(ex)})`);
+        if (!`${ex.stdout}\n${ex.stderr}`.includes(code)) defauts.push(`${run} : l'echec n'est pas nomme ${code} sur la sortie de pilot-conduct (${resume(ex)})`);
+        const t = tables(s.bases[run] as string);
+        if (t.sessions === null) {
+          defauts.push(`${run} : table ${T_SESSIONS} absente (donnees brutes non conservees)`);
+          continue;
+        }
+        for (const x of sessionsDe(s, run)) {
+          const st = deLaSession(t.sessions, x.session_id);
+          if (st.length !== 1) {
+            defauts.push(`${cle(x)} : ${String(st.length)} ligne(s) dans ${T_SESSIONS}, attendu 1`);
+            continue;
+          }
+          const r = st[0] as Json;
+          vusCodes.push(String(r.status));
+          if (r.status !== code) defauts.push(`${cle(x)} : statut ${rendu(r.status)}, attendu ${rendu(code)}`);
+          if (r.raw_stream !== x.stdout) defauts.push(`${cle(x)} : raw_stream (${String(typeof r.raw_stream === 'string' ? r.raw_stream.length : r.raw_stream)} caracteres) n'est pas le stdout de la session (${String(x.stdout.length)} caracteres, sha256 ${x.stdout_sha256.slice(0, 12)})`);
+          const bruts = Array.isArray(r.raw_otel) ? (r.raw_otel as unknown[]).map(canonique) : typeof r.raw_otel === 'string' ? ((): string[] => { try { const v = JSON.parse(r.raw_otel) as unknown; return Array.isArray(v) ? v.map(canonique) : []; } catch { return []; } })() : [];
+          const postes = x.otel.envois.filter((e) => e.chemin === '/v1/logs');
+          if (postes.length === 0) defauts.push(`${cle(x)} : aucun corps /v1/logs POSTe par la session (telemetrie absente)`);
+          const perdus = postes.filter((e) => !bruts.includes(canonique(e.corps)));
+          if (perdus.length > 0) defauts.push(`${cle(x)} : ${String(perdus.length)}/${String(postes.length)} corps OTLP /v1/logs POSTe(s) absent(s) de raw_otel`);
+          for (const [nom, l] of [[T_LEDGER, t.ledger], [T_OUTILS, t.outils], [T_COUTS, t.couts]] as const) {
+            const n = deLaSession(l, x.session_id).length;
+            if (n > 0) defauts.push(`${cle(x)} (${code}) : ${String(n)} ligne(s) silencieuse(s) dans ${nom}`);
+          }
+        }
+      }
+      if (new Set(vusCodes).size !== 3 || !CODES.every((c) => vusCodes.includes(c))) defauts.push(`statuts des trois pannes ${rendu(vusCodes)}, attendu trois codes distincts ${rendu(CODES)}`);
+
+      // ── 2. argv et environnement de TOUTES les sessions ──
+      if (!s.listeBlanche.ok) defauts.push(s.listeBlanche.raison);
+      const liste = s.listeBlanche.ok ? s.listeBlanche.elements : [];
+      const reference = JSON.parse(fs.readFileSync(ARGV_SANS_T90, 'utf8')) as { argv_par_periode: Record<string, string[]> };
+      const normaliser = (argv: string[]): string[] => {
+        const out: string[] = [];
+        for (let i = 0; i < argv.length; i += 1) {
+          const a = argv[i] as string;
+          if (a === '--verbose') continue;
+          out.push(a);
+          if (a === '--output-format') {
+            out.push('<format>');
+            i += 1;
+          }
+        }
+        return out;
+      };
+      for (const x of s.sessions) {
+        const et = cle(x);
+        // argv
+        const ref = reference.argv_par_periode[String(x.periode)];
+        if (ref === undefined) defauts.push(`${et} : aucun argv de reference sans T90 pour la periode ${String(x.periode)}`);
+        else {
+          const a = normaliser(x.argv);
+          const b = normaliser(ref);
+          if (rendu(a) !== rendu(b)) {
+            let i = 0;
+            while (i < a.length && i < b.length && a[i] === b[i]) i += 1;
+            defauts.push(`${et} : argv different de celui sans T90 hors --output-format et --verbose (premier ecart a l'argument ${String(i)} : ${court(rendu(a[i]), 120)} au lieu de ${court(rendu(b[i]), 120)})`);
+          }
+        }
+        const formats = x.argv.flatMap((v, i) => (v === '--output-format' ? [x.argv[i + 1]] : []));
+        if (rendu(formats) !== rendu(['stream-json'])) defauts.push(`${et} : --output-format ${rendu(formats)}, attendu ["stream-json"]`);
+        const verbeux = x.argv.filter((v) => v === '--verbose').length;
+        if (verbeux !== 1) defauts.push(`${et} : --verbose present ${String(verbeux)} fois, attendu 1`);
+        // environnement
+        const parent = s.envs[x.run];
+        if (parent === undefined || liste.length === 0) continue;
+        const attendus = new Map<string, string>();
+        for (const [k, v] of Object.entries(parent)) {
+          if (v === undefined || VARIABLES_PROPRES_A_LA_SESSION.includes(k)) continue;
+          if (admis(k, liste) && !interdit(k)) attendus.set(k, sha(v));
+        }
+        const recus = Object.keys(x.env_hash).filter((k) => !VARIABLES_PROPRES_A_LA_SESSION.includes(k) && !variableOtel(k));
+        const enPlus = recus.filter((k) => !attendus.has(k));
+        const enMoins = [...attendus.keys()].filter((k) => !(k in x.env_hash));
+        const changees = recus.filter((k) => attendus.has(k) && attendus.get(k) !== x.env_hash[k]);
+        if (enPlus.length > 0 || enMoins.length > 0 || changees.length > 0) {
+          defauts.push(`${et} : environnement different de celui sans T90 hors OTEL (en plus ${rendu(enPlus)}, en moins ${rendu(enMoins)}, valeur changee ${rendu(changees)})`);
+        }
+        const absentes = VARIABLES_PROPRES_A_LA_SESSION.filter((k) => !(k in x.env_hash));
+        if (absentes.length > 0) defauts.push(`${et} : variable(s) de T78/T89 absente(s) ${rendu(absentes)}`);
+        const e = x.env_clair;
+        const point = e.OTEL_EXPORTER_OTLP_ENDPOINT ?? '';
+        const attendusOtel: [string, boolean][] = [
+          ['CLAUDE_CODE_ENABLE_TELEMETRY=1', e.CLAUDE_CODE_ENABLE_TELEMETRY === '1'],
+          ['OTEL_LOGS_EXPORTER=otlp', e.OTEL_LOGS_EXPORTER === 'otlp'],
+          ['OTEL_EXPORTER_OTLP_PROTOCOL=http/json', e.OTEL_EXPORTER_OTLP_PROTOCOL === 'http/json'],
+          ['OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:<port>', /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):\d+\/?$/.test(point)],
+        ];
+        const ko = attendusOtel.filter(([, ok]) => !ok).map(([n]) => n);
+        if (ko.length > 0) defauts.push(`${et} : variable(s) OTEL de II.1 absente(s) ou differente(s) ${rendu(ko)} (recu ${rendu(Object.fromEntries(Object.entries(e).filter(([k]) => variableOtel(k))))})`);
+      }
+      aucunDefaut(defauts, 'trois-echecs-nommes-distincts-donnees-brutes-aucune-ligne-silencieuse-argv-et-env-inchanges-hors-otel');
+    },
+    CASE_TIMEOUT_MS,
+  );
+});

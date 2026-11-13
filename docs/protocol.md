@@ -169,6 +169,16 @@ Closer to real delivery: the official hidden tests act as **QA**. Study `scb-atd
 - **What changes in meaning.** The hidden tests are now a feedback loop, not an independent judge: final pass rates measure convergence under QA, not first-time correctness. The first-delivery outcomes stay comparable with 0.3.0.
 - `atdd_protocol_violation` now means TEST-phase production edits only; denied reads of protected paths are counted separately (`denied_protected_reads`).
 
+## One session per delivery (protocol 0.5.0, decided 2026-11-13, before the QA study)
+
+The token breakdown of the main study showed B reading its acceptance tests about twice per checkpoint: once to write the new tests, then again in IMPLEMENT, a fresh session that did not remember them. The user decided that TEST and IMPLEMENT belong to the same session.
+
+- `atdd.same_session: true` (`configs/qa.yaml`): B's TEST call keeps its session; after the harness's checks (allowlist revert, RED run twice), IMPLEMENT continues that exact session, and so does every gate repair. The harness passes the id it received (`--resume <id>`); `--continue` and `--resume` stay forbidden in configured flags.
+- In a continued session only the phase's block is sent (implementation, QA implementation or repair instructions with the harness's RED summary or gate report); the shared context and specification are already in the conversation. The RED summary also lists files the harness reverted after the TEST phase, since the session remembers editing them.
+- Scope: one delivery. A checkpoint's first delivery is one session; each QA fix round is a new session (a new delivery). A's single call per delivery is unchanged. No session ever spans two checkpoints, arms or trajectories.
+- Sessions are persisted in the bench's own Claude config directory (`claude.config_dir`), which is a protected path for the agents.
+- Budgets are unchanged: TEST keeps at most a third of the turns and time, IMPLEMENT and repairs get what is left. Per-call usage is recorded even if the CLI reports session totals on resume (`usage_was_cumulative`: exact input usage from the call's own requests, deltas for output, cost and turns). `scb-atdd doctor --probe-resume` (2 short calls) checks this CLI's behaviour before the study.
+
 ## Still open
 
 - Optional "A-upstream" sanity control (`just-solve.jinja` verbatim), outside the primary analysis, only if quota allows.

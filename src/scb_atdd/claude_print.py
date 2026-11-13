@@ -147,7 +147,9 @@ class ClaudeRunResult:
     subscription_incremental_cost: None
     permission_denials: int | None
     protected_path_references: list[str]
-    session_id: None  # never retained: --no-session-persistence, no resumption
+    # Session of this call. Protocol 0.5.0: B's TEST, IMPLEMENT and gate repairs of one delivery share
+    # one session, resumed by the HARNESS with its exact id (never --continue, never across deliveries).
+    session_id: str | None
     prompt_sha256: str
     settings_sha256: str
     argv: list[str]
@@ -157,6 +159,9 @@ class ClaudeRunResult:
     initial_snapshot_sha256: str
     final_snapshot_sha256: str | None
     changeset_paths: list[str] = field(default_factory=list)
+    resumed_session: str | None = None  # the session this call continued, if any
+    raw_result_usage: dict | None = None  # usage as the CLI reported it (may be cumulative on resume)
+    usage_was_cumulative: bool | None = None  # True: per-call usage was derived from the stream/deltas
 
     @property
     def is_fatal(self) -> bool:
@@ -227,6 +232,45 @@ def extract_usage(result: dict | None) -> dict[str, int | float | None]:
     }
 
 
+def stream_usage(events: list[dict]) -> dict[str, int]:
+    """Exact input-side usage of THIS call: one API request per distinct assistant message id."""
+    seen: dict[str, dict] = {}
+    for e in events:
+        if e.get("type") == "assistant":
+            m = e.get("message") or {}
+            if m.get("id") and m.get("usage") and m["id"] not in seen:
+                seen[m["id"]] = m["usage"]
+    total = lambda k: sum(int(u.get(k) or 0) for u in seen.values())  # noqa: E731
+    return {"requests": len(seen), "input_tokens": total("input_tokens"),
+            "cache_creation_tokens": total("cache_creation_input_tokens"),
+            "cache_read_tokens": total("cache_read_input_tokens")}
+
+
+def per_call_usage(usage: dict, events: list[dict], previous_raw: dict | None) -> tuple[dict, bool]:
+    """On a resumed session the CLI may report totals since the session started. If the result's input
+    totals exceed what this call's own requests used, use the stream's exact input usage and subtract
+    the previous call's reported totals for output, cost and turns."""
+    s = stream_usage(events)
+    if not s["requests"] or usage.get("cache_read_tokens") is None:
+        return usage, False
+    cumulative = ((usage.get("cache_read_tokens") or 0) > s["cache_read_tokens"] + 1
+                  or (usage.get("cache_creation_tokens") or 0) > s["cache_creation_tokens"] + 1)
+    if not cumulative:
+        return usage, False
+    prev = previous_raw or {}
+    out = dict(usage)
+    for k in ("input_tokens", "cache_creation_tokens", "cache_read_tokens"):
+        out[k] = s[k]
+    for k in ("output_tokens", "estimated_api_equivalent_usd", "num_turns"):
+        if usage.get(k) is not None and prev.get(k) is not None:
+            out[k] = usage[k] - prev[k]
+        elif k == "num_turns":
+            out[k] = s["requests"]
+        else:
+            out[k] = None  # unknown without the previous totals: never guessed
+    return out, True
+
+
 def models_observed(parsed: ParsedOutput) -> list[str]:
     models: set[str] = set()
     if parsed.result:
@@ -292,7 +336,10 @@ def classify(*, exit_code: int | None, parsed: ParsedOutput, stderr: str, timed_
 
 # ---------------------------------------------------------------- argv
 
-def build_argv(cfg: StudyConfig, settings_path: Path, prompt: str | None, *, max_turns: int | None = None) -> list[str]:
+def build_argv(cfg: StudyConfig, settings_path: Path, prompt: str | None, *, max_turns: int | None = None,
+               resume: str | None = None, persist: bool = False) -> list[str]:
+    """``resume``: an exact session id from an earlier call of the SAME delivery (harness-controlled).
+    ``persist``: keep the session on disk (in the bench's protected config dir) so it can be resumed."""
     c = cfg.claude
     if not c.model:
         raise ConfigError("claude.model is not pinned")
@@ -303,7 +350,6 @@ def build_argv(cfg: StudyConfig, settings_path: Path, prompt: str | None, *, max
         "--max-turns", str(max_turns or cfg.limits.max_turns),
         "--permission-mode", c.permission_mode,
         "--settings", str(settings_path),
-        "--no-session-persistence",
         "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
         "--disable-slash-commands",
         "--tools", ",".join(c.tools),
@@ -317,6 +363,8 @@ def build_argv(cfg: StudyConfig, settings_path: Path, prompt: str | None, *, max
         argv.append("--restricted")
     if c.safe_mode:
         argv.append("--safe-mode")
+    if not (persist or resume):
+        argv.append("--no-session-persistence")
     argv += list(c.extra_args)
     for arg in argv:
         flag = arg.split("=", 1)[0]
@@ -324,6 +372,10 @@ def build_argv(cfg: StudyConfig, settings_path: Path, prompt: str | None, *, max
             raise ConfigError(f"forbidden flag {flag}: {FORBIDDEN_CLI_FLAGS[flag]}")
     if "bypassPermissions" in argv:
         raise ConfigError("bypassPermissions is forbidden")
+    if resume is not None:
+        if not re.fullmatch(r"[0-9a-fA-F-]{8,64}", resume):
+            raise ConfigError(f"invalid session id to resume: {resume!r}")
+        argv += ["--resume", resume]  # added after the forbidden-flag check: harness use only
     if prompt is not None:
         argv += ["--", prompt]
     return argv
@@ -423,7 +475,8 @@ class ClaudePrintSubscriptionAgent:
         return env, version, verdict
 
     def run(self, prompt: str, cwd: Path, artifacts_dir: Path, identity: Mapping[str, str], *,
-            max_turns: int | None = None, timeout_seconds: float | None = None) -> ClaudeRunResult:
+            max_turns: int | None = None, timeout_seconds: float | None = None, resume_session: str | None = None,
+            persist_session: bool = False, previous_raw_usage: dict | None = None) -> ClaudeRunResult:
         """``max_turns``/``timeout_seconds`` narrow the configured limits (ATDD phases); never widen them.
 
         Every invocation gets a FRESH private temp dir (``TMPDIR`` and ``CLAUDE_CODE_TMPDIR``),
@@ -435,12 +488,14 @@ class ClaudePrintSubscriptionAgent:
         os.chmod(tmp, 0o700)
         try:
             return self._run(prompt, cwd, artifacts_dir, identity, tmp=tmp, max_turns=max_turns,
-                             timeout_seconds=timeout_seconds)
+                             timeout_seconds=timeout_seconds, resume_session=resume_session,
+                             persist_session=persist_session, previous_raw_usage=previous_raw_usage)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
     def _run(self, prompt: str, cwd: Path, artifacts_dir: Path, identity: Mapping[str, str], *, tmp: Path,
-             max_turns: int | None, timeout_seconds: float | None) -> ClaudeRunResult:
+             max_turns: int | None, timeout_seconds: float | None, resume_session: str | None = None,
+             persist_session: bool = False, previous_raw_usage: dict | None = None) -> ClaudeRunResult:
         cwd = cwd.resolve()
         if max_turns is not None and not 0 < max_turns <= self.cfg.limits.max_turns:
             raise ConfigError(f"max_turns override {max_turns} outside (0, {self.cfg.limits.max_turns}]")
@@ -467,7 +522,8 @@ class ClaudePrintSubscriptionAgent:
             raise IsolationError("; ".join(problems))
 
         via_stdin = self.cfg.claude.prompt_via == "stdin"
-        argv = build_argv(self.cfg, settings_path, None if via_stdin else prompt, max_turns=max_turns)
+        argv = build_argv(self.cfg, settings_path, None if via_stdin else prompt, max_turns=max_turns,
+                          resume=resume_session, persist=persist_session)
         prompt_sha = hashlib.sha256(prompt.encode()).hexdigest()
         atomic_write_text(artifacts_dir / "prompt.txt", prompt)
         before_sha = tree_digest(cwd)
@@ -531,7 +587,10 @@ class ClaudePrintSubscriptionAgent:
         atomic_write_text(trace_path, "".join(json.dumps(redact_obj(u), ensure_ascii=False) + "\n" for u in uses))
         denials = (parsed.result or {}).get("permission_denials")
         after_files = tree_digest(cwd, per_file=True)
-        usage = extract_usage(parsed.result)
+        raw_usage = extract_usage(parsed.result)
+        usage, cumulative = (per_call_usage(raw_usage, parsed.events, previous_raw_usage) if resume_session
+                             else (raw_usage, False))
+        session = (parsed.init or {}).get("session_id") or (parsed.result or {}).get("session_id")
 
         result = ClaudeRunResult(
             identity=dict(identity),
@@ -549,7 +608,8 @@ class ClaudePrintSubscriptionAgent:
             subscription_incremental_cost=None,
             permission_denials=len(denials) if isinstance(denials, list) else None,
             protected_path_references=protected_references(uses, protected),
-            session_id=None,
+            session_id=str(session) if session else None,
+            resumed_session=resume_session, raw_result_usage=raw_usage, usage_was_cumulative=cumulative,
             prompt_sha256=prompt_sha, settings_sha256=settings_sha,
             argv=argv if via_stdin else [*argv[:-1], "<prompt>"],
             stdout_path=str(stdout_path), stderr_path=str(stderr_path), tool_trace_path=str(trace_path),

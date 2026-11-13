@@ -246,6 +246,14 @@ mkdir -p runs/scb-atdd-qa-01 && cp -R runs/scb-atdd-main-01/calibration runs/scb
 uv run scb-atdd run --config configs/qa.yaml --dry-run
 ```
 
+Protocol 0.5.0 continues B's session between TEST and IMPLEMENT. Check how your CLI version does it (two short calls, with your approval):
+
+```bash
+uv run scb-atdd doctor --config configs/qa.yaml --probe-resume
+```
+
+All three `probe.resume` lines must be PASS or INFO.
+
 The dry-run's upper bound counts every repair and QA round and is far above what a run uses; set `safeguards.max_total_calls` in `configs/qa.yaml` to a cap you accept (the run stops cleanly at it and `resume` continues once raised), then:
 
 ```bash

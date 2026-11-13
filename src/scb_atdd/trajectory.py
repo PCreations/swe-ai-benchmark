@@ -40,7 +40,7 @@ import json
 import shutil
 import subprocess
 from collections.abc import Callable, Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Protocol
 
@@ -457,6 +457,23 @@ class TrajectoryRunner:
         self._live = True
         return True
 
+    def _resume_args(self, previous: cp.ClaudeRunResult) -> dict:
+        """Continue the previous call's session (same delivery only) when protocol 0.5.0 asks for it."""
+        if not self.cfg.atdd.same_session:
+            return {}
+        if not previous.session_id:
+            raise StopRun(f"{self.ctx.key}: the previous call reported no session id; cannot continue its session")
+        return {"resume_session": previous.session_id, "persist_session": True,
+                "previous_raw_usage": previous.raw_result_usage}
+
+    def _continuing(self, rendered: prompts.RenderedPrompt, previous: cp.ClaudeRunResult) -> prompts.RenderedPrompt:
+        """In a continued session the shared context (rules, interface, specification) is already in the
+        conversation: only the phase's own block is sent."""
+        if not self.cfg.atdd.same_session:
+            return rendered
+        block = rendered.text[len(rendered.shared_prefix):].lstrip("\n")
+        return replace(rendered, text=block, prompt_sha256=sha256_text(block))
+
     def _invoke(self, name: str, entry: dict, prompt: prompts.RenderedPrompt, artifacts: Path, identity: dict,
                 **limits) -> cp.ClaudeRunResult:
         """One model call. Every non-success path is recorded and stops the run (resume retries)."""
@@ -541,9 +558,11 @@ class TrajectoryRunner:
         test_prompt = prompts.render(self.cfg.prompts_dir, test_kind, cctx, phase_turn_budget=test_turns, **common)
         self.state.transition(name, TEST_RUNNING, test_prompt_sha256=test_prompt.prompt_sha256,
                               phase_turn_budget=test_turns)
+        same = self.cfg.atdd.same_session  # protocol 0.5.0: TEST, IMPLEMENT and repairs in one session
         test_result = self._invoke(name, entry, test_prompt, adir / "test-phase",
                                    {**identity, "phase": f"{phase_tag}atdd-test"},
-                                   max_turns=test_turns, timeout_seconds=test_timeout)
+                                   max_turns=test_turns, timeout_seconds=test_timeout,
+                                   **({"persist_session": True} if same else {}))
 
         # ---- allowlist: everything outside tests/acceptance is reverted, whatever the model claims
         diff = acc.enforce_test_phase_allowlist(self.workspace, adir / "pre-test", adir_)
@@ -568,6 +587,10 @@ class TrajectoryRunner:
         prev_ids = previous_ids if previous_ids is not None else self._previous_suite_ids(index)
         verdict = acc.red_determinism(acc.red_verdict(red_run, prev_ids), red_runs)
         summary = acc.red_summary(verdict, red_run)
+        reverted = diff["reverted_added"] + diff["reverted_modified"] + diff["reverted_deleted"]
+        if reverted:  # in a continued session the agent remembers these edits: say they are gone
+            summary += (f"\nThe harness reverted {len(reverted)} change(s) made outside tests/acceptance/ during "
+                        "the test phase: " + ", ".join(sorted(reverted)[:10]) + ("…" if len(reverted) > 10 else "") + ".")
         red_evidence = {
             "verdict": verdict, "run": red_run.to_dict(), "test_phase_diff": diff,
             "production_sha256": production_before,
@@ -590,9 +613,9 @@ class TrajectoryRunner:
         self._assert_no_leak(name, "before implement phase")
         self.state.transition(name, IMPLEMENT_RUNNING, prompt_sha256=impl_prompt.prompt_sha256,
                               phase_turn_budget=impl_turns)
-        last = self._invoke(name, entry, impl_prompt, adir / "implementation",
+        last = self._invoke(name, entry, self._continuing(impl_prompt, test_result), adir / "implementation",
                             {**identity, "phase": f"{phase_tag}atdd-implement"},
-                            max_turns=impl_turns, timeout_seconds=impl_timeout)
+                            max_turns=impl_turns, timeout_seconds=impl_timeout, **self._resume_args(test_result))
         cap_turns, cap_wall = impl_turns, impl_timeout
 
         # ---- deterministic GREEN gate: exit code 0 in every repeated run, identical results.
@@ -629,9 +652,10 @@ class TrajectoryRunner:
             self.state.transition(name, REPAIR_RUNNING, prompt_sha256=repair_prompt.prompt_sha256, round=rounds,
                                   gate=gate["gate"], phase_turn_budget=remaining_turns)
             cap_turns, cap_wall = remaining_turns, remaining_wall
-            last = self._invoke(name, entry, repair_prompt, adir / f"repair-{rounds}",
+            last = self._invoke(name, entry, self._continuing(repair_prompt, last), adir / f"repair-{rounds}",
                                 {**identity, "phase": f"{phase_tag}atdd-repair-{rounds}"},
-                                max_turns=remaining_turns, timeout_seconds=remaining_wall)
+                                max_turns=remaining_turns, timeout_seconds=remaining_wall,
+                                **self._resume_args(last))
 
         tests_final = acc.analyze_tests(self.workspace, adir_)
         flags = acc.weakening_flags(tests_after_test, tests_final)
@@ -744,6 +768,7 @@ class TrajectoryRunner:
                                              if turns and test_inv.get("num_turns") is not None else None),
                 "test_phase_estimated_api_equivalent_usd": test_inv.get("estimated_api_equivalent_usd"),
                 "test_prompt_sha256": hist[TEST_RUNNING]["test_prompt_sha256"],
+                "same_session": bool(inv_first[1].get("resumed_session")),
             }
         prompt_sha = hist[IMPLEMENT_RUNNING if atdd else BASELINE_RUNNING]["prompt_sha256"]
         record = {

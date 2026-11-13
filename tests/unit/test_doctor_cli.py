@@ -208,3 +208,16 @@ def test_doctor_explains_the_bench_login_directory(env, fake_claude):
     env.cfg.claude.config_dir = str(env.home / ".claude-scb")
     checks = {c.name: c for c in doctor.run_offline_checks(env.cfg, env.parent_env, env.home)}
     assert checks["claude.config_dir"].level == "FAIL" and "claude auth login" in checks["claude.config_dir"].detail
+
+
+def test_probe_resume_reports_session_behaviour(env, fake_claude, monkeypatch):
+    fake_claude.set(mode="success", text="PELICAN")
+    from conftest import make_agent
+    monkeypatch.setattr(doctor, "_probe_dirs", lambda cfg, kind: (env.workspace, env.artifacts))
+    monkeypatch.setattr(doctor, "_probe_agent", lambda cfg, max_turns: (make_agent(env)[0], cfg))
+    checks = {c.name: c for c in doctor.probe_resume(env.cfg)}
+    assert checks["probe.resume.session"].level == "PASS"
+    assert checks["probe.resume.max_turns"].level == "PASS"
+    assert "per call" in checks["probe.resume.usage"].detail
+    argv = fake_claude.calls()[-1]["argv"]
+    assert "--resume" in argv

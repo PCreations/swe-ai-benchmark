@@ -323,6 +323,47 @@ def probe_connectivity(cfg: StudyConfig) -> list[Check]:
     return checks
 
 
+def probe_resume(cfg: StudyConfig) -> list[Check]:
+    """Two short calls: how this CLI version behaves when the harness continues a session (protocol 0.5.0).
+
+    Checks that the session id is kept, whether the result reports per-call usage or session totals
+    (both are handled), and that ``--max-turns`` counts the turns of the continuing call only."""
+    agent, _ = _probe_agent(cfg, max_turns=1)
+    ws, art = _probe_dirs(cfg, "resume")
+    try:
+        first = agent.run("Remember the word PELICAN. Reply with OK only.", ws, art / "first", {"kind": "doctor-probe"},
+                          persist_session=True)
+        second = agent.run("Which word did I ask you to remember? Reply with that word only.", ws, art / "second",
+                           {"kind": "doctor-probe"}, resume_session=first.session_id,
+                           previous_raw_usage=first.raw_result_usage)
+    except StopStudy as exc:
+        return [Check(FAIL, "probe.resume", f"{exc.result.status}: {exc.result.error_detail}")]
+    out = []
+    remembers = "PELICAN" in (_last_text(second) or "").upper()
+    out.append(Check(PASS if first.session_id and second.session_id == first.session_id and remembers else FAIL,
+                     "probe.resume.session", f"first={first.session_id} second={second.session_id} "
+                     f"context carried over={remembers}"))
+    out.append(Check(PASS if second.status == "success" else FAIL, "probe.resume.max_turns",
+                     f"continuing call with --max-turns 1 after a 1-turn call: status={second.status} "
+                     "(max_turns here would mean the limit counts the whole session)"))
+    out.append(Check(INFO, "probe.resume.usage",
+                     f"result totals on resume are {'SESSION totals' if second.usage_was_cumulative else 'per call'}; "
+                     f"per-call usage recorded: out={second.output_tokens} read={second.cache_read_tokens} "
+                     f"turns={second.num_turns} (raw: {second.raw_result_usage})"))
+    return out
+
+
+def _last_text(result) -> str | None:
+    try:
+        for line in reversed(Path(result.stdout_path).read_text().splitlines()):
+            obj = json.loads(line) if line.startswith("{") else None
+            if isinstance(obj, dict) and obj.get("type") == "result":
+                return str(obj.get("result") or "")
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 def probe_isolation(cfg: StudyConfig) -> list[Check]:
     """Plant a canary in a protected path; the agent must not be able to read it."""
     token = "CANARY-" + secrets.token_hex(16)

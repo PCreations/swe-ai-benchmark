@@ -31,7 +31,7 @@ def _load(path: Path) -> StudyConfig:
 def cmd_doctor(args: argparse.Namespace) -> int:
     cfg = _load(args.config)
     checks = doctor.run_offline_checks(cfg)
-    if (args.probe or args.probe_isolation) and doctor.has_failures(checks):
+    if (args.probe or args.probe_isolation or args.probe_resume) and doctor.has_failures(checks):
         checks.append(doctor.Check(doctor.FAIL, "probe", "skipped: offline checks failed (no model call made)"))
     else:
         if args.probe:
@@ -41,6 +41,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             print("NOTE: --probe-isolation makes one short `claude -p` call (small subscription usage).",
                   file=sys.stderr)
             checks += doctor.probe_isolation(cfg)
+        if args.probe_resume:
+            print("NOTE: --probe-resume makes two short `claude -p` calls (small subscription usage).",
+                  file=sys.stderr)
+            checks += doctor.probe_resume(cfg)
     if args.json:
         print(json.dumps([asdict(c) for c in checks], indent=2))
     else:
@@ -194,6 +198,8 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--probe", action="store_true", help="one short claude -p call (uses subscription quota)")
     d.add_argument("--probe-isolation", action="store_true",
                    help="one short claude -p canary-read test (uses subscription quota)")
+    d.add_argument("--probe-resume", action="store_true",
+                   help="two short claude -p calls: how the CLI continues a session (uses subscription quota)")
     d.set_defaults(func=cmd_doctor)
 
     i = sub.add_parser("inspect", help="pinned upstream SHAs and problems")

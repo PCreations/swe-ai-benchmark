@@ -75,6 +75,10 @@ On Linux the official evaluator also copied hidden tests into `/tmp` during eval
 - the evaluator's `TMPDIR` lives under `runs/`;
 - `doctor --probe-isolation` plants a second canary in a shared temp location.
 
+## Continued sessions (protocol 0.5.0)
+
+`--resume`, `--continue` and `--fork-session` stay forbidden in configured flags. The harness itself adds `--resume <id>` only to continue the session of the previous call of the SAME delivery (B's TEST → IMPLEMENT → repairs), with the exact id that call reported (validated as an id). Calls whose session may be continued run without `--no-session-persistence`; the transcript is stored in the bench's Claude config directory, which agents cannot read. No session crosses checkpoints, QA rounds, arms or trajectories.
+
 ## Account pin (added 2026-11-09)
 
 Before every `claude -p` call the harness already checks that the session is a subscription login (`claude auth status --json`: `authMethod` accepted, first-party provider, no API-key source). It now also checks **which** account:

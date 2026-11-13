@@ -27,7 +27,7 @@ def test_success_parses_usage_and_records_contract(env, fake_claude):
     assert res.status == cp.SUCCESS and not res.is_infra_censored
     assert (res.input_tokens, res.output_tokens, res.cache_creation_tokens, res.cache_read_tokens) == (100, 20, 5, 50)
     assert res.estimated_api_equivalent_usd == pytest.approx(0.0123)
-    assert res.subscription_incremental_cost is None and res.session_id is None
+    assert res.subscription_incremental_cost is None and res.session_id  # recorded, never reused across deliveries
     assert res.models_observed == ["claude-test-model-1"]
     assert res.auth_mode_observed == "claude.ai" and res.api_key_source_observed == "none"
     assert res.cli_version == "2.1.316" and res.num_turns == 2
@@ -435,3 +435,45 @@ def test_bench_config_dir_must_be_outside_project_and_workspaces(env):
     env.cfg.claude.config_dir = str(env.project / "login")
     with pytest.raises(ConfigError, match="outside the project"):
         validate(env.cfg)
+
+
+# ------------------------------------------------------------------ continued sessions (protocol 0.5.0)
+
+def test_sessions_are_not_persisted_unless_asked(env, fake_claude):
+    _run(env)
+    argv = fake_claude.calls()[-1]["argv"]
+    assert "--no-session-persistence" in argv and "--resume" not in argv
+
+
+def test_harness_resumes_an_exact_session_and_keeps_it_persisted(env, fake_claude):
+    agent, _ = make_agent(env)
+    first = agent.run("TEST phase", env.workspace, env.artifacts / "a", ID, persist_session=True)
+    assert first.session_id and "--no-session-persistence" not in fake_claude.calls()[-1]["argv"]
+    second = agent.run("IMPLEMENT", env.workspace, env.artifacts / "b", ID, resume_session=first.session_id,
+                       previous_raw_usage=first.raw_result_usage)
+    argv = fake_claude.calls()[-1]["argv"]
+    assert argv[argv.index("--resume") + 1] == first.session_id and "--no-session-persistence" not in argv
+    assert second.resumed_session == first.session_id and second.session_id == first.session_id
+    assert second.usage_was_cumulative is False
+
+
+def test_resume_flag_stays_forbidden_in_user_extra_args(env):
+    env.cfg.claude.extra_args = ["--resume", "abc"]
+    with pytest.raises(ConfigError, match="--resume"):
+        cp.build_argv(env.cfg, env.project / "s.json", None)
+    env.cfg.claude.extra_args = []
+    with pytest.raises(ConfigError, match="invalid session id"):
+        cp.build_argv(env.cfg, env.project / "s.json", None, resume="x; rm -rf /")
+
+
+def test_session_totals_on_resume_are_turned_into_per_call_usage(env, fake_claude):
+    fake_claude.set(mode="success", cumulative_usage=True)
+    agent, _ = make_agent(env)
+    first = agent.run("TEST phase", env.workspace, env.artifacts / "a", ID, persist_session=True)
+    second = agent.run("IMPLEMENT", env.workspace, env.artifacts / "b", ID, resume_session=first.session_id,
+                       previous_raw_usage=first.raw_result_usage)
+    assert second.usage_was_cumulative is True
+    assert (second.cache_read_tokens, second.cache_creation_tokens, second.input_tokens) == (50, 5, 100)
+    assert second.output_tokens == 20 and second.num_turns == 2
+    assert second.estimated_api_equivalent_usd == pytest.approx(0.0123)
+    assert second.raw_result_usage["output_tokens"] == 40  # the CLI's own figure is kept too

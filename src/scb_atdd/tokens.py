@@ -85,7 +85,11 @@ def _chars(content) -> int:
     return len(content) if isinstance(content, str) else len(json.dumps(content, ensure_ascii=False))
 
 
-def analyze_stream(stdout_jsonl: Path, *, prompt_chars: int | None = None, entry_file: str | None = None) -> dict:
+def analyze_stream(stdout_jsonl: Path, *, prompt_chars: int | None = None, entry_file: str | None = None,
+                   resumed: bool = False, output_override: float | None = None) -> dict:
+    """``resumed``: the call continued an earlier session (protocol 0.5.0); what its first request
+    re-reads is charged to ``earlier phases``. ``output_override``: this call's own output tokens when
+    the CLI reported session totals."""
     events = []
     for line in stdout_jsonl.read_text(errors="replace").splitlines():
         line = line.strip()
@@ -155,6 +159,9 @@ def analyze_stream(stdout_jsonl: Path, *, prompt_chars: int | None = None, entry
     total_out = float(usage.get("output_tokens") or 0)
     thinking_total = float(((usage.get("output_tokens_details") or {}).get("thinking_tokens")) or 0)
     est_thinking = sum(m["thinking_est"] for m in msgs)
+    if output_override is not None and output_override != total_out:  # session totals: use this call's own
+        total_out = float(output_override)
+        thinking_total = 0.0
     if not thinking_total:
         thinking_total = min(est_thinking, total_out)
     visible_total = max(0.0, total_out - thinking_total)
@@ -185,7 +192,12 @@ def analyze_stream(stdout_jsonl: Path, *, prompt_chars: int | None = None, entry
         u = m["usage"]
         new = float(u.get("input_tokens") or 0) + float(u.get("cache_creation_input_tokens") or 0)
         read = float(u.get("cache_read_input_tokens") or 0)
-        if k == 0:
+        if k == 0 and resumed:  # the conversation so far + the harness's new message
+            entering = [["earlier phases", read], ["prompt", new]]
+            cats["earlier phases"]["cache_read_tokens"] += read
+            cats["prompt"]["new_input_tokens"] += new
+            context.extend(entering)
+        elif k == 0:
             base = new + read
             p_tok = min(base, (prompt_chars or 0) / 4.0)
             entering = [["prompt", p_tok], ["system", base - p_tok]]
@@ -217,10 +229,14 @@ def analyze_stream(stdout_jsonl: Path, *, prompt_chars: int | None = None, entry
         per_request.append({"request": k + 1, "context_tokens": new + read, "new_input_tokens": new,
                             "cache_read_tokens": read})
 
+    req_new = sum(r["new_input_tokens"] for r in per_request)
+    req_read = sum(r["cache_read_tokens"] for r in per_request)
     exact = {"output_tokens": total_out, "thinking_tokens": thinking_total,
-             "new_input_tokens": float(usage.get("input_tokens") or 0) + float(usage.get("cache_creation_input_tokens") or 0),
-             "cache_read_tokens": float(usage.get("cache_read_input_tokens") or 0),
-             "cost_usd": result.get("total_cost_usd")}
+             # per-request usage is exact for THIS call, also when the result reports session totals
+             "new_input_tokens": req_new if msgs else
+             float(usage.get("input_tokens") or 0) + float(usage.get("cache_creation_input_tokens") or 0),
+             "cache_read_tokens": req_read if msgs else float(usage.get("cache_read_input_tokens") or 0),
+             "cost_usd": result.get("total_cost_usd") if output_override is None else None}
     attributed = {f: sum(c[f] for c in cats.values()) for f in ("output_tokens", "new_input_tokens", "cache_read_tokens")}
     return {"categories": {k: {f: round(v, 3) for f, v in c.items()} for k, c in sorted(cats.items())},
             "exact_totals": exact, "attributed_totals": {k: round(v, 1) for k, v in attributed.items()},
@@ -236,8 +252,13 @@ def breakdown_for(invocation_json: Path, *, entry_file: str | None = None, force
     if not stdout.exists():
         return None
     prompt = invocation_json.parent / "prompt.txt"
+    inv = json.loads(invocation_json.read_text())
+    resumed = bool(inv.get("resumed_session"))
     data = analyze_stream(stdout, prompt_chars=len(prompt.read_text()) if prompt.exists() else None,
-                          entry_file=entry_file)
+                          entry_file=entry_file, resumed=resumed,
+                          output_override=inv.get("output_tokens") if inv.get("usage_was_cumulative") else None)
+    if inv.get("usage_was_cumulative"):
+        data["exact_totals"]["cost_usd"] = inv.get("estimated_api_equivalent_usd")
     out.write_text(json.dumps(data, indent=2, sort_keys=True))
     return data
 

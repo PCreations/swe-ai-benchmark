@@ -193,6 +193,9 @@ class Atdd:
     # remains, IMPLEMENT is re-invoked with the failure report (at most `max_repair_rounds`).
     gate_runs: int = 2
     max_repair_rounds: int = 5
+    # Protocol 0.5.0: TEST, IMPLEMENT and the gate repairs of one delivery run in ONE session (the harness
+    # resumes it by id between phases, after its own checks). False = one fresh session per phase (<= 0.4.0).
+    same_session: bool = False
     min_repair_seconds: float = 60.0
 
 

@@ -41,9 +41,9 @@ def _result(subtype="success", is_error=False, text="OK", usage=True, model="cla
     return json.dumps(res)
 
 
-def _init(model="claude-test-model-1", api_key_source="none"):
+def _init(model="claude-test-model-1", api_key_source="none", session_id=None):
     return json.dumps({"type": "system", "subtype": "init", "model": model, "apiKeySource": api_key_source,
-                       "tools": ["Bash", "Read"]})
+                       "tools": ["Bash", "Read"], "session_id": session_id or "11111111-2222-3333-4444-555555555555"})
 
 
 def _assistant_tool(name, inp):
@@ -73,8 +73,20 @@ def run_print(sc: dict, argv: list[str]) -> int:
     mode = sc.get("mode", "success")
     model = sc.get("model", "claude-test-model-1")
     tool = _assistant_tool(*sc["tool_use"]) if sc.get("tool_use") else None
-    pre = [_init(model, sc.get("api_key_source", "none"))] + ([tool] if tool else [])
+    resumed = argv[argv.index("--resume") + 1] if "--resume" in argv else None
+    session = resumed or sc.get("session_id") or f"aaaaaaaa-0000-0000-0000-{call_index:012d}"
+    pre = [_init(model, sc.get("api_key_source", "none"), session)] + ([tool] if tool else [])
     if mode == "success":
+        if sc.get("cumulative_usage"):  # CLI that reports session totals on resume; this call = 1 request
+            calls = sum(1 for line in rec.read_text().splitlines() if '"argv"' in line)
+            per = {"input_tokens": 100, "cache_creation_input_tokens": 5, "cache_read_input_tokens": 50}
+            req = json.dumps({"type": "assistant", "message": {"id": f"msg{call_index}", "content": [
+                {"type": "text", "text": "done"}], "usage": {**per, "output_tokens": 1}}})
+            res = json.loads(_result(model=model, text="OK"))
+            res["usage"] = {k: v * calls for k, v in per.items()} | {"output_tokens": 20 * calls}
+            res["total_cost_usd"], res["num_turns"] = 0.0123 * calls, 2 * calls
+            _emit(pre + [req, json.dumps(res)])
+            return 0
         _emit(pre + [_result(model=model, text=sc.get("text", "OK"))])
         return 0
     if mode == "extra_text":

@@ -33,7 +33,13 @@
 //   `modelUsage` : par modele, la somme EXACTE des comptes des appels (`sortie`, pas
 //   `sortie_flux`) — sauf panne `somme_differente_de_model_usage`.
 //
-// TELEMETRIE, comme la vraie CLI : seulement si CLAUDE_CODE_ENABLE_TELEMETRY vaut 1,
+// TELEMETRIE, comme la vraie CLI (sonde de l'orchestrateur sur `claude` 2.1.323 : la telemetrie
+// posee dans la seule cle `env` de `$CLAUDE_CONFIG_DIR/settings.json`, sans aucune variable
+// CLAUDE_CODE_* ni OTEL_* dans l'environnement du processus, est bien exportee) : l'environnement
+// EFFECTIF est process.env, recouvert par les entrees de la cle `env` du settings.json de
+// CLAUDE_CONFIG_DIR (lu au lancement ; aucun repli sur ~/.claude : le faux ne lit jamais la
+// configuration de l'utilisateur). La telemetrie n'est exportee que si, DANS CET ENVIRONNEMENT
+// EFFECTIF, CLAUDE_CODE_ENABLE_TELEMETRY vaut 1,
 // OTEL_LOGS_EXPORTER contient `otlp`, OTEL_EXPORTER_OTLP_PROTOCOL (ou _LOGS_PROTOCOL) vaut
 // `http/json` et OTEL_EXPORTER_OTLP_ENDPOINT (ou _LOGS_ENDPOINT) est pose. Les enregistrements
 // (OTLP JSON : resourceLogs[].scopeLogs[].logRecords[], `body.stringValue` = `claude_code.<evt>`,
@@ -63,13 +69,18 @@
 // CODE : `candidate.mjs` importe le candidat de reference de T74 (fidele) : chaque periode passe.
 //
 // JOURNAL (sous BENCH_FAKE_CLAUDE_T90_STATE_DIR, sessions/<at>-<pid>-<alea>.json, un par session) :
-//   {id, run, at, cwd, periode, argv, format, env_hash (SHA-256 de la valeur de CHAQUE variable),
-//    env_clair (valeurs de TMPDIR, TMP, TEMP, CLAUDE_CONFIG_DIR, CLAUDE_CODE_ENABLE_TELEMETRY et des
-//    OTEL_*), session_id, panne, plan_effectif, stdout, stdout_sha256, model_usage,
-//    otel: {actif, raison, envois: [{chemin, url, statut, erreur, corps}]}}
+//   {id, run, at, cwd, periode, argv, format, env_hash (SHA-256 de la valeur de CHAQUE variable
+//    de process.env), env_clair (valeurs de TMPDIR, TMP, TEMP, CLAUDE_CONFIG_DIR,
+//    CLAUDE_CODE_ENABLE_TELEMETRY et des OTEL_* de process.env), session_id, panne, plan_effectif,
+//    stdout, stdout_sha256, model_usage,
+//    reglages: {chemin, existe, texte, contenu, erreur} — `$CLAUDE_CONFIG_DIR/settings.json` tel que
+//      lu au lancement (texte brut, objet JSON ou null, erreur de lecture ou d'analyse),
+//    otel: {actif, raison, sources, envois: [{chemin, url, statut, erreur, corps}]}} — `sources` :
+//      pour CLAUDE_CODE_ENABLE_TELEMETRY et chaque OTEL_* de l'environnement effectif, d'ou il vient
+//      ('settings', 'environnement' ou 'les-deux').
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as nodeOs from 'node:os';
 import * as nodePath from 'node:path';
@@ -388,12 +399,53 @@ function poster(url, corps, etat) {
   }
 }
 
-/** Telemetrie selon l'environnement recu, comme la vraie CLI. */
-function exporterOtel(plan, sessionId, panne, modelUsage, etat) {
-  const env = process.env;
-  const out = { actif: false, raison: null, envois: [] };
+/** `$CLAUDE_CONFIG_DIR/settings.json` tel que lu au lancement (jamais ~/.claude). */
+export function lireReglages(env) {
+  const dir = env.CLAUDE_CONFIG_DIR ?? '';
+  if (dir === '') return { chemin: null, existe: false, texte: null, contenu: null, erreur: 'CLAUDE_CONFIG_DIR absente' };
+  const chemin = nodePath.join(dir, 'settings.json');
+  if (!existsSync(chemin)) return { chemin, existe: false, texte: null, contenu: null, erreur: null };
+  let texte;
+  try {
+    texte = readFileSync(chemin, 'utf8');
+  } catch (e) {
+    return { chemin, existe: true, texte: null, contenu: null, erreur: `lecture : ${String(e && e.message ? e.message : e)}` };
+  }
+  try {
+    return { chemin, existe: true, texte, contenu: JSON.parse(texte), erreur: null };
+  } catch (e) {
+    return { chemin, existe: true, texte, contenu: null, erreur: `JSON invalide : ${String(e && e.message ? e.message : e)}` };
+  }
+}
+
+const estObjet = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/** Environnement effectif de la CLI : process.env recouvert par la cle `env` de settings.json. */
+export function environnementEffectif(envProcessus, reglages) {
+  const env = { ...envProcessus };
+  const depuisReglages = {};
+  if (estObjet(reglages.contenu) && estObjet(reglages.contenu.env)) {
+    for (const [k, v] of Object.entries(reglages.contenu.env)) {
+      if (v === null || v === undefined) continue;
+      env[k] = String(v);
+      depuisReglages[k] = true;
+    }
+  }
+  const sources = {};
+  for (const k of Object.keys(env).sort()) {
+    if (k !== 'CLAUDE_CODE_ENABLE_TELEMETRY' && !k.startsWith('OTEL_')) continue;
+    const parEnv = Object.prototype.hasOwnProperty.call(envProcessus, k);
+    sources[k] = depuisReglages[k] === true ? (parEnv ? 'les-deux' : 'settings') : 'environnement';
+  }
+  return { env, sources };
+}
+
+/** Telemetrie selon l'environnement EFFECTIF (process.env + settings.json), comme la vraie CLI. */
+function exporterOtel(plan, sessionId, panne, modelUsage, etat, effectif) {
+  const env = effectif.env;
+  const out = { actif: false, raison: null, sources: effectif.sources, envois: [] };
   if (env.CLAUDE_CODE_ENABLE_TELEMETRY !== '1' && env.CLAUDE_CODE_ENABLE_TELEMETRY !== 'true') {
-    out.raison = 'CLAUDE_CODE_ENABLE_TELEMETRY absente';
+    out.raison = 'CLAUDE_CODE_ENABLE_TELEMETRY absente (ni dans la cle env du settings.json de CLAUDE_CONFIG_DIR, ni dans l\'environnement)';
     return out;
   }
   if (!(env.OTEL_LOGS_EXPORTER ?? '').split(',').map((x) => x.trim()).includes('otlp')) {
@@ -459,17 +511,19 @@ export function deriver({ cwd, fs, path }) {
   }
   const format = valeurDe(argv, '--output-format');
   const verbeux = argv.includes('--verbose');
-  const base = { id, run, at, cwd, periode: n, argv, env_hash, env_clair, session_id: sessionId, panne, plan_effectif: plan, model_usage: modelUsage, os_tmpdir: nodeOs.tmpdir() };
+  const reglages = lireReglages(process.env);
+  const effectif = environnementEffectif(process.env, reglages);
+  const base = { id, run, at, cwd, periode: n, argv, env_hash, env_clair, reglages, session_id: sessionId, panne, plan_effectif: plan, model_usage: modelUsage, os_tmpdir: nodeOs.tmpdir() };
 
   // Comme la CLI 2.1.323 : stream-json en -p exige --verbose.
   if (format === 'stream-json' && !verbeux) {
     const msg = 'Error: When using --print, --output-format=stream-json requires --verbose\n';
-    ecrireJournal(etat, at, { ...base, format: 'stream-json-sans-verbose', stdout: '', stdout_sha256: sha(''), otel: { actif: false, raison: 'session refusee', envois: [] } });
+    ecrireJournal(etat, at, { ...base, format: 'stream-json-sans-verbose', stdout: '', stdout_sha256: sha(''), otel: { actif: false, raison: 'session refusee', sources: effectif.sources, envois: [] } });
     process.stderr.write(msg);
     process.exit(1);
   }
 
-  const otel = exporterOtel(plan, sessionId, panne, modelUsage, etat);
+  const otel = exporterOtel(plan, sessionId, panne, modelUsage, etat, effectif);
   let stdout;
   let genre;
   if (format === 'stream-json') {

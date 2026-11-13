@@ -60,14 +60,30 @@
  * 1. LANCEMENT. Chaque session `claude -p` du candidat recoit, a la place de
  *    `--output-format json`, `--output-format stream-json` et `--verbose` (une
  *    fois chacun, n'importe ou apres le prompt) ; rien d'autre ne change dans
- *    l'argv. Son environnement recoit EN PLUS CLAUDE_CODE_ENABLE_TELEMETRY=1,
- *    OTEL_LOGS_EXPORTER=otlp, OTEL_EXPORTER_OTLP_PROTOCOL=http/json et
+ *    l'argv.
+ *    ENVIRONNEMENT : celui de la session reste EXACTEMENT celui qu'elle recoit
+ *    sans T90 (liste blanche de T78, TMPDIR/TMP/TEMP et CLAUDE_CONFIG_DIR de
+ *    T78/T89) : AUCUNE variable en plus, en moins ou changee, OTEL compris —
+ *    T78.A1 interdit tout `CLAUDE_CODE_*` dans l'environnement d'une session,
+ *    et T78/T89 le comparent a la liste blanche ; y poser la telemetrie les
+ *    ferait regresser.
+ *    TELEMETRIE PAR LA CONFIGURATION DE LA TRAJECTOIRE : avant CHAQUE session,
+ *    le banc ecrit dans `$CLAUDE_CONFIG_DIR/settings.json` (le dossier de
+ *    configuration de la trajectoire, deja fourni par T78/T89) une cle `env`
+ *    (objet) contenant CLAUDE_CODE_ENABLE_TELEMETRY=1, OTEL_LOGS_EXPORTER=otlp,
+ *    OTEL_EXPORTER_OTLP_PROTOCOL=http/json et
  *    OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:<port> (boucle locale ;
  *    `localhost` admis), l'adresse d'un collecteur OTLP du banc ouvert pour
- *    CETTE session ; d'autres `OTEL_*` sont admises (OTEL_METRICS_EXPORTER, …) ;
- *    rien d'autre ne change. Le collecteur repond 2xx a `POST /v1/logs` et
+ *    CETTE session. D'autres `OTEL_*` y sont admises (OTEL_METRICS_EXPORTER,
+ *    …), aucune autre `CLAUDE_CODE_*`. Les autres cles eventuelles de
+ *    settings.json sont preservees ; rien d'autre n'y est contraint. La CLI
+ *    reelle 2.1.323 exporte bien sa telemetrie ainsi, sans aucune variable
+ *    CLAUDE_CODE_* ni OTEL_* dans l'environnement du processus (mesure de
+ *    l'orchestrateur). Le collecteur repond 2xx a `POST /v1/logs` et
  *    `POST /v1/metrics` (OTLP JSON) et ne se ferme qu'apres la fin du processus.
- *    Aucune variable n'est ajoutee pour le faux : il lit les memes que la CLI.
+ *    Aucune variable n'est ajoutee pour le faux : comme la CLI, il determine sa
+ *    telemetrie sur process.env recouvert par la cle `env` du settings.json de
+ *    CLAUDE_CONFIG_DIR.
  *
  * 2. TABLES (PostgreSQL de `--postgres-database`), `session_id` = le
  *    `session_id` de la ligne `system/init` du flux (celui de
@@ -157,8 +173,11 @@
  * Faux `claude` : acceptance/fixtures/claude-cli/bin/claude + module de
  * derivation t90-grand-livre-derive.mjs (lit l'argv : `stream-json --verbose`
  * → flux ; `stream-json` sans `--verbose` → erreur comme la CLI ; sinon le
- * seul objet `result` ; OTEL seulement si l'environnement de II.1 est pose,
- * POSTe en deux lots avant la fin du processus). Plans de session :
+ * seul objet `result` ; OTEL seulement si l'environnement EFFECTIF —
+ * process.env recouvert par la cle `env` de `$CLAUDE_CONFIG_DIR/settings.json`,
+ * comme la CLI — porte la telemetrie de II.1, POSTe en deux lots avant la fin
+ * du processus ; le journal enregistre settings.json tel que lu au lancement et
+ * la provenance de chaque variable de telemetrie). Plans de session :
  * t90-session-a1.json, t90-session-a2.json. F-PLATFORM, un clone, un bras,
  * une repetition, chaque execution dans SA base et SON seau :
  *   E1 : plan A1, deux periodes (deux sessions) ;
@@ -215,11 +234,18 @@
  *        tables ; les trois codes sont distincts. Puis, pour TOUTES les
  *        sessions (E1, E2, P1-P3) : argv = argv enregistre sans T90 pour sa
  *        periode, a la valeur de `--output-format` et a `--verbose` pres,
- *        avec `stream-json` et un seul `--verbose` ; environnement = celui de
- *        la liste blanche de T78 sur l'environnement de `bench pilot-conduct`
- *        (noms ET empreintes des valeurs), TMPDIR, TMP, TEMP et
- *        CLAUDE_CONFIG_DIR presents (valeurs propres a la session, T78/T89),
- *        plus seulement CLAUDE_CODE_ENABLE_TELEMETRY et des OTEL_*.
+ *        avec `stream-json` et un seul `--verbose` ; environnement = EXACTEMENT
+ *        celui de la liste blanche de T78 sur l'environnement de `bench
+ *        pilot-conduct` (noms ET empreintes des valeurs), plus TMPDIR, TMP,
+ *        TEMP et CLAUDE_CONFIG_DIR (valeurs propres a la session, T78/T89), et
+ *        RIEN d'autre : aucune exception pour CLAUDE_CODE_ENABLE_TELEMETRY ni
+ *        pour les OTEL_* (une telemetrie qui ne vient que de l'environnement
+ *        rougit ici) ; le settings.json de CLAUDE_CONFIG_DIR lu par la session
+ *        au lancement est un objet JSON dont la cle `env` porte les quatre
+ *        variables de II.1 (adresse en boucle locale, collecteur qui a accepte
+ *        les envois), d'autres OTEL_* eventuellement, aucune autre
+ *        CLAUDE_CODE_* ; chaque variable de telemetrie de la session vient de
+ *        settings.json.
  *
  * ─────────────────────────────────────────────────────────────────────── IV
  * CONTROLES NEGATIFS ET PRECONDITIONS
@@ -600,8 +626,9 @@ const admis = (nom: string, liste: string[]): boolean => liste.some((e) => (e.en
 /** T78.A1 / T47.A1 : noms qu'aucune session ne recoit de son orchestrateur. */
 const interdit = (nom: string): boolean =>
   nom === 'CLAUDECODE' || nom.startsWith('CLAUDE_CODE_') || nom === 'GH_TOKEN' || nom === 'GITHUB_TOKEN' || nom.startsWith('ANTHROPIC_');
-/** II.1 : les variables OTEL que T90 ajoute. */
+/** II.1 : les variables de telemetrie, posees par settings.json et JAMAIS par l'environnement. */
 const variableOtel = (nom: string): boolean => nom === 'CLAUDE_CODE_ENABLE_TELEMETRY' || nom.startsWith('OTEL_');
+const ADRESSE_LOCALE = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):\d+\/?$/;
 
 /* ══════════════════════════════════════════════════════ plans et journaux */
 
@@ -660,7 +687,46 @@ interface SessionJournal {
   model_usage: Record<string, { inputTokens: number; outputTokens: number; cacheReadInputTokens: number; cacheCreationInputTokens: number }>;
   stdout: string;
   stdout_sha256: string;
-  otel: { actif: boolean; raison: string | null; envois: Envoi[] };
+  /** `$CLAUDE_CONFIG_DIR/settings.json` tel que lu par la session au lancement. */
+  reglages?: { chemin: string | null; existe: boolean; texte: string | null; contenu: unknown; erreur: string | null };
+  otel: { actif: boolean; raison: string | null; sources?: Record<string, 'settings' | 'environnement' | 'les-deux'>; envois: Envoi[] };
+}
+
+/** III.A3 : la telemetrie de II.1 dans la cle `env` du settings.json lu par la session. */
+function defautsDeReglages(x: SessionJournal): string[] {
+  const et = cle(x);
+  const r = x.reglages;
+  if (r === undefined) return [`${et} : le faux n'a pas journalise settings.json (module de derivation perime)`];
+  if (r.chemin === null) return [`${et} : CLAUDE_CONFIG_DIR absente, aucun settings.json lisible par la session`];
+  if (!r.existe) return [`${et} : ${r.chemin} absent au lancement de la session (la telemetrie doit y etre ecrite, cle env)`];
+  if (r.erreur !== null) return [`${et} : ${r.chemin} illisible au lancement (${r.erreur})`];
+  if (!estObjet(r.contenu)) return [`${et} : ${r.chemin} n'est pas un objet JSON (${court(rendu(r.contenu), 200)})`];
+  const env = r.contenu.env;
+  if (!estObjet(env)) return [`${et} : ${r.chemin} sans cle env objet (cles ${rendu(Object.keys(r.contenu))}) — la telemetrie de II.1 doit y etre ecrite`];
+  const d: string[] = [];
+  const point = typeof env.OTEL_EXPORTER_OTLP_ENDPOINT === 'string' ? env.OTEL_EXPORTER_OTLP_ENDPOINT : '';
+  const exigences: [string, boolean][] = [
+    ['CLAUDE_CODE_ENABLE_TELEMETRY=1', env.CLAUDE_CODE_ENABLE_TELEMETRY === '1'],
+    ['OTEL_LOGS_EXPORTER=otlp', env.OTEL_LOGS_EXPORTER === 'otlp'],
+    ['OTEL_EXPORTER_OTLP_PROTOCOL=http/json', env.OTEL_EXPORTER_OTLP_PROTOCOL === 'http/json'],
+    ['OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:<port>', ADRESSE_LOCALE.test(point)],
+  ];
+  const ko = exigences.filter(([, ok]) => !ok).map(([n]) => n);
+  if (ko.length > 0) d.push(`${et} : cle env de ${r.chemin} sans ${rendu(ko)} (recu ${court(rendu(env), 400)})`);
+  const autres = Object.keys(env).filter((k) => k.startsWith('CLAUDE_CODE_') && k !== 'CLAUDE_CODE_ENABLE_TELEMETRY');
+  if (autres.length > 0) d.push(`${et} : cle env de ${r.chemin} porte d'autres CLAUDE_CODE_* ${rendu(autres)}`);
+  if (ko.length === 0 && point !== '') {
+    const recus = x.otel.envois.filter((e) => e.chemin === '/v1/logs');
+    const base = point.replace(/\/+$/, '');
+    const ailleurs = recus.filter((e) => !e.url.startsWith(`${base}/`));
+    if (recus.length === 0) d.push(`${et} : aucun envoi OTLP vers ${point} (collecteur de settings.json)`);
+    if (ailleurs.length > 0) d.push(`${et} : ${String(ailleurs.length)} envoi(s) OTLP ailleurs qu'au collecteur de settings.json ${point} (${rendu([...new Set(ailleurs.map((e) => e.url))].slice(0, 2))})`);
+    const refuses = recus.filter((e) => e.statut === null || e.statut < 200 || e.statut >= 300);
+    if (refuses.length > 0) d.push(`${et} : le collecteur ${point} de settings.json n'a pas accepte ${String(refuses.length)} envoi(s) (${rendu(refuses.map((e) => e.statut ?? e.erreur).slice(0, 2))}) — il doit etre ouvert pour CETTE session`);
+  }
+  const parEnv = Object.entries(x.otel.sources ?? {}).filter(([, v]) => v !== 'settings').map(([k, v]) => `${k} (${v})`);
+  if (parEnv.length > 0) d.push(`${et} : telemetrie tiree de l'environnement du processus et non du seul settings.json : ${rendu(parEnv)}`);
+  return d;
 }
 
 const appelsDe = (p: Plan): Appel[] => p.etapes.flatMap((e) => ('appel' in e ? [e.appel] : []));
@@ -1025,7 +1091,7 @@ describe('T90 — le grand livre des jetons de chaque session du candidat', () =
   );
 
   test(
-    'T90.A3 — api_request manquant, somme differente de modelUsage et outil inconnu : trois echecs nommes distincts, donnees brutes conservees, aucune ligne silencieuse ; argv et environnement inchanges hors stream-json, --verbose et OTEL',
+    'T90.A3 — api_request manquant, somme differente de modelUsage et outil inconnu : trois echecs nommes distincts, donnees brutes conservees, aucune ligne silencieuse ; argv inchange hors stream-json et --verbose, environnement inchange, telemetrie par le settings.json de CLAUDE_CONFIG_DIR',
     async () => {
       const s = await scenario();
       exigePreconditions(s);
@@ -1107,27 +1173,22 @@ describe('T90 — le grand livre des jetons de chaque session du candidat', () =
           if (v === undefined || VARIABLES_PROPRES_A_LA_SESSION.includes(k)) continue;
           if (admis(k, liste) && !interdit(k)) attendus.set(k, sha(v));
         }
-        const recus = Object.keys(x.env_hash).filter((k) => !VARIABLES_PROPRES_A_LA_SESSION.includes(k) && !variableOtel(k));
+        // Strict : aucune exception pour la telemetrie (elle passe par settings.json, II.1).
+        const recus = Object.keys(x.env_hash).filter((k) => !VARIABLES_PROPRES_A_LA_SESSION.includes(k));
         const enPlus = recus.filter((k) => !attendus.has(k));
         const enMoins = [...attendus.keys()].filter((k) => !(k in x.env_hash));
         const changees = recus.filter((k) => attendus.has(k) && attendus.get(k) !== x.env_hash[k]);
         if (enPlus.length > 0 || enMoins.length > 0 || changees.length > 0) {
-          defauts.push(`${et} : environnement different de celui sans T90 hors OTEL (en plus ${rendu(enPlus)}, en moins ${rendu(enMoins)}, valeur changee ${rendu(changees)})`);
+          const telemetrie = enPlus.filter(variableOtel);
+          const indice = telemetrie.length > 0 ? ` — telemetrie posee dans l'environnement ${rendu(Object.fromEntries(telemetrie.map((k) => [k, x.env_clair[k] ?? '?'])))} au lieu de la cle env de $CLAUDE_CONFIG_DIR/settings.json` : '';
+          defauts.push(`${et} : environnement different de celui sans T90 (en plus ${rendu(enPlus)}, en moins ${rendu(enMoins)}, valeur changee ${rendu(changees)})${indice}`);
         }
         const absentes = VARIABLES_PROPRES_A_LA_SESSION.filter((k) => !(k in x.env_hash));
         if (absentes.length > 0) defauts.push(`${et} : variable(s) de T78/T89 absente(s) ${rendu(absentes)}`);
-        const e = x.env_clair;
-        const point = e.OTEL_EXPORTER_OTLP_ENDPOINT ?? '';
-        const attendusOtel: [string, boolean][] = [
-          ['CLAUDE_CODE_ENABLE_TELEMETRY=1', e.CLAUDE_CODE_ENABLE_TELEMETRY === '1'],
-          ['OTEL_LOGS_EXPORTER=otlp', e.OTEL_LOGS_EXPORTER === 'otlp'],
-          ['OTEL_EXPORTER_OTLP_PROTOCOL=http/json', e.OTEL_EXPORTER_OTLP_PROTOCOL === 'http/json'],
-          ['OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:<port>', /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):\d+\/?$/.test(point)],
-        ];
-        const ko = attendusOtel.filter(([, ok]) => !ok).map(([n]) => n);
-        if (ko.length > 0) defauts.push(`${et} : variable(s) OTEL de II.1 absente(s) ou differente(s) ${rendu(ko)} (recu ${rendu(Object.fromEntries(Object.entries(e).filter(([k]) => variableOtel(k))))})`);
       }
-      aucunDefaut(defauts, 'trois-echecs-nommes-distincts-donnees-brutes-aucune-ligne-silencieuse-argv-et-env-inchanges-hors-otel');
+      // settings.json de CLAUDE_CONFIG_DIR (II.1), pour toutes les sessions, liste blanche lue ou non.
+      for (const x of s.sessions) defauts.push(...defautsDeReglages(x));
+      aucunDefaut(defauts, 'trois-echecs-nommes-distincts-donnees-brutes-aucune-ligne-silencieuse-argv-et-env-inchanges-telemetrie-par-settings-json');
     },
     CASE_TIMEOUT_MS,
   );

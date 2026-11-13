@@ -70,13 +70,22 @@ const GARAGE_CFG = `${GARAGE_DIR}/garage.toml`
 const TEMPORAL_BIN = `${BIN}/temporal`
 const TEMPORAL_DB = `${RUN}/temporal.db`
 
+// ADR-027 : Kafka 4.3.2 en mode KRaft, un seul noeud (broker + controleur).
+const KAFKA_ADDRESS = process.env.KAFKA_BROKERS ?? '127.0.0.1:9092'
+const KAFKA_PORT = Number(KAFKA_ADDRESS.split(':')[1] ?? 9092)
+const KAFKA_HOME = `${BENCH_HOME}/opt/kafka_2.13-4.3.2`
+const KAFKA_DIR = `${RUN}/kafka`
+const KAFKA_CFG = `${KAFKA_DIR}/server.properties`
+const KAFKA_DATA = `${KAFKA_DIR}/data`
+
 /** Ordre stable : c'est celui de l'affichage et celui du démarrage. */
-export const SERVICES = ['postgres18', 's3', 'temporal']
+export const SERVICES = ['postgres18', 's3', 'temporal', 'kafka']
 
 const LABEL = {
   postgres18: `PostgreSQL ${PG_VERSION} (${PG_PORT})`,
   s3: `Garage S3 (${S3_PORT})`,
   temporal: `Temporal dev (${TEMPORAL_PORT})`,
+  kafka: `Kafka KRaft (${KAFKA_PORT})`,
 }
 
 // ── Primitives ──────────────────────────────────────────────────────────────
@@ -493,6 +502,47 @@ const temporalPids = () => {
   return [...new Set([...(p ? [p] : []), ...found])]
 }
 
+// ── Kafka (ADR-027) ─────────────────────────────────────────────────────────
+
+/** Configuration KRaft derivee de celle livree par Kafka, donnees sous
+ *  BENCH_HOME/run/kafka, puis formatage du stockage s'il ne l'est pas. */
+function kafkaEnsure(log) {
+  if (!existsSync(`${KAFKA_HOME}/bin/kafka-server-start.sh`))
+    return { ok: false, reason: `Kafka absent de ${KAFKA_HOME}`, remedy: 'bash infra/bootstrap/45-kafka.sh' }
+  if (!have('java')) return { ok: false, reason: 'aucun JRE (java) dans le PATH', remedy: 'installer un JRE 17+' }
+  mkdirSync(KAFKA_DIR, { recursive: true })
+  if (!existsSync(KAFKA_CFG)) {
+    const base = readFileSync(`${KAFKA_HOME}/config/server.properties`, 'utf8')
+    writeFileSync(KAFKA_CFG, base.replace(/^log\.dirs=.*$/m, `log.dirs=${KAFKA_DATA}`))
+    log(`    configuration kafka fabriquee : ${KAFKA_CFG}`)
+  }
+  if (!existsSync(`${KAFKA_DATA}/meta.properties`)) {
+    const id = sh(`${KAFKA_HOME}/bin/kafka-storage.sh`, ['random-uuid']).out.split('\n').pop().trim()
+    const f = sh(`${KAFKA_HOME}/bin/kafka-storage.sh`, ['format', '--standalone', '-t', id, '-c', KAFKA_CFG])
+    if (!f.ok) return { ok: false, reason: `formatage KRaft impossible : ${f.out.slice(0, 200)}` }
+    log(`    stockage KRaft formate (${id})`)
+  }
+  return { ok: true }
+}
+
+function kafkaUp(log) {
+  const e = kafkaEnsure(log)
+  if (!e.ok) return e
+  const { pid, logFile } = spawnDetached('kafka', 'env', [
+    'KAFKA_HEAP_OPTS=-Xmx1g -Xms256m',
+    `${KAFKA_HOME}/bin/kafka-server-start.sh`,
+    KAFKA_CFG,
+  ])
+  log(`    kafka lance (pid ${pid}, journal ${logFile})`)
+  return { ok: true }
+}
+
+const kafkaPids = () => {
+  const p = readPid('kafka')
+  const found = pidsMatching('kafka.Kafka', KAFKA_CFG)
+  return [...new Set([...(p ? [p] : []), ...found])]
+}
+
 // ── Table des services ──────────────────────────────────────────────────────
 
 // `pidName` est le nom du couple journal/pidfile sous BENCH_HOME/run : il
@@ -503,6 +553,7 @@ const IMPL = {
   postgres18: { up: pgUp, downFn: pgDown, timeout: 60000 },
   s3: { up: garageUp, pids: garagePids, pidName: 'garage', timeout: 60000 },
   temporal: { up: temporalUp, pids: temporalPids, pidName: 'temporal', timeout: 120000 },
+  kafka: { up: kafkaUp, pids: kafkaPids, pidName: 'kafka', timeout: 120000 },
 }
 
 // ── Commandes ───────────────────────────────────────────────────────────────
@@ -591,14 +642,14 @@ export function renderStatus(st) {
   L.push('')
   L.push(
     st.allUp
-      ? 'les 3 services repondent a leur sonde.'
+      ? 'les 4 services repondent a leur sonde.'
       : 'service(s) absent(s) — `node tools/bench svc up` pour les (re)demarrer.'
   )
   return L.join('\n')
 }
 
 export function renderUp(res) {
-  const L = ['', `SVC UP — ${res.ok ? 'les 3 services repondent' : 'INCOMPLET'}`, '']
+  const L = ['', `SVC UP — ${res.ok ? 'les 4 services repondent' : 'INCOMPLET'}`, '']
   for (const r of res.rows) {
     const mark = r.action === 'deja' ? 'DEJA' : r.action === 'demarre' ? 'UP  ' : 'ECHEC'
     L.push(`  ${mark} ${r.label.padEnd(24)} ${r.present ? r.detail : r.reason}`)
@@ -608,7 +659,7 @@ export function renderUp(res) {
 }
 
 export function renderDown(res) {
-  const L = ['', `SVC DOWN — ${res.ok ? 'les 3 services sont arretes' : 'INCOMPLET'}`, '']
+  const L = ['', `SVC DOWN — ${res.ok ? 'les 4 services sont arretes' : 'INCOMPLET'}`, '']
   for (const r of res.rows)
     L.push(`  ${r.stopped ? 'OFF ' : 'VIVANT'} ${r.label.padEnd(24)} ${r.detail ?? r.reason ?? ''}`)
   return L.join('\n')

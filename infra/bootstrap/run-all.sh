@@ -6,7 +6,7 @@ set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VERIFY=0; [ "${1:-}" = "--verify-pins" ] && VERIFY=1
 echo "bootstrap : $( [ $VERIFY = 1 ] && echo 'verification stricte des empreintes' || echo 'epinglage a la premiere utilisation autorise' )"
-for s in 00-apt-base 10-runtimes 20-postgres18 50-runc-oci 30-objectstore 40-temporal; do
+for s in 00-apt-base 10-runtimes 20-postgres18 50-runc-oci 30-objectstore 40-temporal 45-kafka; do
   echo "[$s]"
   bash "$DIR/$s.sh" "$VERIFY" || echo "  (echec non fatal : bench doctor nommera la capacite manquante)"
 done

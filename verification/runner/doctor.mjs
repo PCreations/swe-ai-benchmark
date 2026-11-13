@@ -143,6 +143,17 @@ const probes = {
       : ABSENT(`aucun serveur Temporal sur ${addr}`, 'infra/bootstrap/40-temporal.sh puis bench svc up')
   },
 
+  /** ADR-027 : le broker Kafka (KRaft, un noeud) du scenario F-PLATFORM-NET.
+   *  La sonde ouvre une connexion sur le port du broker ; elle ne prouve pas
+   *  qu'un topic se cree -- c'est le role des taches qui en dependent. */
+  kafka() {
+    const addr = process.env.KAFKA_BROKERS ?? '127.0.0.1:9092'
+    const r = trySh(`timeout 3 bash -c '</dev/tcp/${addr.replace(':', '/')}' 2>/dev/null && echo open`)
+    return r.ok && r.out === 'open'
+      ? PRESENT(`${addr} ouvert`)
+      : ABSENT(`aucun broker Kafka sur ${addr}`, 'infra/bootstrap/45-kafka.sh puis bench svc up')
+  },
+
   // Le serveur de test à saut de temps doit être PRÉ-TÉLÉCHARGÉ : le laisser se
   // télécharger paresseusement ferait passer le test de replay de T24 pour la
   // mauvaise raison, et perdrait le cache au recyclage du conteneur.

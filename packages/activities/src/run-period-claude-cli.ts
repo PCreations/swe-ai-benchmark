@@ -92,6 +92,7 @@ import {
   tokenLedgerFailureReason,
   writeTelemetrySettings,
 } from './token-ledger.js'
+import { persistTestHookCalls, prepareCandidateSessionConfig, testHookInstallFor, type TestHookInstall } from './test-hook.js'
 
 /* ══════════════════════════════════ formes du contrat ═══════════════════ */
 
@@ -124,6 +125,10 @@ export interface RunPeriodClaudeCliInput {
    *  periode F-PLATFORM, `docs/modules/<id>.md` est reecrit depuis le paquet et
    *  `docs/spec.md` y renvoie. Absent : documents de F-PLATFORM inchanges. */
   readonly backgroundBundle?: string | undefined
+  /** T91 (ADR-027 decision 4) -- bras `test_hook: true` : le hook de tests est
+   *  installe pour la session (II.1 de acceptance/T91.spec.ts). Absent ou
+   *  `false` : aucun hook. */
+  readonly testHook?: boolean | undefined
 }
 
 export interface ClaudeCliCandidate {
@@ -395,6 +400,13 @@ function ensureClaudeConfigDir(root: string, campaignId: string): string {
   return dir
 }
 
+/** T91 (ADR-027 decision 4) -- installation du hook de tests d'une trajectoire
+ *  (script hors de l'espace, sous le meme hachage stable), ou `null` pour un
+ *  bras sans `test_hook`. */
+function testHookOf(root: string, campaignId: string, enabled: boolean | undefined): TestHookInstall | null {
+  return enabled === true ? testHookInstallFor(root, workspaceSubdir(campaignId)) : null
+}
+
 /** T89 (ADR-026 decision 6) -- racine, DANS le `.git` de l'espace de
  *  travail, des dossiers temporaires des sessions du candidat : sous l'espace
  *  (strictement), mais hors de l'arbre suivi -- git n'y regarde jamais, si bien
@@ -461,16 +473,21 @@ async function launchCandidateSessionWithLedger(
   campaignId: string,
   claudeConfigDir: string,
   options: Omit<LaunchClaudeCliPeriodOptions, 'outputFormat' | 'claudeConfigDir'>,
+  testHook: TestHookInstall | null,
 ): Promise<ClaudeCliPeriodResult> {
   const collector = await openOtlpCollector()
   let session: ClaudeCliPeriodResult
   let otel: Awaited<ReturnType<typeof collector.close>>
   try {
+    // T91 : memoire de la CLI coupee et videe, hook (bras test_hook) retabli.
+    prepareCandidateSessionConfig({ workspaceDir: options.workspaceDir, claudeConfigDir, testHook })
     writeTelemetrySettings(claudeConfigDir, collector.endpoint)
     session = await launchClaudeCliPeriod({ ...options, claudeConfigDir, outputFormat: 'stream-json' })
   } finally {
     otel = await collector.close()
   }
+  // T91 (II.6) : les appels interceptes par le hook pendant la session.
+  if (testHook !== null) persistTestHookCalls(db, campaignId, testHook)
   if (!session.ok || !isStreamJsonOutput(session.raw)) return session
   const ledger = buildTokenLedger(session.raw, otel.logs)
   persistTokenLedger(db, { campaignId, ledger, rawStream: session.raw, otel })
@@ -666,6 +683,7 @@ export async function runPeriodOnceClaudeCli(input: RunPeriodClaudeCliInput): Pr
     if (input.backgroundBundle !== undefined) materializeBackgroundDocs(workspaceDir, input.backgroundBundle)
   } else if (!fLong) writeProtocolFormVerificationScript(workspaceDir)
   const claudeConfigDir = ensureClaudeConfigDir(input.candidateWorkspaceRoot, campaignId)
+  const testHook = testHookOf(input.candidateWorkspaceRoot, campaignId, input.testHook)
 
   // T78 : `process.env` n'est que la SOURCE des variables admises par la
   // liste blanche de `@bench/agents` ; CLAUDE_CONFIG_DIR est celui de la
@@ -681,7 +699,7 @@ export async function runPeriodOnceClaudeCli(input: RunPeriodClaudeCliInput): Pr
       effort: input.effort,
       env: process.env,
       sessionTmpDir,
-    }),
+    }, testHook),
   )
 
   if (!session.ok) {
@@ -746,6 +764,8 @@ export interface FPlatformCorrectionSessionInput {
    *  lancee en stream-json avec sa telemetrie, et son grand livre y est
    *  persiste. Absente : session lancee comme avant T90. */
   readonly postgresDatabase?: string | undefined
+  /** T91 -- bras `test_hook: true` : le hook est installe pour la correction aussi. */
+  readonly testHook?: boolean | undefined
 }
 
 export interface FPlatformCorrectionSessionOutcome {
@@ -771,12 +791,14 @@ export async function runFPlatformCorrectionSession(input: FPlatformCorrectionSe
   const claudeConfigDir = ensureClaudeConfigDir(input.candidateWorkspaceRoot, input.campaignId)
   // T89 : meme dossier temporaire propre a la session que la livraison.
   const db = input.postgresDatabase
+  const testHook = testHookOf(input.candidateWorkspaceRoot, input.campaignId, input.testHook)
   const session = await withSessionTmpDir(workspaceDir, (sessionTmpDir) => {
     const options = { workspaceDir, model: input.model, prompt: input.prompt, effort: input.effort, env: process.env, sessionTmpDir }
     // T90 : meme lanceur que la livraison (stream-json, telemetrie, grand livre).
-    return db !== undefined
-      ? launchCandidateSessionWithLedger(db, input.campaignId, claudeConfigDir, options)
-      : launchClaudeCliPeriod({ ...options, claudeConfigDir })
+    if (db !== undefined) return launchCandidateSessionWithLedger(db, input.campaignId, claudeConfigDir, options, testHook)
+    // T91 : sans base, memoire coupee et videe et hook retabli tout de meme.
+    prepareCandidateSessionConfig({ workspaceDir, claudeConfigDir, testHook })
+    return launchClaudeCliPeriod({ ...options, claudeConfigDir })
   })
   if (!session.ok) {
     return { ok: false, failure_reason: session.reason, session_id: '', raw_output: session.raw ?? '', commit_sha: '', workspace_dir: workspaceDir, usage: [] }

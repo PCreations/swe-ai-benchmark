@@ -1295,7 +1295,9 @@ const CLAUDE_FLAG_EFFORT = '--effort'
 const CLAUDE_FLAG_PERMISSION_MODE = '--permission-mode'
 const CLAUDE_VALUE_PERMISSION_MODE_NON_INTERACTIVE = 'dontAsk'
 const CLAUDE_FLAG_ALLOWED_TOOLS = '--allowedTools'
-const CLAUDE_VALUE_ALLOWED_TOOLS = 'Read,Grep,Glob,Edit,Write,Bash'
+/** T91 (ADR-027 decision 5) : `Task`, l'outil de sous-agents de la CLI, ajoute
+ *  a la liste de TOUTE session (tous bras, livraison et correction). */
+const CLAUDE_VALUE_ALLOWED_TOOLS = 'Read,Grep,Glob,Edit,Write,Bash,Task'
 
 /** Motifs d'echec NOMMES, DISTINCTS entre causes (A4 exige quatre motifs
  * distincts pour ses quatre volets ; aucune chaine exacte n'est imposee par

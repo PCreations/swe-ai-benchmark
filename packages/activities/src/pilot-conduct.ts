@@ -761,6 +761,8 @@ async function gateAndScoreFPlatformPeriod(
     model: ctx.model,
     effort: ctx.effort,
     methodInstruction: arm?.method_instruction ?? null,
+    // T91 : le hook de tests du bras, pour ses corrections.
+    testHook: arm?.test_hook === true,
     ...(background !== null ? { backgroundFlowsRoot: background.flowsRoot } : {}),
     delivery,
     deliveryWallMs,
@@ -876,6 +878,8 @@ async function conductPilotClaudeCli(
         scenarioId: plan.scenario_id,
         effort,
         methodInstruction: arm?.method_instruction ?? null,
+        // T91 (ADR-027 decision 4) : le hook de tests du bras `test_hook`.
+        testHook: arm?.test_hook === true,
         // T82 : premiere periode, et base du bras restauree dans l espace
         // d une trajectoire sans session persistee (jamais a la reprise).
         startPeriod,

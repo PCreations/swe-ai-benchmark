@@ -11,6 +11,9 @@
 // seule différence entre les prompts de deux bras à une même période est donc
 // cette consigne, séparée du prompt commun par une ligne vide.
 //
+// T91 (ADR-027 decision 4) : `test_hook: true` (booleen, absent = false)
+// installe le hook de tests pour les sessions du bras (`./test-hook.ts`).
+//
 // T82 (ADR-024 decision 1) : chaque bras peut porter une BASE GELEE,
 //
 //   base: { archive: "<chemin d'une archive tar POSIX non compressee, sans
@@ -39,6 +42,9 @@ export interface PilotArm {
   readonly method_instruction: string | null
   /** T82 : absente = depot de depart vide. */
   readonly base?: PilotArmBase
+  /** T91 (ADR-027 decision 4) : `true` installe le hook de tests pour les
+   *  sessions du bras (livraison et correction) ; absent ou `false` : aucun. */
+  readonly test_hook: boolean
 }
 
 /** T82 : bornes de `start_period` (F-PLATFORM compte 24 periodes). */
@@ -80,12 +86,17 @@ export function parsePilotArms(raw: unknown, configurations: readonly string[], 
     if (arms.some((a) => a.configuration === configuration)) {
       throw new Error(`bench pilot-conduct refusé : configuration ${JSON.stringify(configuration)} affectée à deux bras`)
     }
+    const testHook = e['test_hook']
+    if (testHook !== undefined && testHook !== null && typeof testHook !== 'boolean') {
+      throw new Error(`bench pilot-conduct refusé : arms[${String(i)}].test_hook doit être un booléen`)
+    }
     const base = parseArmBase(e['base'], i, arm, manifestDir)
     arms.push({
       arm,
       configuration,
       label: typeof label === 'string' ? label : null,
       method_instruction: typeof instruction === 'string' && instruction.trim() !== '' ? instruction : null,
+      test_hook: testHook === true,
       ...(base === null ? {} : { base }),
     })
   }

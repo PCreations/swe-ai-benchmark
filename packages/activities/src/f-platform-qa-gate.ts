@@ -407,6 +407,8 @@ export interface RunFPlatformQaGateInput {
   readonly model: string
   readonly effort?: string | undefined
   readonly methodInstruction?: string | null | undefined
+  /** T91 -- bras `test_hook: true` : le hook est installe pour les corrections. */
+  readonly testHook?: boolean | undefined
   readonly backgroundFlowsRoot?: string | undefined
   readonly delivery: QaGateDelivery
   /** Durée d'horloge de la livraison, quand elle vient d'avoir lieu dans cette exécution. */
@@ -476,6 +478,7 @@ export async function runFPlatformQaGate(input: RunFPlatformQaGateInput): Promis
       prompt: `${fPlatformDeliveryPrompt(n, input.methodInstruction)}${QA_CORRECTION_PROMPT_SUFFIX}`,
       commitMessage: `claude-cli period ${String(n)} qa turn ${String(turn)}`,
       postgresDatabase: db,
+      testHook: input.testHook === true,
     })
     if (!session.ok) {
       throw new Error(

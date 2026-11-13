@@ -176,9 +176,80 @@ Ce que l'on peut en lire, à titre descriptif :
 - **Pas de dérive du coût par clause** : les pentes de ln(jetons par clause)
   sont toutes proches de zéro.
 
-Non produits dans ce rapport : la comparaison ticket par ticket avec
-l'expérience XL et la qualité du code à P24. Les données des deux campagnes
-le permettent, et ces analyses peuvent être faites sur demande.
+### Comparaison ticket par ticket avec l'expérience XL
+
+*Produit le 13/11/2026 à la demande du mandant.* Coût moyen de livraison
+verte par période, en M de jetons (10 répétitions). QA/XL est le rapport entre
+les deux campagnes.
+
+| période | clauses | A·Q+ XL | A·Q+ QA | QA/XL | A·Q− XL | A·Q− QA | QA/XL | B·Q+ XL | B·Q+ QA | QA/XL | Q−/Q+ XL | Q−/Q+ QA | B/A XL | B/A QA |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| P13 | 3 | 0,90 | 0,91 | 1,01 | 0,85 | 0,76 | 0,89 | 1,03 | 1,19 | 1,15 | 0,94 | 0,83 | 1,15 | 1,31 |
+| P14 | 6 | 1,36 | 1,53 | 1,12 | 0,85 | 1,05 | 1,23 | 1,87 | 1,93 | 1,04 | 0,62 | 0,69 | 1,37 | 1,27 |
+| P15 | 6 | 1,21 | 1,21 | 1,00 | 0,87 | 0,88 | 1,02 | 1,55 | 1,64 | 1,06 | 0,71 | 0,73 | 1,27 | 1,35 |
+| P16 | 3 | 0,74 | 0,76 | 1,02 | 0,55 | 0,70 | 1,26 | 1,02 | 1,07 | 1,05 | 0,74 | 0,92 | 1,37 | 1,41 |
+| P17 | 4 | 1,24 | 1,25 | 1,01 | 0,89 | 0,94 | 1,06 | 1,75 | 1,77 | 1,01 | 0,71 | 0,75 | 1,40 | 1,41 |
+| P18 | 3 | 1,45 | 1,52 | 1,05 | 0,86 | 0,99 | 1,15 | 1,91 | 2,00 | 1,04 | 0,59 | 0,65 | 1,32 | 1,32 |
+| P19 | 3 | 0,69 | 0,66 | 0,96 | 0,53 | 0,58 | 1,09 | 0,90 | 0,92 | 1,02 | 0,77 | 0,88 | 1,30 | 1,39 |
+| P20 | 4 | 1,61 | 1,58 | 0,98 | 1,19 | 1,21 | 1,01 | 2,21 | 1,90 | 0,86 | 0,74 | 0,77 | 1,37 | 1,21 |
+| P21 | 4 | 0,54 | 1,13 | 2,07 | 0,47 | 0,99 | 2,10 | 0,80 | 1,75 | 2,20 | 0,87 | 0,88 | 1,46 | 1,55 |
+| P22 | 4 | 1,62 | 1,63 | 1,01 | 0,77 | 0,97 | 1,26 | 2,30 | 2,58 | 1,12 | 0,47 | 0,59 | 1,42 | 1,58 |
+| P23 | 5 | 1,40 | 1,65 | 1,18 | 0,97 | 1,14 | 1,18 | 1,86 | 2,55 | 1,37 | 0,69 | 0,69 | 1,33 | 1,54 |
+| P24 | 4 | 0,39 | 0,48 | 1,24 | 0,40 | 0,41 | 1,04 | 0,45 | 0,53 | 1,18 | 1,02 | 0,85 | 1,16 | 1,10 |
+
+- **La porte ne change pas la façon de livrer.** Si l'on ne compte que la
+  livraison, sans les corrections, le coût par trajectoire est le même que
+  dans l'expérience XL : 0,98 fois pour A·Q+, 1,02 pour A·Q− et B·Q+. Tout le
+  surcoût de la QA vient des corrections.
+- **Le surcoût se concentre sur trois tickets.**
+  - **P21 coûte deux fois plus dans les trois cellules** (2,07 à 2,20). Dans
+    l'expérience XL, c'était l'un des tickets les moins chers. La clause bloquante est
+    presque toujours P21.R2 (idempotence de l'import sous rejeux), rouge à la
+    livraison dans 18 trajectoires sur 30 : sans porte, elle restait fausse
+    sans rien coûter.
+  - **P14 et P23** suivent. En P14, les clauses rouges sont une régression
+    (P9.R1, fuseau du site) et deux clauses du ticket lui-même (P14.R3 et
+    P14.R6, contenu des factures et rapprochement du portefeuille). En P23,
+    c'est surtout une régression de P18.R1 (effacement d'un membre).
+  - Les autres tickets coûtent à peu près comme dans l'expérience XL (rapport
+    entre 0,96 et 1,26).
+- **L'avantage de Q− tient ticket par ticket.** Q−/Q+ reste sous 1 sur 11
+  tickets sur 12 dans l'expérience XL, et sur 12 sur 12 avec la porte. Sur les
+  tickets les plus chers, P14, P18 et P22, Q− coûte toujours de 30 à 41 % de
+  moins.
+- **Le surcoût de B tient lui aussi ticket par ticket.** B/A se situe entre
+  1,10 et 1,58 avec la porte, contre 1,15 à 1,46 sans. Il monte surtout sur
+  P22 et P23. Ce n'est pas un effet des corrections, dont la part est même un
+  peu plus faible pour B sur P23 (12 % contre 15 %). Ce sont les livraisons
+  elles-mêmes de B qui y coûtent plus cher : 2,49 M contre 1,63 M sur P22,
+  2,24 M contre 1,37 M sur P23.
+
+### Qualité du code à P24
+
+*Produit le 13/11/2026 à la demande du mandant.* Mesures du banc au commit
+noté de P24, moyennes sur les 10 répétitions, comparées à l'expérience XL et
+à la base de départ.
+
+| mesure | base Q+ | A·Q+ XL | A·Q+ QA | B·Q+ XL | B·Q+ QA | base Q− | A·Q− XL | A·Q− QA |
+|---|---|---|---|---|---|---|---|---|
+| taille moyenne de fichier (lignes) | 52,0 | 53,1 | 53,1 | 53,1 | 53,2 | 1 774,5 | 1 806 | 1 800 |
+| complexité moyenne | 1,91 | 2,02 | 2,03 | 1,98 | 1,99 | — | 2,03 | 2,04 |
+| taille moyenne de fonction | — | 6,46 | 6,46 | 6,38 | 6,38 | — | 6,47 | 6,48 |
+| couverture | 0,999 | 0,995 | 0,995 | 0,998 | 0,997 | 0 | 0,08 | 0,06 |
+| tests | 988 | 1 012 | 1 013 | 1 086 | 1 093 | 0 | 6,6 | 5,8 |
+| duplication | — | 0,028 | 0,028 | 0,028 | 0,028 | — | 0,027 | 0,027 |
+
+- **La QA ne change pas la forme du code.** Toutes les mesures sont égales à
+  celles de l'expérience XL, au centième près. Sur Q+, A ajoute environ
+  25 tests et B environ 105, comme sans la porte.
+- **Sur Q−, les corrections ne font pas écrire de tests.** On compte de 0 à
+  16 tests selon la répétition (moyenne 5,8 contre 6,6 sans la porte). Quatre
+  répétitions n'en ont aucun, et la couverture reste sous 0,1. La porte
+  corrige les clauses fautives, mais elle n'entraîne aucune remise en état de
+  la base.
+- Aucune mesure aberrante (0 test sur Q+, ou couverture nulle) n'apparaît
+  ici, contrairement à l'expérience QA. La plus petite valeur sur Q+ est de
+  1 008 tests, avec une couverture de 0,994.
 
 ## Limites
 

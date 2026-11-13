@@ -1,6 +1,7 @@
 # ADR-027 — F-PLATFORM-NET : service réel, télémétrie fine des jetons et hook de tests
 
-    statut : PROPOSÉ — en attente d'acceptation explicite du mandant
+    statut : ACCEPTÉ — par le mandant le 13/11/2026 (« J'accepte
+             l'ADR-027 », avec les propositions des questions ouvertes)
     ouvert : 13/11/2026
     porte  : un nouveau scénario F-PLATFORM-NET (P1 à P24 depuis une base
              vierge, service HTTP + PostgreSQL + Redpanda), la ventilation
@@ -59,8 +60,16 @@ officielle de Claude Code (pages hooks, headless, monitoring-usage) :
    sortie, et `request_id`), et par outil un `claude_code.tool_result`
    (`tool_name`, `tool_use_id`, `request_id`, durée, taille du résultat en
    octets). Aucun jeton n'est attribué nativement à un outil. Les
-   sous-agents portent `agent_id` et `parent_agent_id`. L'export vers un
-   collecteur local reste à vérifier en mode `-p` (voir T90).
+   sous-agents portent `agent_id` et `parent_agent_id`.
+8. **L'export OTEL fonctionne en `-p` vers un collecteur local** (OTLP
+   HTTP/JSON sur `127.0.0.1`), sonde du 13/11/2026 : la somme des
+   `api_request` retombe exactement sur `modelUsage` (sortie 435, cache lu
+   71 694, cache écrit 4 433), et chaque `tool_decision` / `tool_result`
+   porte le `request_id` de l'appel qui a émis l'outil. Un appel bloqué par
+   le hook n'a pas de `tool_result` : il apparaît par `hook_execution_*`.
+9. **Redpanda n'est pas téléchargeable depuis l'environnement du banc**
+   (ni dépôt de paquets, ni GitHub, ni démon Docker). Apache Kafka 4.3.2 l'est,
+   et Java 21 est installé.
 7. **L'outil de sous-agents s'appelle `Task`** dans cette version de la CLI.
 
 ## Décision proposée
@@ -81,7 +90,10 @@ officielle de Claude Code (pages hooks, headless, monitoring-usage) :
     déclarée une fois et vérifiée.
   - **PostgreSQL obligatoire**, avec un schéma libre. Le service reçoit
     `DATABASE_URL`.
-  - **Redpanda, protocole Kafka.** Le service reçoit `KAFKA_BROKERS`. Les
+  - **Broker Kafka.** Le mandant a choisi Redpanda, introuvable ici (fait
+    9) : le banc fait tourner **Apache Kafka 4.3.2 en mode KRaft**, un seul
+    nœud. Le candidat voit le même protocole et la même bibliothèque, donc
+    le même code. Le service reçoit `KAFKA_BROKERS`. Les
     tickets qui s'y prêtent passent par des messages :
     - l'import en masse (P20) est reçu sur un topic ;
     - l'émission des factures (P14) et les effacements (P18) publient un
@@ -176,20 +188,58 @@ La liste reste explicite, en mode `dontAsk`, comme en T50.
   variance, puis puissance de 80 % pour ln(1,15), avec un minimum de 10. Le
   mandant est consulté si R > 20.
 
-## Spécification des tâches
+## Spécification des tâches T90 à T95
 
-| tâche | objet | services requis |
-|---|---|---|
-| T90 | Grand livre des jetons : `stream-json` + collecteur OTEL local, jointure par `request_id`, coût direct et de persistance par catégorie, somme exacte égale à `modelUsage`, échec nommé sinon. Vérifie d'abord que l'export OTEL fonctionne en `-p`. | PostgreSQL |
-| T91 | Hook de tests : installation dans l'espace, reconnaissance des commandes, blocage systématique, messages bornés, comptage des commandes chaînées perdues ; outil `Task` ajouté à la liste des outils. | aucun |
-| T92 | Référence F-PLATFORM-NET : contrat OpenAPI de P1–P24, correspondance opération ↔ route, liste des messages par topic, faits rejoués par HTTP et par topic sur la trajectoire principale. | Redpanda, PostgreSQL |
-| T93 | Infrastructure : Redpanda dans l'amorçage, `svc up` et `doctor` (capacité `broker`), base et topics par trajectoire, cycle de vie du service (`npm start`, `PORT`, `/health`, arrêt et relance). | Redpanda, PostgreSQL |
-| T94 | Porte et contrôle en boîte noire : scénarios par HTTP et topics, redémarrages tirés de la graine, rapport de QA. | Redpanda, PostgreSQL |
-| T95 | Rapport à trois bras : H1, H2, Holm, et ventilation des jetons. | PostgreSQL |
+Format calqué sur le cahier. Chaque bloc est la source verbatim de la carte de
+spec de sa tâche, et `bench spec-lint` le vérifie contre ce fichier.
 
-Chaque tâche suit le circuit habituel : tests et mutants, rouge observé,
-implémentation, attestation en clean-room. Un service requis absent donne
-BLOCKED, jamais un faux PASS.
+**T90 — Le grand livre des jetons de chaque session du candidat**
+
+Dépendances : T89. Livrables : session `claude -p` du candidat lancée avec `--output-format stream-json --verbose` et la télémétrie OTEL (`CLAUDE_CODE_ENABLE_TELEMETRY=1`, export OTLP HTTP/JSON vers un collecteur local propre à la session), l'environnement restant par ailleurs celui de T78 et T89 ; table `bench_token_ledger` avec une ligne par appel au modèle (identifiant d'appel, rang dans la session, jetons d'entrée, de sortie, de cache lu et de cache écrit, agent ou sous-agent) et une table des outils (appel émetteur, outil, catégorie, taille du résultat, durée, issue) ; catégories Read, Grep, Glob, Edit, Write, `Bash:tests`, `Bash:serveur`, `Bash:autre`, `Task:Explore`, `Task:autre`, `texte` ; coût direct et coût de persistance par catégorie ; réconciliation exacte avec `modelUsage`.
+
+Acceptation : `T90.A1` lancé par `bench pilot-conduct --provider claude-cli --live` avec un faux exécutable `claude` qui émet un flux `stream-json` (messages répétés sous un même `message.id`, blocs `tool_use` et `tool_result`, messages de sous-agent portant `parent_tool_use_id`) et des événements OTEL `api_request`, `tool_decision` et `tool_result` vers le collecteur de la session, le banc persiste exactement une ligne par appel au modèle, avec les jetons de sortie de `api_request` et non ceux du flux, chaque outil rattaché à son appel émetteur par `request_id`, et les sommes par compte égales à `modelUsage` ; `A2` sur une session fabriquée dont la ventilation est connue, la catégorie de chaque outil, le coût direct (jetons de sortie de l'appel émetteur répartis entre ses outils au prorata de la taille de leurs appels, plus le cache écrit de l'appel suivant imputé aux résultats reçus) et le coût de persistance (cache lu de chaque appel réparti entre les résultats encore présents dans le contexte, au prorata de leur taille, le reste en `texte`) sont ceux calculés à la main, et leur somme par session est égale à `modelUsage` ; `A3` un événement `api_request` manquant, une somme différente de `modelUsage`, ou un outil inconnu produisent chacun un échec nommé distinct qui conserve les données brutes, jamais une ligne silencieuse, et, hors `--output-format`, `--verbose`, les variables OTEL et l'adresse du collecteur, l'argv et l'environnement de la session sont identiques octet pour octet à ceux qu'elle reçoit sans T90.
+
+Commande : `pnpm verify:task T90`. PostgreSQL, le stockage objet et le faux exécutable `claude` sont requis ; aucun appel réel.
+
+**T91 — Le hook qui exécute les tests hors du contexte du candidat**
+
+Dépendances : T90. Livrables : manifeste `test_hook: true` par bras ; installation par le moteur, dans l'espace du candidat et hors des fichiers que le candidat a le droit de modifier, d'un hook PreToolUse sur Bash ; reconnaissance des commandes de tests (`npm test`, `npm run test`, `node --test`, `npx vitest`, `npx jest`) ; exécution de la suite du candidat hors du contexte, avec l'environnement de son service ; blocage systématique (`permissionDecision: "deny"`, sortie 0) avec un message borné (échecs nommés avec attendu et obtenu, ou « N/N passent », plus le rappel que les commandes chaînées n'ont pas été lancées) ; outil `Task` ajouté à la liste explicite des outils de toute session ; comptage des appels interceptés, de leur durée, de leur issue et des commandes chaînées perdues dans le grand livre de T90.
+
+Acceptation : `T91.A1` lancé par `bench pilot-conduct --provider claude-cli --live` avec le faux exécutable `claude` sur deux bras dont un seul déclare `test_hook`, le faux candidat qui appelle `npm test` voit, dans le bras à hook, son appel bloqué avec le message attendu, un message d'échec qui nomme chaque test en échec quand sa suite échoue et le message « N/N passent » quand elle passe, sans que la commande soit exécutée par la session, et, dans l'autre bras, la commande exécutée normalement ; `A2` le hook n'intercepte que les commandes de tests reconnues, y compris chaînées avec d'autres commandes (la commande entière est alors bloquée et le message le dit), laisse passer toute autre commande, borne son message à la taille fixée, et ne lance jamais les tests de la porte ; `A3` le fichier de configuration du hook est absent de chaque commit du candidat et rétabli à l'identique avant chaque session même si le candidat l'a modifié, la liste des outils de toute session contient `Task`, et le grand livre compte chaque appel intercepté avec sa durée, son issue et ses commandes chaînées perdues.
+
+Commande : `pnpm verify:task T91`. PostgreSQL, le stockage objet et le faux exécutable `claude` sont requis ; aucun appel réel.
+
+**T92 — La référence F-PLATFORM-NET : contrat REST et messages de P1 à P24**
+
+Dépendances : T91. Livrables : racine `acceptance/reference-platform-net/` ; contrat OpenAPI de chaque période (routes, verbes, corps, codes HTTP), réécrit dans `docs/api.yaml` de l'espace du candidat ; correspondance déclarée, bijective, entre chaque opération F-PLATFORM et sa route ; liste des messages par topic (P14, P18, P20 au moins) avec leur forme ; modèle attendu exposé par HTTP et par Kafka ; rejeu des faits gelés F-PLATFORM par HTTP et par topic.
+
+Acceptation : `T92.A1` chaque opération active de P1 à P24 a exactement une route et chaque route une opération, et une source où ce n'est pas le cas est refusée en nommant l'opération ou la route ; `A2` le modèle attendu servi en HTTP, avec PostgreSQL et Kafka, rejoue la trajectoire principale de P1 à P24 et reproduit chaque fait gelé de F-PLATFORM, traduit par la correspondance, y compris les messages attendus sur chaque topic ; `A3` à chaque période, le contrat OpenAPI écrit dans `docs/api.yaml` est valide et ne décrit que les routes actives à cette période.
+
+Commande : `pnpm verify:task T92`. PostgreSQL, Kafka et Node 22 sont requis ; aucun appel réel.
+
+**T93 — Le service du candidat : base, topics et cycle de vie**
+
+Dépendances : T92. Livrables : base PostgreSQL et préfixe de topics propres à chaque trajectoire, créés au démarrage de la trajectoire et jamais partagés ; démarrage du service du candidat par `npm start` avec `PORT`, `DATABASE_URL` et `KAFKA_BROKERS`, attente de `GET /health` à 200 dans un délai déclaré, arrêt propre puis forcé ; remise à zéro de la base et des topics de la trajectoire avant les scénarios de la porte ; échec nommé quand le service ne démarre pas.
+
+Acceptation : `T93.A1` avec un faux service candidat, deux trajectoires concurrentes reçoivent chacune une base et un préfixe de topics distincts, et aucune ne peut lire ni écrire ceux de l'autre ; `A2` le service est démarré par `npm start` avec exactement `PORT`, `DATABASE_URL` et `KAFKA_BROKERS` en plus de l'environnement de T78, il est déclaré prêt seulement après `GET /health` à 200, et un service qui ne répond pas dans le délai produit un échec nommé qui conserve sa sortie ; `A3` après une remise à zéro, la base et les topics de la trajectoire sont vides, et l'arrêt d'un service qui ignore SIGTERM aboutit par un arrêt forcé.
+
+Commande : `pnpm verify:task T93`. PostgreSQL, Kafka et Node 22 sont requis ; aucun appel réel.
+
+**T94 — La porte et le contrôle en boîte noire, avec redémarrages**
+
+Dépendances : T93. Livrables : porte de QA (ADR-025) et note de contrôle jouées par HTTP et par topic contre le service du candidat ; redémarrage du service entre deux étapes, et jusqu'à 3 fois au milieu d'une étape à des points tirés de la graine de QA ; rapport de QA avec clauses en échec et reproductions en requêtes HTTP ; manifeste `net: true`.
+
+Acceptation : `T94.A1` lancé par `bench pilot-conduct --provider claude-cli --live` avec le faux exécutable `claude` et un faux service, un service qui garde son état en mémoire échoue à la porte après un redémarrage et un service qui persiste en base la passe, à rapport identique par ailleurs ; `A2` les points de redémarrage sont fonction de la seule graine de QA, au plus 3 par étape, identiques pour les trois bras d'une même répétition, et la note de contrôle utilise une graine distincte jamais montrée ; `A3` le rapport de QA nomme chaque clause en échec avec une reproduction en requêtes HTTP rejouable et, pour un message attendu absent d'un topic, le topic et la forme attendue.
+
+Commande : `pnpm verify:task T94`. PostgreSQL, Kafka, le stockage objet et le faux exécutable `claude` sont requis ; aucun appel réel.
+
+**T95 — Le rapport de l'expérience à trois bras et la ventilation des jetons**
+
+Dépendances : T94. Livrables : rapport `net_analysis` d'une campagne à trois bras T, M, H ; coût de livraison verte par bras ; H1 = ln(coût M / coût T) et H2 = ln(coût H / coût M) par répétition, avec t apparié bilatéral, IC à 95 % et Holm ; ventilation des jetons par bras, par période et par catégorie, en coût direct et en coût de persistance, et son évolution au fil des périodes ; critères secondaires du pré-enregistrement.
+
+Acceptation : `T95.A1` sur des données fabriquées dont les effets sont connus, H1 et H2, leurs IC à 95 %, les p bruts et ajustés par Holm et les décisions sont ceux calculés à la main ; `A2` la ventilation par bras, par période et par catégorie, en coût direct et en coût de persistance, est celle calculée à la main, et sa somme est égale au coût total de chaque bras ; `A3` le rapport donne, par bras et par période, le coût de livraison verte, la part des corrections, les tours, les clauses rouges dont les régressions, la note de contrôle, les appels interceptés par le hook et les commandes chaînées perdues, et l'usage des sous-agents.
+
+Commande : `pnpm verify:task T95`. PostgreSQL et le stockage objet sont requis ; aucun appel réel.
 
 ## Coût attendu
 
@@ -212,17 +262,17 @@ Ordre de grandeur seulement, à préciser au passage de variance :
   diffère.
 - Modifier les racines F-PLATFORM gelées.
 
-## Questions ouvertes
+## Questions tranchées à l'acceptation
 
-1. Les tests du candidat ont besoin de sa base et de ses topics. Le hook les
-   lance avec les mêmes variables d'environnement que le service : est-ce
-   acceptable que les tests du candidat écrivent dans sa propre base ?
-   Proposé : oui, base dédiée par trajectoire, remise à zéro par la porte
-   avant ses scénarios.
-2. Bornes des redémarrages au milieu des scénarios. Proposé : au plus 3 par
-   étape, à des points tirés de la graine de QA.
+1. Les tests du candidat écrivent dans sa propre base et ses propres topics,
+   dédiés à la trajectoire. La porte les remet à zéro avant ses scénarios.
+2. Au plus 3 redémarrages au milieu d'une étape, à des points tirés de la
+   graine de QA, plus un redémarrage entre deux étapes.
 
 ## Historique
 
 - 13/11/2026 : projet, d'après les demandes du mandant du jour et la sonde
   réelle du hook et de `stream-json`.
+- 13/11/2026 : accepté par le mandant. Faits 8 et 9 ajoutés (export OTEL
+  vérifié ; Kafka à la place de Redpanda, introuvable ici). Spécification des
+  tâches T90 à T95.

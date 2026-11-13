@@ -1,0 +1,1052 @@
+{
+  "agent_explanation": "I've written the acceptance tests for this checkpoint, but I couldn't run them against the current code. The sandbox blocks binding a local port (`PermissionError: [Errno 1] Operation not permitted`), and every test except the 11 that don't need a server uses the local mock HTTP server from `conftest.py`. That includes the earlier checkpoints' tests: the full run gave **148 failed, 11 passed**, and the failures are this sandbox error, not program behaviour. The new file does load cleanly: pytest collects all 48 tests.\n\nIf you want them actually run, you can allow local port binding by setting `sandbox.network.allowLocalBinding: true` in your settings. It takes effect without a restart. Then run `python -m pytest -q tests/acceptance`.\n\n**New file:** `tests/acceptance/test_scheduling_cost.py` (48 tests). I didn't touch anything outside `tests/acceptance/` or change the earlier tests.\n\nSince nothing ran, the outcomes below are what I expect from reading the current `rejector.py`:\n\n| Area | Tests | Expected now |\n|---|---|---|\n| RPM omitted \u2192 no limiting (old code defaults to 60 rpm, ~7s for 8 rows) | 1 | **fail** |\n| Sliding RPM window lets 2 requests through at once with `rpm: 2`, then blocks | 1 | **fail** (old code spaces them 30s apart) |\n| TPM blocking (config and `--tpm`), reservation counts `max_tokens` | 3 | **fail** (no TPM limiting yet) |\n| Generous TPM doesn't block | 1 | passes already |\n| `max_concurrent` cap (config, `--max-concurrent`, defaults merged into multi-task) | 3 | **fail** (up to 256 workers) |\n| Rows stay in input order when responses come back out of order | 1 | passes already |\n| Cost summary, judge calls counted, multi-task cost merge, budget stop (config and `--budget`) | 5 | **fail** (no `cost` field) |\n| No cost config \u2192 no `cost` field | 1 | passes already |\n| Schema success/failure, invalid JSON, the 10 schema rules (13 cases), schema checked before evaluation | 17 | **fail** (no `schema_valid`) |\n| Rejection with only `output_schema` | 1 | **fail** (currently a config error) |\n| Resume: skip and append, multi-task per file, fully complete, no existing file, incomplete multi-solution row | 5 | **fail** (`--resume` doesn't exist) |\n| Without `--resume`, output is overwritten | 1 | passes already |\n| Dry-run estimates (single, rejection time, multi-task) | 3 | **fail** |\n| Dry-run rejects a bad config / bad input row | 2 | pass already, but only because `--dry-run` itself is rejected as an unknown flag |\n| Progress output, with and without evaluation/cost | 2 | **fail** |\n| No `--progress` \u2192 no progress lines | 1 | passes already |\n\nWhere the spec was unclear, I kept the tests loose:\n- **Dry-run cost:** the spec's example number (20.31) doesn't follow from its own formula with the stated rates. So I check `est_cost` against the formula applied to the tool's own reported token estimates, not a fixed value.\n- **Prompt word count:** I accept a range that covers counting the system prompt or not.\n- **Old incomplete row on resume:** I don't check whether it stays in the file. I only check that rows 2 and 3 are requested again and end up as the last two lines.\n\nThree tests depend on timing: the RPM-window test and the two TPM-blocking tests. Each starts the tool, counts server requests after 6 seconds, then kills it. They only rely on the next request being held back by the 60-second window, so they should give the same result on both harness runs.",
+  "production_sha256": "438ed6fea4be1f893078df4aa232b181ee7485b61ae206dab10e1e35add5e492",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 48 (38 failed for a behavioral reason, 10 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 111 (111 passed).\n- test_scheduling_cost::test_rpm_omitted_disables_rpm_limiting \u2014 failed (behavioral): AssertionError: 7.1352776249405\n- test_scheduling_cost::test_rpm_sliding_window_allows_burst_then_blocks \u2014 failed (behavioral): assert 5 == 2\n- test_scheduling_cost::test_tpm_blocks_when_token_budget_exhausted \u2014 failed (behavioral): assert 4 == 1\n- test_scheduling_cost::test_tpm_cli_flag_overrides_config \u2014 failed (behavioral): assert 0 == 1\n- test_scheduling_cost::test_generous_tpm_does_not_block \u2014 passed\n- test_scheduling_cost::test_reservation_includes_max_tokens \u2014 passed\n- test_scheduling_cost::test_max_concurrent_caps_in_flight \u2014 passed\n- test_scheduling_cost::test_max_concurrent_cli_flag \u2014 failed (behavioral): AssertionError: usage: rejector [-h] {run} ...\n- test_scheduling_cost::test_concurrent_results_stay_in_input_order \u2014 passed\n- test_scheduling_cost::test_multitask_rate_limits_defaults_merge \u2014 passed\n- test_scheduling_cost::test_cost_summary \u2014 failed (behavioral): KeyError: 'cost'\n- test_scheduling_cost::test_no_cost_config_omits_cost \u2014 passed\n- test_scheduling_cost::test_cost_includes_judge_calls \u2014 failed (behavioral): KeyError: 'cost'\n- test_scheduling_cost::test_multitask_cost_defaults_and_override \u2014 failed (behavioral): KeyError: 'cost'\n- test_scheduling_cost::test_budget_exhaustion_stops_and_exits_zero \u2014 failed (behavioral): AssertionError: assert 10 == 2\n- test_scheduling_cost::test_budget_cli_flag \u2014 failed (behavioral): AssertionError: usage: rejector [-h] {run} ...\n- test_scheduling_cost::test_schema_success_stores_parsed_json \u2014 failed (behavioral): assert {'code': '{\"c...n function\"}'} == {'code': {'co...on function'}}\n- test_scheduling_cost::test_schema_missing_required_field \u2014 failed (behavioral): assert {'code': '{\"code\": \"x\"}'} is None\n- test_scheduling_cost::test_schema_invalid_json_is_failure \u2014 failed (behavioral): AssertionError: assert {'code': 'this is not json {'} is None\n- test_scheduling_cost::test_schema_rules[doc0-True] \u2014 failed (behavioral): KeyError: 'schema_valid'\n- test_scheduling_cost::test_schema_rules[doc1-False] \u2014 failed (behavioral): KeyError: 'schema_valid'\n- test_scheduling_cost::test_schema_rules[doc2-False] \u2014 failed (behavioral): KeyError: 'schema_valid'\n- test_scheduling_cost::test_schema_rules[doc3-False] \u2014 failed (behavioral): KeyError: 'schema_valid'\n- test_scheduling_cost::test_schema_rules[doc4-False] \u2014 failed (behavioral): KeyError: 'schema_valid'\n- test_scheduling_cost::test_schema_rules[doc5-False] \u2014 failed (behavioral): KeyError: 'schema_valid'\n- test_scheduling_cost::test_schema_rules[doc6-False] \u2014 failed (behavioral): KeyError: 'schema_valid'\n- test_scheduling_cost::test_schema_rules[doc7-False] \u2014 failed (behavioral): KeyError: 'schema_valid'\n- test_scheduling_cost::test_schema_rules[doc8-False] \u2014 failed (behavioral): KeyError: 'schema_valid'\n- test_scheduling_cost::test_schema_rules[doc9-False] \u2014 failed (behavioral): KeyError: 'schema_valid'\n- test_scheduling_cost::test_schema_rules[doc10-False] \u2014 failed (behavioral): KeyError: 'schema_valid'\n- test_scheduling_cost::test_schema_rules[doc11-True] \u2014 failed (behavioral): KeyError: 'schema_valid'\n- test_scheduling_cost::test_schema_rules[doc12-False] \u2014 failed (behavioral): KeyError: 'schema_valid'\n- test_scheduling_cost::test_schema_runs_before_evaluation \u2014 failed (behavioral): KeyError: 'schema_valid'\n- test_scheduling_cost::test_rejection_with_schema_only_retries \u2014 failed (behavioral): AssertionError: error: evaluation is required for scheme 'rejection'\n- test_scheduling_cost::test_resume_skips_completed_rows_and_appends \u2014 failed (behavioral): AssertionError: usage: rejector [-h] {run} ...\n- test_scheduling_cost::test_without_resume_output_is_overwritten \u2014 passed\n- test_scheduling_cost::test_resume_without_existing_output_processes_all \u2014 failed (behavioral): AssertionError: usage: rejector [-h] {run} ...\n- ... 11 more",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 183.74489320791326,
+    "exit_code": 1,
+    "finished_tests": 159,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_agentic_completions::test_simple_lookup_loop_output",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_agentic_completions::test_chat_request_includes_tools_and_conversation",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_agentic_completions::test_multiple_tool_calls_per_iteration_and_echo",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_agentic_completions::test_static_map_default_values",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_agentic_completions::test_script_handler_success_and_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_agentic_completions::test_max_iterations_reached",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_agentic_completions::test_final_answer_without_tools_one_iteration",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_agentic_completions::test_agentic_without_evaluation_passed_null",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_agentic_completions::test_rows_progress_concurrently",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_agentic_completions::test_agentic_num_solutions_list_format",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_agentic_completions::test_agentic_list_format_attempts_count_loops_not_requests",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_agentic_completions::test_agentic_list_format_without_evaluation",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_agentic_completions::test_agentic_with_icl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_agentic_completions::test_completions_cli_templates[chatml]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_agentic_completions::test_completions_cli_templates[llama3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_agentic_completions::test_completions_cli_templates[mistral]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_agentic_completions::test_completions_cli_templates[zephyr]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_agentic_completions::test_completions_from_config_defaults",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_agentic_completions::test_completions_per_task_override",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_agentic_completions::test_cli_api_type_and_template_override_config",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_agentic_completions::test_cli_api_type_chat_overrides_config_completions",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_agentic_completions::test_invalid_api_type_flag_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_agentic_completions::test_completions_multi_turn_chatml_with_icl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_agentic_completions::test_completions_multi_turn_llama3_with_icl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_agentic_completions::test_completions_agentic_tool_call_loop",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_agentic_completions::test_completions_agentic_max_iterations",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_icl_multi::test_icl_messages_inserted_between_system_and_user",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_icl_multi::test_icl_k_uses_first_k_examples",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_icl_multi::test_icl_k_defaults_to_all_examples",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_icl_multi::test_cli_icl_k_overrides_config",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_icl_multi::test_icl_file_setup_relative_to_config_dir",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_icl_multi::test_icl_file_malformed_json_line",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_icl_multi::test_icl_file_missing_output_key",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_icl_multi::test_icl_file_missing_input_key",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_icl_multi::test_icl_file_missing_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_icl_multi::test_icl_setup_with_both_examples_and_file_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_icl_multi::test_icl_setup_with_neither_examples_nor_file_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_icl_multi::test_invalid_icl_strategy_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_icl_multi::test_single_solution_icl_uses_list_format",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_icl_multi::test_round_robin_sample_cycles_setups",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_icl_multi::test_fixed_strategy_always_first_setup",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_icl_multi::test_cli_icl_strategy_overrides_config",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_icl_multi::test_random_strategy_records_consistent_setups",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_icl_multi::test_greedy_icl_capped_at_number_of_setups",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_icl_multi::test_greedy_icl_stops_when_enough_solutions",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_icl_multi::test_rejection_partial_result",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_icl_multi::test_rejection_stops_when_num_solutions_collected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_icl_multi::test_rejection_max_attempts_defaults_to_three_times_num_solutions",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_icl_multi::test_rejection_with_icl_round_robin",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_icl_multi::test_legacy_rejection_single_solution_ignores_max_attempts",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_icl_multi::test_legacy_greedy_single_solution_keeps_part1_format",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_icl_multi::test_sample_without_icl_multiple_solutions",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_icl_multi::test_sample_without_evaluation_list_format",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_icl_multi::test_num_solutions_from_defaults",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_icl_multi::test_cli_num_solutions_overrides_config",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_icl_multi::test_summary_solution_fields",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_multitask_explicit_inputs_outputs_and_summary",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_multitask_input_dir_mode",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_defaults_merge_and_task_overrides",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_missing_required_field_in_defaults_and_task",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_task_selection_runs_only_selected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_task_selection_input_dir_ignores_unselected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_missing_input_for_selected_task_errors",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_missing_file_in_input_dir_errors",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_input_map_and_input_dir_cannot_combine",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_multitask_order_preserved_with_interleaving",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_single_task_letter_extract_still_single_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_llm_judge_threshold_score_and_meta",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_llm_judge_first_number_decimal_and_text",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_llm_judge_evaluation_model",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_eval_model_cli_override",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_script_eval_pass_fail_with_nested_response",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_script_eval_template_fields_and_success_code",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_script_output_not_in_results",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_script_rejection_retries_until_pass",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_script_timeout_is_failure",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_rejector::test_greedy_basic_output_request_and_summary",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_rejector::test_prompt_templates_render_fields",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_rejector::test_output_order_preserved_and_file_overwritten",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_rejector::test_sample_uses_temperature_and_ignores_n",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_rejector::test_no_evaluation_passed_null",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_rejector::test_rejection_third_attempt_passes",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_rejector::test_rejection_stops_at_first_pass",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_rejector::test_rejection_all_attempts_fail",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_rejector::test_rejection_requires_evaluation",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_rejector::test_contains_evaluation",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_rejector::test_regex_evaluation_without_answer_field",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_rejector::test_exact_match_last_number_decimal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_rejector::test_exact_match_last_line",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_rejector::test_exact_match_full",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_rejector::test_5xx_retry_then_success",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_rejector::test_5xx_persistent_failure_marks_row_failed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_rejector::test_cli_overrides",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_rejector::test_cli_scheme_greedy_override_forces_zero_temperature",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_rejector::test_missing_placeholder_field_row0",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_rejector::test_missing_placeholder_field_later_row",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_rejector::test_missing_placeholder_in_system_prompt",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_rejector::test_missing_answer_field_in_row",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_rejector::test_invalid_config_exits_1[sample_zero_temp]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_rejector::test_invalid_config_exits_1[rejection_zero_temp]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_rejector::test_invalid_config_exits_1[unknown_scheme]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_rejector::test_invalid_config_exits_1[exact_match_no_answer_field]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_rejector::test_invalid_config_exits_1[contains_no_answer_field]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_rejector::test_invalid_config_exits_1[regex_no_pattern]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_rejector::test_invalid_config_exits_1[unknown_eval_type]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_rejector::test_cli_override_invalid_sample_temperature",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_rejector::test_missing_config_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_rejector::test_malformed_yaml",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_rejector::test_malformed_input_jsonl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_rejector::test_missing_input_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_rejector::test_requests_are_concurrent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_scheduling_cost::test_rpm_omitted_disables_rpm_limiting",
+        "kind": "behavioral",
+        "message": "AssertionError: 7.1352776249405\nassert 7.1352776249405 < 5",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_scheduling_cost::test_rpm_sliding_window_allows_burst_then_blocks",
+        "kind": "behavioral",
+        "message": "assert 5 == 2",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_scheduling_cost::test_tpm_blocks_when_token_budget_exhausted",
+        "kind": "behavioral",
+        "message": "assert 4 == 1",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_scheduling_cost::test_tpm_cli_flag_overrides_config",
+        "kind": "behavioral",
+        "message": "assert 0 == 1",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_scheduling_cost::test_generous_tpm_does_not_block",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_scheduling_cost::test_reservation_includes_max_tokens",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_scheduling_cost::test_max_concurrent_caps_in_flight",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_scheduling_cost::test_max_concurrent_cli_flag",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: rejector [-h] {run} ...\n  rejector: error: unrecognized arguments: --max-concurrent 1\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-rincqlhw/venv/bin/pyth...e=1, stdout='', stderr='usage: rejector",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_scheduling_cost::test_concurrent_results_stay_in_input_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_scheduling_cost::test_multitask_rate_limits_defaults_merge",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_scheduling_cost::test_cost_summary",
+        "kind": "behavioral",
+        "message": "KeyError: 'cost'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_scheduling_cost::test_no_cost_config_omits_cost",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_scheduling_cost::test_cost_includes_judge_calls",
+        "kind": "behavioral",
+        "message": "KeyError: 'cost'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_scheduling_cost::test_multitask_cost_defaults_and_override",
+        "kind": "behavioral",
+        "message": "KeyError: 'cost'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_scheduling_cost::test_budget_exhaustion_stops_and_exits_zero",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 10 == 2\n +  where 10 = len([{'max_tokens': 64, 'messages': [{'content': 'Solve.', 'role': 'system'}, {'content': 'q 0', 'role': 'user'}], 'model'...content': 'Solve.', 'role': 'system'}, {'content': 'q 5', 'role': 'user'}], 'model': 'gpt-4', 'temperature': 0.0}, ...])\n +    wh",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_scheduling_cost::test_budget_cli_flag",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: rejector [-h] {run} ...\n  rejector: error: unrecognized arguments: --budget 0.06\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-rincqlhw/venv/bin/pyth...rncode=1, stdout='', stderr='usage: rejector",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_scheduling_cost::test_schema_success_stores_parsed_json",
+        "kind": "behavioral",
+        "message": "assert {'code': '{\"c...n function\"}'} == {'code': {'co...on function'}}\n  \n  Differing items:\n  {'code': '{\"code\": \"def add(a, b): return a + b\", \"explanation\": \"Simple addition function\"}'} != {'code': {'code': 'def add(a, b): return a + b', 'explanation': 'Simple addition function'}}\n  Use -v to g",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_scheduling_cost::test_schema_missing_required_field",
+        "kind": "behavioral",
+        "message": "assert {'code': '{\"code\": \"x\"}'} is None",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_scheduling_cost::test_schema_invalid_json_is_failure",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'code': 'this is not json {'} is None",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_scheduling_cost::test_schema_rules[doc0-True]",
+        "kind": "behavioral",
+        "message": "KeyError: 'schema_valid'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_scheduling_cost::test_schema_rules[doc1-False]",
+        "kind": "behavioral",
+        "message": "KeyError: 'schema_valid'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_scheduling_cost::test_schema_rules[doc2-False]",
+        "kind": "behavioral",
+        "message": "KeyError: 'schema_valid'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_scheduling_cost::test_schema_rules[doc3-False]",
+        "kind": "behavioral",
+        "message": "KeyError: 'schema_valid'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_scheduling_cost::test_schema_rules[doc4-False]",
+        "kind": "behavioral",
+        "message": "KeyError: 'schema_valid'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_scheduling_cost::test_schema_rules[doc5-False]",
+        "kind": "behavioral",
+        "message": "KeyError: 'schema_valid'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_scheduling_cost::test_schema_rules[doc6-False]",
+        "kind": "behavioral",
+        "message": "KeyError: 'schema_valid'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_scheduling_cost::test_schema_rules[doc7-False]",
+        "kind": "behavioral",
+        "message": "KeyError: 'schema_valid'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_scheduling_cost::test_schema_rules[doc8-False]",
+        "kind": "behavioral",
+        "message": "KeyError: 'schema_valid'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_scheduling_cost::test_schema_rules[doc9-False]",
+        "kind": "behavioral",
+        "message": "KeyError: 'schema_valid'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_scheduling_cost::test_schema_rules[doc10-False]",
+        "kind": "behavioral",
+        "message": "KeyError: 'schema_valid'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_scheduling_cost::test_schema_rules[doc11-True]",
+        "kind": "behavioral",
+        "message": "KeyError: 'schema_valid'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_scheduling_cost::test_schema_rules[doc12-False]",
+        "kind": "behavioral",
+        "message": "KeyError: 'schema_valid'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_scheduling_cost::test_schema_runs_before_evaluation",
+        "kind": "behavioral",
+        "message": "KeyError: 'schema_valid'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_scheduling_cost::test_rejection_with_schema_only_retries",
+        "kind": "behavioral",
+        "message": "AssertionError: error: evaluation is required for scheme 'rejection'\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-rincqlhw/venv/bin/pyth..._schema_onl0/results.jsonl'], returncode=1, stdout='', stderr=\"error: evaluatio",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_scheduling_cost::test_resume_skips_completed_rows_and_appends",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: rejector [-h] {run} ...\n  rejector: error: unrecognized arguments: --resume\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-rincqlhw/venv/bin/pyth... returncode=1, stdout='', stderr='usage: rejector",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_scheduling_cost::test_without_resume_output_is_overwritten",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_scheduling_cost::test_resume_without_existing_output_processes_all",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: rejector [-h] {run} ...\n  rejector: error: unrecognized arguments: --resume\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-rincqlhw/venv/bin/pyth... returncode=1, stdout='', stderr='usage: rejector",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_scheduling_cost::test_resume_fully_complete_makes_no_calls",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: rejector [-h] {run} ...\n  rejector: error: unrecognized arguments: --resume\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-rincqlhw/venv/bin/pyth... returncode=1, stdout='', stderr='usage: rejector",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_scheduling_cost::test_resume_multitask_per_file",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: rejector [-h] {run} ...\n  rejector: error: unrecognized arguments: --resume\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-rincqlhw/venv/bin/pyth... returncode=1, stdout='', stderr='usage: rejector",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_scheduling_cost::test_resume_reprocesses_incomplete_multi_solution_row",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: rejector [-h] {run} ...\n  rejector: error: unrecognized arguments: --resume\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-rincqlhw/venv/bin/pyth... returncode=1, stdout='', stderr='usage: rejector",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_scheduling_cost::test_dry_run_single_task_estimate",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: rejector [-h] {run} ...\n  rejector: error: unrecognized arguments: --dry-run\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-rincqlhw/venv/bin/pyth...returncode=1, stdout='', stderr='usage: rejector",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_scheduling_cost::test_dry_run_rejection_time_uses_n",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: rejector [-h] {run} ...\n  rejector: error: unrecognized arguments: --dry-run\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-rincqlhw/venv/bin/pyth...returncode=1, stdout='', stderr='usage: rejector",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_scheduling_cost::test_dry_run_multitask",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: rejector [-h] {run} ...\n  rejector: error: unrecognized arguments: --dry-run\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-rincqlhw/venv/bin/pyth...returncode=1, stdout='', stderr='usage: rejector",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_scheduling_cost::test_dry_run_still_validates_config",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_scheduling_cost::test_dry_run_still_validates_inputs",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_scheduling_cost::test_progress_with_eval_and_cost",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: rejector [-h] {run} ...\n  rejector: error: unrecognized arguments: --progress\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-rincqlhw/venv/bin/pyth...eturncode=1, stdout='', stderr='usage: rejector",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_scheduling_cost::test_progress_without_eval_or_cost",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: rejector [-h] {run} ...\n  rejector: error: unrecognized arguments: --progress\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-rincqlhw/venv/bin/pyth...eturncode=1, stdout='', stderr='usage: rejector",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_scheduling_cost::test_no_progress_flag_no_progress_output",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/test_scheduling_cost.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 111,
+    "existing_tests": 111,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 38,
+    "new_passed": 10,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_scheduling_cost::test_budget_cli_flag",
+      "test_scheduling_cost::test_budget_exhaustion_stops_and_exits_zero",
+      "test_scheduling_cost::test_concurrent_results_stay_in_input_order",
+      "test_scheduling_cost::test_cost_includes_judge_calls",
+      "test_scheduling_cost::test_cost_summary",
+      "test_scheduling_cost::test_dry_run_multitask",
+      "test_scheduling_cost::test_dry_run_rejection_time_uses_n",
+      "test_scheduling_cost::test_dry_run_single_task_estimate",
+      "test_scheduling_cost::test_dry_run_still_validates_config",
+      "test_scheduling_cost::test_dry_run_still_validates_inputs",
+      "test_scheduling_cost::test_generous_tpm_does_not_block",
+      "test_scheduling_cost::test_max_concurrent_caps_in_flight",
+      "test_scheduling_cost::test_max_concurrent_cli_flag",
+      "test_scheduling_cost::test_multitask_cost_defaults_and_override",
+      "test_scheduling_cost::test_multitask_rate_limits_defaults_merge",
+      "test_scheduling_cost::test_no_cost_config_omits_cost",
+      "test_scheduling_cost::test_no_progress_flag_no_progress_output",
+      "test_scheduling_cost::test_progress_with_eval_and_cost",
+      "test_scheduling_cost::test_progress_without_eval_or_cost",
+      "test_scheduling_cost::test_rejection_with_schema_only_retries",
+      "test_scheduling_cost::test_reservation_includes_max_tokens",
+      "test_scheduling_cost::test_resume_fully_complete_makes_no_calls",
+      "test_scheduling_cost::test_resume_multitask_per_file",
+      "test_scheduling_cost::test_resume_reprocesses_incomplete_multi_solution_row",
+      "test_scheduling_cost::test_resume_skips_completed_rows_and_appends",
+      "test_scheduling_cost::test_resume_without_existing_output_processes_all",
+      "test_scheduling_cost::test_rpm_omitted_disables_rpm_limiting",
+      "test_scheduling_cost::test_rpm_sliding_window_allows_burst_then_blocks",
+      "test_scheduling_cost::test_schema_invalid_json_is_failure",
+      "test_scheduling_cost::test_schema_missing_required_field",
+      "test_scheduling_cost::test_schema_rules[doc0-True]",
+      "test_scheduling_cost::test_schema_rules[doc1-False]",
+      "test_scheduling_cost::test_schema_rules[doc10-False]",
+      "test_scheduling_cost::test_schema_rules[doc11-True]",
+      "test_scheduling_cost::test_schema_rules[doc12-False]",
+      "test_scheduling_cost::test_schema_rules[doc2-False]",
+      "test_scheduling_cost::test_schema_rules[doc3-False]",
+      "test_scheduling_cost::test_schema_rules[doc4-False]",
+      "test_scheduling_cost::test_schema_rules[doc5-False]",
+      "test_scheduling_cost::test_schema_rules[doc6-False]",
+      "test_scheduling_cost::test_schema_rules[doc7-False]",
+      "test_scheduling_cost::test_schema_rules[doc8-False]",
+      "test_scheduling_cost::test_schema_rules[doc9-False]",
+      "test_scheduling_cost::test_schema_runs_before_evaluation",
+      "test_scheduling_cost::test_schema_success_stores_parsed_json",
+      "test_scheduling_cost::test_tpm_blocks_when_token_budget_exhausted",
+      "test_scheduling_cost::test_tpm_cli_flag_overrides_config",
+      "test_scheduling_cost::test_without_resume_output_is_overwritten"
+    ],
+    "new_tests": 48,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

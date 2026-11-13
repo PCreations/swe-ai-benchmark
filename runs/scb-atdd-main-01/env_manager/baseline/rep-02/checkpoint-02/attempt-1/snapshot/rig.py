@@ -1,0 +1,577 @@
+#!/usr/bin/env python3
+"""rig: dry-run system provisioning planner."""
+import argparse
+import json
+import os
+import sys
+
+import yaml
+
+CONFIG_EXTS = (".yaml", ".yml", ".json")
+OS_NAMES = ("macos", "linux")
+PACKAGE_MANAGERS = ("brew", "apt", "yum")
+ACTION_TYPES = ("link", "copy", "run")
+SCHEMAS = ("module", "preferences", "dock")
+VALUE_TYPES = ("bool", "int", "string", "float")
+OS_VERSIONS = ("yosemite", "el_capitan", "sierra", "high_sierra", "mojave",
+               "catalina", "big_sur", "monterey", "ventura", "sonoma")
+_MISSING = object()
+
+
+def _repr(value):
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if value is None:
+        return "null"
+    return str(value)
+
+
+# ---------------------------------------------------------------- discovery
+
+class ConfigFile:
+    def __init__(self, rel, abspath):
+        self.rel = rel
+        self.abspath = abspath
+        self.data = None
+        self.errors = []
+        self.module = None  # module name if this is a module config
+
+    @property
+    def dir_rel(self):
+        d = os.path.dirname(self.rel)
+        return d
+
+
+def _parse(path):
+    with open(path, "r", encoding="utf-8") as fh:
+        text = fh.read()
+    if path.lower().endswith(".json"):
+        return json.loads(text)
+    return yaml.safe_load(text)
+
+
+def discover(root):
+    """Return list of ConfigFile (rig configs and parse failures), sorted."""
+    found = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d != ".git")
+        for name in sorted(filenames):
+            if not name.lower().endswith(CONFIG_EXTS):
+                continue
+            full = os.path.join(dirpath, name)
+            if not os.path.isfile(full):
+                continue
+            rel = os.path.relpath(full, root).replace(os.sep, "/")
+            cf = ConfigFile(rel, full)
+            try:
+                data = _parse(full)
+            except Exception as exc:  # parse error
+                msg = str(exc).strip().replace("\n", " ")
+                cf.errors.append("parse error: %s" % msg)
+                found.append(cf)
+                continue
+            if not isinstance(data, dict) or "version" not in data:
+                continue  # not a rig config
+            cf.data = data
+            found.append(cf)
+    found.sort(key=lambda c: c.rel)
+    return found
+
+
+# --------------------------------------------------------------- validation
+
+def _is_str(v):
+    return isinstance(v, str)
+
+
+def validate_config(cf):
+    data = cf.data
+    errs = cf.errors
+
+    # 2. version
+    version = data.get("version")
+    if not _is_str(version):
+        errs.append("version: must be a string")
+    elif version != "1":
+        errs.append("unsupported version '%s'" % version)
+
+    # 3. schema
+    schema = data.get("schema", _MISSING)
+    if schema is _MISSING:
+        errs.append("schema: required")
+    elif not _is_str(schema):
+        errs.append("schema: must be a string")
+    elif schema not in SCHEMAS:
+        errs.append("unknown schema '%s'" % schema)
+
+    if schema == "preferences":
+        validate_preferences(data, errs)
+        return
+    if schema == "dock":
+        validate_dock(data, errs)
+        return
+
+    # 4. os
+    os_cfg = data.get("os", _MISSING)
+    os_ok = False
+    if os_cfg is not _MISSING:
+        if not isinstance(os_cfg, dict):
+            errs.append("os: must be an object")
+        else:
+            os_ok = True
+    if os_ok:
+        # 5. os.name
+        name = os_cfg.get("name", _MISSING)
+        if name is _MISSING:
+            errs.append("os.name: required")
+        elif not _is_str(name):
+            errs.append("os.name: must be a string")
+        elif name not in OS_NAMES:
+            errs.append("os.name: unsupported value '%s' (expected one of: %s)"
+                        % (name, ", ".join(OS_NAMES)))
+
+        # 6. os.package_manager
+        pm = os_cfg.get("package_manager", _MISSING)
+        needs_pm = "packages" in os_cfg or "applications" in os_cfg
+        if pm is _MISSING:
+            if needs_pm:
+                errs.append("os.package_manager: required when packages or "
+                            "applications are present")
+        elif not _is_str(pm):
+            errs.append("os.package_manager: must be a string")
+        elif pm not in PACKAGE_MANAGERS:
+            errs.append("os.package_manager: unsupported value '%s' "
+                        "(expected one of: %s)"
+                        % (pm, ", ".join(PACKAGE_MANAGERS)))
+
+        # 7/8. packages, applications
+        for key in ("packages", "applications"):
+            items = os_cfg.get(key, _MISSING)
+            if items is _MISSING:
+                continue
+            if not isinstance(items, list):
+                errs.append("os.%s: must be a list" % key)
+                continue
+            for i, item in enumerate(items):
+                if not _is_str(item):
+                    errs.append("os.%s[%d]: must be a string" % (key, i))
+                elif not item.strip():
+                    errs.append("os.%s[%d]: must not be empty" % (key, i))
+
+    # 9. actions
+    actions = data.get("actions", _MISSING)
+    if actions is _MISSING:
+        return
+    if not isinstance(actions, list):
+        errs.append("actions: must be a list")
+        return
+    objs = []
+    for i, act in enumerate(actions):
+        if not isinstance(act, dict):
+            errs.append("actions[%d]: must be an object" % i)
+        else:
+            objs.append((i, act))
+
+    # 10. type
+    for i, act in objs:
+        t = act.get("type", _MISSING)
+        if t is _MISSING:
+            errs.append("actions[%d].type: required" % i)
+        elif not _is_str(t):
+            errs.append("actions[%d].type: must be a string" % i)
+        elif t not in ACTION_TYPES:
+            errs.append("actions[%d].type: unknown action type '%s'" % (i, t))
+
+    # 11. source
+    for i, act in objs:
+        s = act.get("source", _MISSING)
+        if s is _MISSING:
+            errs.append("actions[%d].source: required" % i)
+        elif not _is_str(s):
+            errs.append("actions[%d].source: must be a string" % i)
+        elif not s.strip():
+            errs.append("actions[%d].source: must not be empty" % i)
+        elif s != "*" and s.startswith("/"):
+            errs.append("actions[%d].source: must be relative to the module "
+                        "directory" % i)
+
+    # 12. destination
+    for i, act in objs:
+        t = act.get("type")
+        d = act.get("destination", _MISSING)
+        if d is _MISSING:
+            if t in ("link", "copy"):
+                errs.append("actions[%d].destination: required" % i)
+            continue
+        if not _is_str(d):
+            errs.append("actions[%d].destination: must be a string" % i)
+            continue
+        if not (d.startswith("/") or d.startswith("~")):
+            errs.append("actions[%d].destination: must be an absolute path "
+                        "or start with '~'" % i)
+            continue
+        if act.get("source") == "*" and t != "run" and not d.endswith("/"):
+            errs.append("actions[%d].destination: must end with '/' for "
+                        "wildcard source" % i)
+
+    # 13. hidden / elevated
+    for i, act in objs:
+        for key in ("hidden", "elevated"):
+            if key in act and not isinstance(act[key], bool):
+                errs.append("actions[%d].%s: must be a boolean" % (i, key))
+
+
+def validate_preferences(data, errs):
+    prefs = data.get("preferences", _MISSING)
+    if prefs is _MISSING:
+        errs.append("preferences: required")
+        return
+    if not isinstance(prefs, list):
+        errs.append("preferences: must be a list")
+        return
+    for i, p in enumerate(prefs):
+        pre = "preferences[%d]" % i
+        if not isinstance(p, dict):
+            errs.append("%s: must be an object" % pre)
+            continue
+        for key in ("name", "domain", "key", "value", "value_type",
+                    "apply_command"):
+            v = p.get(key, _MISSING)
+            if v is _MISSING:
+                errs.append("%s.%s: required" % (pre, key))
+            elif key == "value_type":
+                if not _is_str(v) or v not in VALUE_TYPES:
+                    errs.append("%s.value_type: must be 'bool', 'int', "
+                                "'string', or 'float', got '%s'"
+                                % (pre, _repr(v)))
+            elif key != "value":
+                if not _is_str(v):
+                    errs.append("%s.%s: must be a string" % (pre, key))
+                elif not v.strip():
+                    errs.append("%s.%s: must not be empty" % (pre, key))
+        for key in ("check_command", "expected_state"):
+            if key in p and not _is_str(p[key]):
+                errs.append("%s.%s: must be a string" % (pre, key))
+        vers_ok = True
+        for key in ("min_version", "max_version"):
+            if key in p:
+                v = p[key]
+                if not _is_str(v) or v not in OS_VERSIONS:
+                    errs.append("%s.%s: unknown version '%s'"
+                                % (pre, key, _repr(v)))
+                    vers_ok = False
+        if vers_ok and "min_version" in p and "max_version" in p:
+            if OS_VERSIONS.index(p["min_version"]) > \
+                    OS_VERSIONS.index(p["max_version"]):
+                errs.append("%s: min_version '%s' is later than "
+                            "max_version '%s'"
+                            % (pre, p["min_version"], p["max_version"]))
+        if "enabled" in p and not isinstance(p["enabled"], bool):
+            errs.append("%s.enabled: must be a boolean" % pre)
+
+
+def validate_dock(data, errs):
+    if data.get("os") != "macos":
+        errs.append("dock: 'os' is required and must be 'macos'")
+    items = data.get("items", _MISSING)
+    if items is _MISSING:
+        errs.append("items: required")
+    elif not isinstance(items, list):
+        errs.append("items: must be a list")
+    elif not items:
+        errs.append("items: must not be empty")
+    else:
+        for i, item in enumerate(items):
+            if not _is_str(item):
+                errs.append("items[%d]: must be a string" % i)
+            elif not item.strip():
+                errs.append("items[%d]: must not be empty" % i)
+
+
+class Module:
+    def __init__(self, name):
+        self.name = name
+        self.module_cf = None
+        self.pref_cfs = []
+        self.dock_cf = None
+
+
+def validate_tree(root):
+    configs = discover(root)
+    for cf in configs:
+        if cf.data is not None:
+            validate_config(cf)
+
+    # module assignment + 14. duplicate module schema
+    seen = {}
+    for cf in configs:
+        if cf.data is None or cf.data.get("schema") != "module":
+            continue
+        d = cf.dir_rel
+        if not d:
+            continue  # root-level configs are not modules
+        if d in seen:
+            cf.errors.append("duplicate 'module' schema in '%s'" % d)
+        else:
+            seen[d] = cf
+            cf.module = d
+
+    # 15. multiple dock schemas
+    docks = [cf for cf in configs
+             if cf.data is not None and cf.data.get("schema") == "dock"]
+    if len(docks) > 1:
+        for cf in docks:
+            cf.errors.append(
+                "multiple 'dock' schemas found \u2014 only one is allowed")
+
+    modules = {}
+    for d, cf in seen.items():
+        modules.setdefault(d, Module(d)).module_cf = cf
+    for cf in configs:
+        if cf.data is None or not cf.dir_rel:
+            continue
+        sch = cf.data.get("schema")
+        if sch == "preferences":
+            modules.setdefault(cf.dir_rel, Module(cf.dir_rel)) \
+                .pref_cfs.append(cf)
+        elif sch == "dock":
+            modules.setdefault(cf.dir_rel, Module(cf.dir_rel)).dock_cf = cf
+
+    files = []
+    all_valid = True
+    for cf in configs:
+        entry = {"path": cf.rel, "valid": not cf.errors}
+        if cf.errors:
+            entry["errors"] = list(cf.errors)
+            all_valid = False
+        files.append(entry)
+    payload = {"valid": all_valid, "files": files}
+    return payload, configs, modules
+
+
+# ----------------------------------------------------------------- planning
+
+class PlanError(Exception):
+    def __init__(self, kind, details):
+        super().__init__(details)
+        self.kind = kind
+        self.details = details
+
+
+def _expand_home(path):
+    if path.startswith("~"):
+        home = os.environ.get("HOME") or os.path.expanduser("~")
+        rest = path[1:]
+        if rest and not rest.startswith("/"):
+            rest = "/" + rest
+        return home.rstrip("/") + rest if rest else home
+    return path
+
+
+def _hide(dest):
+    head, tail = os.path.split(dest)
+    if tail and not tail.startswith("."):
+        tail = "." + tail
+    return os.path.join(head, tail) if head else tail
+
+
+def _wildcard_files(mod_dir):
+    out = []
+    for name in sorted(os.listdir(mod_dir)):
+        full = os.path.join(mod_dir, name)
+        if os.path.isdir(full):
+            continue
+        if name.startswith("."):
+            continue
+        if name.lower().endswith(CONFIG_EXTS):
+            continue
+        out.append(name)
+    return out
+
+
+def _version_ok(pref, os_version):
+    if os_version is None:
+        return True
+    idx = OS_VERSIONS.index(os_version)
+    lo = OS_VERSIONS.index(pref.get("min_version") or OS_VERSIONS[0])
+    hi = OS_VERSIONS.index(pref.get("max_version") or OS_VERSIONS[-1])
+    return lo <= idx <= hi
+
+
+def plan_preferences(pref_cfs, os_version):
+    actions = []
+    for cf in pref_cfs:
+        for p in cf.data.get("preferences") or []:
+            if p.get("enabled", True) is False:
+                continue
+            if not _version_ok(p, os_version):
+                continue
+            item = {"type": "set_preference"}
+            for key in ("name", "domain", "key", "value", "value_type",
+                        "apply_command"):
+                item[key] = p[key]
+            if "check_command" in p:
+                item["check_command"] = p["check_command"]
+                if "expected_state" in p:
+                    item["expected_state"] = p["expected_state"]
+            actions.append(item)
+    return actions
+
+
+def plan_module(name, data, mod_dir):
+    actions = []
+    if data is None:
+        return {"name": name, "actions": actions}
+    os_cfg = data.get("os") or {}
+    pm = os_cfg.get("package_manager")
+    for pkg in sorted(os_cfg.get("packages") or []):
+        actions.append({"type": "install_package", "manager": pm,
+                        "package": pkg})
+    for app in sorted(os_cfg.get("applications") or []):
+        actions.append({"type": "install_application", "manager": pm,
+                        "application": app})
+
+    for act in data.get("actions") or []:
+        t = act["type"]
+        src = act["source"]
+        hidden = act.get("hidden", False)
+        elevated = act.get("elevated", False)
+        dest = act.get("destination")
+
+        if src == "*":
+            pairs = []
+            for fname in _wildcard_files(mod_dir):
+                d = None
+                if t != "run" and dest is not None:
+                    d = _expand_home(dest) + fname
+                pairs.append((os.path.join(mod_dir, fname), d))
+        else:
+            src_abs = os.path.normpath(os.path.join(mod_dir, src))
+            if not os.path.exists(src_abs):
+                raise PlanError(
+                    "file_not_found",
+                    "module '%s': missing source file '%s'" % (name, src))
+            d = None
+            if t != "run":
+                d = _expand_home(dest)
+                if d.endswith("/"):
+                    d = d + os.path.basename(src_abs)
+            pairs = [(src_abs, d)]
+
+        for s, d in pairs:
+            item = {"type": t, "source": s}
+            if t != "run":
+                if hidden:
+                    d = _hide(d)
+                item["destination"] = d
+            item["elevated"] = elevated
+            actions.append(item)
+    return {"name": name, "actions": actions}
+
+
+def build_plan(root, os_filter=None, module_filter=None, os_version=None):
+    if os_version is not None and os_version not in OS_VERSIONS:
+        raise PlanError("unknown_os_version",
+                        "unknown version '%s'" % os_version)
+    payload, configs, modules = validate_tree(root)
+    if not payload["valid"]:
+        raise PlanError("validation_failed", payload)
+    if not configs:
+        raise PlanError("no_configs", "no rig config files found in '%s'" % root)
+
+    root_abs = os.path.abspath(root)
+    out = []
+    wanted = set(module_filter) if module_filter else None
+    for name in sorted(modules):
+        mod = modules[name]
+        if wanted is not None and name not in wanted:
+            continue
+        cf = mod.module_cf
+        if cf is not None:
+            mod_os = cf.data.get("os")
+            if os_filter is not None and mod_os is not None:
+                if mod_os.get("name") != os_filter:
+                    continue
+        dock_ok = mod.dock_cf is not None and (
+            os_filter is None or os_filter == mod.dock_cf.data.get("os"))
+        if cf is None and not mod.pref_cfs and not dock_ok:
+            continue
+        mod_dir = os.path.join(root_abs, *name.split("/"))
+        entry = plan_module(name, cf.data if cf else None, mod_dir)
+        entry["actions"].extend(plan_preferences(mod.pref_cfs, os_version))
+        if dock_ok:
+            entry["actions"].append({
+                "type": "configure_dock",
+                "items": list(mod.dock_cf.data["items"])})
+        out.append(entry)
+    check_conflicts(out)
+    return {"modules": out}
+
+
+def check_conflicts(modules):
+    by_dest = {}
+    for mod in modules:
+        for act in mod["actions"]:
+            if act["type"] not in ("link", "copy"):
+                continue
+            dest = os.path.normpath(act["destination"])
+            by_dest.setdefault(dest, []).append(
+                {"module": mod["name"], "type": act["type"],
+                 "source": act["source"]})
+    conflicts = []
+    for dest in sorted(by_dest):
+        srcs = by_dest[dest]
+        if len(srcs) < 2:
+            continue
+        srcs.sort(key=lambda s: (s["module"], s["source"], s["type"]))
+        conflicts.append({"destination": dest, "sources": srcs})
+    if conflicts:
+        raise ConflictError(conflicts)
+
+
+class ConflictError(Exception):
+    def __init__(self, conflicts):
+        super().__init__("conflict")
+        self.conflicts = conflicts
+
+
+# ---------------------------------------------------------------------- CLI
+
+def _emit(obj, stream=sys.stdout):
+    stream.write(json.dumps(obj) + "\n")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="rig")
+    sub = parser.add_subparsers(dest="command")
+    sub.required = True
+    p_val = sub.add_parser("validate")
+    p_val.add_argument("dir")
+    p_plan = sub.add_parser("plan")
+    p_plan.add_argument("dir")
+    p_plan.add_argument("--os", dest="os_name", default=None)
+    p_plan.add_argument("--module", dest="modules", action="extend",
+                        nargs="+", default=None)
+    p_plan.add_argument("--os-version", dest="os_version", default=None)
+    args = parser.parse_args(argv)
+
+    if args.command == "validate":
+        payload, _, _ = validate_tree(args.dir)
+        _emit(payload)
+        return 0 if payload["valid"] else 1
+
+    try:
+        plan = build_plan(args.dir, args.os_name, args.modules,
+                          args.os_version)
+    except ConflictError as exc:
+        _emit({"error": "conflict", "conflicts": exc.conflicts}, sys.stderr)
+        return 1
+    except PlanError as exc:
+        _emit({"error": exc.kind, "details": exc.details}, sys.stderr)
+        return 1
+    _emit(plan)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,29 @@
+- key: push
+  expect:
+    http: {method: POST, path: /items/:id}
+  actions:
+    - redis:
+        - '{{ redisDo "RPUSH" "items" .HTTPContext.Params.id }}'
+        - '{{ redisDo "HSET" "h" .HTTPContext.Params.id .HTTPBody }}'
+        - '{{ redisDo "SET" "last" .HTTPContext.Params.id }}'
+    - send_http:
+        url: 'http://127.0.0.1:1/cb/{{ .HTTPContext.Params.id }}'
+        method: POST
+        headers: {X-A: '{{ .HTTPMethod }}'}
+        body: '{{ .HTTPBody }}'
+    - reply_http:
+        status_code: 201
+        body: 'pushed {{ redisDo "LRANGE" "items" 0 -1 }}'
+- key: list
+  expect:
+    condition: '{{ redisDo "EXISTS" "items" | eq "1" }}'
+    http: {method: GET, path: /items}
+  actions:
+    - reply_http:
+        body: '{{ range splitList ";;" (redisDo "LRANGE" "items" 0 -1) }}[{{.}}]{{end}} last={{ redisDo "GET" "last" }} all={{ redisDo "HGETALL" "h" }} hget={{ redisDo "HGET" "h" "2" }} keys={{ redisDo "KEYS" "*" }} missing={{ redisDo "GET" "nope" }} bad={{ redisDo "GET" "items" }}'
+- key: del
+  expect:
+    http: {method: DELETE, path: /items}
+  actions:
+    - redis: ['{{ redisDo "LPOP" "items" }}', '{{ redisDo "RPOP" "items" }}', '{{ redisDo "HDEL" "h" "1" }}', '{{ redisDo "DEL" "items" "last" }}']
+    - reply_http: {body: 'exists={{ redisDo "EXISTS" "items" }} h={{ redisDo "HGETALL" "h" }}'}

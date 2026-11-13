@@ -1,0 +1,1261 @@
+{
+  "agent_explanation": "I couldn't run the suite: the sandbox blocks binding local ports. Every test starts a server on a free port, so all 192 tests (old and new) error at setup with `PermissionError: [Errno 1] Operation not permitted` at `conftest.py:21`. All I could confirm is that pytest collects all 192 tests. The pass/fail results below are what I expect from reading `trajectory_api.py`, not observed runs.\n\nTo run them, allow local binding with `sandbox.network.allowLocalBinding: true` in your settings (it applies without a restart). That's your call to make. Then run `.venv/bin/python -m pytest -q tests/acceptance`.\n\nThe project venv also had no pytest, so I installed it into `.venv`. I didn't change `requirements.txt`. The normal pip install failed certificate verification through the sandbox proxy; `--use-deprecated=legacy-certs` (pip's bundled certificates) worked.\n\n## What I changed\n**New file `tests/acceptance/test_mutable.py`** (about 70 test cases):\n- **Create/read:** a normal create is `finalized` with `rev` 1; `in_progress` can be set on create; an in-progress trajectory may end on an assistant step; an unknown `status` value is rejected with 400.\n- **Append:**\n  - The success response matches the example (`rev`, `appended`, `steps`, finals, `updated_at` with `Z`), and the new steps show up in GET, `/totals` and `q` search.\n  - `rev` goes up by one per success.\n  - 422 `VALIDATION_FAILED` with the exact `steps[i].field` path for running-total breaks (output tokens and cost, including later in the batch) and for each Part 1 step-schema rule.\n  - 422 for a bad body: 0 or 101 steps, or `steps` missing or not an array. Exactly 100 steps is accepted.\n  - 404, and 409 `REV_CONFLICT` with the spec's exact message for a missing, malformed, wrong or stale `If-Match`.\n  - 409 `ALREADY_FINALIZED` with the exact message, plus 413 and 415.\n  - A failed append leaves the record and `rev` unchanged.\n- **Finalize:**\n  - The response matches the example. `metrics` is replaced entirely when given and kept when the body is missing or `{}`.\n  - 422 for each kind of invalid metrics.\n  - 422 when the trajectory has no assistant step.\n  - 404, 409 `REV_CONFLICT`, 409 `ALREADY_FINALIZED` (finalizing twice, finalizing a normal create, appending after finalize), and 415.\n- **Search:** the `status` filter works, items include `status` and `rev`, and `status=bogus` returns 400 `INVALID_QUERY`.\n\n**Edited `test_read_search.py`** where the spec changes behavior:\n- The exact-match search item check now expects `\"status\": \"finalized\"` and `\"rev\": 1`.\n- The GET record comparison now ignores `status`/`rev` if they appear inside `record`.\n\n## Calls I made where the spec is unclear\n- The tests accept `status`/`rev` either at the top level of the GET response or inside `record`.\n- I read \"at least one assistant step before the end\" as \"at least one assistant step\". Part 1 still allows creating a trajectory with no assistant step, so this rule is only checked at finalize. Finalize tests otherwise use trajectories that end on a non-assistant step, to stay clear of the other reading.\n- An invalid `status` on create returns 400 `INVALID_INPUT` and an invalid `status` filter returns 400 `INVALID_QUERY`, following the Part 1 conventions.\n\n## Expected results against the current code (not run)\n- **Expected to fail, for the intended reasons:** all append and finalize tests, because the current code answers POST on those paths with 405. Any check of `status`/`rev`, because the code doesn't return them. The invalid-status create test, because the code accepts it with 201. The search status-filter and invalid-filter tests, because the code ignores the parameter. The edited `test_search_item_shape`, because items have no `status`/`rev`.\n- **Expected to pass already:** `test_create_in_progress_ending_with_assistant_ok`, since the code accepts any such create. The edited `test_get_by_id_returns_record_and_derived`.\n- All earlier tests should behave as before.",
+  "production_sha256": "d15f9e67b46d11b8727a3f761a04e5f6d2e31f627adfcef4a473703fe88ffe27",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 58 (57 failed for a behavioral reason, 1 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 134 (133 passed).\n- test_mutable::test_default_create_is_finalized_rev_1 \u2014 failed (behavioral): AssertionError: assert None == 'finalized'\n- test_mutable::test_create_in_progress_status_and_rev \u2014 failed (behavioral): assert None == 1\n- test_mutable::test_create_explicit_finalized \u2014 failed (behavioral): AssertionError: assert ('finalized', None) == ('finalized', 1)\n- test_mutable::test_create_in_progress_ending_with_assistant_ok \u2014 passed\n- test_mutable::test_create_invalid_status_rejected \u2014 failed (behavioral): AssertionError: b'{\"id\": \"a7c4929b-ce39-4109-8812-883a7ed5cd86\", \"date\": \"2025-10-12T00:00:00Z\", \"task\": \"mut_bad_status\", \"environmen... \"fw1\", \"metrics\": {}, \n- test_mutable::test_append_success_example \u2014 failed (behavioral): AssertionError: b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}'\n- test_mutable::test_append_reflected_in_get_and_totals \u2014 failed (behavioral): AssertionError: assert 405 == 200\n- test_mutable::test_multiple_appends_increment_rev \u2014 failed (behavioral): AssertionError: b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}'\n- test_mutable::test_append_non_assistant_only_keeps_zero_finals \u2014 failed (behavioral): AssertionError: b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}'\n- test_mutable::test_append_running_total_violation_example \u2014 failed (behavioral): AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')\n- test_mutable::test_append_running_total_violation_later_index \u2014 failed (behavioral): AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')\n- test_mutable::test_append_cost_decrease_rejected \u2014 failed (behavioral): AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')\n- test_mutable::test_append_equal_totals_allowed \u2014 failed (behavioral): AssertionError: b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}'\n- test_mutable::test_append_step_schema_violations[bad_step0-steps[1].role] \u2014 failed (behavioral): AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')\n- test_mutable::test_append_step_schema_violations[bad_step1-steps[1].content] \u2014 failed (behavioral): AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')\n- test_mutable::test_append_step_schema_violations[bad_step2-steps[1].input_tokens] \u2014 failed (behavioral): AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')\n- test_mutable::test_append_step_schema_violations[bad_step3-steps[1].output_tokens] \u2014 failed (behavioral): AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')\n- test_mutable::test_append_step_schema_violations[bad_step4-steps[1].input_tokens] \u2014 failed (behavioral): AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')\n- test_mutable::test_append_step_schema_violations[bad_step5-steps[1].cost] \u2014 failed (behavioral): AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')\n- test_mutable::test_append_step_schema_violations[bad_step6-steps[1].input_tokens] \u2014 failed (behavioral): AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')\n- test_mutable::test_failed_append_does_not_mutate \u2014 failed (behavioral): AssertionError: b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}'\n- test_mutable::test_append_bad_envelope[body0] \u2014 failed (behavioral): AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')\n- test_mutable::test_append_bad_envelope[body1] \u2014 failed (behavioral): AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')\n- test_mutable::test_append_bad_envelope[body2] \u2014 failed (behavioral): AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')\n- test_mutable::test_append_bad_envelope[body3] \u2014 failed (behavioral): AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')\n- test_mutable::test_append_more_than_100_steps_rejected \u2014 failed (behavioral): AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')\n- test_mutable::test_append_unknown_id_404 \u2014 failed (behavioral): AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')\n- test_mutable::test_append_rev_mismatch \u2014 failed (behavioral): AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')\n- test_mutable::test_append_stale_rev_after_mutation \u2014 failed (behavioral): AssertionError: assert 405 == 200\n- test_mutable::test_append_missing_or_malformed_if_match[None] \u2014 failed (behavioral): AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')\n- test_mutable::test_append_missing_or_malformed_if_match[] \u2014 failed (behavioral): AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')\n- test_mutable::test_append_missing_or_malformed_if_match[\"1\"x] \u2014 failed (behavioral): AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')\n- test_mutable::test_append_missing_or_malformed_if_match[W/\"abc\"] \u2014 failed (behavioral): AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')\n- test_mutable::test_append_missing_or_malformed_if_match[garbage] \u2014 failed (behavioral): AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')\n- test_mutable::test_append_to_default_finalized_rejected \u2014 failed (behavioral): AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')\n- test_mutable::test_append_unsupported_media_type \u2014 failed (behavioral): AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')\n- test_mutable::test_append_payload_too_large \u2014 failed (behavioral): AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')\n- ... 21 more",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 1.6211494589224458,
+    "exit_code": 1,
+    "finished_tests": 192,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_create_and_validation::test_ready_line_with_explicit_args",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_create_valid_example",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_create_ids_unique",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_create_without_assistant_steps_has_zero_finals",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_create_empty_metrics_ok",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_metrics_echoed_exactly",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_equal_cumulative_totals_allowed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_zero_values_allowed_for_assistant",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_invalid_running_totals_example",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_decreasing_cost_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_missing_top_level_field[date]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_missing_top_level_field[task]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_missing_top_level_field[environment]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_missing_top_level_field[model]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_missing_top_level_field[framework]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_missing_top_level_field[metrics]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_missing_top_level_field[trajectory]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_empty_string_fields_rejected[task]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_empty_string_fields_rejected[environment]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_empty_string_fields_rejected[model]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_empty_string_fields_rejected[framework]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_non_string_fields_rejected[task]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_non_string_fields_rejected[environment]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_non_string_fields_rejected[model]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_non_string_fields_rejected[framework]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_string_length_limit[task]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_string_length_limit[environment]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_string_length_limit[model]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_string_length_limit[framework]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_invalid_date_rejected[2025-10-12T00:00:00]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_invalid_date_rejected[2025-10-12T00:00:00+00:00]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_invalid_date_rejected[2025-10-12]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_invalid_date_rejected[not-a-date]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_invalid_date_rejected[2025-13-40T00:00:00Z]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_invalid_date_rejected[]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_non_string_date_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_future_date_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_empty_trajectory_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_trajectory_not_array_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_invalid_role_rejected[Assistant]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_invalid_role_rejected[USER]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_invalid_role_rejected[tool]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_invalid_role_rejected[]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_invalid_role_rejected[None]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_empty_content_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_non_string_content_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_content_length_limit",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_assistant_null_numbers_rejected[input_tokens]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_assistant_null_numbers_rejected[output_tokens]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_assistant_null_numbers_rejected[cost]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_assistant_negative_numbers_rejected[input_tokens]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_assistant_negative_numbers_rejected[output_tokens]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_assistant_negative_numbers_rejected[cost]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_assistant_bad_number_types_rejected[input_tokens-1.5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_assistant_bad_number_types_rejected[output_tokens-2.5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_assistant_bad_number_types_rejected[input_tokens-3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_assistant_bad_number_types_rejected[output_tokens-True]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_assistant_bad_number_types_rejected[cost-0.1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_assistant_bad_number_types_rejected[cost-True]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_non_assistant_numbers_must_be_null[input_tokens-user]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_non_assistant_numbers_must_be_null[input_tokens-system]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_non_assistant_numbers_must_be_null[input_tokens-environment]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_non_assistant_numbers_must_be_null[output_tokens-user]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_non_assistant_numbers_must_be_null[output_tokens-system]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_non_assistant_numbers_must_be_null[output_tokens-environment]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_non_assistant_numbers_must_be_null[cost-user]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_non_assistant_numbers_must_be_null[cost-system]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_non_assistant_numbers_must_be_null[cost-environment]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_step_not_object_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_metrics_not_object_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_metrics_bad_value_types_rejected[None]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_metrics_bad_value_types_rejected[value1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_metrics_bad_value_types_rejected[value2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_metrics_empty_key_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_metrics_key_length_limit",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_metrics_entry_limit",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_body_not_object_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_malformed_json_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_unsupported_media_type",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_json_with_charset_accepted",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_payload_too_large",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_validation::test_rejected_documents_not_stored",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_default_create_is_finalized_rev_1",
+        "kind": "behavioral",
+        "message": "AssertionError: assert None == 'finalized'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_create_in_progress_status_and_rev",
+        "kind": "behavioral",
+        "message": "assert None == 1",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_create_explicit_finalized",
+        "kind": "behavioral",
+        "message": "AssertionError: assert ('finalized', None) == ('finalized', 1)\n  \n  At index 1 diff: None != 1\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_create_in_progress_ending_with_assistant_ok",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_create_invalid_status_rejected",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"id\": \"a7c4929b-ce39-4109-8812-883a7ed5cd86\", \"date\": \"2025-10-12T00:00:00Z\", \"task\": \"mut_bad_status\", \"environmen... \"fw1\", \"metrics\": {}, \"steps\": 2, \"final_output_tokens\": 10, \"final_cost\": 0.5, \"created_at\": \"2026-11-12T19:33:29Z\"}'\nassert 201 == 400\n +  where 201 = <conftest",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_append_success_example",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}'\nassert 405 == 200\n +  where 405 = <conftest.Response object at 0x1090a6d20>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_append_reflected_in_get_and_totals",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 405 == 200\n +  where 405 = <conftest.Response object at 0x1090a53a0>.status\n +    where <conftest.Response object at 0x1090a53a0> = append(<conftest.Server object at 0x108a756d0>, '5f4c42f0-d2d2-405f-abac-6b755e4b8eb7', 1, [{'content': 'more', 'cost': 0.0048, 'input_tokens': 7",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_multiple_appends_increment_rev",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}'\nassert (405 == 200)\n +  where 405 = <conftest.Response object at 0x1090a6750>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_append_non_assistant_only_keeps_zero_finals",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}'\nassert 405 == 200\n +  where 405 = <conftest.Response object at 0x1090a7c80>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_append_running_total_violation_example",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_append_running_total_violation_later_index",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_append_cost_decrease_rejected",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_append_equal_totals_allowed",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}'\nassert 405 == 200\n +  where 405 = <conftest.Response object at 0x1090a5d90>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_append_step_schema_violations[bad_step0-steps[1].role]",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_append_step_schema_violations[bad_step1-steps[1].content]",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_append_step_schema_violations[bad_step2-steps[1].input_tokens]",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_append_step_schema_violations[bad_step3-steps[1].output_tokens]",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_append_step_schema_violations[bad_step4-steps[1].input_tokens]",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_append_step_schema_violations[bad_step5-steps[1].cost]",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_append_step_schema_violations[bad_step6-steps[1].input_tokens]",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_failed_append_does_not_mutate",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}'\nassert 405 == 422\n +  where 405 = <conftest.Response object at 0x1090a4e00>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_append_bad_envelope[body0]",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_append_bad_envelope[body1]",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_append_bad_envelope[body2]",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_append_bad_envelope[body3]",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_append_more_than_100_steps_rejected",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_append_unknown_id_404",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_append_rev_mismatch",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_append_stale_rev_after_mutation",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 405 == 200\n +  where 405 = <conftest.Response object at 0x108fe2c60>.status\n +    where <conftest.Response object at 0x108fe2c60> = append(<conftest.Server object at 0x108a756d0>, 'd9c7e14e-c910-4874-9b99-477291406f19', 1, [{'content': 'q', 'cost': None, 'input_tokens': None, ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_append_missing_or_malformed_if_match[None]",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_append_missing_or_malformed_if_match[]",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_append_missing_or_malformed_if_match[\"1\"x]",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_append_missing_or_malformed_if_match[W/\"abc\"]",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_append_missing_or_malformed_if_match[garbage]",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_append_to_default_finalized_rejected",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_append_unsupported_media_type",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_append_payload_too_large",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_appended_content_searchable",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 405 == 200\n +  where 405 = <conftest.Response object at 0x109d04140>.status\n +    where <conftest.Response object at 0x109d04140> = append(<conftest.Server object at 0x108a756d0>, 'f205960e-29e9-4143-9246-98767e610e9d', 1, [{'content': 'zebraquokkaneedle', 'cost': None, 'input",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_finalize_with_metrics_example",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}'\nassert 405 == 200\n +  where 405 = <conftest.Response object at 0x109d07bf0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_finalize_without_body_keeps_metrics",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}'\nassert 405 == 200\n +  where 405 = <conftest.Response object at 0x1090b42c0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_finalize_empty_object_keeps_metrics",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}'\nassert 405 == 200\n +  where 405 = <conftest.Response object at 0x1090a7470>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_finalize_metrics_replaced_entirely",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}'\nassert 405 == 200\n +  where 405 = <conftest.Response object at 0x109ca4080>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_finalize_invalid_metrics[metrics0]",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_finalize_invalid_metrics[metrics1]",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_finalize_invalid_metrics[metrics2]",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_finalize_invalid_metrics[notanobject]",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_finalize_invalid_metrics[metrics4]",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_finalize_invalid_metrics[metrics5]",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_finalize_without_any_assistant_step_rejected",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_finalize_unknown_id_404",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_finalize_rev_mismatch",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_finalize_missing_if_match",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_finalize_twice_rejected",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 405 == 200\n +  where 405 = <conftest.Response object at 0x108c844d0>.status\n +    where <conftest.Response object at 0x108c844d0> = finalize(<conftest.Server object at 0x108a756d0>, '2377d138-d37f-4bc2-a99b-d740ddb1c61a', 1, {})",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_finalize_default_finalized_rejected",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_append_after_finalize_rejected",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 405 == 200\n +  where 405 = <conftest.Response object at 0x108a6f200>.status\n +    where <conftest.Response object at 0x108a6f200> = finalize(<conftest.Server object at 0x108a756d0>, 'faacf176-befd-49f2-862a-976791e05480', 1, {'metrics': {'pass': True}})",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_finalize_unsupported_media_type",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"error\": {\"code\": \"METHOD_NOT_ALLOWED\", \"message\": \"method not allowed\", \"field_path\": null}}')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_search_status_filter_and_item_fields",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 405 == 200\n +  where 405 = <conftest.Response object at 0x108c86990>.status\n +    where <conftest.Response object at 0x108c86990> = append(<conftest.Server object at 0x108a756d0>, '4c99ceeb-a3a2-4b08-aad7-7e45b39da47d', 1, [{'content': 'e', 'cost': None, 'input_tokens': None, ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable::test_search_invalid_status_rejected",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"items\": [{\"id\": \"06e36456-7935-4400-a5de-beafdc27773f\", \"date\": \"2025-10-12T00:00:00Z\", \"task\": \"create_example\", \"environment\": \"local-sim\", \"model\": \"gpt-x-pro\", \"framework\": \"my-agent-v2\", \"metrics\": {\"pass\": true, \"score\": 0.87, \"notes\": \"ok\"}, \"steps\": 5, \"final_output",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_read_search::test_get_by_id_returns_record_and_derived",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_read_search::test_get_unknown_id_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_read_search::test_get_malformed_id_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_read_search::test_running_totals_example",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_read_search::test_running_totals_no_assistant",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_read_search::test_totals_unknown_id_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_read_search::test_search_item_shape",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [{'date': '20...ns': 28, ...}] == [{'date': '20...ns': 28, ...}]\n  \n  At index 0 diff: {'id': 'a33c6a5a-0e0b-47be-9d26-a5a8243cba93', 'date': '2025-10-12T00:00:00Z', 'task': 'search_shape', 'environment': 'local-sim', 'model': 'gpt-x-pro', 'framework': 'my-agent-v2', 'metrics'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_read_search::test_search_no_match_empty",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_read_search::test_search_exact_filters[environment]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_read_search::test_search_exact_filters[model]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_read_search::test_search_exact_filters[framework]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_read_search::test_search_task_exact_case_sensitive",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_read_search::test_search_sorted_date_desc_then_id_asc",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_read_search::test_search_time_range_inclusive_start_exclusive_end",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_read_search::test_search_q_matches_content_case_insensitive",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_read_search::test_search_q_matches_task",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_read_search::test_search_q_does_not_match_other_fields",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_read_search::test_search_pagination",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_read_search::test_search_exact_page_boundary_null_cursor",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_read_search::test_search_limit_one_example_cursor",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_read_search::test_search_default_limit_50",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_read_search::test_search_limit_100_allowed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_read_search::test_search_invalid_query[params0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_read_search::test_search_invalid_query[params1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_read_search::test_search_invalid_query[params2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_read_search::test_search_invalid_query[params3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_read_search::test_search_invalid_query[params4]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_read_search::test_search_invalid_query[params5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_read_search::test_search_invalid_query[params6]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_read_search::test_search_invalid_query[params7]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_read_search::test_search_invalid_query[params8]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_read_search::test_search_invalid_query[params9]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reports::test_report_example",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reports::test_report_default_no_grouping",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reports::test_report_explicit_none",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reports::test_report_rounding_three_decimals",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reports::test_report_sum_cost_full_precision",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reports::test_report_empty_no_match",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reports::test_report_group_by_model_sorted",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reports::test_report_group_by_task",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reports::test_report_group_by_environment",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reports::test_report_window_day",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reports::test_report_window_week_iso_monday",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reports::test_report_window_month",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reports::test_report_window_and_group_sorted",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reports::test_report_filters_applied",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reports::test_report_invalid_query[params0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reports::test_report_invalid_query[params1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reports::test_report_invalid_query[params2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reports::test_report_invalid_query[params3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reports::test_report_invalid_query[params4]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reports::test_report_invalid_query[params5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/test_mutable.py",
+      "tests/acceptance/test_read_search.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 133,
+    "existing_tests": 134,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 57,
+    "new_passed": 1,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_mutable::test_append_after_finalize_rejected",
+      "test_mutable::test_append_bad_envelope[body0]",
+      "test_mutable::test_append_bad_envelope[body1]",
+      "test_mutable::test_append_bad_envelope[body2]",
+      "test_mutable::test_append_bad_envelope[body3]",
+      "test_mutable::test_append_cost_decrease_rejected",
+      "test_mutable::test_append_equal_totals_allowed",
+      "test_mutable::test_append_missing_or_malformed_if_match[\"1\"x]",
+      "test_mutable::test_append_missing_or_malformed_if_match[None]",
+      "test_mutable::test_append_missing_or_malformed_if_match[W/\"abc\"]",
+      "test_mutable::test_append_missing_or_malformed_if_match[]",
+      "test_mutable::test_append_missing_or_malformed_if_match[garbage]",
+      "test_mutable::test_append_more_than_100_steps_rejected",
+      "test_mutable::test_append_non_assistant_only_keeps_zero_finals",
+      "test_mutable::test_append_payload_too_large",
+      "test_mutable::test_append_reflected_in_get_and_totals",
+      "test_mutable::test_append_rev_mismatch",
+      "test_mutable::test_append_running_total_violation_example",
+      "test_mutable::test_append_running_total_violation_later_index",
+      "test_mutable::test_append_stale_rev_after_mutation",
+      "test_mutable::test_append_step_schema_violations[bad_step0-steps[1].role]",
+      "test_mutable::test_append_step_schema_violations[bad_step1-steps[1].content]",
+      "test_mutable::test_append_step_schema_violations[bad_step2-steps[1].input_tokens]",
+      "test_mutable::test_append_step_schema_violations[bad_step3-steps[1].output_tokens]",
+      "test_mutable::test_append_step_schema_violations[bad_step4-steps[1].input_tokens]",
+      "test_mutable::test_append_step_schema_violations[bad_step5-steps[1].cost]",
+      "test_mutable::test_append_step_schema_violations[bad_step6-steps[1].input_tokens]",
+      "test_mutable::test_append_success_example",
+      "test_mutable::test_append_to_default_finalized_rejected",
+      "test_mutable::test_append_unknown_id_404",
+      "test_mutable::test_append_unsupported_media_type",
+      "test_mutable::test_appended_content_searchable",
+      "test_mutable::test_create_explicit_finalized",
+      "test_mutable::test_create_in_progress_ending_with_assistant_ok",
+      "test_mutable::test_create_in_progress_status_and_rev",
+      "test_mutable::test_create_invalid_status_rejected",
+      "test_mutable::test_default_create_is_finalized_rev_1",
+      "test_mutable::test_failed_append_does_not_mutate",
+      "test_mutable::test_finalize_default_finalized_rejected",
+      "test_mutable::test_finalize_empty_object_keeps_metrics",
+      "test_mutable::test_finalize_invalid_metrics[metrics0]",
+      "test_mutable::test_finalize_invalid_metrics[metrics1]",
+      "test_mutable::test_finalize_invalid_metrics[metrics2]",
+      "test_mutable::test_finalize_invalid_metrics[metrics4]",
+      "test_mutable::test_finalize_invalid_metrics[metrics5]",
+      "test_mutable::test_finalize_invalid_metrics[notanobject]",
+      "test_mutable::test_finalize_metrics_replaced_entirely",
+      "test_mutable::test_finalize_missing_if_match",
+      "test_mutable::test_finalize_rev_mismatch",
+      "test_mutable::test_finalize_twice_rejected",
+      "test_mutable::test_finalize_unknown_id_404",
+      "test_mutable::test_finalize_unsupported_media_type",
+      "test_mutable::test_finalize_with_metrics_example",
+      "test_mutable::test_finalize_without_any_assistant_step_rejected",
+      "test_mutable::test_finalize_without_body_keeps_metrics",
+      "test_mutable::test_multiple_appends_increment_rev",
+      "test_mutable::test_search_invalid_status_rejected",
+      "test_mutable::test_search_status_filter_and_item_fields"
+    ],
+    "new_tests": 58,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

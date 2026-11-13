@@ -1,0 +1,520 @@
+"""hmock - a YAML driven mock server (HTTP)."""
+
+import datetime
+import json
+import os
+import re
+import sys
+import threading
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from gotemplate import Template, TemplateError  # noqa: E402
+
+try:
+    import yaml as _yaml
+
+    def yaml_load(text):
+        return _yaml.safe_load(text)
+
+    YAMLError = _yaml.YAMLError
+except ImportError:  # pragma: no cover - fallback when PyYAML is not installed
+    import minyaml as _yaml
+
+    yaml_load = _yaml.safe_load
+    YAMLError = _yaml.YAMLError
+
+
+# ---------------------------------------------------------------------------
+# Logging
+# ---------------------------------------------------------------------------
+
+LEVELS = {"debug": 10, "info": 20, "warn": 30, "warning": 30, "error": 40}
+
+
+class Logger:
+    def __init__(self, level="info"):
+        self.level = LEVELS.get((level or "info").strip().lower(), 20)
+        self.lock = threading.Lock()
+
+    def log(self, level, msg, **fields):
+        if LEVELS[level] < self.level:
+            return
+        entry = {
+            "level": level,
+            "time": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "msg": msg,
+        }
+        entry.update(fields)
+        line = json.dumps(entry, default=str)
+        with self.lock:
+            sys.stdout.write(line + "\n")
+            sys.stdout.flush()
+
+    def debug(self, msg, **f):
+        self.log("debug", msg, **f)
+
+    def info(self, msg, **f):
+        self.log("info", msg, **f)
+
+    def warn(self, msg, **f):
+        self.log("warn", msg, **f)
+
+    def error(self, msg, **f):
+        self.log("error", msg, **f)
+
+
+log = Logger(os.environ.get("HM_LOG_LEVEL", "info"))
+
+
+# ---------------------------------------------------------------------------
+# Durations
+# ---------------------------------------------------------------------------
+
+_DUR_UNITS = {"ns": 1e-9, "us": 1e-6, "µs": 1e-6, "μs": 1e-6, "ms": 1e-3, "s": 1.0, "m": 60.0, "h": 3600.0}
+_DUR_RE = re.compile(r"(\d+(?:\.\d*)?|\.\d+)(ns|us|µs|μs|ms|s|m|h)")
+
+
+def parse_duration(value):
+    """Parse a Go-style duration string; returns seconds."""
+    if isinstance(value, bool):
+        raise ValueError(f"invalid duration {value!r}")
+    if isinstance(value, (int, float)):
+        if value == 0:
+            return 0.0
+        raise ValueError(f"missing unit in duration {value!r}")
+    s = str(value).strip()
+    if s in ("0", "+0", "-0"):
+        return 0.0
+    sign = 1.0
+    if s[:1] in "+-":
+        if s[0] == "-":
+            sign = -1.0
+        s = s[1:]
+    if not s:
+        raise ValueError(f"invalid duration {value!r}")
+    pos = 0
+    total = 0.0
+    while pos < len(s):
+        m = _DUR_RE.match(s, pos)
+        if not m:
+            raise ValueError(f"invalid duration {value!r}")
+        total += float(m.group(1)) * _DUR_UNITS[m.group(2)]
+        pos = m.end()
+    return sign * total
+
+
+# ---------------------------------------------------------------------------
+# Mock loading
+# ---------------------------------------------------------------------------
+
+class MockError(Exception):
+    pass
+
+
+class ReplyHTTP:
+    def __init__(self, spec):
+        if not isinstance(spec, dict):
+            raise MockError("reply_http must be a mapping")
+        if "status_code" not in spec or spec["status_code"] is None:
+            raise MockError("reply_http.status_code is required")
+        try:
+            self.status_code = int(spec["status_code"])
+        except (TypeError, ValueError):
+            raise MockError("reply_http.status_code must be an integer")
+        if not 100 <= self.status_code <= 999:
+            raise MockError("reply_http.status_code out of range")
+        headers = spec.get("headers") or {}
+        if not isinstance(headers, dict):
+            raise MockError("reply_http.headers must be a mapping")
+        self.headers = []
+        for k, v in headers.items():
+            self.headers.append((str(k), _compile(_scalar_str(v))))
+        self.body = _compile(_scalar_str(spec.get("body")))
+
+
+class Sleep:
+    def __init__(self, spec):
+        if not isinstance(spec, dict) or "duration" not in spec:
+            raise MockError("sleep.duration is required")
+        try:
+            self.seconds = parse_duration(spec["duration"])
+        except ValueError as e:
+            raise MockError(str(e))
+
+
+def _scalar_str(v):
+    if v is None:
+        return ""
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (dict, list)):
+        return json.dumps(v)
+    return str(v)
+
+
+def _compile(src):
+    try:
+        return Template(src)
+    except TemplateError as e:
+        raise MockError(f"invalid template {src!r}: {e}")
+
+
+def compile_path(path):
+    path = str(path or "/")
+    if not path.startswith("/"):
+        path = "/" + path
+    segs = path.split("/")[1:]
+    parts = []
+    for seg in segs:
+        if seg.startswith(":") and len(seg) > 1:
+            parts.append(("param", seg[1:]))
+        elif seg == "*":
+            parts.append(("wild", None))
+        else:
+            parts.append(("lit", seg))
+    return parts
+
+
+def match_path(parts, path):
+    segs = path.split("/")[1:] if path.startswith("/") else path.split("/")
+    params = {}
+    if parts and parts[-1][0] == "wild":
+        if len(segs) < len(parts) - 1:
+            return None
+        head = parts[:-1]
+        tail = "/".join(segs[len(head):])
+        segs = segs[:len(head)]
+        params["*"] = tail
+    else:
+        head = parts
+        if len(segs) != len(parts):
+            return None
+    for (kind, val), seg in zip(head, segs):
+        if kind == "lit":
+            if val != seg:
+                return None
+        else:
+            if seg == "":
+                return None
+            params[val] = urllib.parse.unquote(seg)
+    return params
+
+
+class Behavior:
+    def __init__(self, raw, source):
+        if not isinstance(raw, dict):
+            raise MockError("mock must be a mapping")
+        key = raw.get("key")
+        if not isinstance(key, str) or key == "":
+            raise MockError("key is required and must be a non-empty string")
+        self.key = key
+        self.source = source
+        self.kind = raw.get("kind") or "Behavior"
+        expect = raw.get("expect") or {}
+        if not isinstance(expect, dict):
+            raise MockError("expect must be a mapping")
+        http = expect.get("http")
+        self.method = None
+        self.path_parts = None
+        self.path = None
+        if http is not None:
+            if not isinstance(http, dict):
+                raise MockError("expect.http must be a mapping")
+            self.method = str(http.get("method") or "GET").upper()
+            self.path = str(http.get("path") or "/")
+            self.path_parts = compile_path(self.path)
+        cond = expect.get("condition")
+        cond = _scalar_str(cond)
+        self.condition = _compile(cond) if cond.strip() != "" else None
+        actions = raw.get("actions") or []
+        if not isinstance(actions, list):
+            raise MockError("actions must be a list")
+        self.actions = []
+        replies = 0
+        for a in actions:
+            if not isinstance(a, dict):
+                raise MockError("action must be a mapping")
+            if "reply_http" in a:
+                replies += 1
+                self.actions.append(ReplyHTTP(a["reply_http"]))
+            elif "sleep" in a:
+                self.actions.append(Sleep(a["sleep"]))
+            else:
+                log.warn("unsupported action ignored", key=key, action=list(a.keys()))
+        if replies > 1:
+            raise MockError("a behavior may contain at most one reply_http action")
+
+
+def find_files(root):
+    out = []
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=True):
+        dirnames.sort()
+        for fn in sorted(filenames):
+            if fn.lower().endswith((".yaml", ".yml")):
+                out.append(os.path.join(dirpath, fn))
+    return out
+
+
+def load_mocks(root):
+    behaviors = []
+    if not os.path.isdir(root):
+        log.warn("templates directory not found", dir=root)
+        return behaviors
+    for path in find_files(root):
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = yaml_load(f.read())
+        except (OSError, YAMLError, UnicodeDecodeError) as e:
+            log.error("failed to load mock file", file=path, error=str(e))
+            continue
+        if data is None:
+            continue
+        if isinstance(data, dict):
+            data = [data]
+        if not isinstance(data, list):
+            log.error("mock file must contain a list of mocks", file=path)
+            continue
+        for raw in data:
+            try:
+                b = Behavior(raw, path)
+            except MockError as e:
+                key = raw.get("key") if isinstance(raw, dict) else None
+                log.error("invalid mock rejected", file=path, key=key, error=str(e))
+                continue
+            for i, existing in enumerate(behaviors):
+                if existing.key == b.key:
+                    log.warn("duplicate mock key overrides previous definition",
+                             key=b.key, file=path, previous_file=existing.source)
+                    del behaviors[i]
+                    break
+            behaviors.append(b)
+    log.info("mocks loaded", count=len(behaviors), dir=root)
+    return behaviors
+
+
+# ---------------------------------------------------------------------------
+# Template context
+# ---------------------------------------------------------------------------
+
+class HeaderMap:
+    template_fields = ("Get", "Values")
+
+    def __init__(self, items):
+        self.items = list(items)
+
+    def Get(self, name):  # noqa: N802
+        n = str(name).lower()
+        for k, v in self.items:
+            if k.lower() == n:
+                return v
+        return ""
+
+    def Values(self, name):  # noqa: N802
+        n = str(name).lower()
+        return [v for k, v in self.items if k.lower() == n]
+
+    def go_string(self):
+        d = {}
+        for k, v in self.items:
+            d.setdefault(k, []).append(v)
+        return "map[" + " ".join(f"{k}:[{' '.join(v)}]" for k, v in sorted(d.items())) + "]"
+
+
+class HTTPContext:
+    template_fields = ("Param", "QueryParam", "Params", "Path", "Method")
+
+    def __init__(self, method, path, params, query):
+        self.Method = method
+        self.Path = path
+        self.Params = params
+        self._query = query
+
+    def Param(self, name):  # noqa: N802
+        return self.Params.get(str(name), "")
+
+    def QueryParam(self, name):  # noqa: N802
+        vals = self._query.get(str(name))
+        return vals[0] if vals else ""
+
+
+def build_context(method, raw_path, headers, body, params):
+    parsed = urllib.parse.urlsplit(raw_path)
+    query = parsed.query
+    return {
+        "HTTPHeader": HeaderMap(headers),
+        "HTTPBody": body,
+        "HTTPPath": raw_path,
+        "HTTPQueryString": query,
+        "HTTPPathParams": dict(params),
+        "HTTPContext": HTTPContext(method, parsed.path, dict(params), urllib.parse.parse_qs(query)),
+    }
+
+
+# ---------------------------------------------------------------------------
+# HTTP server
+# ---------------------------------------------------------------------------
+
+class MockHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "hmock"
+    sys_version = ""
+    behaviors = []
+
+    def log_message(self, fmt, *args):  # silence default stderr logging
+        log.debug("http server", detail=fmt % args)
+
+    def _read_body(self):
+        te = (self.headers.get("Transfer-Encoding") or "").lower()
+        if "chunked" in te:
+            chunks = []
+            while True:
+                line = self.rfile.readline()
+                if not line:
+                    break
+                size = int(line.split(b";")[0].strip() or b"0", 16)
+                if size == 0:
+                    while True:
+                        trailer = self.rfile.readline()
+                        if not trailer or trailer in (b"\r\n", b"\n"):
+                            break
+                    break
+                chunks.append(self.rfile.read(size))
+                self.rfile.readline()
+            return b"".join(chunks)
+        length = self.headers.get("Content-Length")
+        if length:
+            try:
+                n = int(length)
+            except ValueError:
+                n = 0
+            if n > 0:
+                return self.rfile.read(n)
+        return b""
+
+    def handle_any(self):
+        body_bytes = self._read_body()
+        body = body_bytes.decode("utf-8", errors="replace")
+        method = self.command.upper()
+        raw_path = self.path
+        parsed = urllib.parse.urlsplit(raw_path)
+        if parsed.scheme:  # absolute-form request target
+            raw_path = parsed.path + ("?" + parsed.query if parsed.query else "")
+            parsed = urllib.parse.urlsplit(raw_path)
+        path_only = parsed.path or "/"
+        header_items = list(self.headers.items())
+
+        status, headers, out = 404, [("Content-Type", "text/plain; charset=utf-8")], "not found"
+        matched_key = None
+        for b in self.behaviors:
+            if b.method is None or b.method != method:
+                continue
+            params = match_path(b.path_parts, path_only)
+            if params is None:
+                continue
+            ctx = build_context(method, raw_path, header_items, body, params)
+            if b.condition is not None:
+                try:
+                    res = b.condition.render(ctx)
+                except Exception as e:  # noqa: BLE001
+                    log.debug("condition render failed", key=b.key, error=str(e))
+                    continue
+                if res != "true":
+                    continue
+            matched_key = b.key
+            status, headers, out = self._run_actions(b, ctx)
+            break
+
+        out_bytes = out.encode("utf-8")
+        self.send_response(status)
+        has_ct = False
+        for k, v in headers:
+            if k.lower() == "content-length":
+                continue
+            if k.lower() == "content-type":
+                has_ct = True
+            self.send_header(k, v)
+        if not has_ct:
+            self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(out_bytes)))
+        self.end_headers()
+        if method != "HEAD":
+            self.wfile.write(out_bytes)
+        self.wfile.flush()
+
+        req_dump = f"{method} {raw_path} {self.request_version}\r\n" + "".join(
+            f"{k}: {v}\r\n" for k, v in header_items) + "\r\n" + body
+        res_dump = f"HTTP/1.1 {status}\r\n" + "".join(
+            f"{k}: {v}\r\n" for k, v in headers) + "\r\n" + out
+        log.info("http request",
+                 http_path=path_only,
+                 http_method=method,
+                 http_host=self.headers.get("Host", ""),
+                 http_req=req_dump,
+                 http_res=res_dump,
+                 http_status=status,
+                 key=matched_key)
+
+    def _run_actions(self, b, ctx):
+        status, headers, out = 200, [], ""
+        replied = False
+        for a in b.actions:
+            if isinstance(a, Sleep):
+                if a.seconds > 0:
+                    time.sleep(a.seconds)
+            elif isinstance(a, ReplyHTTP):
+                replied = True
+                status = a.status_code
+                headers = []
+                try:
+                    for k, t in a.headers:
+                        headers.append((k, t.render(ctx)))
+                    out = a.body.render(ctx)
+                except Exception as e:  # noqa: BLE001
+                    log.error("template render failed", key=b.key, error=str(e))
+                    return 500, [("Content-Type", "text/plain; charset=utf-8")], "template render error: " + str(e)
+        if not replied:
+            status = 200
+        return status, headers, out
+
+    def __getattr__(self, name):
+        if name.startswith("do_"):
+            return self.handle_any
+        raise AttributeError(name)
+
+
+def main():
+    templates_dir = os.environ.get("HM_TEMPLATES_DIR", "./templates")
+    host = os.environ.get("HM_HTTP_HOST", "0.0.0.0")
+    try:
+        port = int(os.environ.get("HM_HTTP_PORT", "9999"))
+    except ValueError:
+        log.error("invalid HM_HTTP_PORT", value=os.environ.get("HM_HTTP_PORT"))
+        sys.exit(1)
+
+    MockHandler.behaviors = load_mocks(templates_dir)
+
+    ThreadingHTTPServer.allow_reuse_address = True
+    ThreadingHTTPServer.daemon_threads = True
+    try:
+        server = ThreadingHTTPServer((host, port), MockHandler)
+    except OSError as e:
+        log.error("failed to start HTTP server", error=str(e), host=host, port=port)
+        sys.exit(1)
+    log.info("HTTP server listening", host=host, port=port)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    import signal
+
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    main()

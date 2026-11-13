@@ -1,0 +1,960 @@
+{
+  "agent_explanation": "I wrote the filtering acceptance tests, but I couldn't run them: the sandbox blocks binding local ports, which every test needs. So the pass/fail results below are what I expect from reading the code, not observed results.\n\n**Running them.** Pytest collects the whole suite, but every test (including the earlier checkpoints') errors during setup at `tests/acceptance/conftest.py:28`, where `s.bind(...)` hits `PermissionError: [Errno 1] Operation not permitted`. Also, this shell has no `python` and no project virtualenv; the system `python3` is 3.9 without pytest, so I used a throwaway venv in `$TMPDIR` containing only pytest. To run the tests, turn on local binding with `sandbox.network.allowLocalBinding: true` in your settings (it applies without a restart), then run `python -m pytest -q tests/acceptance`.\n\nAs a partial check, I imported the existing CSV parser on the new test data. The column types my expected values rely on are correct: `n/a`, `\"\"` and `abc` stay strings, and numbers become int/float.\n\n**What I added (only inside `tests/acceptance/`):**\n- `conftest.py`: one new test data file, `filterme.csv`. It has mixed numeric and non-numeric `price`/`qty` values, `Paris` and `paris`, values with spaces, and two columns that differ only by case (`name` and `Name`).\n- `test_filtering.py`: tests covering:\n  - `exact` and `contains` (case-sensitive, exact vs. substring, spaces, empty value, integer column)\n  - `less` and `greater`: strict comparison, numeric rather than alphabetical order, rows with non-numeric stored values skipped, filter values like `2.8e0`\n  - `400` errors for: non-numeric filter values, invalid comparators, unknown or wrong-case columns, duplicate filter keys\n  - multiple filters ANDed, including two comparators on the same column\n  - params without `_` or `__` ignored\n  - filtering before sorting and pagination, `total` counting filtered rows, and filters combined with `_shape=objects`, `_rowid=hide` and `_total=hide`\n\n**Expected results against the current code:** today the server ignores every non-control parameter, so each filter request returns 200 with all 7 rows.\n- **Should already pass (2):** `test_params_without_double_underscore_ignored` and `test_filter_does_not_persist`.\n- **Should fail for the right reason (everything else):** the result tests get all 7 rows instead of the filtered subset. The error tests get 200 instead of 400. In `test_filter_offset_beyond` and `test_total_counts_filtered_rows`, `total` is 7 instead of the filtered count.\n\n**Left out on purpose:** query timeout, because there's no deterministic way to trigger it. I also didn't assert `rowid` values for filtered rows or `exact` on float columns, since the spec doesn't define either.",
+  "production_sha256": "c78df04b1c830c0a2a793b0503925117a86dcb5d97a405807e668b3fc3b7d3c7",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 51 (49 failed for a behavioral reason, 2 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 92 (92 passed).\n- test_filtering::test_exact_match \u2014 failed (behavioral): assert [1, 2, 3, 4, 5, 6, ...] == [1, 3]\n- test_filtering::test_exact_case_sensitive \u2014 failed (behavioral): assert [1, 2, 3, 4, 5, 6, ...] == [6]\n- test_filtering::test_exact_not_substring \u2014 failed (behavioral): assert [1, 2, 3, 4, 5, 6, ...] == []\n- test_filtering::test_exact_with_space \u2014 failed (behavioral): assert [1, 2, 3, 4, 5, 6, ...] == [7]\n- test_filtering::test_exact_integer_column \u2014 failed (behavioral): assert [1, 2, 3, 4, 5, 6, ...] == [4]\n- test_filtering::test_exact_empty_value \u2014 failed (behavioral): assert [1, 2, 3, 4, 5, 6, ...] == [3]\n- test_filtering::test_contains_substring \u2014 failed (behavioral): assert [1, 2, 3, 4, 5, 6, ...] == [1, 5]\n- test_filtering::test_contains_case_sensitive \u2014 failed (behavioral): assert [1, 2, 3, 4, 5, 6, ...] == [2, 7]\n- test_filtering::test_contains_with_space \u2014 failed (behavioral): assert [1, 2, 3, 4, 5, 6, ...] == [7]\n- test_filtering::test_contains_no_match \u2014 failed (behavioral): AssertionError: assert [[1, 'apple',...c', 'F'], ...] == []\n- test_filtering::test_less_numeric \u2014 failed (behavioral): assert [1, 2, 3, 4, 5, 6, ...] == [1, 3, 6, 7]\n- test_filtering::test_less_is_strict \u2014 failed (behavioral): assert [1, 2, 3, 4, 5, 6, ...] == [3, 6]\n- test_filtering::test_greater_is_strict \u2014 failed (behavioral): assert [1, 2, 3, 4, 5, 6, ...] == [4, 5]\n- test_filtering::test_greater_skips_non_numeric_stored \u2014 failed (behavioral): assert [1, 2, 3, 4, 5, 6, ...] == [1, 3, 4, 5, 6, 7]\n- test_filtering::test_less_skips_non_numeric_stored \u2014 failed (behavioral): assert [1, 2, 3, 4, 5, 6, ...] == [1, 3, 4, 5, 6, 7]\n- test_filtering::test_numeric_skips_empty_and_text_stored \u2014 failed (behavioral): assert [1, 2, 3, 4, 5, 6, ...] == [1, 2, 4, 5, 7]\n- test_filtering::test_numeric_filter_value_float_forms \u2014 failed (behavioral): assert [1, 2, 3, 4, 5, 6, ...] == [1, 3, 4, 5, 7]\n- test_filtering::test_numeric_compare_not_lexicographic \u2014 failed (behavioral): assert [1, 2, 3, 4, 5, 6, ...] == [2]\n- test_filtering::test_numeric_comparator_non_numeric_value[abc-less] \u2014 failed (behavioral): AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"city\", \"price\", \"qty\", \"Name\"], \"rows\": [[1, \"apple\", \"Paris\", 1.5, 10...6, \"grape\", \"paris\", -1\n- test_filtering::test_numeric_comparator_non_numeric_value[abc-greater] \u2014 failed (behavioral): AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"city\", \"price\", \"qty\", \"Name\"], \"rows\": [[1, \"apple\", \"Paris\", 1.5, 10...6, \"grape\", \"paris\", -1\n- test_filtering::test_numeric_comparator_non_numeric_value[-less] \u2014 failed (behavioral): AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"city\", \"price\", \"qty\", \"Name\"], \"rows\": [[1, \"apple\", \"Paris\", 1.5, 10...6, \"grape\", \"paris\", -1\n- test_filtering::test_numeric_comparator_non_numeric_value[-greater] \u2014 failed (behavioral): AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"city\", \"price\", \"qty\", \"Name\"], \"rows\": [[1, \"apple\", \"Paris\", 1.5, 10...6, \"grape\", \"paris\", -1\n- test_filtering::test_numeric_comparator_non_numeric_value[1,5-less] \u2014 failed (behavioral): AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"city\", \"price\", \"qty\", \"Name\"], \"rows\": [[1, \"apple\", \"Paris\", 1.5, 10...6, \"grape\", \"paris\", -1\n- test_filtering::test_numeric_comparator_non_numeric_value[1,5-greater] \u2014 failed (behavioral): AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"city\", \"price\", \"qty\", \"Name\"], \"rows\": [[1, \"apple\", \"Paris\", 1.5, 10...6, \"grape\", \"paris\", -1\n- test_filtering::test_numeric_comparator_non_numeric_value[ten-less] \u2014 failed (behavioral): AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"city\", \"price\", \"qty\", \"Name\"], \"rows\": [[1, \"apple\", \"Paris\", 1.5, 10...6, \"grape\", \"paris\", -1\n- test_filtering::test_numeric_comparator_non_numeric_value[ten-greater] \u2014 failed (behavioral): AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"city\", \"price\", \"qty\", \"Name\"], \"rows\": [[1, \"apple\", \"Paris\", 1.5, 10...6, \"grape\", \"paris\", -1\n- test_filtering::test_filters_are_anded \u2014 failed (behavioral): assert [1, 2, 3, 4, 5, 6, ...] == [3]\n- test_filtering::test_filters_anded_different_columns \u2014 failed (behavioral): assert [1, 2, 3, 4, 5, 6, ...] == [5]\n- test_filtering::test_same_column_different_comparators \u2014 failed (behavioral): assert [1, 2, 3, 4, 5, 6, ...] == [1, 5, 7]\n- test_filtering::test_duplicate_filter_key[city__exact=Paris&city__exact=Paris] \u2014 failed (behavioral): AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"city\", \"price\", \"qty\", \"Name\"], \"rows\": [[1, \"apple\", \"Paris\", 1.5, 10...6, \"grape\", \"paris\", -1\n- test_filtering::test_duplicate_filter_key[city__exact=Paris&city__exact=Lyon] \u2014 failed (behavioral): AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"city\", \"price\", \"qty\", \"Name\"], \"rows\": [[1, \"apple\", \"Paris\", 1.5, 10...6, \"grape\", \"paris\", -1\n- test_filtering::test_duplicate_filter_key[price__less=2&price__less=3] \u2014 failed (behavioral): AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"city\", \"price\", \"qty\", \"Name\"], \"rows\": [[1, \"apple\", \"Paris\", 1.5, 10...6, \"grape\", \"paris\", -1\n- test_filtering::test_column_match_case_sensitive \u2014 failed (behavioral): assert [1, 2, 3, 4, 5, 6, ...] == [1]\n- test_filtering::test_unknown_filter_column[nope__exact=x] \u2014 failed (behavioral): AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"city\", \"price\", \"qty\", \"Name\"], \"rows\": [[1, \"apple\", \"Paris\", 1.5, 10...6, \"grape\", \"paris\", -1\n- test_filtering::test_unknown_filter_column[CITY__exact=Paris] \u2014 failed (behavioral): AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"city\", \"price\", \"qty\", \"Name\"], \"rows\": [[1, \"apple\", \"Paris\", 1.5, 10...6, \"grape\", \"paris\", -1\n- test_filtering::test_unknown_filter_column[cit__contains=P] \u2014 failed (behavioral): AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"city\", \"price\", \"qty\", \"Name\"], \"rows\": [[1, \"apple\", \"Paris\", 1.5, 10...6, \"grape\", \"paris\", -1\n- test_filtering::test_unknown_filter_column[price%20__less=2] \u2014 failed (behavioral): AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"city\", \"price\", \"qty\", \"Name\"], \"rows\": [[1, \"apple\", \"Paris\", 1.5, 10...6, \"grape\", \"paris\", -1\n- ... 14 more",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 1.9401660419534892,
+    "exit_code": 1,
+    "finished_tests": 143,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_datagate::test_start_with_explicit_port_and_address",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_returns_endpoint",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_same_source_same_endpoint",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_different_sources_different_endpoints",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_same_source_same_id_across_restarts",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_missing_source",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_invalid_url",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_invalid_url_no_scheme",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_unsupported_charset",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_unreachable_source",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_remote_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_remote_500",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_header_only_is_non_tabular",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_empty_is_non_tabular",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_dataset_comma_types_and_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_dataset_number_json_types",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_dataset_semicolon",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_dataset_tab",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_dataset_quoted_fields",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_dataset_utf8_detected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_dataset_explicit_latin1_charset",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_dataset_row_limit_100",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_dataset_query_ms",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_dataset_repeat_query_stable",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_dataset_unknown_id",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_unknown_route_404_json",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_root_unknown_route_404_json",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_cors_on_success",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_cors_on_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_cors_preflight",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_exact_match",
+        "kind": "behavioral",
+        "message": "assert [1, 2, 3, 4, 5, 6, ...] == [1, 3]\n  \n  At index 1 diff: 2 != 3\n  Left contains 5 more items, first extra item: 3\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_exact_case_sensitive",
+        "kind": "behavioral",
+        "message": "assert [1, 2, 3, 4, 5, 6, ...] == [6]\n  \n  At index 0 diff: 1 != 6\n  Left contains 6 more items, first extra item: 2\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_exact_not_substring",
+        "kind": "behavioral",
+        "message": "assert [1, 2, 3, 4, 5, 6, ...] == []\n  \n  Left contains 7 more items, first extra item: 1\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_exact_with_space",
+        "kind": "behavioral",
+        "message": "assert [1, 2, 3, 4, 5, 6, ...] == [7]\n  \n  At index 0 diff: 1 != 7\n  Left contains 6 more items, first extra item: 2\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_exact_integer_column",
+        "kind": "behavioral",
+        "message": "assert [1, 2, 3, 4, 5, 6, ...] == [4]\n  \n  At index 0 diff: 1 != 4\n  Left contains 6 more items, first extra item: 2\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_exact_empty_value",
+        "kind": "behavioral",
+        "message": "assert [1, 2, 3, 4, 5, 6, ...] == [3]\n  \n  At index 0 diff: 1 != 3\n  Left contains 6 more items, first extra item: 2\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_contains_substring",
+        "kind": "behavioral",
+        "message": "assert [1, 2, 3, 4, 5, 6, ...] == [1, 5]\n  \n  At index 1 diff: 2 != 5\n  Left contains 5 more items, first extra item: 3\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_contains_case_sensitive",
+        "kind": "behavioral",
+        "message": "assert [1, 2, 3, 4, 5, 6, ...] == [2, 7]\n  \n  At index 0 diff: 1 != 2\n  Left contains 5 more items, first extra item: 3\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_contains_with_space",
+        "kind": "behavioral",
+        "message": "assert [1, 2, 3, 4, 5, 6, ...] == [7]\n  \n  At index 0 diff: 1 != 7\n  Left contains 6 more items, first extra item: 2\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_contains_no_match",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [[1, 'apple',...c', 'F'], ...] == []\n  \n  Left contains 7 more items, first extra item: [1, 'apple', 'Paris', 1.5, 10, 'A']\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_less_numeric",
+        "kind": "behavioral",
+        "message": "assert [1, 2, 3, 4, 5, 6, ...] == [1, 3, 6, 7]\n  \n  At index 1 diff: 2 != 3\n  Left contains 3 more items, first extra item: 5\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_less_is_strict",
+        "kind": "behavioral",
+        "message": "assert [1, 2, 3, 4, 5, 6, ...] == [3, 6]\n  \n  At index 0 diff: 1 != 3\n  Left contains 5 more items, first extra item: 3\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_greater_is_strict",
+        "kind": "behavioral",
+        "message": "assert [1, 2, 3, 4, 5, 6, ...] == [4, 5]\n  \n  At index 0 diff: 1 != 4\n  Left contains 5 more items, first extra item: 3\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_greater_skips_non_numeric_stored",
+        "kind": "behavioral",
+        "message": "assert [1, 2, 3, 4, 5, 6, ...] == [1, 3, 4, 5, 6, 7]\n  \n  At index 1 diff: 2 != 3\n  Left contains one more item: 7\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_less_skips_non_numeric_stored",
+        "kind": "behavioral",
+        "message": "assert [1, 2, 3, 4, 5, 6, ...] == [1, 3, 4, 5, 6, 7]\n  \n  At index 1 diff: 2 != 3\n  Left contains one more item: 7\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_numeric_skips_empty_and_text_stored",
+        "kind": "behavioral",
+        "message": "assert [1, 2, 3, 4, 5, 6, ...] == [1, 2, 4, 5, 7]\n  \n  At index 2 diff: 3 != 4\n  Left contains 2 more items, first extra item: 6\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_numeric_filter_value_float_forms",
+        "kind": "behavioral",
+        "message": "assert [1, 2, 3, 4, 5, 6, ...] == [1, 3, 4, 5, 7]\n  \n  At index 1 diff: 2 != 3\n  Left contains 2 more items, first extra item: 6\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_numeric_compare_not_lexicographic",
+        "kind": "behavioral",
+        "message": "assert [1, 2, 3, 4, 5, 6, ...] == [2]\n  \n  At index 0 diff: 1 != 2\n  Left contains 6 more items, first extra item: 2\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_numeric_comparator_non_numeric_value[abc-less]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"city\", \"price\", \"qty\", \"Name\"], \"rows\": [[1, \"apple\", \"Paris\", 1.5, 10...6, \"grape\", \"paris\", -1, \"abc\", \"F\"], [7, \"Saint Apple\", \"Saint Malo\", 1.5, 10, \"G\"]], \"total\": 7, \"query_ms\": 0.004}')\nassert 200 == 400\n +  where 200 = <conftest",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_numeric_comparator_non_numeric_value[abc-greater]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"city\", \"price\", \"qty\", \"Name\"], \"rows\": [[1, \"apple\", \"Paris\", 1.5, 10...6, \"grape\", \"paris\", -1, \"abc\", \"F\"], [7, \"Saint Apple\", \"Saint Malo\", 1.5, 10, \"G\"]], \"total\": 7, \"query_ms\": 0.004}')\nassert 200 == 400\n +  where 200 = <conftest",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_numeric_comparator_non_numeric_value[-less]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"city\", \"price\", \"qty\", \"Name\"], \"rows\": [[1, \"apple\", \"Paris\", 1.5, 10...6, \"grape\", \"paris\", -1, \"abc\", \"F\"], [7, \"Saint Apple\", \"Saint Malo\", 1.5, 10, \"G\"]], \"total\": 7, \"query_ms\": 0.003}')\nassert 200 == 400\n +  where 200 = <conftest",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_numeric_comparator_non_numeric_value[-greater]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"city\", \"price\", \"qty\", \"Name\"], \"rows\": [[1, \"apple\", \"Paris\", 1.5, 10...6, \"grape\", \"paris\", -1, \"abc\", \"F\"], [7, \"Saint Apple\", \"Saint Malo\", 1.5, 10, \"G\"]], \"total\": 7, \"query_ms\": 0.004}')\nassert 200 == 400\n +  where 200 = <conftest",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_numeric_comparator_non_numeric_value[1,5-less]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"city\", \"price\", \"qty\", \"Name\"], \"rows\": [[1, \"apple\", \"Paris\", 1.5, 10...6, \"grape\", \"paris\", -1, \"abc\", \"F\"], [7, \"Saint Apple\", \"Saint Malo\", 1.5, 10, \"G\"]], \"total\": 7, \"query_ms\": 0.003}')\nassert 200 == 400\n +  where 200 = <conftest",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_numeric_comparator_non_numeric_value[1,5-greater]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"city\", \"price\", \"qty\", \"Name\"], \"rows\": [[1, \"apple\", \"Paris\", 1.5, 10...6, \"grape\", \"paris\", -1, \"abc\", \"F\"], [7, \"Saint Apple\", \"Saint Malo\", 1.5, 10, \"G\"]], \"total\": 7, \"query_ms\": 0.003}')\nassert 200 == 400\n +  where 200 = <conftest",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_numeric_comparator_non_numeric_value[ten-less]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"city\", \"price\", \"qty\", \"Name\"], \"rows\": [[1, \"apple\", \"Paris\", 1.5, 10...6, \"grape\", \"paris\", -1, \"abc\", \"F\"], [7, \"Saint Apple\", \"Saint Malo\", 1.5, 10, \"G\"]], \"total\": 7, \"query_ms\": 0.005}')\nassert 200 == 400\n +  where 200 = <conftest",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_numeric_comparator_non_numeric_value[ten-greater]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"city\", \"price\", \"qty\", \"Name\"], \"rows\": [[1, \"apple\", \"Paris\", 1.5, 10...6, \"grape\", \"paris\", -1, \"abc\", \"F\"], [7, \"Saint Apple\", \"Saint Malo\", 1.5, 10, \"G\"]], \"total\": 7, \"query_ms\": 0.004}')\nassert 200 == 400\n +  where 200 = <conftest",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_filters_are_anded",
+        "kind": "behavioral",
+        "message": "assert [1, 2, 3, 4, 5, 6, ...] == [3]\n  \n  At index 0 diff: 1 != 3\n  Left contains 6 more items, first extra item: 2\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_filters_anded_different_columns",
+        "kind": "behavioral",
+        "message": "assert [1, 2, 3, 4, 5, 6, ...] == [5]\n  \n  At index 0 diff: 1 != 5\n  Left contains 6 more items, first extra item: 2\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_same_column_different_comparators",
+        "kind": "behavioral",
+        "message": "assert [1, 2, 3, 4, 5, 6, ...] == [1, 5, 7]\n  \n  At index 1 diff: 2 != 5\n  Left contains 4 more items, first extra item: 4\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_duplicate_filter_key[city__exact=Paris&city__exact=Paris]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"city\", \"price\", \"qty\", \"Name\"], \"rows\": [[1, \"apple\", \"Paris\", 1.5, 10...6, \"grape\", \"paris\", -1, \"abc\", \"F\"], [7, \"Saint Apple\", \"Saint Malo\", 1.5, 10, \"G\"]], \"total\": 7, \"query_ms\": 0.004}')\nassert 200 == 400\n +  where 200 = <conftest",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_duplicate_filter_key[city__exact=Paris&city__exact=Lyon]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"city\", \"price\", \"qty\", \"Name\"], \"rows\": [[1, \"apple\", \"Paris\", 1.5, 10...6, \"grape\", \"paris\", -1, \"abc\", \"F\"], [7, \"Saint Apple\", \"Saint Malo\", 1.5, 10, \"G\"]], \"total\": 7, \"query_ms\": 0.004}')\nassert 200 == 400\n +  where 200 = <conftest",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_duplicate_filter_key[price__less=2&price__less=3]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"city\", \"price\", \"qty\", \"Name\"], \"rows\": [[1, \"apple\", \"Paris\", 1.5, 10...6, \"grape\", \"paris\", -1, \"abc\", \"F\"], [7, \"Saint Apple\", \"Saint Malo\", 1.5, 10, \"G\"]], \"total\": 7, \"query_ms\": 0.004}')\nassert 200 == 400\n +  where 200 = <conftest",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_column_match_case_sensitive",
+        "kind": "behavioral",
+        "message": "assert [1, 2, 3, 4, 5, 6, ...] == [1]\n  \n  Left contains 6 more items, first extra item: 2\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_unknown_filter_column[nope__exact=x]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"city\", \"price\", \"qty\", \"Name\"], \"rows\": [[1, \"apple\", \"Paris\", 1.5, 10...6, \"grape\", \"paris\", -1, \"abc\", \"F\"], [7, \"Saint Apple\", \"Saint Malo\", 1.5, 10, \"G\"]], \"total\": 7, \"query_ms\": 0.004}')\nassert 200 == 400\n +  where 200 = <conftest",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_unknown_filter_column[CITY__exact=Paris]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"city\", \"price\", \"qty\", \"Name\"], \"rows\": [[1, \"apple\", \"Paris\", 1.5, 10...6, \"grape\", \"paris\", -1, \"abc\", \"F\"], [7, \"Saint Apple\", \"Saint Malo\", 1.5, 10, \"G\"]], \"total\": 7, \"query_ms\": 0.003}')\nassert 200 == 400\n +  where 200 = <conftest",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_unknown_filter_column[cit__contains=P]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"city\", \"price\", \"qty\", \"Name\"], \"rows\": [[1, \"apple\", \"Paris\", 1.5, 10...6, \"grape\", \"paris\", -1, \"abc\", \"F\"], [7, \"Saint Apple\", \"Saint Malo\", 1.5, 10, \"G\"]], \"total\": 7, \"query_ms\": 0.003}')\nassert 200 == 400\n +  where 200 = <conftest",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_unknown_filter_column[price%20__less=2]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"city\", \"price\", \"qty\", \"Name\"], \"rows\": [[1, \"apple\", \"Paris\", 1.5, 10...6, \"grape\", \"paris\", -1, \"abc\", \"F\"], [7, \"Saint Apple\", \"Saint Malo\", 1.5, 10, \"G\"]], \"total\": 7, \"query_ms\": 0.003}')\nassert 200 == 400\n +  where 200 = <conftest",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_invalid_comparator[city__equals=Paris]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"city\", \"price\", \"qty\", \"Name\"], \"rows\": [[1, \"apple\", \"Paris\", 1.5, 10...6, \"grape\", \"paris\", -1, \"abc\", \"F\"], [7, \"Saint Apple\", \"Saint Malo\", 1.5, 10, \"G\"]], \"total\": 7, \"query_ms\": 0.002}')\nassert 200 == 400\n +  where 200 = <conftest",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_invalid_comparator[city__EXACT=Paris]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"city\", \"price\", \"qty\", \"Name\"], \"rows\": [[1, \"apple\", \"Paris\", 1.5, 10...6, \"grape\", \"paris\", -1, \"abc\", \"F\"], [7, \"Saint Apple\", \"Saint Malo\", 1.5, 10, \"G\"]], \"total\": 7, \"query_ms\": 0.004}')\nassert 200 == 400\n +  where 200 = <conftest",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_invalid_comparator[city__=Paris]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"city\", \"price\", \"qty\", \"Name\"], \"rows\": [[1, \"apple\", \"Paris\", 1.5, 10...6, \"grape\", \"paris\", -1, \"abc\", \"F\"], [7, \"Saint Apple\", \"Saint Malo\", 1.5, 10, \"G\"]], \"total\": 7, \"query_ms\": 0.003}')\nassert 200 == 400\n +  where 200 = <conftest",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_invalid_comparator[price__lt=2]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"city\", \"price\", \"qty\", \"Name\"], \"rows\": [[1, \"apple\", \"Paris\", 1.5, 10...6, \"grape\", \"paris\", -1, \"abc\", \"F\"], [7, \"Saint Apple\", \"Saint Malo\", 1.5, 10, \"G\"]], \"total\": 7, \"query_ms\": 0.003}')\nassert 200 == 400\n +  where 200 = <conftest",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_invalid_comparator[price__gte=2]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"city\", \"price\", \"qty\", \"Name\"], \"rows\": [[1, \"apple\", \"Paris\", 1.5, 10...6, \"grape\", \"paris\", -1, \"abc\", \"F\"], [7, \"Saint Apple\", \"Saint Malo\", 1.5, 10, \"G\"]], \"total\": 7, \"query_ms\": 0.003}')\nassert 200 == 400\n +  where 200 = <conftest",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_params_without_double_underscore_ignored",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_ignored_param_alongside_filter",
+        "kind": "behavioral",
+        "message": "assert [1, 2, 3, 4, 5, 6, ...] == [1, 3]\n  \n  At index 1 diff: 2 != 3\n  Left contains 5 more items, first extra item: 3\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_total_counts_filtered_rows",
+        "kind": "behavioral",
+        "message": "assert 7 == 2",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_filter_then_sort",
+        "kind": "behavioral",
+        "message": "assert [2, 4, 5, 1, 7, 3, ...] == [1, 7, 3, 6]\n  \n  At index 0 diff: 2 != 1\n  Left contains 3 more items, first extra item: 7\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_filter_sort_paginate",
+        "kind": "behavioral",
+        "message": "assert 7 == 4",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_filter_offset_beyond",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [[6, 'grape',...1.5, 10, 'G']] == []\n  \n  Left contains 2 more items, first extra item: [6, 'grape', 'paris', -1, 'abc', 'F']\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_filter_with_objects_shape",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [{'Name': 'A'...e', ...}, ...] == [{'Name': 'B'...eapple', ...}]\n  \n  At index 0 diff: {'id': 1, 'name': 'apple', 'city': 'Paris', 'price': 1.5, 'qty': 10, 'Name': 'A'} != {'id': 2, 'name': 'Apricot', 'city': 'Lyon', 'price': 'n/a', 'qty': 5, 'Name': 'B'}\n  Left contains 5 mor",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_filter_with_total_hide",
+        "kind": "behavioral",
+        "message": "assert [1, 2, 3, 4, 5, 6, ...] == [1, 3]\n  \n  At index 1 diff: 2 != 3\n  Left contains 5 more items, first extra item: 3\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_filter_does_not_persist",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_total_present_default",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_total_is_pre_pagination_count",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_total_unchanged_with_size_offset",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_size_limits_rows",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_size_larger_than_rows_returns_all",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_offset_skips_rows",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_offset_default_size_100",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_offset_zero_explicit",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_offset_beyond_rows_empty",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_columns_unchanged_by_pagination",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_invalid_size[0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_invalid_size[-1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_invalid_size[abc]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_invalid_size[1.5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_invalid_size[]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_invalid_size[1e2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_invalid_offset[-1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_invalid_offset[abc]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_invalid_offset[2.0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_invalid_offset[]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_sort_ascending_string",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_sort_ascending_numeric",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_sort_desc_numeric",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_sort_numeric_not_lexicographic",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_sort_stable_ascending",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_sort_stable_descending",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_sort_desc_wins_over_sort",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_sort_before_pagination",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_sort_does_not_change_columns",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_sort_invalid[_sort=nope]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_sort_invalid[_sort_desc=nope]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_sort_invalid[_sort=]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_sort_invalid[_sort_desc=]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_sort_invalid[_sort=rowid_x]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_sort_invalid[_sort=Name]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_shape_lists_default",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_shape_lists_explicit",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_shape_objects",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_shape_objects_rowid_follows_sort",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_shape_objects_rowid_with_offset",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_shape_invalid[]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_shape_invalid[array]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_shape_invalid[Objects]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_shape_invalid[dict]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_rowid_hide_objects",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_rowid_hide_lists_ok",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_total_hide",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_total_hide_with_objects",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_toggle_invalid[_rowid=show]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_toggle_invalid[_rowid=]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_toggle_invalid[_rowid=HIDE]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_toggle_invalid[_total=show]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_toggle_invalid[_total=]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_toggle_invalid[_total=1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_repeated_control_param[_size=2&_size=2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_repeated_control_param[_offset=0&_offset=1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_repeated_control_param[_shape=lists&_shape=lists]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_repeated_control_param[_sort=name&_sort=name]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_repeated_control_param[_sort_desc=id&_sort_desc=name]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_repeated_control_param[_rowid=hide&_rowid=hide]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_repeated_control_param[_total=hide&_total=hide]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_error_response_is_json",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/conftest.py",
+      "tests/acceptance/test_filtering.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 92,
+    "existing_tests": 92,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 49,
+    "new_passed": 2,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_filtering::test_column_match_case_sensitive",
+      "test_filtering::test_contains_case_sensitive",
+      "test_filtering::test_contains_no_match",
+      "test_filtering::test_contains_substring",
+      "test_filtering::test_contains_with_space",
+      "test_filtering::test_duplicate_filter_key[city__exact=Paris&city__exact=Lyon]",
+      "test_filtering::test_duplicate_filter_key[city__exact=Paris&city__exact=Paris]",
+      "test_filtering::test_duplicate_filter_key[price__less=2&price__less=3]",
+      "test_filtering::test_exact_case_sensitive",
+      "test_filtering::test_exact_empty_value",
+      "test_filtering::test_exact_integer_column",
+      "test_filtering::test_exact_match",
+      "test_filtering::test_exact_not_substring",
+      "test_filtering::test_exact_with_space",
+      "test_filtering::test_filter_does_not_persist",
+      "test_filtering::test_filter_offset_beyond",
+      "test_filtering::test_filter_sort_paginate",
+      "test_filtering::test_filter_then_sort",
+      "test_filtering::test_filter_with_objects_shape",
+      "test_filtering::test_filter_with_total_hide",
+      "test_filtering::test_filters_anded_different_columns",
+      "test_filtering::test_filters_are_anded",
+      "test_filtering::test_greater_is_strict",
+      "test_filtering::test_greater_skips_non_numeric_stored",
+      "test_filtering::test_ignored_param_alongside_filter",
+      "test_filtering::test_invalid_comparator[city__=Paris]",
+      "test_filtering::test_invalid_comparator[city__EXACT=Paris]",
+      "test_filtering::test_invalid_comparator[city__equals=Paris]",
+      "test_filtering::test_invalid_comparator[price__gte=2]",
+      "test_filtering::test_invalid_comparator[price__lt=2]",
+      "test_filtering::test_less_is_strict",
+      "test_filtering::test_less_numeric",
+      "test_filtering::test_less_skips_non_numeric_stored",
+      "test_filtering::test_numeric_comparator_non_numeric_value[-greater]",
+      "test_filtering::test_numeric_comparator_non_numeric_value[-less]",
+      "test_filtering::test_numeric_comparator_non_numeric_value[1,5-greater]",
+      "test_filtering::test_numeric_comparator_non_numeric_value[1,5-less]",
+      "test_filtering::test_numeric_comparator_non_numeric_value[abc-greater]",
+      "test_filtering::test_numeric_comparator_non_numeric_value[abc-less]",
+      "test_filtering::test_numeric_comparator_non_numeric_value[ten-greater]",
+      "test_filtering::test_numeric_comparator_non_numeric_value[ten-less]",
+      "test_filtering::test_numeric_compare_not_lexicographic",
+      "test_filtering::test_numeric_filter_value_float_forms",
+      "test_filtering::test_numeric_skips_empty_and_text_stored",
+      "test_filtering::test_params_without_double_underscore_ignored",
+      "test_filtering::test_same_column_different_comparators",
+      "test_filtering::test_total_counts_filtered_rows",
+      "test_filtering::test_unknown_filter_column[CITY__exact=Paris]",
+      "test_filtering::test_unknown_filter_column[cit__contains=P]",
+      "test_filtering::test_unknown_filter_column[nope__exact=x]",
+      "test_filtering::test_unknown_filter_column[price%20__less=2]"
+    ],
+    "new_tests": 51,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

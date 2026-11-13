@@ -1,0 +1,1101 @@
+{
+  "agent_explanation": "I wrote the acceptance tests, but I couldn't run them. The sandbox doesn't allow binding to local ports, so the test fixture failed with `PermissionError: [Errno 1] Operation not permitted` (`conftest.py:17`) before the server even started. That also stopped the existing checkpoint-1 tests. The only thing I confirmed is that pytest collects all 161 tests (76 existing, 85 new) without errors.\n\nTo run them, allow local binding in your settings with `sandbox.network.allowLocalBinding: true` (no restart needed), then run `python -m pytest -q tests/acceptance`.\n\n**What's in the new file, `tests/acceptance/test_schemas.py`** (I didn't change `conftest.py` or the checkpoint-1 tests):\n- **Schema registry:** version numbers start at 1 and count up separately for each schema name. The stored schema comes back exactly as sent, with sorted keys. Version lists are ascending, missing schemas or versions return 404, and raw JSON/YAML schemas work. Also covered: 415 for an unknown format, 422 `schema_invalid` for bad schemas, `$ref` to an outside URL rejected with `external_ref_not_allowed`, `$ref` inside the same document works, 413 for a raw schema over 1 MiB, and 409 when creating a schema's 1,001st version.\n- **Bindings:** the exact response shape, rebinding replaces the old binding, binding leaves config versions alone, a missing schema gives 404, a missing version gives 409, and scopes must match exactly.\n- **Create with validation:** checks against the bound schema, the `schema_ref` override (which doesn't change the binding), and the exact error details (`/db/pool`, `type`, `integer`, `string`). It also tests the `enum`, `pattern` and `required` rules, array item paths, and that the smallest path is reported first. A rejected config must not create a version.\n- **Raw ingestion:** the YAML example from the spec, plus JSON and TOML. TOML dates and times are rejected with `non_json_type`, but the same values work as strings. JSON with trailing commas, comments or single quotes is rejected. The top level must be an object. YAML anchors, custom tags and `<<` merge keys are rejected with `yaml_feature_not_allowed`. Non-string YAML keys are rejected, and YAML 1.2 rules apply (`yes`/`on` stay strings). Output keys are sorted.\n- **Resolve:** returns `validated_against`, fails if the merged result breaks the schema, supports `schema_ref` overrides, and picks up a binding made after the config was created.\n- **Validate:** the spec example, the default mode (`resolved`) versus `stored`, choosing a version or schema override, no change to stored state, 404s, `schema_not_bound` when no schema applies, and an invalid mode.\n\n**Where the spec is vague, I chose the following:**\n- The shape of the schema version list isn't specified, so the test accepts either plain integers or `{\"version\": n}` objects.\n- Reading a binding that doesn't exist may return either `not_found` or `schema_not_bound`.\n- The validate endpoint with no schema at all must return 404 `schema_not_bound`.\n- Resolve without a schema may leave `validated_against` out or set it to null.\n\n**Predicted results on the current code (not run, so unverified):** the current server only routes `/v1/configs/...`, and every `/v1/schemas/...` request gets 404 `not_found`. Almost all new tests should fail for that reason, or because `:bind`, `:validate`, `/schema`, `raw_config` and `validated_against` don't exist yet. A few will probably pass already, because the behavior they check already exists or they only expect a 404:\n- `test_get_schema_missing`\n- `test_list_schema_versions_missing`\n- `test_create_no_schema_no_validation`\n- `test_resolve_without_schema_has_no_validated_against`\n\n`test_raw_config_identical_to_structured_is_idempotent` may also pass, depending on how the current code handles a body that has no `config` field.",
+  "production_sha256": "ce2b89a1f97a39b310d294f2bc19097508ff7b268f6e71f15a0240120740c97b",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 85 (79 failed for a behavioral reason, 6 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 76 (76 passed).\n- test_schemas::test_create_schema_first_version \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_create_schema_first_version_cfg\"},\"message\":\"route not found\"\n- test_schemas::test_create_schema_versions_increment_per_name \u2014 failed (behavioral): AssertionError: assert {'error': {'c...e not found'}} == {'name': 't_t... 'version': 1}\n- test_schemas::test_get_schema_returns_stored_schema \u2014 failed (behavioral): assert 404 == 201\n- test_schemas::test_get_schema_canonical_sorted_keys \u2014 failed (behavioral): assert 404 == 201\n- test_schemas::test_list_schema_versions_ascending \u2014 failed (behavioral): assert 404 == 201\n- test_schemas::test_get_schema_missing \u2014 failed (behavioral): assert 404 == 201\n- test_schemas::test_list_schema_versions_missing \u2014 passed\n- test_schemas::test_create_schema_raw_json \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_create_schema_raw_json_cfg\"},\"message\":\"route not found\"}}\n- test_schemas::test_create_schema_raw_yaml \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_create_schema_raw_yaml_cfg\"},\"message\":\"route not found\"}}\n- test_schemas::test_create_schema_unsupported_raw_format \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_create_schema_unsupported_raw_format_cfg\"},\"message\":\"route n\n- test_schemas::test_create_schema_invalid[schema0] \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_create_schema_invalid_schema0__cfg\"},\"message\":\"route not fou\n- test_schemas::test_create_schema_invalid[schema1] \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_create_schema_invalid_schema1__cfg\"},\"message\":\"route not fou\n- test_schemas::test_create_schema_invalid[schema2] \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_create_schema_invalid_schema2__cfg\"},\"message\":\"route not fou\n- test_schemas::test_create_schema_invalid[schema3] \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_create_schema_invalid_schema3__cfg\"},\"message\":\"route not fou\n- test_schemas::test_create_schema_invalid[schema4] \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_create_schema_invalid_schema4__cfg\"},\"message\":\"route not fou\n- test_schemas::test_create_schema_raw_unparseable \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_create_schema_raw_unparseable_cfg\"},\"message\":\"route not foun\n- test_schemas::test_create_schema_external_ref_rejected \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_create_schema_external_ref_rejected_cfg\"},\"message\":\"route no\n- test_schemas::test_create_schema_internal_ref_allowed_and_used \u2014 failed (behavioral): assert 404 == 201\n- test_schemas::test_raw_schema_too_large \u2014 passed\n- test_schemas::test_schema_version_limit \u2014 failed (behavioral): AssertionError: (0, Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_schema_version_limit_cfg\"},\"message\":\"route not found\"}}\n- test_schemas::test_bind_and_read_binding \u2014 failed (behavioral): assert 404 == 201\n- test_schemas::test_bind_update_replaces_binding \u2014 failed (behavioral): assert 400 == 200\n- test_schemas::test_bind_does_not_modify_config_versions \u2014 failed (behavioral): assert 400 == 200\n- test_schemas::test_bind_missing_schema \u2014 failed (behavioral): AssertionError: Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n- test_schemas::test_bind_missing_schema_version \u2014 failed (behavioral): AssertionError: Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n- test_schemas::test_read_binding_missing \u2014 failed (behavioral): AssertionError: Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"version\":\"schema\"},\"message\":\"version must be a positive integer\"}}\n- test_schemas::test_binding_is_scope_exact \u2014 failed (behavioral): assert 400 == 200\n- test_schemas::test_create_validated_against_binding_ok \u2014 passed\n- test_schemas::test_create_violating_binding_rejected \u2014 failed (behavioral): AssertionError: Response(201, b'{\"active\":true,\"name\":\"t_test_create_violating_binding_rejected_billing\",\"scope\":{\"app\":\"billing\",\"env\":\"prod\"},\"version\":1}\n- test_schemas::test_create_violation_does_not_create_new_version \u2014 failed (behavioral): AssertionError: Response(201, b'{\"active\":true,\"name\":\"t_test_create_violation_does_not_create_new_version_billing\",\"scope\":{\"app\":\"billing\",\"env\":\"prod\"},\"vers\n- test_schemas::test_create_no_schema_no_validation \u2014 passed\n- test_schemas::test_create_schema_ref_override \u2014 failed (behavioral): AssertionError: Response(201, b'{\"active\":true,\"name\":\"t_test_create_schema_ref_override_billing\",\"scope\":{\"app\":\"billing\",\"env\":\"prod\"},\"version\":1}\n- test_schemas::test_create_schema_ref_override_without_binding \u2014 failed (behavioral): AssertionError: Response(201, b'{\"active\":true,\"name\":\"t_test_create_schema_ref_override_without_binding_billing\",\"scope\":{\"app\":\"billing\",\"env\":\"prod\"},\"versio\n- test_schemas::test_create_validation_rules_enum_pattern \u2014 failed (behavioral): AssertionError: Response(201, b'{\"active\":true,\"name\":\"t_test_create_validation_rules_enum_pattern_app\",\"scope\":{\"env\":\"prod\"},\"version\":1}\n- test_schemas::test_validation_error_smallest_pointer \u2014 failed (behavioral): AssertionError: Response(201, b'{\"active\":true,\"name\":\"t_test_validation_error_smallest_pointer_app\",\"scope\":{\"env\":\"prod\"},\"version\":1}\n- test_schemas::test_validation_array_item_path \u2014 failed (behavioral): AssertionError: Response(201, b'{\"active\":true,\"name\":\"t_test_validation_array_item_path_app\",\"scope\":{\"env\":\"prod\"},\"version\":1}\n- test_schemas::test_create_schema_ref_missing_schema \u2014 failed (behavioral): AssertionError: Response(201, b'{\"active\":true,\"name\":\"t_test_create_schema_ref_missing_schema_app\",\"scope\":{\"env\":\"prod\"},\"version\":1}\n- ... 48 more",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 1.7454248338472098,
+    "exit_code": 1,
+    "finished_tests": 161,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_config_service::test_healthz",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_response_body_ends_with_single_newline",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_canonical_json_sorted_keys",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_integers_rendered_without_decimal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_error_shape_and_content_type",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_first_version",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_increments_versions",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_versions_are_per_name_and_scope",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_scope_key_order_does_not_matter",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_names_are_case_sensitive",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_idempotent_identical_body",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_with_includes_stored_raw",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_validation_errors[body0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_validation_errors[body1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_validation_errors[body2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_validation_errors[body3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_validation_errors[body4]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_validation_errors[body5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_validation_errors[body6]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_validation_errors[body7]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_validation_errors[body8]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_validation_errors[body9]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_validation_errors[body10]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_validation_errors[body11]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_malformed_json",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_body_not_object",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_body_too_large",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_inherits_active_fills_omitted_includes",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_inherits_active_fills_omitted_config",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_without_inherits_active_includes_not_inherited",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_list_versions",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_list_versions_sorted_after_rollback",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_list_versions_missing_pair",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_get_specific_version",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_get_version_missing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_get_active",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_get_active_missing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_scope_exact_match_no_partial",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_activate_version",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_activate_idempotent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_activate_missing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_new_version_after_activate_becomes_active",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_rollback",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_rollback_to_same_active_allowed_and_idempotent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_rollback_forward_conflict",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_rollback_beyond_latest_conflict",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_rollback_missing_pair",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_rollback_invalid_to_version",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_spec_example",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_no_includes",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_null_version_include",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_uses_current_active_of_include",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_pinned_include_version",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_explicit_version",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_follows_active_after_rollback",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_order_left_to_right_and_depth_first",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_include_order_reversed_changes_winner",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_merge_arrays_replace_and_scalars",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_merge_array_and_scalar_replace",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_merge_type_conflict_object_vs_scalar",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_merge_type_conflict_nested_path",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_merge_type_conflict_between_includes",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_idempotent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_does_not_mutate_versions",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_missing_config",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_missing_version",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_missing_include_target",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_missing_pinned_include_version",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_cycle_self_include",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_cycle_two_configs",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_cycle_three_configs",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_same_name_different_version_not_a_cycle",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_same_name_different_scope_not_a_cycle",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_max_include_depth_exceeded",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_moderate_include_chain_ok",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_unknown_route_404_json",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_first_version",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_create_schema_first_version_cfg\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_create_schema_f",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_versions_increment_per_name",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'error': {'c...e not found'}} == {'name': 't_t... 'version': 1}\n  \n  Left contains 1 more item:\n  {'error': {'code': 'not_found',\n             'details': {'path': '/v1/schemas/t_test_create_schema_versions_increment_per_name_a'},\n             'message': 'route not found'}}\n  ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_get_schema_returns_stored_schema",
+        "kind": "behavioral",
+        "message": "assert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_get_schema_returns_stored_schema_cfg\"},\"message\":\"route not found\"}}\\n').status\n +    where Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_get_sche",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_get_schema_canonical_sorted_keys",
+        "kind": "behavioral",
+        "message": "assert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_get_schema_canonical_sorted_keys_cfg\"},\"message\":\"route not found\"}}\\n').status\n +    where Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_get_sche",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_list_schema_versions_ascending",
+        "kind": "behavioral",
+        "message": "assert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_list_schema_versions_ascending_cfg\"},\"message\":\"route not found\"}}\\n').status\n +    where Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_list_schem",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_get_schema_missing",
+        "kind": "behavioral",
+        "message": "assert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_get_schema_missing_cfg\"},\"message\":\"route not found\"}}\\n').status\n +    where Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_get_schema_missing_cfg",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_list_schema_versions_missing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_raw_json",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_create_schema_raw_json_cfg\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_create_schema_raw_js",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_raw_yaml",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_create_schema_raw_yaml_cfg\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_create_schema_raw_ya",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_unsupported_raw_format",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_create_schema_unsupported_raw_format_cfg\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 415\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_create",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_invalid[schema0]",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_create_schema_invalid_schema0__cfg\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 422\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_create_schem",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_invalid[schema1]",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_create_schema_invalid_schema1__cfg\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 422\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_create_schem",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_invalid[schema2]",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_create_schema_invalid_schema2__cfg\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 422\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_create_schem",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_invalid[schema3]",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_create_schema_invalid_schema3__cfg\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 422\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_create_schem",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_invalid[schema4]",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_create_schema_invalid_schema4__cfg\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 422\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_create_schem",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_raw_unparseable",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_create_schema_raw_unparseable_cfg\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 422\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_create_schema",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_external_ref_rejected",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_create_schema_external_ref_rejected_cfg\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 422\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_create_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_internal_ref_allowed_and_used",
+        "kind": "behavioral",
+        "message": "assert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_create_schema_internal_ref_allowed_and_used_cfg\"},\"message\":\"route not found\"}}\\n').status\n +    where Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_te",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_schema_too_large",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_schema_version_limit",
+        "kind": "behavioral",
+        "message": "AssertionError: (0, Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_schema_version_limit_cfg\"},\"message\":\"route not found\"}}\n  '))\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_schema_version_li",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_bind_and_read_binding",
+        "kind": "behavioral",
+        "message": "assert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_bind_and_read_binding_cfg\"},\"message\":\"route not found\"}}\\n').status\n +    where Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/t_test_bind_and_read_bindi",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_bind_update_replaces_binding",
+        "kind": "behavioral",
+        "message": "assert 400 == 200\n +  where 400 = Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n').status\n +    where Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n') = bind(<conftest.",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_bind_does_not_modify_config_versions",
+        "kind": "behavioral",
+        "message": "assert 400 == 200\n +  where 400 = Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n').status\n +    where Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n') = bind(<conftest.",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_bind_missing_schema",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  ')\nassert 400 == 404\n +  where 400 = Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n').status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_bind_missing_schema_version",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  ')\nassert 400 == 409\n +  where 400 = Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n').status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_read_binding_missing",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"version\":\"schema\"},\"message\":\"version must be a positive integer\"}}\n  ')\nassert 400 == 404\n +  where 400 = Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"version\":\"schema\"},\"message\":\"version must be a positiv",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_binding_is_scope_exact",
+        "kind": "behavioral",
+        "message": "assert 400 == 200\n +  where 400 = Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n').status\n +    where Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n') = bind(<conftest.",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_create_validated_against_binding_ok",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_violating_binding_rejected",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(201, b'{\"active\":true,\"name\":\"t_test_create_violating_binding_rejected_billing\",\"scope\":{\"app\":\"billing\",\"env\":\"prod\"},\"version\":1}\n  ')\nassert 201 == 422\n +  where 201 = Response(201, b'{\"active\":true,\"name\":\"t_test_create_violating_binding_rejected_billing\",\"scope\":{\"app\":",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_create_violation_does_not_create_new_version",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(201, b'{\"active\":true,\"name\":\"t_test_create_violation_does_not_create_new_version_billing\",\"scope\":{\"app\":\"billing\",\"env\":\"prod\"},\"version\":2}\n  ')\nassert 201 == 422\n +  where 201 = Response(201, b'{\"active\":true,\"name\":\"t_test_create_violation_does_not_create_new_version_bi",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_create_no_schema_no_validation",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_ref_override",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(201, b'{\"active\":true,\"name\":\"t_test_create_schema_ref_override_billing\",\"scope\":{\"app\":\"billing\",\"env\":\"prod\"},\"version\":1}\n  ')\nassert 201 == 422\n +  where 201 = Response(201, b'{\"active\":true,\"name\":\"t_test_create_schema_ref_override_billing\",\"scope\":{\"app\":\"billing\",\"env",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_ref_override_without_binding",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(201, b'{\"active\":true,\"name\":\"t_test_create_schema_ref_override_without_binding_billing\",\"scope\":{\"app\":\"billing\",\"env\":\"prod\"},\"version\":1}\n  ')\nassert 201 == 422\n +  where 201 = Response(201, b'{\"active\":true,\"name\":\"t_test_create_schema_ref_override_without_binding_billin",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_create_validation_rules_enum_pattern",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(201, b'{\"active\":true,\"name\":\"t_test_create_validation_rules_enum_pattern_app\",\"scope\":{\"env\":\"prod\"},\"version\":1}\n  ')\nassert 201 == 422\n +  where 201 = Response(201, b'{\"active\":true,\"name\":\"t_test_create_validation_rules_enum_pattern_app\",\"scope\":{\"env\":\"prod\"},\"version\":",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_validation_error_smallest_pointer",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(201, b'{\"active\":true,\"name\":\"t_test_validation_error_smallest_pointer_app\",\"scope\":{\"env\":\"prod\"},\"version\":1}\n  ')\nassert 201 == 422\n +  where 201 = Response(201, b'{\"active\":true,\"name\":\"t_test_validation_error_smallest_pointer_app\",\"scope\":{\"env\":\"prod\"},\"version\":1}\\n')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_validation_array_item_path",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(201, b'{\"active\":true,\"name\":\"t_test_validation_array_item_path_app\",\"scope\":{\"env\":\"prod\"},\"version\":1}\n  ')\nassert 201 == 422\n +  where 201 = Response(201, b'{\"active\":true,\"name\":\"t_test_validation_array_item_path_app\",\"scope\":{\"env\":\"prod\"},\"version\":1}\\n').status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_ref_missing_schema",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(201, b'{\"active\":true,\"name\":\"t_test_create_schema_ref_missing_schema_app\",\"scope\":{\"env\":\"prod\"},\"version\":1}\n  ')\nassert 201 in (404, 409)\n +  where 201 = Response(201, b'{\"active\":true,\"name\":\"t_test_create_schema_ref_missing_schema_app\",\"scope\":{\"env\":\"prod\"},\"version\":1",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_spec_example",
+        "kind": "behavioral",
+        "message": "assert 400 == 200\n +  where 400 = Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n').status\n +    where Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n') = bind(<conftest.",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_json_config",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  ')\nassert 400 == 201\n +  where 400 = Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n').status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_toml_config",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  ')\nassert 400 == 201\n +  where 400 = Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n').status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_toml_datetime_rejected",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  ')\nassert 400 == 422\n +  where 400 = Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n').status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_toml_other_date_types_rejected[d = 1979-05-27\\n]",
+        "kind": "behavioral",
+        "message": "http.client.InvalidURL: URL can't contain control characters. '/v1/configs/t_test_raw_toml_other_date_types_rejected_d = 1979-05-27\\\\n_' (found at least ' ')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_toml_other_date_types_rejected[t = 07:32:00\\n]",
+        "kind": "behavioral",
+        "message": "http.client.InvalidURL: URL can't contain control characters. '/v1/configs/t_test_raw_toml_other_date_types_rejected_t = 07:32:00\\\\n_' (found at least ' ')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_toml_other_date_types_rejected[ldt = 1979-05-27T07:32:00\\n]",
+        "kind": "behavioral",
+        "message": "http.client.InvalidURL: URL can't contain control characters. '/v1/configs/t_test_raw_toml_other_date_types_rejected_ldt = 1979-05-27T07:32:00\\\\n_' (found at least ' ')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_toml_datetime_as_string_ok",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  ')\nassert 400 == 201\n +  where 400 = Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n').status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_toml_syntax_error",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  ')\nassert 400 == 422\n +  where 400 = Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n').status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_unsupported_format",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  ')\nassert 400 == 415\n +  where 400 = Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n').status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_json_invalid_rejected[{\"a\": 1,}]",
+        "kind": "behavioral",
+        "message": "http.client.InvalidURL: URL can't contain control characters. '/v1/configs/t_test_raw_json_invalid_rejected_{\"a\": 1,}_' (found at least ' ')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_json_invalid_rejected[{\"a\": 1 // comment\\n}]",
+        "kind": "behavioral",
+        "message": "http.client.InvalidURL: URL can't contain control characters. '/v1/configs/t_test_raw_json_invalid_rejected_{\"a\": 1 // comment\\\\n}_' (found at least ' ')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_json_invalid_rejected[{\"a\": 1 /* c */}]",
+        "kind": "behavioral",
+        "message": "http.client.InvalidURL: URL can't contain control characters. '/v1/configs/t_test_raw_json_invalid_rejected_{\"a\": 1 /* c */}_' (found at least ' ')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_json_invalid_rejected[{'a': 1}]",
+        "kind": "behavioral",
+        "message": "http.client.InvalidURL: URL can't contain control characters. \"/v1/configs/t_test_raw_json_invalid_rejected_{'a': 1}_\" (found at least ' ')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_json_invalid_rejected[{\"a\": 1]",
+        "kind": "behavioral",
+        "message": "http.client.InvalidURL: URL can't contain control characters. '/v1/configs/t_test_raw_json_invalid_rejected_{\"a\": 1_' (found at least ' ')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_root_must_be_object[[1, 2, 3]-json]",
+        "kind": "behavioral",
+        "message": "http.client.InvalidURL: URL can't contain control characters. '/v1/configs/t_test_raw_root_must_be_object__1, 2, 3_-json_' (found at least ' ')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_root_must_be_object[\"str\"-json]",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  ')\nassert 400 == 422\n +  where 400 = Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n').status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_root_must_be_object[42-json]",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  ')\nassert 400 == 422\n +  where 400 = Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n').status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_root_must_be_object[null-json]",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  ')\nassert 400 == 422\n +  where 400 = Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n').status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_root_must_be_object[- a\\n- b\\n-yaml]",
+        "kind": "behavioral",
+        "message": "http.client.InvalidURL: URL can't contain control characters. '/v1/configs/t_test_raw_root_must_be_object_- a\\\\n- b\\\\n-yaml_' (found at least ' ')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_root_must_be_object[just a string\\n-yaml]",
+        "kind": "behavioral",
+        "message": "http.client.InvalidURL: URL can't contain control characters. '/v1/configs/t_test_raw_root_must_be_object_just a string\\\\n-yaml_' (found at least ' ')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_root_must_be_object[7\\n-yaml]",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  ')\nassert 400 == 422\n +  where 400 = Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n').status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_disallowed_features[base: &b\\n  x: 1\\nother: *b\\n]",
+        "kind": "behavioral",
+        "message": "http.client.InvalidURL: URL can't contain control characters. '/v1/configs/t_test_raw_yaml_disallowed_features_base: &b\\\\n  x: 1\\\\nother: *b\\\\n_' (found at least ' ')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_disallowed_features[a: !custom 5\\n]",
+        "kind": "behavioral",
+        "message": "http.client.InvalidURL: URL can't contain control characters. '/v1/configs/t_test_raw_yaml_disallowed_features_a: !custom 5\\\\n_' (found at least ' ')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_disallowed_features[base:\\n  x: 1\\nother:\\n  <<: {x: 1}\\n  y: 2\\n]",
+        "kind": "behavioral",
+        "message": "http.client.InvalidURL: URL can't contain control characters. '/v1/configs/t_test_raw_yaml_disallowed_features_base:\\\\n  x: 1\\\\nother:\\\\n  <<: {x: 1}\\\\n  y: 2\\\\n_' (found at least ' ')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_non_string_keys_rejected[1: a\\n]",
+        "kind": "behavioral",
+        "message": "http.client.InvalidURL: URL can't contain control characters. '/v1/configs/t_test_raw_yaml_non_string_keys_rejected_1: a\\\\n_' (found at least ' ')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_non_string_keys_rejected[? [a, b]\\n: c\\n]",
+        "kind": "behavioral",
+        "message": "http.client.InvalidURL: URL can't contain control characters. '/v1/configs/t_test_raw_yaml_non_string_keys_rejected_? _a, b_\\\\n: c\\\\n_' (found at least ' ')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_non_string_keys_rejected[true: x\\n]",
+        "kind": "behavioral",
+        "message": "http.client.InvalidURL: URL can't contain control characters. '/v1/configs/t_test_raw_yaml_non_string_keys_rejected_true: x\\\\n_' (found at least ' ')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_syntax_error",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  ')\nassert 400 == 422\n +  where 400 = Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n').status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_12_scalars",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  ')\nassert 400 == 201\n +  where 400 = Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n').status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_config_canonical_output",
+        "kind": "behavioral",
+        "message": "assert 400 == 201\n +  where 400 = Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n').status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_validated_against_binding",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  ')\nassert 400 == 422\n +  where 400 = Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n').status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_toml_with_schema_ref",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  ')\nassert 400 == 201\n +  where 400 = Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n').status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_config_identical_to_structured_is_idempotent",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  ')\nassert 400 in (200, 201)\n +  where 400 = Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n').status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_resolve_without_schema_has_no_validated_against",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_resolve_validated_against_binding",
+        "kind": "behavioral",
+        "message": "KeyError: 'validated_against'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_resolve_merged_result_fails_validation",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(200, b'{\"name\":\"t_test_resolve_merged_result_fails_validation_app\",\"resolution_graph\":[{\"name\":\"t_test_resolv...used\":1}],\"resolved_config\":{\"db\":{\"host\":\"h\",\"pool\":\"8\"}},\"scope\":{\"app\":\"billing\",\"env\":\"prod\"},\"version_used\":1}\n  ')\nassert 200 == 422\n +  where 200 = Response",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_resolve_schema_ref_override",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(200, b'{\"name\":\"t_test_resolve_schema_ref_override_app\",\"resolution_graph\":[{\"name\":\"t_test_resolve_schema_re...\"env\":\"prod\"},\"version_used\":1}],\"resolved_config\":{\"a\":1},\"scope\":{\"app\":\"billing\",\"env\":\"prod\"},\"version_used\":1}\n  ')\nassert 200 == 422\n +  where 200 = Response",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_resolve_override_without_binding",
+        "kind": "behavioral",
+        "message": "KeyError: 'validated_against'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_binding_after_create_affects_resolve",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(200, b'{\"name\":\"t_test_binding_after_create_affects_resolve_app\",\"resolution_graph\":[{\"name\":\"t_test_binding_...\"version_used\":1}],\"resolved_config\":{\"db\":{\"pool\":\"bad\"}},\"scope\":{\"app\":\"billing\",\"env\":\"prod\"},\"version_used\":1}\n  ')\nassert 200 == 422\n +  where 200 = Response",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_validate_spec_example_failure",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  ')\nassert 400 == 422\n +  where 400 = Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n').status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_validate_success_default_mode",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  ')\nassert 400 == 200\n +  where 400 = Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n').status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_validate_specific_version_and_override",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  ')\nassert 400 == 200\n +  where 400 = Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n').status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_validate_does_not_change_state",
+        "kind": "behavioral",
+        "message": "assert 400 == 404\n +  where 400 = Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"version\":\"schema\"},\"message\":\"version must be a positive integer\"}}\\n').status\n +    where Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"version\":\"schema\"},\"message\":\"version must be a posit",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_validate_missing_config",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  ')\nassert 400 == 404\n +  where 400 = Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n').status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_validate_missing_version",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  ')\nassert 400 == 404\n +  where 400 = Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n').status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_validate_without_any_schema",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  ')\nassert 400 == 404\n +  where 400 = Response(400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n').status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_validate_invalid_mode",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/test_schemas.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 76,
+    "existing_tests": 76,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 79,
+    "new_passed": 6,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_schemas::test_bind_and_read_binding",
+      "test_schemas::test_bind_does_not_modify_config_versions",
+      "test_schemas::test_bind_missing_schema",
+      "test_schemas::test_bind_missing_schema_version",
+      "test_schemas::test_bind_update_replaces_binding",
+      "test_schemas::test_binding_after_create_affects_resolve",
+      "test_schemas::test_binding_is_scope_exact",
+      "test_schemas::test_create_no_schema_no_validation",
+      "test_schemas::test_create_schema_external_ref_rejected",
+      "test_schemas::test_create_schema_first_version",
+      "test_schemas::test_create_schema_internal_ref_allowed_and_used",
+      "test_schemas::test_create_schema_invalid[schema0]",
+      "test_schemas::test_create_schema_invalid[schema1]",
+      "test_schemas::test_create_schema_invalid[schema2]",
+      "test_schemas::test_create_schema_invalid[schema3]",
+      "test_schemas::test_create_schema_invalid[schema4]",
+      "test_schemas::test_create_schema_raw_json",
+      "test_schemas::test_create_schema_raw_unparseable",
+      "test_schemas::test_create_schema_raw_yaml",
+      "test_schemas::test_create_schema_ref_missing_schema",
+      "test_schemas::test_create_schema_ref_override",
+      "test_schemas::test_create_schema_ref_override_without_binding",
+      "test_schemas::test_create_schema_unsupported_raw_format",
+      "test_schemas::test_create_schema_versions_increment_per_name",
+      "test_schemas::test_create_validated_against_binding_ok",
+      "test_schemas::test_create_validation_rules_enum_pattern",
+      "test_schemas::test_create_violating_binding_rejected",
+      "test_schemas::test_create_violation_does_not_create_new_version",
+      "test_schemas::test_get_schema_canonical_sorted_keys",
+      "test_schemas::test_get_schema_missing",
+      "test_schemas::test_get_schema_returns_stored_schema",
+      "test_schemas::test_list_schema_versions_ascending",
+      "test_schemas::test_list_schema_versions_missing",
+      "test_schemas::test_raw_config_canonical_output",
+      "test_schemas::test_raw_config_identical_to_structured_is_idempotent",
+      "test_schemas::test_raw_json_config",
+      "test_schemas::test_raw_json_invalid_rejected[{\"a\": 1 /* c */}]",
+      "test_schemas::test_raw_json_invalid_rejected[{\"a\": 1 // comment\\n}]",
+      "test_schemas::test_raw_json_invalid_rejected[{\"a\": 1,}]",
+      "test_schemas::test_raw_json_invalid_rejected[{\"a\": 1]",
+      "test_schemas::test_raw_json_invalid_rejected[{'a': 1}]",
+      "test_schemas::test_raw_root_must_be_object[\"str\"-json]",
+      "test_schemas::test_raw_root_must_be_object[- a\\n- b\\n-yaml]",
+      "test_schemas::test_raw_root_must_be_object[42-json]",
+      "test_schemas::test_raw_root_must_be_object[7\\n-yaml]",
+      "test_schemas::test_raw_root_must_be_object[[1, 2, 3]-json]",
+      "test_schemas::test_raw_root_must_be_object[just a string\\n-yaml]",
+      "test_schemas::test_raw_root_must_be_object[null-json]",
+      "test_schemas::test_raw_schema_too_large",
+      "test_schemas::test_raw_toml_config",
+      "test_schemas::test_raw_toml_datetime_as_string_ok",
+      "test_schemas::test_raw_toml_datetime_rejected",
+      "test_schemas::test_raw_toml_other_date_types_rejected[d = 1979-05-27\\n]",
+      "test_schemas::test_raw_toml_other_date_types_rejected[ldt = 1979-05-27T07:32:00\\n]",
+      "test_schemas::test_raw_toml_other_date_types_rejected[t = 07:32:00\\n]",
+      "test_schemas::test_raw_toml_syntax_error",
+      "test_schemas::test_raw_toml_with_schema_ref",
+      "test_schemas::test_raw_unsupported_format",
+      "test_schemas::test_raw_yaml_12_scalars",
+      "test_schemas::test_raw_yaml_disallowed_features[a: !custom 5\\n]",
+      "test_schemas::test_raw_yaml_disallowed_features[base: &b\\n  x: 1\\nother: *b\\n]",
+      "test_schemas::test_raw_yaml_disallowed_features[base:\\n  x: 1\\nother:\\n  <<: {x: 1}\\n  y: 2\\n]",
+      "test_schemas::test_raw_yaml_non_string_keys_rejected[1: a\\n]",
+      "test_schemas::test_raw_yaml_non_string_keys_rejected[? [a, b]\\n: c\\n]",
+      "test_schemas::test_raw_yaml_non_string_keys_rejected[true: x\\n]",
+      "test_schemas::test_raw_yaml_spec_example",
+      "test_schemas::test_raw_yaml_syntax_error",
+      "test_schemas::test_raw_yaml_validated_against_binding",
+      "test_schemas::test_read_binding_missing",
+      "test_schemas::test_resolve_merged_result_fails_validation",
+      "test_schemas::test_resolve_override_without_binding",
+      "test_schemas::test_resolve_schema_ref_override",
+      "test_schemas::test_resolve_validated_against_binding",
+      "test_schemas::test_resolve_without_schema_has_no_validated_against",
+      "test_schemas::test_schema_version_limit",
+      "test_schemas::test_validate_does_not_change_state",
+      "test_schemas::test_validate_invalid_mode",
+      "test_schemas::test_validate_missing_config",
+      "test_schemas::test_validate_missing_version",
+      "test_schemas::test_validate_spec_example_failure",
+      "test_schemas::test_validate_specific_version_and_override",
+      "test_schemas::test_validate_success_default_mode",
+      "test_schemas::test_validate_without_any_schema",
+      "test_schemas::test_validation_array_item_path",
+      "test_schemas::test_validation_error_smallest_pointer"
+    ],
+    "new_tests": 85,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

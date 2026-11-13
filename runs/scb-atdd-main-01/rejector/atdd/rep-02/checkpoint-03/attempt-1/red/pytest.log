@@ -1,0 +1,498 @@
+........................................................................ [ 50%]
+.................FFFFFFFFFFFFFFFFFFFFFF.FFF............................. [100%]
+=================================== FAILURES ===================================
+___________ test_icl_messages_layout_and_single_solution_list_format ___________
+
+server = <conftest.MockServer object at 0x10722fb30>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/tmp/pytest-of-pierrec/pytest-0/test_icl_messages_layout_and_s0')
+
+    def test_icl_messages_layout_and_single_solution_list_format(server, tmp_path):
+        server.responder = lambda b, i: Reply("15 + 27 = 42\n#### 42",
+                                              prompt_tokens=80,
+                                              completion_tokens=15)
+        cfg = task_cfg(server.url, scheme="greedy", icl=icl(("A",)))
+        p, rows = run(tmp_path, cfg, [ROW])
+        assert p.returncode == 0, p.stderr
+        assert len(server.requests) == 1
+        msgs = server.requests[0]["messages"]
+>       assert msgs == [
+            {"role": "system", "content": SYS},
+            {"role": "user", "content": "Q: What is 2+2?"},
+            {"role": "assistant", "content": EX_A[0]["output"]},
+            {"role": "user", "content": "Q: 3 cats plus 2?"},
+            {"role": "assistant", "content": EX_A[1]["output"]},
+            {"role": "user", "content": "Q: What is 15 + 27?"},
+        ]
+E       AssertionError: assert [{'content': ...ole': 'user'}] == [{'content': ...ole': 'user'}]
+E         
+E         At index 1 diff: {'role': 'user', 'content': 'Q: What is 15 + 27?'} != {'role': 'user', 'content': 'Q: What is 2+2?'}
+E         Right contains 4 more items, first extra item: {'content': 'A-think 2 + 2 = 4\n#### 4', 'role': 'assistant'}
+E         Use -v to get more diff
+
+tests/acceptance/test_icl_multi.py:107: AssertionError
+_______________________ test_icl_k_uses_first_k_examples _______________________
+
+server = <conftest.MockServer object at 0x10722ec00>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/tmp/pytest-of-pierrec/pytest-0/test_icl_k_uses_first_k_exampl0')
+
+    def test_icl_k_uses_first_k_examples(server, tmp_path):
+        server.responder = lambda b, i: Reply("#### 42")
+        cfg = task_cfg(server.url, scheme="greedy", icl=icl(("A",), k=1))
+        p, rows = run(tmp_path, cfg, [ROW])
+        assert p.returncode == 0, p.stderr
+        msgs = server.requests[0]["messages"]
+>       assert [m["role"] for m in msgs] == ["system", "user", "assistant", "user"]
+E       AssertionError: assert ['system', 'user'] == ['system', 'u...tant', 'user']
+E         
+E         Right contains 2 more items, first extra item: 'assistant'
+E         Use -v to get more diff
+
+tests/acceptance/test_icl_multi.py:141: AssertionError
+_______________________ test_cli_icl_k_overrides_config ________________________
+
+server = <conftest.MockServer object at 0x10722e780>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/tmp/pytest-of-pierrec/pytest-0/test_cli_icl_k_overrides_confi0')
+
+    def test_cli_icl_k_overrides_config(server, tmp_path):
+        server.responder = lambda b, i: Reply("#### 42")
+        cfg = task_cfg(server.url, scheme="greedy", icl=icl(("A",), k=2))
+        p, rows = run(tmp_path, cfg, [ROW], extra=["--icl-k", "1"])
+>       assert p.returncode == 0, p.stderr
+E       AssertionError: usage: rejector.py [-h] {run} ...
+E         error: unrecognized arguments: --icl-k 1
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/venv/bin/pyth... '1'], returncode=1, stdout='', stderr='usage: rejector.py [-h] {run} ...\nerror: unrecognized arguments: --icl-k 1\n').returncode
+
+tests/acceptance/test_icl_multi.py:150: AssertionError
+__________________ test_icl_file_setup_relative_to_config_dir __________________
+
+server = <conftest.MockServer object at 0x10722cda0>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/tmp/pytest-of-pierrec/pytest-0/test_icl_file_setup_relative_t0')
+
+    def test_icl_file_setup_relative_to_config_dir(server, tmp_path):
+        server.responder = lambda b, i: Reply("#### 42")
+        cfg_dir = tmp_path / "conf"
+        (cfg_dir / "icl").mkdir(parents=True)
+        (cfg_dir / "icl" / "det.jsonl").write_text(
+            json.dumps({"input": {"question": "What is 10 / 2?"},
+                        "output": "10 divided by 2 is 5.\n#### 5"}) + "\n\n"
+            + json.dumps({"input": {"question": "What is 3 * 3?"},
+                          "output": "3 times 3 is 9.\n#### 9"}) + "\n")
+        cfg = task_cfg(server.url, scheme="greedy",
+                       icl={"setups": [{"name": "detailed",
+                                        "file": "icl/det.jsonl"}],
+                            "strategy": "fixed"})
+        p, rows = run(tmp_path, cfg, [ROW], cfg_path=cfg_dir / "cfg.yaml")
+        assert p.returncode == 0, p.stderr
+        msgs = server.requests[0]["messages"]
+>       assert msgs[1:] == [
+            {"role": "user", "content": "Q: What is 10 / 2?"},
+            {"role": "assistant", "content": "10 divided by 2 is 5.\n#### 5"},
+            {"role": "user", "content": "Q: What is 3 * 3?"},
+            {"role": "assistant", "content": "3 times 3 is 9.\n#### 9"},
+            {"role": "user", "content": "Q: What is 15 + 27?"},
+        ]
+E       AssertionError: assert [{'content': ...ole': 'user'}] == [{'content': ...ole': 'user'}]
+E         
+E         At index 0 diff: {'role': 'user', 'content': 'Q: What is 15 + 27?'} != {'role': 'user', 'content': 'Q: What is 10 / 2?'}
+E         Right contains 4 more items, first extra item: {'content': '10 divided by 2 is 5.\n#### 5', 'role': 'assistant'}
+E         Use -v to get more diff
+
+tests/acceptance/test_icl_multi.py:172: AssertionError
+_____________________ test_icl_file_malformed_json_exits_1 _____________________
+
+server = <conftest.MockServer object at 0x10722e210>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/tmp/pytest-of-pierrec/pytest-0/test_icl_file_malformed_json_e0')
+
+    def test_icl_file_malformed_json_exits_1(server, tmp_path):
+        p = _bad_file_run(server, tmp_path,
+                          json.dumps({"input": {"question": "x"},
+                                      "output": "y"}) + "\n{not json\n")
+>       assert p.returncode == 1
+E       assert 0 == 1
+E        +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/venv/bin/pyth...assed": 1, "failed": 0, "total_api_calls": 1, "total_prompt_tokens": 10, "total_completion_tokens": 5}}}\n', stderr='').returncode
+
+tests/acceptance/test_icl_multi.py:196: AssertionError
+___________________ test_icl_file_missing_output_key_exits_1 ___________________
+
+server = <conftest.MockServer object at 0x10722d850>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/tmp/pytest-of-pierrec/pytest-0/test_icl_file_missing_output_k0')
+
+    def test_icl_file_missing_output_key_exits_1(server, tmp_path):
+        p = _bad_file_run(server, tmp_path,
+                          json.dumps({"input": {"question": "x"}}) + "\n")
+>       assert p.returncode == 1
+E       assert 0 == 1
+E        +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/venv/bin/pyth...assed": 1, "failed": 0, "total_api_calls": 1, "total_prompt_tokens": 10, "total_completion_tokens": 5}}}\n', stderr='').returncode
+
+tests/acceptance/test_icl_multi.py:203: AssertionError
+___________________ test_icl_file_missing_input_key_exits_1 ____________________
+
+server = <conftest.MockServer object at 0x10722d400>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/tmp/pytest-of-pierrec/pytest-0/test_icl_file_missing_input_ke0')
+
+    def test_icl_file_missing_input_key_exits_1(server, tmp_path):
+        p = _bad_file_run(server, tmp_path, json.dumps({"output": "y"}) + "\n")
+>       assert p.returncode == 1
+E       assert 0 == 1
+E        +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/venv/bin/pyth...assed": 1, "failed": 0, "total_api_calls": 1, "total_prompt_tokens": 10, "total_completion_tokens": 5}}}\n', stderr='').returncode
+
+tests/acceptance/test_icl_multi.py:209: AssertionError
+______________ test_icl_setup_with_both_examples_and_file_exits_1 ______________
+
+server = <conftest.MockServer object at 0x10722af00>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/tmp/pytest-of-pierrec/pytest-0/test_icl_setup_with_both_examp0')
+
+    def test_icl_setup_with_both_examples_and_file_exits_1(server, tmp_path):
+        server.responder = lambda b, i: Reply("#### 42")
+        (tmp_path / "ok.jsonl").write_text(
+            json.dumps({"input": {"question": "x"}, "output": "y"}) + "\n")
+        cfg = task_cfg(server.url, scheme="greedy",
+                       icl={"setups": [{"name": "both", "file": "ok.jsonl",
+                                        "examples": EX_A}]})
+        p, _ = run(tmp_path, cfg, [ROW])
+>       assert p.returncode == 1
+E       assert 0 == 1
+E        +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/venv/bin/pyth...assed": 1, "failed": 0, "total_api_calls": 1, "total_prompt_tokens": 10, "total_completion_tokens": 5}}}\n', stderr='').returncode
+
+tests/acceptance/test_icl_multi.py:221: AssertionError
+___________________ test_round_robin_cycles_across_attempts ____________________
+
+server = <conftest.MockServer object at 0x10722b290>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/tmp/pytest-of-pierrec/pytest-0/test_round_robin_cycles_across0')
+
+    def test_round_robin_cycles_across_attempts(server, tmp_path):
+        server.responder = lambda b, i: Reply("#### 0")
+        cfg = task_cfg(server.url, icl=icl(("A", "B", "C"),
+                                           strategy="round_robin"),
+                       num_solutions=5, max_attempts=5)
+        p, rows = run(tmp_path, cfg, [ROW])
+        assert p.returncode == 0, p.stderr
+        row = rows[0]
+>       assert [m["icl_setup"] for m in row["meta"]] == ["A", "B", "C", "A", "B"]
+E       TypeError: string indices must be integers, not 'str'
+
+tests/acceptance/test_icl_multi.py:235: TypeError
+____________________ test_fixed_strategy_always_first_setup ____________________
+
+server = <conftest.MockServer object at 0x106826660>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/tmp/pytest-of-pierrec/pytest-0/test_fixed_strategy_always_fir0')
+
+    def test_fixed_strategy_always_first_setup(server, tmp_path):
+        server.responder = lambda b, i: Reply("#### 42")
+        cfg = task_cfg(server.url, scheme="sample",
+                       icl=icl(("A", "B", "C"), strategy="fixed"),
+                       num_solutions=3)
+        p, rows = run(tmp_path, cfg, [ROW])
+        assert p.returncode == 0, p.stderr
+>       assert [setup_of(b) for b in server.requests] == ["A", "A", "A"]
+E       AssertionError: assert [None] == ['A', 'A', 'A']
+E         
+E         At index 0 diff: None != 'A'
+E         Right contains 2 more items, first extra item: 'A'
+E         Use -v to get more diff
+
+tests/acceptance/test_icl_multi.py:251: AssertionError
+____________________ test_cli_icl_strategy_overrides_config ____________________
+
+server = <conftest.MockServer object at 0x106826b40>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/tmp/pytest-of-pierrec/pytest-0/test_cli_icl_strategy_override0')
+
+    def test_cli_icl_strategy_overrides_config(server, tmp_path):
+        server.responder = lambda b, i: Reply("#### 42")
+        cfg = task_cfg(server.url, scheme="sample",
+                       icl=icl(("A", "B"), strategy="fixed"), num_solutions=4)
+        p, rows = run(tmp_path, cfg, [ROW],
+                      extra=["--icl-strategy", "round_robin"])
+>       assert p.returncode == 0, p.stderr
+E       AssertionError: usage: rejector.py [-h] {run} ...
+E         error: unrecognized arguments: --icl-strategy round_robin
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/venv/bin/pyth...=1, stdout='', stderr='usage: rejector.py [-h] {run} ...\nerror: unrecognized arguments: --icl-strategy round_robin\n').returncode
+
+tests/acceptance/test_icl_multi.py:261: AssertionError
+__________________ test_random_strategy_uses_declared_setups ___________________
+
+server = <conftest.MockServer object at 0x1068260c0>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/tmp/pytest-of-pierrec/pytest-0/test_random_strategy_uses_decl0')
+
+    def test_random_strategy_uses_declared_setups(server, tmp_path):
+        server.responder = lambda b, i: Reply("#### 42")
+        cfg = task_cfg(server.url, scheme="sample",
+                       icl=icl(("A", "B"), strategy="random"), num_solutions=6)
+        p, rows = run(tmp_path, cfg, [ROW])
+        assert p.returncode == 0, p.stderr
+        row = rows[0]
+>       assert len(server.requests) == 6
+E       AssertionError: assert 1 == 6
+E        +  where 1 = len([{'max_tokens': 64, 'messages': [{'content': 'Solve the math problem step by step. Final answer after ####.', 'role': 'system'}, {'content': 'Q: What is 15 + 27?', 'role': 'user'}], 'model': 'test-model', 'temperature': 0.7}])
+E        +    where [{'max_tokens': 64, 'messages': [{'content': 'Solve the math problem step by step. Final answer after ####.', 'role': 'system'}, {'content': 'Q: What is 15 + 27?', 'role': 'user'}], 'model': 'test-model', 'temperature': 0.7}] = <conftest.MockServer object at 0x1068260c0>.requests
+
+tests/acceptance/test_icl_multi.py:273: AssertionError
+__________________ test_greedy_icl_capped_by_number_of_setups __________________
+
+server = <conftest.MockServer object at 0x1068268a0>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/tmp/pytest-of-pierrec/pytest-0/test_greedy_icl_capped_by_numb0')
+
+    def test_greedy_icl_capped_by_number_of_setups(server, tmp_path):
+        server.responder = lambda b, i: Reply(f"{setup_of(b)} says #### 42")
+        cfg = task_cfg(server.url, scheme="greedy",
+                       icl=icl(("A", "B"), strategy="random"), num_solutions=5)
+        p, rows = run(tmp_path, cfg, [ROW])
+        assert p.returncode == 0, p.stderr
+>       assert len(server.requests) == 2
+E       AssertionError: assert 1 == 2
+E        +  where 1 = len([{'max_tokens': 64, 'messages': [{'content': 'Solve the math problem step by step. Final answer after ####.', 'role': 'system'}, {'content': 'Q: What is 15 + 27?', 'role': 'user'}], 'model': 'test-model', 'temperature': 0.0}])
+E        +    where [{'max_tokens': 64, 'messages': [{'content': 'Solve the math problem step by step. Final answer after ####.', 'role': 'system'}, {'content': 'Q: What is 15 + 27?', 'role': 'user'}], 'model': 'test-model', 'temperature': 0.0}] = <conftest.MockServer object at 0x1068268a0>.requests
+
+tests/acceptance/test_icl_multi.py:291: AssertionError
+_________________ test_greedy_icl_stops_when_enough_solutions __________________
+
+server = <conftest.MockServer object at 0x10742d820>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/tmp/pytest-of-pierrec/pytest-0/test_greedy_icl_stops_when_eno0')
+
+    def test_greedy_icl_stops_when_enough_solutions(server, tmp_path):
+        server.responder = lambda b, i: Reply("#### 42")
+        cfg = task_cfg(server.url, scheme="greedy", icl=icl(("A", "B", "C")),
+                       num_solutions=2)
+        p, rows = run(tmp_path, cfg, [ROW])
+        assert p.returncode == 0, p.stderr
+>       assert len(server.requests) == 2
+E       AssertionError: assert 1 == 2
+E        +  where 1 = len([{'max_tokens': 64, 'messages': [{'content': 'Solve the math problem step by step. Final answer after ####.', 'role': 'system'}, {'content': 'Q: What is 15 + 27?', 'role': 'user'}], 'model': 'test-model', 'temperature': 0.0}])
+E        +    where [{'max_tokens': 64, 'messages': [{'content': 'Solve the math problem step by step. Final answer after ####.', 'role': 'system'}, {'content': 'Q: What is 15 + 27?', 'role': 'user'}], 'model': 'test-model', 'temperature': 0.0}] = <conftest.MockServer object at 0x10742d820>.requests
+
+tests/acceptance/test_icl_multi.py:312: AssertionError
+_____________ test_sample_without_icl_multiple_solutions_not_gated _____________
+
+server = <conftest.MockServer object at 0x10742e720>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/tmp/pytest-of-pierrec/pytest-0/test_sample_without_icl_multip0')
+
+    def test_sample_without_icl_multiple_solutions_not_gated(server, tmp_path):
+        server.responder = lambda b, i: Reply(f"#### {42 if i == 0 else i}")
+        cfg = task_cfg(server.url, scheme="sample", num_solutions=3)
+        p, rows = run(tmp_path, cfg, [ROW])
+        assert p.returncode == 0, p.stderr
+>       assert len(server.requests) == 3
+E       AssertionError: assert 1 == 3
+E        +  where 1 = len([{'max_tokens': 64, 'messages': [{'content': 'Solve the math problem step by step. Final answer after ####.', 'role': 'system'}, {'content': 'Q: What is 15 + 27?', 'role': 'user'}], 'model': 'test-model', 'temperature': 0.7}])
+E        +    where [{'max_tokens': 64, 'messages': [{'content': 'Solve the math problem step by step. Final answer after ####.', 'role': 'system'}, {'content': 'Q: What is 15 + 27?', 'role': 'user'}], 'model': 'test-model', 'temperature': 0.7}] = <conftest.MockServer object at 0x10742e720>.requests
+
+tests/acceptance/test_icl_multi.py:323: AssertionError
+__________________ test_sample_without_evaluation_list_format __________________
+
+server = <conftest.MockServer object at 0x1068260c0>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/tmp/pytest-of-pierrec/pytest-0/test_sample_without_evaluation0')
+
+    def test_sample_without_evaluation_list_format(server, tmp_path):
+        server.responder = lambda b, i: Reply(f"text {i}")
+        cfg = task_cfg(server.url, scheme="sample", evaluation=None,
+                       num_solutions=2)
+        p, rows = run(tmp_path, cfg, [{"question": "hello"}])
+        assert p.returncode == 0, p.stderr
+        row = rows[0]
+>       assert sorted(o["solution"] for o in row["output"]) == ["text 0",
+                                                               "text 1"]
+
+tests/acceptance/test_icl_multi.py:347: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+.0 = <dict_keyiterator object at 0x107400c70>
+
+>   assert sorted(o["solution"] for o in row["output"]) == ["text 0",
+                                                           "text 1"]
+E   TypeError: string indices must be integers, not 'str'
+
+tests/acceptance/test_icl_multi.py:347: TypeError
+_______________________ test_sample_with_icl_round_robin _______________________
+
+server = <conftest.MockServer object at 0x106827f50>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/tmp/pytest-of-pierrec/pytest-0/test_sample_with_icl_round_rob0')
+
+    def test_sample_with_icl_round_robin(server, tmp_path):
+        server.responder = lambda b, i: Reply(f"{setup_of(b)} #### 42")
+        cfg = task_cfg(server.url, scheme="sample",
+                       icl=icl(("A", "B"), strategy="round_robin"),
+                       num_solutions=3)
+        p, rows = run(tmp_path, cfg, [ROW])
+        assert p.returncode == 0, p.stderr
+>       assert len(server.requests) == 3
+E       AssertionError: assert 1 == 3
+E        +  where 1 = len([{'max_tokens': 64, 'messages': [{'content': 'Solve the math problem step by step. Final answer after ####.', 'role': 'system'}, {'content': 'Q: What is 15 + 27?', 'role': 'user'}], 'model': 'test-model', 'temperature': 0.7}])
+E        +    where [{'max_tokens': 64, 'messages': [{'content': 'Solve the math problem step by step. Final answer after ####.', 'role': 'system'}, {'content': 'Q: What is 15 + 27?', 'role': 'user'}], 'model': 'test-model', 'temperature': 0.7}] = <conftest.MockServer object at 0x106827f50>.requests
+
+tests/acceptance/test_icl_multi.py:362: AssertionError
+__________________ test_rejection_partial_result_without_icl ___________________
+
+server = <conftest.MockServer object at 0x106825910>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/tmp/pytest-of-pierrec/pytest-0/test_rejection_partial_result_0')
+
+    def test_rejection_partial_result_without_icl(server, tmp_path):
+        passing = {3, 7}
+        server.responder = lambda b, i: Reply("#### 42" if i in passing
+                                              else f"#### {i}")
+        cfg = task_cfg(server.url, num_solutions=5, max_attempts=10)
+        p, rows = run(tmp_path, cfg, [ROW])
+        assert p.returncode == 0, p.stderr
+>       assert len(server.requests) == 10
+E       AssertionError: assert 1 == 10
+E        +  where 1 = len([{'max_tokens': 64, 'messages': [{'content': 'Solve the math problem step by step. Final answer after ####.', 'role': 'system'}, {'content': 'Q: What is 15 + 27?', 'role': 'user'}], 'model': 'test-model', 'temperature': 0.7}])
+E        +    where [{'max_tokens': 64, 'messages': [{'content': 'Solve the math problem step by step. Final answer after ####.', 'role': 'system'}, {'content': 'Q: What is 15 + 27?', 'role': 'user'}], 'model': 'test-model', 'temperature': 0.7}] = <conftest.MockServer object at 0x106825910>.requests
+
+tests/acceptance/test_icl_multi.py:380: AssertionError
+____________________ test_rejection_stops_once_enough_pass _____________________
+
+server = <conftest.MockServer object at 0x106824590>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/tmp/pytest-of-pierrec/pytest-0/test_rejection_stops_once_enou0')
+
+    def test_rejection_stops_once_enough_pass(server, tmp_path):
+        server.responder = lambda b, i: Reply("#### 42")
+        cfg = task_cfg(server.url, icl=icl(("A", "B")), num_solutions=3,
+                       max_attempts=10)
+        p, rows = run(tmp_path, cfg, [ROW])
+        assert p.returncode == 0, p.stderr
+>       assert len(server.requests) == 3
+E       AssertionError: assert 1 == 3
+E        +  where 1 = len([{'max_tokens': 64, 'messages': [{'content': 'Solve the math problem step by step. Final answer after ####.', 'role': 'system'}, {'content': 'Q: What is 15 + 27?', 'role': 'user'}], 'model': 'test-model', 'temperature': 0.7}])
+E        +    where [{'max_tokens': 64, 'messages': [{'content': 'Solve the math problem step by step. Final answer after ####.', 'role': 'system'}, {'content': 'Q: What is 15 + 27?', 'role': 'user'}], 'model': 'test-model', 'temperature': 0.7}] = <conftest.MockServer object at 0x106824590>.requests
+
+tests/acceptance/test_icl_multi.py:406: AssertionError
+___________ test_rejection_max_attempts_defaults_to_3x_num_solutions ___________
+
+server = <conftest.MockServer object at 0x10722a120>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/tmp/pytest-of-pierrec/pytest-0/test_rejection_max_attempts_de0')
+
+    def test_rejection_max_attempts_defaults_to_3x_num_solutions(server,
+                                                                 tmp_path):
+        server.responder = lambda b, i: Reply("#### 0")
+        cfg = task_cfg(server.url, num_solutions=2, n=1)
+        p, rows = run(tmp_path, cfg, [ROW])
+        assert p.returncode == 0, p.stderr
+>       assert len(server.requests) == 6
+E       AssertionError: assert 1 == 6
+E        +  where 1 = len([{'max_tokens': 64, 'messages': [{'content': 'Solve the math problem step by step. Final answer after ####.', 'role': 'system'}, {'content': 'Q: What is 15 + 27?', 'role': 'user'}], 'model': 'test-model', 'temperature': 0.7}])
+E        +    where [{'max_tokens': 64, 'messages': [{'content': 'Solve the math problem step by step. Final answer after ####.', 'role': 'system'}, {'content': 'Q: What is 15 + 27?', 'role': 'user'}], 'model': 'test-model', 'temperature': 0.7}] = <conftest.MockServer object at 0x10722a120>.requests
+
+tests/acceptance/test_icl_multi.py:420: AssertionError
+___________ test_rejection_icl_single_solution_default_max_attempts ____________
+
+server = <conftest.MockServer object at 0x1071f3170>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/tmp/pytest-of-pierrec/pytest-0/test_rejection_icl_single_solu0')
+
+    def test_rejection_icl_single_solution_default_max_attempts(server, tmp_path):
+        # ICL configured, num_solutions defaults to 1 -> max_attempts = 3
+        server.responder = lambda b, i: Reply("#### 0")
+        cfg = task_cfg(server.url, icl=icl(("A", "B")), n=10)
+        p, rows = run(tmp_path, cfg, [ROW])
+        assert p.returncode == 0, p.stderr
+>       assert len(server.requests) == 3
+E       AssertionError: assert 10 == 3
+E        +  where 10 = len([{'max_tokens': 64, 'messages': [{'content': 'Solve the math problem step by step. Final answer after ####.', 'role': ...role': 'system'}, {'content': 'Q: What is 15 + 27?', 'role': 'user'}], 'model': 'test-model', 'temperature': 0.7}, ...])
+E        +    where [{'max_tokens': 64, 'messages': [{'content': 'Solve the math problem step by step. Final answer after ####.', 'role': ...role': 'system'}, {'content': 'Q: What is 15 + 27?', 'role': 'user'}], 'model': 'test-model', 'temperature': 0.7}, ...] = <conftest.MockServer object at 0x1071f3170>.requests
+
+tests/acceptance/test_icl_multi.py:434: AssertionError
+_____________ test_rejection_with_icl_collects_passing_with_setups _____________
+
+server = <conftest.MockServer object at 0x10722ec60>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/tmp/pytest-of-pierrec/pytest-0/test_rejection_with_icl_collec0')
+
+    def test_rejection_with_icl_collects_passing_with_setups(server, tmp_path):
+        # only setup B produces the correct answer
+        server.responder = lambda b, i: Reply(
+            "#### 42" if setup_of(b) == "B" else "#### 1")
+        cfg = task_cfg(server.url, icl=icl(("A", "B"), strategy="round_robin"),
+                       num_solutions=2, max_attempts=10)
+        p, rows = run(tmp_path, cfg, [ROW])
+        assert p.returncode == 0, p.stderr
+        row = rows[0]
+>       assert row["output"] == [{"solution": "#### 42", "icl_setup": "B"},
+                                 {"solution": "#### 42", "icl_setup": "B"}]
+E       AssertionError: assert None == [{'icl_setup': 'B', 'solution': '#### 42'}, {'icl_setup': 'B', 'solution': '#### 42'}]
+
+tests/acceptance/test_icl_multi.py:450: AssertionError
+_______________________ test_num_solutions_from_defaults _______________________
+
+server = <conftest.MockServer object at 0x10742fc50>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/tmp/pytest-of-pierrec/pytest-0/test_num_solutions_from_defaul0')
+
+    def test_num_solutions_from_defaults(server, tmp_path):
+        server.responder = lambda b, i: Reply("#### 42")
+        cfg = task_cfg(server.url, scheme="sample")
+        cfg["defaults"]["num_solutions"] = 2
+        p, rows = run(tmp_path, cfg, [ROW])
+        assert p.returncode == 0, p.stderr
+>       assert len(server.requests) == 2
+E       AssertionError: assert 1 == 2
+E        +  where 1 = len([{'max_tokens': 64, 'messages': [{'content': 'Solve the math problem step by step. Final answer after ####.', 'role': 'system'}, {'content': 'Q: What is 15 + 27?', 'role': 'user'}], 'model': 'test-model', 'temperature': 0.7}])
+E        +    where [{'max_tokens': 64, 'messages': [{'content': 'Solve the math problem step by step. Final answer after ####.', 'role': 'system'}, {'content': 'Q: What is 15 + 27?', 'role': 'user'}], 'model': 'test-model', 'temperature': 0.7}] = <conftest.MockServer object at 0x10742fc50>.requests
+
+tests/acceptance/test_icl_multi.py:479: AssertionError
+___________________ test_cli_num_solutions_overrides_config ____________________
+
+server = <conftest.MockServer object at 0x10742d9a0>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/tmp/pytest-of-pierrec/pytest-0/test_cli_num_solutions_overrid0')
+
+    def test_cli_num_solutions_overrides_config(server, tmp_path):
+        server.responder = lambda b, i: Reply("#### 42")
+        cfg = task_cfg(server.url, scheme="sample", num_solutions=1)
+        p, rows = run(tmp_path, cfg, [ROW], extra=["--num-solutions", "3"])
+>       assert p.returncode == 0, p.stderr
+E       AssertionError: usage: rejector.py [-h] {run} ...
+E         error: unrecognized arguments: --num-solutions 3
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/venv/bin/pyth...eturncode=1, stdout='', stderr='usage: rejector.py [-h] {run} ...\nerror: unrecognized arguments: --num-solutions 3\n').returncode
+
+tests/acceptance/test_icl_multi.py:487: AssertionError
+__________________ test_summary_solution_counts_multiple_rows __________________
+
+server = <conftest.MockServer object at 0x10742f290>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/tmp/pytest-of-pierrec/pytest-0/test_summary_solution_counts_m0')
+
+    def test_summary_solution_counts_multiple_rows(server, tmp_path):
+        # q1 passes always, q2 never (rejection, num_solutions 2)
+        server.responder = lambda b, i: Reply(
+            "#### 1" if last_user(b) == "Q: q1" else "#### 0")
+        rows = [{"question": "q1", "answer": "1"},
+                {"question": "q2", "answer": "2"}]
+        cfg = task_cfg(server.url, num_solutions=2, max_attempts=3)
+        p, out = run(tmp_path, cfg, rows)
+        assert p.returncode == 0, p.stderr
+        assert [r["input"] for r in out] == rows
+>       assert [r["result"]["passed"] for r in out] == [2, 0]
+E       assert [True, False] == [2, 0]
+E         
+E         At index 0 diff: True != 2
+E         Use -v to get more diff
+
+tests/acceptance/test_icl_multi.py:505: AssertionError
+- generated xml file: /var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/junit.xml -
+=========================== short test summary info ============================
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/ws/test_icl_multi.py::test_icl_messages_layout_and_single_solution_list_format
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/ws/test_icl_multi.py::test_icl_k_uses_first_k_examples
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/ws/test_icl_multi.py::test_cli_icl_k_overrides_config
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/ws/test_icl_multi.py::test_icl_file_setup_relative_to_config_dir
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/ws/test_icl_multi.py::test_icl_file_malformed_json_exits_1
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/ws/test_icl_multi.py::test_icl_file_missing_output_key_exits_1
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/ws/test_icl_multi.py::test_icl_file_missing_input_key_exits_1
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/ws/test_icl_multi.py::test_icl_setup_with_both_examples_and_file_exits_1
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/ws/test_icl_multi.py::test_round_robin_cycles_across_attempts
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/ws/test_icl_multi.py::test_fixed_strategy_always_first_setup
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/ws/test_icl_multi.py::test_cli_icl_strategy_overrides_config
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/ws/test_icl_multi.py::test_random_strategy_uses_declared_setups
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/ws/test_icl_multi.py::test_greedy_icl_capped_by_number_of_setups
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/ws/test_icl_multi.py::test_greedy_icl_stops_when_enough_solutions
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/ws/test_icl_multi.py::test_sample_without_icl_multiple_solutions_not_gated
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/ws/test_icl_multi.py::test_sample_without_evaluation_list_format
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/ws/test_icl_multi.py::test_sample_with_icl_round_robin
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/ws/test_icl_multi.py::test_rejection_partial_result_without_icl
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/ws/test_icl_multi.py::test_rejection_stops_once_enough_pass
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/ws/test_icl_multi.py::test_rejection_max_attempts_defaults_to_3x_num_solutions
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/ws/test_icl_multi.py::test_rejection_icl_single_solution_default_max_attempts
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/ws/test_icl_multi.py::test_rejection_with_icl_collects_passing_with_setups
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/ws/test_icl_multi.py::test_num_solutions_from_defaults
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/ws/test_icl_multi.py::test_cli_num_solutions_overrides_config
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-pvfzlao1/ws/test_icl_multi.py::test_summary_solution_counts_multiple_rows
+25 failed, 119 passed in 123.14s (0:02:03)

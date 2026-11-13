@@ -1,0 +1,1232 @@
+.....FF...F................F...F......F..FF....F..F.............FF...... [ 35%]
+.....................................F.................................. [ 70%]
+........F....FFFFFFFFFFFFFFFFFFFFFFFFF.FF.FFFFFF.FFFFFFFFFF              [100%]
+=================================== FAILURES ===================================
+__________________________ test_create_first_version ___________________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109722020>
+
+    def test_create_first_version(c, uniq):
+        name = uniq()
+        r = c.create_draft(name, APP, {"a": 1})
+        assert r.status == 201, r
+>       assert r.json == {"name": name, "scope": APP, "version": 1, "status": "draft", "active": False}
+E       AssertionError: assert {'active': Tr... 'version': 1} == {'active': Fa... 'draft', ...}
+E         
+E         Omitting 3 identical items, use -vv to show
+E         Differing items:
+E         {'active': True} != {'active': False}
+E         Right contains 1 more item:
+E         {'status': 'draft'}
+E         Use -v to get more diff
+
+tests/acceptance/test_config_service.py:83: AssertionError
+_______________________ test_create_increments_versions ________________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109a474c0>
+
+    def test_create_increments_versions(c, uniq):
+        name = uniq()
+        assert c.create(name, PROD, {"a": 1}).json["version"] == 1
+        r = c.create(name, PROD, {"a": 2})
+        assert r.status == 201
+        assert r.json["version"] == 2
+>       assert r.json["active"] is False
+E       assert True is False
+
+tests/acceptance/test_config_service.py:92: AssertionError
+__________________ test_create_identical_body_never_activates __________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109a47ce0>
+
+    def test_create_identical_body_never_activates(c, uniq):
+        # Checkpoint 3: creation always yields an inactive draft (creation is non-idempotent).
+        name = uniq()
+        body = json.dumps({"scope": PROD, "config": {"a": 1, "b": [1, 2]}}).encode()
+        r1 = c.post("/v1/configs/%s" % name, raw=body)
+        assert r1.status == 201
+>       assert r1.json["active"] is False and r1.json["status"] == "draft"
+E       assert (True is False)
+
+tests/acceptance/test_config_service.py:131: AssertionError
+_________________ test_inherits_active_fills_omitted_includes __________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109a2d3a0>
+
+    def test_inherits_active_fills_omitted_includes(c, uniq):
+        name = uniq()
+        base = uniq("base")
+        assert c.create(base, PROD, {"x": 1}).status == 201
+        inc = [{"name": base, "scope": PROD, "version": 1}]
+        assert c.create(name, APP, {"a": 1}, includes=inc).status == 201
+        r = c.post("/v1/configs/%s" % name, {"scope": APP, "config": {"a": 2}, "inherits_active": True})
+        assert r.status == 201
+        assert r.json["version"] == 2
+        v2 = c.get_version(name, 2, APP).json
+        assert v2["config"] == {"a": 2}
+        assert len(v2["includes"]) == 1
+        assert v2["includes"][0]["name"] == base
+        assert v2["includes"][0]["version"] == 1
+>       assert c.publish(name, 2, APP).status == 200
+E       assert 400 == 200
+E        +  where 400 = Response(400, b'{"error":{"code":"invalid_input","details":{"version":"2:propose"},"message":"version must be a positive integer"}}\n').status
+E        +    where Response(400, b'{"error":{"code":"invalid_input","details":{"version":"2:propose"},"message":"version must be a positive integer"}}\n') = publish('t_test_inherits_active_fills_omitted_includes', 2, {'app': 'billing', 'env': 'prod'})
+E        +      where publish = <conftest.Client object at 0x1085ed9d0>.publish
+
+tests/acceptance/test_config_service.py:215: AssertionError
+____________________ test_list_versions_sorted_with_drafts _____________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109a2de40>
+
+    def test_list_versions_sorted_with_drafts(c, uniq):
+        name = uniq()
+        for i in range(4):
+            c.create_draft(name, PROD, {"i": i})
+>       assert c.activate(name, 2, PROD).status == 200
+E       assert 400 == 200
+E        +  where 400 = Response(400, b'{"error":{"code":"invalid_input","details":{"version":"2:propose"},"message":"version must be a positive integer"}}\n').status
+E        +    where Response(400, b'{"error":{"code":"invalid_input","details":{"version":"2:propose"},"message":"version must be a positive integer"}}\n') = activate('t_test_list_versions_sorted_with_drafts', 2, {'env': 'prod'})
+E        +      where activate = <conftest.Client object at 0x1085ed9d0>.activate
+
+tests/acceptance/test_config_service.py:266: AssertionError
+____________________________ test_activate_version _____________________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109a2e980>
+
+    def test_activate_version(c, uniq):
+        name = uniq()
+        c.create_draft(name, APP, {"v": 1})
+        c.create_draft(name, APP, {"v": 2})
+        c.create_draft(name, APP, {"v": 3})
+        r = c.activate(name, 2, APP)
+>       assert r.status == 200, r
+E       AssertionError: Response(400, b'{"error":{"code":"invalid_input","details":{"version":"2:propose"},"message":"version must be a positive integer"}}
+E         ')
+E       assert 400 == 200
+E        +  where 400 = Response(400, b'{"error":{"code":"invalid_input","details":{"version":"2:propose"},"message":"version must be a positive integer"}}\n').status
+
+tests/acceptance/test_config_service.py:339: AssertionError
+___________________ test_new_version_after_activate_is_draft ___________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109a2f060>
+
+    def test_new_version_after_activate_is_draft(c, uniq):
+        name = uniq()
+        c.create(name, PROD, {"v": 1})
+        r = c.create(name, PROD, {"v": 2})
+        assert c.active(name, PROD).json["version"] == 2
+        r = c.create_draft(name, PROD, {"v": 3})
+>       assert r.json["version"] == 3 and r.json["active"] is False
+E       assert (3 == 3 and True is False)
+
+tests/acceptance/test_config_service.py:391: AssertionError
+_______________ test_rollback_without_proposal_requires_approval _______________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109a2f560>
+
+    def test_rollback_without_proposal_requires_approval(c, uniq):
+        name = uniq()
+        c.create(name, APP, {"v": 1})
+        c.create(name, APP, {"v": 2})
+        c.create(name, APP, {"v": 3})
+>       assert_error(c.rollback(name, APP, 1), 409, "approval_required")
+
+tests/acceptance/test_config_service.py:400: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+resp = Response(200, b'{"active":true,"name":"t_test_rollback_without_proposal_requires_approval","scope":{"app":"billing","env":"prod"},"version":1}\n')
+status = 409, code = 'approval_required'
+
+    def assert_error(resp, status, code=None):
+>       assert resp.status == status, resp
+E       AssertionError: Response(200, b'{"active":true,"name":"t_test_rollback_without_proposal_requires_approval","scope":{"app":"billing","env":"prod"},"version":1}
+E         ')
+E       assert 200 == 409
+E        +  where 200 = Response(200, b'{"active":true,"name":"t_test_rollback_without_proposal_requires_approval","scope":{"app":"billing","env":"prod"},"version":1}\n').status
+
+tests/acceptance/test_config_service.py:10: AssertionError
+_________________ test_resolve_uses_current_active_of_include __________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109a2ff60>
+
+    def test_resolve_uses_current_active_of_include(c, uniq):
+        base = uniq("base")
+        app = uniq("app")
+        c.create(base, PROD, {"x": 1})
+        c.create(app, APP, {"y": 1}, includes=[{"name": base, "scope": PROD}])
+        c.create(base, PROD, {"x": 2})
+        r = c.resolve(app, APP)
+        assert r.json["resolved_config"] == {"x": 2, "y": 1}
+        assert r.json["resolution_graph"][0]["version_used"] == 2
+        # a new draft of the include does not change what is resolved
+        c.create_draft(base, PROD, {"x": 3})
+        r = c.resolve(app, APP)
+>       assert r.json["resolved_config"] == {"x": 2, "y": 1}
+E       AssertionError: assert {'x': 3, 'y': 1} == {'x': 2, 'y': 1}
+E         
+E         Omitting 1 identical items, use -vv to show
+E         Differing items:
+E         {'x': 3} != {'x': 2}
+E         Use -v to get more diff
+
+tests/acceptance/test_config_service.py:469: AssertionError
+_________________ test_resolve_follows_active_not_latest_draft _________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109ad45e0>
+
+    def test_resolve_follows_active_not_latest_draft(c, uniq):
+        name = uniq()
+        c.create(name, PROD, {"v": 1})
+        c.create_draft(name, PROD, {"v": 2})
+        r = c.resolve(name, PROD)
+>       assert r.json["version_used"] == 1
+E       assert 2 == 1
+
+tests/acceptance/test_config_service.py:505: AssertionError
+___________________________ test_cycle_self_include ____________________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109ad59e0>
+
+    def test_cycle_self_include(c, uniq):
+        name = uniq()
+        c.create(name, PROD, {"a": 1})
+        r = c.create_draft(name, PROD, {"a": 2}, includes=[{"name": name, "scope": PROD, "version": 2}])
+        assert r.status == 201
+        assert_error(c.resolve(name, PROD, version=2), 409, "cycle_detected")
+        # the active version is unaffected
+>       assert c.resolve(name, PROD).json["resolved_config"] == {"a": 1}
+E       KeyError: 'resolved_config'
+
+tests/acceptance/test_config_service.py:675: KeyError
+____________________________ test_cycle_two_configs ____________________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109ad5e40>
+
+    def test_cycle_two_configs(c, uniq):
+        a = uniq("a")
+        b = uniq("b")
+        assert c.create(b, {}, {"b": 1}).status == 201
+        assert c.create(a, {}, {"a": 1}, includes=[{"name": b, "scope": {}, "version": 2}]).status == 201
+        assert c.create_draft(b, {}, {"b": 2}, includes=[{"name": a, "scope": {}, "version": 1}]).status == 201
+        assert_error(c.resolve(a, {}, version=1), 409, "cycle_detected")
+        assert_error(c.resolve(b, {}, version=2), 409, "cycle_detected")
+        r = c.resolve(b, {})
+>       assert r.status == 200
+E       assert 409 == 200
+E        +  where 409 = Response(409, b'{"error":{"code":"cycle_detected","details":{"cycle":[{"name":"t_test_cycle_two_configs_b","scope":{},...{},"version":1},{"name":"t_test_cycle_two_configs_b","scope":{},"version":2}]},"message":"include cycle detected"}}\n').status
+
+tests/acceptance/test_config_service.py:687: AssertionError
+__________________________ test_raw_yaml_spec_example __________________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109a2dee0>
+
+    def test_raw_yaml_spec_example(c, uniq):
+        s = uniq("cfg")
+        base = uniq("base")
+        app = uniq("billing")
+        create_schema(c, s, EXAMPLE_SCHEMA)
+        assert c.create(base, PROD, {"db": {"host": "prod.db", "pool": 4}}).status == 201
+        assert bind(c, app, APP, s, 1).status == 200
+        r = create_raw(
+            c, app, APP,
+            "db:\n  host: prod.db\n  pool: 8\nfeature_flags: [a, b]\n", "yaml",
+            includes=[{"name": base, "scope": PROD}],
+        )
+        assert r.status == 201, r
+>       assert r.json == {"name": app, "scope": APP, "version": 1, "status": "draft", "active": False}
+E       AssertionError: assert {'active': Tr... 'version': 1} == {'active': Fa... 'draft', ...}
+E         
+E         Omitting 3 identical items, use -vv to show
+E         Differing items:
+E         {'active': True} != {'active': False}
+E         Right contains 1 more item:
+E         {'status': 'draft'}
+E         Use -v to get more diff
+
+tests/acceptance/test_schemas.py:492: AssertionError
+_____________________ test_validate_does_not_change_state ______________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109aab880>
+
+    def test_validate_does_not_change_state(c, uniq):
+        s = uniq("cfg")
+        name = uniq("billing")
+        create_schema(c, s, {"type": "object"})
+        c.create(name, APP, {"a": 1})
+        c.create_draft(name, APP, {"a": 2})
+        validate(c, name, APP, version=2, schema_ref={"name": s, "version": 1})
+>       assert c.active(name, APP).json["version"] == 1
+E       assert 2 == 1
+
+tests/acceptance/test_schemas.py:836: AssertionError
+_________________ test_created_version_is_draft_and_not_active _________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109834220>
+
+    def test_created_version_is_draft_and_not_active(c, uniq):
+        name = uniq()
+        r = c.create_draft(name, APP, {"db": {"pool": 8}})
+        assert r.status == 201, r
+>       assert r.json == {"name": name, "scope": APP, "version": 1, "status": "draft", "active": False}
+E       AssertionError: assert {'active': Tr... 'version': 1} == {'active': Fa... 'draft', ...}
+E         
+E         Omitting 3 identical items, use -vv to show
+E         Differing items:
+E         {'active': True} != {'active': False}
+E         Right contains 1 more item:
+E         {'status': 'draft'}
+E         Use -v to get more diff
+
+tests/acceptance/test_workflow.py:93: AssertionError
+____________________ test_new_draft_does_not_change_active _____________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109834ae0>
+
+    def test_new_draft_does_not_change_active(c, uniq):
+        name = uniq()
+>       setup_active(c, name, PROD, {"v": 1})
+
+tests/acceptance/test_workflow.py:102: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+c = <conftest.Client object at 0x1085ed9d0>
+name = 't_test_new_draft_does_not_change_active', scope = {'env': 'prod'}
+config = {'v': 1}, includes = None
+
+    def setup_active(c, name, scope, config, includes=None):
+        """Create v1 and make it active through the workflow."""
+        r = c.create_draft(name, scope, config, includes=includes)
+        assert r.status == 201, r
+        m = c.publish(name, r.json["version"], scope)
+>       assert m.status == 200, m
+E       AssertionError: Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}
+E         ')
+E       assert 400 == 200
+E        +  where 400 = Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}\n').status
+
+tests/acceptance/test_workflow.py:82: AssertionError
+_____________________________ test_policy_defaults _____________________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109834e00>
+
+    def test_policy_defaults(c, uniq):
+        r = policy(c, uniq(), APP)
+>       assert r.status == 200, r
+E       AssertionError: Response(400, b'{"error":{"code":"invalid_input","details":{"field":"config"},"message":"config is required"}}
+E         ')
+E       assert 400 == 200
+E        +  where 400 = Response(400, b'{"error":{"code":"invalid_input","details":{"field":"config"},"message":"config is required"}}\n').status
+
+tests/acceptance/test_workflow.py:114: AssertionError
+___________________________ test_policy_set_and_get ____________________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109834ea0>
+
+    def test_policy_set_and_get(c, uniq):
+        name = uniq()
+        r = policy(c, name, APP, required_approvals=3, allow_author_approval=True,
+                   allowed_reviewers=["carol", "alice", "bob"])
+>       assert r.status == 200, r
+E       AssertionError: Response(400, b'{"error":{"code":"invalid_input","details":{"field":"config"},"message":"config is required"}}
+E         ')
+E       assert 400 == 200
+E        +  where 400 = Response(400, b'{"error":{"code":"invalid_input","details":{"field":"config"},"message":"config is required"}}\n').status
+
+tests/acceptance/test_workflow.py:124: AssertionError
+_________________ test_policy_required_approvals_out_of_range __________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x1098354e0>
+
+    def test_policy_required_approvals_out_of_range(c, uniq):
+        name = uniq()
+        for bad in (0, 11, -1, "2", 1.5):
+            r = policy(c, name, APP, required_approvals=bad, allow_author_approval=False)
+>           assert_error(r, 422, "policy_violation")
+
+tests/acceptance/test_workflow.py:141: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+resp = Response(400, b'{"error":{"code":"invalid_input","details":{"field":"config"},"message":"config is required"}}\n')
+status = 422, code = 'policy_violation'
+
+    def assert_error(resp, status, code=None):
+>       assert resp.status == status, resp
+E       AssertionError: Response(400, b'{"error":{"code":"invalid_input","details":{"field":"config"},"message":"config is required"}}
+E         ')
+E       assert 400 == 422
+E        +  where 400 = Response(400, b'{"error":{"code":"invalid_input","details":{"field":"config"},"message":"config is required"}}\n').status
+
+tests/acceptance/test_workflow.py:9: AssertionError
+______________________ test_propose_returns_full_document ______________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109834cc0>
+
+    def test_propose_returns_full_document(c, uniq):
+        name = uniq()
+>       setup_active(c, name, APP, {"db": {"pool": 4}})
+
+tests/acceptance/test_workflow.py:154: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+c = <conftest.Client object at 0x1085ed9d0>
+name = 't_test_propose_returns_full_document'
+scope = {'app': 'billing', 'env': 'prod'}, config = {'db': {'pool': 4}}
+includes = None
+
+    def setup_active(c, name, scope, config, includes=None):
+        """Create v1 and make it active through the workflow."""
+        r = c.create_draft(name, scope, config, includes=includes)
+        assert r.status == 201, r
+        m = c.publish(name, r.json["version"], scope)
+>       assert m.status == 200, m
+E       AssertionError: Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}
+E         ')
+E       assert 400 == 200
+E        +  where 400 = Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}\n').status
+
+tests/acceptance/test_workflow.py:82: AssertionError
+__________________ test_first_proposal_without_active_version __________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109835ee0>
+
+    def test_first_proposal_without_active_version(c, uniq):
+        name = uniq()
+        c.create_draft(name, PROD, {"a": 1})
+        r = c.propose(name, 1, PROD, base_version=None)
+>       assert r.status == 201, r
+E       AssertionError: Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}
+E         ')
+E       assert 400 == 201
+E        +  where 400 = Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}\n').status
+
+tests/acceptance/test_workflow.py:184: AssertionError
+_____________________ test_proposal_ids_globally_monotonic _____________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109836200>
+
+    def test_proposal_ids_globally_monotonic(c, uniq):
+        a, b = uniq("a"), uniq("b")
+        c.create_draft(a, PROD, {"x": 1})
+        c.create_draft(b, APP, {"x": 1})
+>       p1 = c.propose(a, 1, PROD).json["proposal_id"]
+E       KeyError: 'proposal_id'
+
+tests/acceptance/test_workflow.py:193: KeyError
+___________________________ test_propose_stale_base ____________________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109836660>
+
+    def test_propose_stale_base(c, uniq):
+        name = uniq()
+>       setup_active(c, name, PROD, {"v": 1})
+
+tests/acceptance/test_workflow.py:201: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+c = <conftest.Client object at 0x1085ed9d0>, name = 't_test_propose_stale_base'
+scope = {'env': 'prod'}, config = {'v': 1}, includes = None
+
+    def setup_active(c, name, scope, config, includes=None):
+        """Create v1 and make it active through the workflow."""
+        r = c.create_draft(name, scope, config, includes=includes)
+        assert r.status == 201, r
+        m = c.publish(name, r.json["version"], scope)
+>       assert m.status == 200, m
+E       AssertionError: Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}
+E         ')
+E       assert 400 == 200
+E        +  where 400 = Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}\n').status
+
+tests/acceptance/test_workflow.py:82: AssertionError
+___________________ test_propose_non_draft_version_conflict ____________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109aaba60>
+
+    def test_propose_non_draft_version_conflict(c, uniq):
+        name = uniq()
+>       setup_active(c, name, PROD, {"v": 1})
+
+tests/acceptance/test_workflow.py:209: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+c = <conftest.Client object at 0x1085ed9d0>
+name = 't_test_propose_non_draft_version_conflict', scope = {'env': 'prod'}
+config = {'v': 1}, includes = None
+
+    def setup_active(c, name, scope, config, includes=None):
+        """Create v1 and make it active through the workflow."""
+        r = c.create_draft(name, scope, config, includes=includes)
+        assert r.status == 201, r
+        m = c.publish(name, r.json["version"], scope)
+>       assert m.status == 200, m
+E       AssertionError: Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}
+E         ')
+E       assert 400 == 200
+E        +  where 400 = Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}\n').status
+
+tests/acceptance/test_workflow.py:82: AssertionError
+_________________________ test_propose_missing_version _________________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109a2d440>
+
+    def test_propose_missing_version(c, uniq):
+        name = uniq()
+>       setup_active(c, name, PROD, {"v": 1})
+
+tests/acceptance/test_workflow.py:215: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+c = <conftest.Client object at 0x1085ed9d0>
+name = 't_test_propose_missing_version', scope = {'env': 'prod'}
+config = {'v': 1}, includes = None
+
+    def setup_active(c, name, scope, config, includes=None):
+        """Create v1 and make it active through the workflow."""
+        r = c.create_draft(name, scope, config, includes=includes)
+        assert r.status == 201, r
+        m = c.publish(name, r.json["version"], scope)
+>       assert m.status == 200, m
+E       AssertionError: Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}
+E         ')
+E       assert 400 == 200
+E        +  where 400 = Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}\n').status
+
+tests/acceptance/test_workflow.py:82: AssertionError
+____________________ test_propose_schema_validation_failed _____________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109836b60>
+
+    def test_propose_schema_validation_failed(c, uniq):
+        s = uniq("schema")
+        name = uniq()
+        schema = {"type": "object", "properties": {"pool": {"type": "integer"}}}
+        assert c.post("/v1/schemas/%s" % s, {"schema": schema}).status == 201
+        c.create_draft(name, PROD, {"pool": "eight"})
+        assert c.post("/v1/configs/%s:bind" % name,
+                      {"scope": PROD, "schema_ref": {"name": s, "version": 1}}).status == 200
+>       assert_error(c.propose(name, 1, PROD, base_version=None), 422, "validation_failed")
+
+tests/acceptance/test_workflow.py:229: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+resp = Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}\n')
+status = 422, code = 'validation_failed'
+
+    def assert_error(resp, status, code=None):
+>       assert resp.status == status, resp
+E       AssertionError: Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}
+E         ')
+E       assert 400 == 422
+E        +  where 400 = Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}\n').status
+
+tests/acceptance/test_workflow.py:9: AssertionError
+________________ test_propose_resolved_schema_validation_failed ________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x1098362a0>
+
+    def test_propose_resolved_schema_validation_failed(c, uniq):
+        s = uniq("schema")
+        base = uniq("base")
+        name = uniq()
+        schema = {"type": "object", "properties": {
+            "db": {"type": "object", "properties": {"pool": {"type": "integer"}}}}}
+        assert c.post("/v1/schemas/%s" % s, {"schema": schema}).status == 201
+>       setup_active(c, base, PROD, {"db": {"pool": "8"}})
+
+tests/acceptance/test_workflow.py:241: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+c = <conftest.Client object at 0x1085ed9d0>
+name = 't_test_propose_resolved_schema_validation_failed_base'
+scope = {'env': 'prod'}, config = {'db': {'pool': '8'}}, includes = None
+
+    def setup_active(c, name, scope, config, includes=None):
+        """Create v1 and make it active through the workflow."""
+        r = c.create_draft(name, scope, config, includes=includes)
+        assert r.status == 201, r
+        m = c.publish(name, r.json["version"], scope)
+>       assert m.status == 200, m
+E       AssertionError: Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}
+E         ')
+E       assert 400 == 200
+E        +  where 400 = Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}\n').status
+
+tests/acceptance/test_workflow.py:82: AssertionError
+_________________________ test_propose_metadata_limits _________________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109835da0>
+
+    def test_propose_metadata_limits(c, uniq):
+        name = uniq()
+        c.create_draft(name, PROD, {"a": 1})
+        bad_bodies = [
+            {"title": "x" * 201},
+            {"description": "d" * (8 * 1024 + 1)},
+            {"labels": ["Upper"]},
+            {"labels": ["has space"]},
+            {"labels": ["l%d" % i for i in range(33)]},
+            {"labels": ["a" * 33]},
+            {"author": ""},
+            {"author": "a" * 129},
+        ]
+        for extra in bad_bodies:
+            r = c.propose(name, 1, PROD, base_version=None, **extra)
+            assert 400 <= r.status < 500 and r.status != 404, (extra, r)
+            assert_error(r, r.status)
+>       assert proposals_of(list_proposals(c, name, PROD).json) == []
+
+tests/acceptance/test_workflow.py:266: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+resp_json = {'error': {'code': 'invalid_input', 'details': {'version': 'proposals:list'}, 'message': 'version must be a positive integer'}}
+
+    def proposals_of(resp_json):
+        if isinstance(resp_json, list):
+            return resp_json
+>       return resp_json["proposals"]
+E       KeyError: 'proposals'
+
+tests/acceptance/test_workflow.py:47: KeyError
+________________________ test_review_quorum_transitions ________________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109834ea0>
+
+    def test_review_quorum_transitions(c, uniq):
+        name = uniq()
+        c.create_draft(name, PROD, {"a": 1})
+>       pid = c.propose(name, 1, PROD, author="alice", base_version=None).json["proposal_id"]
+E       KeyError: 'proposal_id'
+
+tests/acceptance/test_workflow.py:278: KeyError
+_________________________ test_same_actor_counts_once __________________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x1098349a0>
+
+    def test_same_actor_counts_once(c, uniq):
+        name = uniq()
+        c.create_draft(name, PROD, {"a": 1})
+>       pid = c.propose(name, 1, PROD, author="alice", base_version=None).json["proposal_id"]
+E       KeyError: 'proposal_id'
+
+tests/acceptance/test_workflow.py:298: KeyError
+__________________________ test_actor_case_sensitive ___________________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x1098347c0>
+
+    def test_actor_case_sensitive(c, uniq):
+        name = uniq()
+        c.create_draft(name, PROD, {"a": 1})
+>       pid = c.propose(name, 1, PROD, author="alice", base_version=None).json["proposal_id"]
+E       KeyError: 'proposal_id'
+
+tests/acceptance/test_workflow.py:309: KeyError
+________________ test_rejection_blocks_and_clearing_reevaluates ________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109836f20>
+
+    def test_rejection_blocks_and_clearing_reevaluates(c, uniq):
+        name = uniq()
+        c.create_draft(name, PROD, {"a": 1})
+>       pid = c.propose(name, 1, PROD, author="alice", base_version=None).json["proposal_id"]
+E       KeyError: 'proposal_id'
+
+tests/acceptance/test_workflow.py:319: KeyError
+______________________ test_rejection_clear_back_to_open _______________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x1098372e0>
+
+    def test_rejection_clear_back_to_open(c, uniq):
+        name = uniq()
+        c.create_draft(name, PROD, {"a": 1})
+>       pid = c.propose(name, 1, PROD, author="alice", base_version=None).json["proposal_id"]
+E       KeyError: 'proposal_id'
+
+tests/acceptance/test_workflow.py:341: KeyError
+__________________ test_author_cannot_self_approve_by_default __________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x1098376a0>
+
+    def test_author_cannot_self_approve_by_default(c, uniq):
+        name = uniq()
+        c.create_draft(name, PROD, {"a": 1})
+>       pid = c.propose(name, 1, PROD, author="alice", base_version=None).json["proposal_id"]
+E       KeyError: 'proposal_id'
+
+tests/acceptance/test_workflow.py:351: KeyError
+_________________ test_author_self_approval_allowed_by_policy __________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109837a60>
+
+    def test_author_self_approval_allowed_by_policy(c, uniq):
+        name = uniq()
+>       assert policy(c, name, PROD, required_approvals=1, allow_author_approval=True).status == 200
+E       assert 400 == 200
+E        +  where 400 = Response(400, b'{"error":{"code":"invalid_input","details":{"field":"config"},"message":"config is required"}}\n').status
+E        +    where Response(400, b'{"error":{"code":"invalid_input","details":{"field":"config"},"message":"config is required"}}\n') = policy(<conftest.Client object at 0x1085ed9d0>, 't_test_author_self_approval_allowed_by_policy', {'env': 'prod'}, required_approvals=1, allow_author_approval=True)
+
+tests/acceptance/test_workflow.py:361: AssertionError
+_______________________ test_allowed_reviewers_enforced ________________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109837e20>
+
+    def test_allowed_reviewers_enforced(c, uniq):
+        name = uniq()
+>       assert policy(c, name, PROD, required_approvals=2, allow_author_approval=False,
+                      allowed_reviewers=["bob", "carol"]).status == 200
+E       assert 400 == 200
+E        +  where 400 = Response(400, b'{"error":{"code":"invalid_input","details":{"field":"config"},"message":"config is required"}}\n').status
+E        +    where Response(400, b'{"error":{"code":"invalid_input","details":{"field":"config"},"message":"config is required"}}\n') = policy(<conftest.Client object at 0x1085ed9d0>, 't_test_allowed_reviewers_enforced', {'env': 'prod'}, required_approvals=2, allow_author_approval=False, allowed_reviewers=['bob', 'carol'])
+
+tests/acceptance/test_workflow.py:373: AssertionError
+_________________ test_policy_snapshot_taken_at_proposal_time __________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109837420>
+
+    def test_policy_snapshot_taken_at_proposal_time(c, uniq):
+        name = uniq()
+>       assert policy(c, name, PROD, required_approvals=1, allow_author_approval=False).status == 200
+E       assert 400 == 200
+E        +  where 400 = Response(400, b'{"error":{"code":"invalid_input","details":{"field":"config"},"message":"config is required"}}\n').status
+E        +    where Response(400, b'{"error":{"code":"invalid_input","details":{"field":"config"},"message":"config is required"}}\n') = policy(<conftest.Client object at 0x1085ed9d0>, 't_test_policy_snapshot_taken_at_proposal_time', {'env': 'prod'}, required_approvals=1, allow_author_approval=False)
+
+tests/acceptance/test_workflow.py:387: AssertionError
+____________________________ test_review_idempotent ____________________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x1098376a0>
+
+    def test_review_idempotent(c, uniq):
+        name = uniq()
+        c.create_draft(name, PROD, {"a": 1})
+>       pid = c.propose(name, 1, PROD, author="alice", base_version=None).json["proposal_id"]
+E       KeyError: 'proposal_id'
+
+tests/acceptance/test_workflow.py:399: KeyError
+__________________________ test_review_invalid_input ___________________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109836de0>
+
+    def test_review_invalid_input(c, uniq):
+        name = uniq()
+        c.create_draft(name, PROD, {"a": 1})
+>       pid = c.propose(name, 1, PROD, author="alice", base_version=None).json["proposal_id"]
+E       KeyError: 'proposal_id'
+
+tests/acceptance/test_workflow.py:409: KeyError
+_________________________ test_merge_approved_proposal _________________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109834ea0>
+
+    def test_merge_approved_proposal(c, uniq):
+        name = uniq()
+>       setup_active(c, name, APP, {"db": {"pool": 4}})
+
+tests/acceptance/test_workflow.py:429: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+c = <conftest.Client object at 0x1085ed9d0>
+name = 't_test_merge_approved_proposal'
+scope = {'app': 'billing', 'env': 'prod'}, config = {'db': {'pool': 4}}
+includes = None
+
+    def setup_active(c, name, scope, config, includes=None):
+        """Create v1 and make it active through the workflow."""
+        r = c.create_draft(name, scope, config, includes=includes)
+        assert r.status == 201, r
+        m = c.publish(name, r.json["version"], scope)
+>       assert m.status == 200, m
+E       AssertionError: Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}
+E         ')
+E       assert 400 == 200
+E        +  where 400 = Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}\n').status
+
+tests/acceptance/test_workflow.py:82: AssertionError
+___________________________ test_merge_not_approved ____________________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109835940>
+
+    def test_merge_not_approved(c, uniq):
+        name = uniq()
+        c.create_draft(name, PROD, {"a": 1})
+>       pid = c.propose(name, 1, PROD, author="alice", base_version=None).json["proposal_id"]
+E       KeyError: 'proposal_id'
+
+tests/acceptance/test_workflow.py:452: KeyError
+__________________ test_merge_supersedes_other_open_proposals __________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109836340>
+
+    def test_merge_supersedes_other_open_proposals(c, uniq):
+        name = uniq()
+>       setup_active(c, name, PROD, {"v": 1})
+
+tests/acceptance/test_workflow.py:469: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+c = <conftest.Client object at 0x1085ed9d0>
+name = 't_test_merge_supersedes_other_open_proposals', scope = {'env': 'prod'}
+config = {'v': 1}, includes = None
+
+    def setup_active(c, name, scope, config, includes=None):
+        """Create v1 and make it active through the workflow."""
+        r = c.create_draft(name, scope, config, includes=includes)
+        assert r.status == 201, r
+        m = c.publish(name, r.json["version"], scope)
+>       assert m.status == 200, m
+E       AssertionError: Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}
+E         ')
+E       assert 400 == 200
+E        +  where 400 = Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}\n').status
+
+tests/acceptance/test_workflow.py:82: AssertionError
+____________________________ test_merge_stale_base _____________________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109aaba60>
+
+    def test_merge_stale_base(c, uniq):
+        name = uniq()
+>       setup_active(c, name, PROD, {"v": 1})
+
+tests/acceptance/test_workflow.py:491: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+c = <conftest.Client object at 0x1085ed9d0>, name = 't_test_merge_stale_base'
+scope = {'env': 'prod'}, config = {'v': 1}, includes = None
+
+    def setup_active(c, name, scope, config, includes=None):
+        """Create v1 and make it active through the workflow."""
+        r = c.create_draft(name, scope, config, includes=includes)
+        assert r.status == 201, r
+        m = c.publish(name, r.json["version"], scope)
+>       assert m.status == 200, m
+E       AssertionError: Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}
+E         ')
+E       assert 400 == 200
+E        +  where 400 = Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}\n').status
+
+tests/acceptance/test_workflow.py:82: AssertionError
+____________________ test_merge_revalidates_against_schema _____________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x1098c4180>
+
+    def test_merge_revalidates_against_schema(c, uniq):
+        s = uniq("schema")
+        name = uniq()
+        schema = {"type": "object", "properties": {"pool": {"type": "integer"}}}
+        assert c.post("/v1/schemas/%s" % s, {"schema": schema}).status == 201
+        c.create_draft(name, PROD, {"pool": "eight"})
+>       pid = c.propose(name, 1, PROD, author="alice", base_version=None).json["proposal_id"]
+E       KeyError: 'proposal_id'
+
+tests/acceptance/test_workflow.py:514: KeyError
+_____________ test_new_proposal_for_same_draft_supersedes_previous _____________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x1098c4220>
+
+    def test_new_proposal_for_same_draft_supersedes_previous(c, uniq):
+        name = uniq()
+        c.create_draft(name, PROD, {"a": 1})
+>       p1 = c.propose(name, 1, PROD, author="alice", base_version=None).json["proposal_id"]
+E       KeyError: 'proposal_id'
+
+tests/acceptance/test_workflow.py:526: KeyError
+________________________________ test_withdraw _________________________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x1098c4860>
+
+    def test_withdraw(c, uniq):
+        name = uniq()
+        c.create_draft(name, PROD, {"a": 1})
+>       pid = c.propose(name, 1, PROD, author="alice", base_version=None).json["proposal_id"]
+E       KeyError: 'proposal_id'
+
+tests/acceptance/test_workflow.py:539: KeyError
+___________________ test_list_proposals_sorted_and_filtered ____________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x1098c4c20>
+
+    def test_list_proposals_sorted_and_filtered(c, uniq):
+        name = uniq()
+        c.create_draft(name, PROD, {"a": 1})
+        c.create_draft(name, PROD, {"a": 2})
+        c.create_draft(name, PROD, {"a": 3})
+>       p1 = c.propose(name, 1, PROD, author="alice", base_version=None).json["proposal_id"]
+E       KeyError: 'proposal_id'
+
+tests/acceptance/test_workflow.py:567: KeyError
+_______________________ test_activate_requires_proposal ________________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109836d40>
+
+    def test_activate_requires_proposal(c, uniq):
+        name = uniq()
+        c.create_draft(name, PROD, {"a": 1})
+        r = c.post("/v1/configs/%s/1:activate" % name, {"scope": PROD})
+>       assert_error(r, 409, "approval_required")
+
+tests/acceptance/test_workflow.py:605: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+resp = Response(200, b'{"active":true,"name":"t_test_activate_requires_proposal","scope":{"env":"prod"},"version":1}\n')
+status = 409, code = 'approval_required'
+
+    def assert_error(resp, status, code=None):
+>       assert resp.status == status, resp
+E       AssertionError: Response(200, b'{"active":true,"name":"t_test_activate_requires_proposal","scope":{"env":"prod"},"version":1}
+E         ')
+E       assert 200 == 409
+E        +  where 200 = Response(200, b'{"active":true,"name":"t_test_activate_requires_proposal","scope":{"env":"prod"},"version":1}\n').status
+
+tests/acceptance/test_workflow.py:9: AssertionError
+______________ test_activate_with_approved_proposal_equals_merge _______________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109836340>
+
+    def test_activate_with_approved_proposal_equals_merge(c, uniq):
+        name = uniq()
+>       setup_active(c, name, PROD, {"a": 1})
+
+tests/acceptance/test_workflow.py:617: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+c = <conftest.Client object at 0x1085ed9d0>
+name = 't_test_activate_with_approved_proposal_equals_merge'
+scope = {'env': 'prod'}, config = {'a': 1}, includes = None
+
+    def setup_active(c, name, scope, config, includes=None):
+        """Create v1 and make it active through the workflow."""
+        r = c.create_draft(name, scope, config, includes=includes)
+        assert r.status == 201, r
+        m = c.publish(name, r.json["version"], scope)
+>       assert m.status == 200, m
+E       AssertionError: Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}
+E         ')
+E       assert 400 == 200
+E        +  where 400 = Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}\n').status
+
+tests/acceptance/test_workflow.py:82: AssertionError
+_______________________ test_rollback_requires_proposal ________________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109834ea0>
+
+    def test_rollback_requires_proposal(c, uniq):
+        name = uniq()
+>       setup_active(c, name, PROD, {"a": 1})
+
+tests/acceptance/test_workflow.py:634: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+c = <conftest.Client object at 0x1085ed9d0>
+name = 't_test_rollback_requires_proposal', scope = {'env': 'prod'}
+config = {'a': 1}, includes = None
+
+    def setup_active(c, name, scope, config, includes=None):
+        """Create v1 and make it active through the workflow."""
+        r = c.create_draft(name, scope, config, includes=includes)
+        assert r.status == 201, r
+        m = c.publish(name, r.json["version"], scope)
+>       assert m.status == 200, m
+E       AssertionError: Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}
+E         ')
+E       assert 400 == 200
+E        +  where 400 = Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}\n').status
+
+tests/acceptance/test_workflow.py:82: AssertionError
+__________________________ test_diffs_config_changes ___________________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x109837b00>
+
+    def test_diffs_config_changes(c, uniq):
+        name = uniq()
+>       setup_active(c, name, PROD, {"db": {"pool": 4, "host": "h"}, "old": 1})
+
+tests/acceptance/test_workflow.py:651: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+c = <conftest.Client object at 0x1085ed9d0>
+name = 't_test_diffs_config_changes', scope = {'env': 'prod'}
+config = {'db': {'host': 'h', 'pool': 4}, 'old': 1}, includes = None
+
+    def setup_active(c, name, scope, config, includes=None):
+        """Create v1 and make it active through the workflow."""
+        r = c.create_draft(name, scope, config, includes=includes)
+        assert r.status == 201, r
+        m = c.publish(name, r.json["version"], scope)
+>       assert m.status == 200, m
+E       AssertionError: Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}
+E         ')
+E       assert 400 == 200
+E        +  where 400 = Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}\n').status
+
+tests/acceptance/test_workflow.py:82: AssertionError
+_______________ test_diffs_canonical_values_and_pointer_escaping _______________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x1098c5260>
+
+    def test_diffs_canonical_values_and_pointer_escaping(c, uniq):
+        name = uniq()
+>       setup_active(c, name, PROD, {"a/b": 1, "obj": {"z": 1, "a": [1, 2]}})
+
+tests/acceptance/test_workflow.py:669: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+c = <conftest.Client object at 0x1085ed9d0>
+name = 't_test_diffs_canonical_values_and_pointer_escaping'
+scope = {'env': 'prod'}, config = {'a/b': 1, 'obj': {'a': [1, 2], 'z': 1}}
+includes = None
+
+    def setup_active(c, name, scope, config, includes=None):
+        """Create v1 and make it active through the workflow."""
+        r = c.create_draft(name, scope, config, includes=includes)
+        assert r.status == 201, r
+        m = c.publish(name, r.json["version"], scope)
+>       assert m.status == 200, m
+E       AssertionError: Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}
+E         ')
+E       assert 400 == 200
+E        +  where 400 = Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}\n').status
+
+tests/acceptance/test_workflow.py:82: AssertionError
+_______________________ test_diffs_empty_when_identical ________________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x1098c4fe0>
+
+    def test_diffs_empty_when_identical(c, uniq):
+        name = uniq()
+>       setup_active(c, name, PROD, {"a": 1})
+
+tests/acceptance/test_workflow.py:686: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+c = <conftest.Client object at 0x1085ed9d0>
+name = 't_test_diffs_empty_when_identical', scope = {'env': 'prod'}
+config = {'a': 1}, includes = None
+
+    def setup_active(c, name, scope, config, includes=None):
+        """Create v1 and make it active through the workflow."""
+        r = c.create_draft(name, scope, config, includes=includes)
+        assert r.status == 201, r
+        m = c.publish(name, r.json["version"], scope)
+>       assert m.status == 200, m
+E       AssertionError: Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}
+E         ')
+E       assert 400 == 200
+E        +  where 400 = Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}\n').status
+
+tests/acceptance/test_workflow.py:82: AssertionError
+_________________ test_diffs_first_proposal_against_empty_base _________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x1098c44a0>
+
+    def test_diffs_first_proposal_against_empty_base(c, uniq):
+        name = uniq()
+        c.create_draft(name, PROD, {"b": 2, "a": 1})
+        r = c.propose(name, 1, PROD, base_version=None)
+>       assert r.status == 201, r
+E       AssertionError: Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}
+E         ')
+E       assert 400 == 201
+E        +  where 400 = Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}\n').status
+
+tests/acceptance/test_workflow.py:698: AssertionError
+_________________________ test_diffs_includes_changes __________________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x1098c4040>
+
+    def test_diffs_includes_changes(c, uniq):
+        inc_a = uniq("a")
+        inc_b = uniq("b")
+        app = uniq("app")
+>       setup_active(c, inc_a, PROD, {"x": 1})
+
+tests/acceptance/test_workflow.py:711: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+c = <conftest.Client object at 0x1085ed9d0>
+name = 't_test_diffs_includes_changes_a', scope = {'env': 'prod'}
+config = {'x': 1}, includes = None
+
+    def setup_active(c, name, scope, config, includes=None):
+        """Create v1 and make it active through the workflow."""
+        r = c.create_draft(name, scope, config, includes=includes)
+        assert r.status == 201, r
+        m = c.publish(name, r.json["version"], scope)
+>       assert m.status == 200, m
+E       AssertionError: Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}
+E         ')
+E       assert 400 == 200
+E        +  where 400 = Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}\n').status
+
+tests/acceptance/test_workflow.py:82: AssertionError
+__________________________ test_diffs_include_removed __________________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x1098c5800>
+
+    def test_diffs_include_removed(c, uniq):
+        inc = uniq("inc")
+        app = uniq("app")
+>       setup_active(c, inc, PROD, {"x": 1})
+
+tests/acceptance/test_workflow.py:743: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+c = <conftest.Client object at 0x1085ed9d0>
+name = 't_test_diffs_include_removed_inc', scope = {'env': 'prod'}
+config = {'x': 1}, includes = None
+
+    def setup_active(c, name, scope, config, includes=None):
+        """Create v1 and make it active through the workflow."""
+        r = c.create_draft(name, scope, config, includes=includes)
+        assert r.status == 201, r
+        m = c.publish(name, r.json["version"], scope)
+>       assert m.status == 200, m
+E       AssertionError: Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}
+E         ')
+E       assert 400 == 200
+E        +  where 400 = Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}\n').status
+
+tests/acceptance/test_workflow.py:82: AssertionError
+_________________________ test_example_flow_end_to_end _________________________
+
+c = <conftest.Client object at 0x1085ed9d0>
+uniq = <function uniq.<locals>.<lambda> at 0x1098c5b20>
+
+    def test_example_flow_end_to_end(c, uniq):
+        base = uniq("base")
+        app = uniq("billing")
+>       setup_active(c, base, PROD, {"db": {"host": "prod.db", "pool": 4}})
+
+tests/acceptance/test_workflow.py:763: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+c = <conftest.Client object at 0x1085ed9d0>
+name = 't_test_example_flow_end_to_end_base', scope = {'env': 'prod'}
+config = {'db': {'host': 'prod.db', 'pool': 4}}, includes = None
+
+    def setup_active(c, name, scope, config, includes=None):
+        """Create v1 and make it active through the workflow."""
+        r = c.create_draft(name, scope, config, includes=includes)
+        assert r.status == 201, r
+        m = c.publish(name, r.json["version"], scope)
+>       assert m.status == 200, m
+E       AssertionError: Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}
+E         ')
+E       assert 400 == 200
+E        +  where 400 = Response(400, b'{"error":{"code":"invalid_input","details":{"version":"1:propose"},"message":"version must be a positive integer"}}\n').status
+
+tests/acceptance/test_workflow.py:82: AssertionError
+- generated xml file: /var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/junit.xml -
+=========================== short test summary info ============================
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_config_service.py::test_create_first_version
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_config_service.py::test_create_increments_versions
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_config_service.py::test_create_identical_body_never_activates
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_config_service.py::test_inherits_active_fills_omitted_includes
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_config_service.py::test_list_versions_sorted_with_drafts
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_config_service.py::test_activate_version
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_config_service.py::test_new_version_after_activate_is_draft
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_config_service.py::test_rollback_without_proposal_requires_approval
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_config_service.py::test_resolve_uses_current_active_of_include
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_config_service.py::test_resolve_follows_active_not_latest_draft
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_config_service.py::test_cycle_self_include
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_config_service.py::test_cycle_two_configs
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_schemas.py::test_raw_yaml_spec_example
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_schemas.py::test_validate_does_not_change_state
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_created_version_is_draft_and_not_active
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_new_draft_does_not_change_active
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_policy_defaults
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_policy_set_and_get
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_policy_required_approvals_out_of_range
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_propose_returns_full_document
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_first_proposal_without_active_version
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_proposal_ids_globally_monotonic
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_propose_stale_base
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_propose_non_draft_version_conflict
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_propose_missing_version
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_propose_schema_validation_failed
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_propose_resolved_schema_validation_failed
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_propose_metadata_limits
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_review_quorum_transitions
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_same_actor_counts_once
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_actor_case_sensitive
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_rejection_blocks_and_clearing_reevaluates
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_rejection_clear_back_to_open
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_author_cannot_self_approve_by_default
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_author_self_approval_allowed_by_policy
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_allowed_reviewers_enforced
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_policy_snapshot_taken_at_proposal_time
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_review_idempotent
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_review_invalid_input
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_merge_approved_proposal
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_merge_not_approved
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_merge_supersedes_other_open_proposals
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_merge_stale_base
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_merge_revalidates_against_schema
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_new_proposal_for_same_draft_supersedes_previous
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_withdraw
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_list_proposals_sorted_and_filtered
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_activate_requires_proposal
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_activate_with_approved_proposal_equals_merge
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_rollback_requires_proposal
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_diffs_config_changes
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_diffs_canonical_values_and_pointer_escaping
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_diffs_empty_when_identical
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_diffs_first_proposal_against_empty_base
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_diffs_includes_changes
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_diffs_include_removed
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2sf597xi/ws/test_workflow.py::test_example_flow_end_to_end
+57 failed, 146 passed in 1.35s

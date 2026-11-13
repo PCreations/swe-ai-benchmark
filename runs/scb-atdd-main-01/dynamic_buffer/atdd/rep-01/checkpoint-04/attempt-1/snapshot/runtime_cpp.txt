@@ -1,0 +1,1433 @@
+// Generated streaming preprocessor (do not edit by hand).
+#include "dynamic_preprocessor.h"
+
+#include <cerrno>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <algorithm>
+#include <deque>
+#include <filesystem>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <sys/types.h>
+
+namespace __MODULE__ {
+namespace {
+
+namespace fs = std::filesystem;
+
+const char* const SPEC_JSON = R"__DPSPEC__(__SPEC_JSON__)__DPSPEC__";
+const char* const SPEC_HASH = "__SPEC_HASH__";
+
+// ---------------------------------------------------------------------------
+// value helpers
+// ---------------------------------------------------------------------------
+Value mk_null() { Value v; v.type = ValueType::Null; v.bool_value = false; v.int_value = 0; v.double_value = 0; return v; }
+Value mk_bool(bool b) { Value v = mk_null(); v.type = ValueType::Bool; v.bool_value = b; return v; }
+Value mk_int(long long i) { Value v = mk_null(); v.type = ValueType::Int; v.int_value = i; return v; }
+Value mk_dbl(double d) { Value v = mk_null(); v.type = ValueType::Double; v.double_value = d; return v; }
+Value mk_str(std::string s) { Value v = mk_null(); v.type = ValueType::String; v.string_value = std::move(s); return v; }
+
+struct Num {
+    bool is_int;
+    long long i;
+    double d;
+    double f() const { return is_int ? (double)i : d; }
+};
+Num ni(long long i) { return Num{true, i, 0.0}; }
+Num nd(double d) { return Num{false, 0, d}; }
+Num nadd(const Num& a, const Num& b) { return (a.is_int && b.is_int) ? ni(a.i + b.i) : nd(a.f() + b.f()); }
+Num nmul(const Num& a, const Num& b) { return (a.is_int && b.is_int) ? ni(a.i * b.i) : nd(a.f() * b.f()); }
+Num ndiv(const Num& a, const Num& b) { return nd(a.f() / b.f()); }
+int ncmp(const Num& a, const Num& b) {
+    if (a.is_int && b.is_int) return a.i < b.i ? -1 : (a.i > b.i ? 1 : 0);
+    double x = a.f(), y = b.f();
+    return x < y ? -1 : (x > y ? 1 : 0);
+}
+bool neq(const Num& a, const Num& b) {
+    if (a.is_int && b.is_int) return a.i == b.i;
+    return a.f() == b.f();
+}
+
+std::string py_repr(double d) {
+    if (std::isnan(d)) return "nan";
+    if (std::isinf(d)) return d > 0 ? "inf" : "-inf";
+    if (d == 0) return std::signbit(d) ? "-0.0" : "0.0";
+    char buf[64];
+    for (int prec = 1; prec <= 17; ++prec) {
+        std::snprintf(buf, sizeof buf, "%.*e", prec - 1, d);
+        if (std::strtod(buf, nullptr) == d) break;
+    }
+    std::string s(buf);
+    bool neg = false;
+    if (!s.empty() && s[0] == '-') { neg = true; s.erase(0, 1); }
+    size_t e = s.find('e');
+    std::string mant = s.substr(0, e);
+    int ex = std::atoi(s.c_str() + e + 1);
+    std::string digits;
+    for (char c : mant) if (c != '.') digits += c;
+    while (digits.size() > 1 && digits.back() == '0') digits.pop_back();
+    int decpt = ex + 1;
+    std::string r;
+    if (decpt <= -4 || decpt > 16) {
+        r = digits.substr(0, 1);
+        if (digits.size() > 1) r += "." + digits.substr(1);
+        int ax = ex < 0 ? -ex : ex;
+        char eb[16];
+        std::snprintf(eb, sizeof eb, "e%c%02d", ex < 0 ? '-' : '+', ax);
+        r += eb;
+    } else if (decpt <= 0) {
+        r = "0." + std::string((size_t)(-decpt), '0') + digits;
+    } else if ((size_t)decpt >= digits.size()) {
+        r = digits + std::string((size_t)decpt - digits.size(), '0') + ".0";
+    } else {
+        r = digits.substr(0, (size_t)decpt) + "." + digits.substr((size_t)decpt);
+    }
+    return neg ? "-" + r : r;
+}
+
+bool is_num(const Value& v) { return v.type == ValueType::Int || v.type == ValueType::Double; }
+Num as_num(const Value& v) { return v.type == ValueType::Int ? ni(v.int_value) : nd(v.double_value); }
+Value num_val(const Num& n) { return n.is_int ? mk_int(n.i) : mk_dbl(n.d); }
+
+// --- unicode helpers ------------------------------------------------------
+bool decode_cp(const std::string& s, size_t i, uint32_t& cp, size_t& len) {
+    unsigned char c = (unsigned char)s[i];
+    if (c < 0x80) { cp = c; len = 1; return true; }
+    int n = (c >= 0xF0) ? 4 : (c >= 0xE0) ? 3 : (c >= 0xC0) ? 2 : 0;
+    if (n == 0 || i + n > s.size()) { cp = c; len = 1; return false; }
+    cp = c & (0xFF >> (n + 1));
+    for (int k = 1; k < n; ++k) cp = (cp << 6) | ((unsigned char)s[i + k] & 0x3F);
+    len = (size_t)n;
+    return true;
+}
+void encode_cp(uint32_t cp, std::string& o) {
+    if (cp < 0x80) o += (char)cp;
+    else if (cp < 0x800) { o += (char)(0xC0 | (cp >> 6)); o += (char)(0x80 | (cp & 0x3F)); }
+    else if (cp < 0x10000) { o += (char)(0xE0 | (cp >> 12)); o += (char)(0x80 | ((cp >> 6) & 0x3F)); o += (char)(0x80 | (cp & 0x3F)); }
+    else { o += (char)(0xF0 | (cp >> 18)); o += (char)(0x80 | ((cp >> 12) & 0x3F)); o += (char)(0x80 | ((cp >> 6) & 0x3F)); o += (char)(0x80 | (cp & 0x3F)); }
+}
+bool is_space_cp(uint32_t c) {
+    return (c >= 0x09 && c <= 0x0D) || (c >= 0x1C && c <= 0x20) || c == 0x85 || c == 0xA0 ||
+           c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 ||
+           c == 0x202F || c == 0x205F || c == 0x3000;
+}
+std::string py_strip(const std::string& s) {
+    std::vector<std::pair<size_t, size_t>> cps;  // (start, len)
+    std::vector<bool> sp;
+    for (size_t i = 0; i < s.size();) {
+        uint32_t cp; size_t len;
+        decode_cp(s, i, cp, len);
+        cps.push_back({i, len});
+        sp.push_back(is_space_cp(cp));
+        i += len;
+    }
+    size_t a = 0, b = cps.size();
+    while (a < b && sp[a]) ++a;
+    while (b > a && sp[b - 1]) --b;
+    if (a >= b) return "";
+    size_t start = cps[a].first, end = cps[b - 1].first + cps[b - 1].second;
+    return s.substr(start, end - start);
+}
+uint32_t lower_cp(uint32_t c) {
+    if (c >= 'A' && c <= 'Z') return c + 32;
+    if (c < 0x80) return c;
+    if ((c >= 0xC0 && c <= 0xDE && c != 0xD7)) return c + 32;
+    if (c >= 0x391 && c <= 0x3A9 && c != 0x3A2) return c + 32;
+    if (c >= 0x410 && c <= 0x42F) return c + 32;
+    if (c >= 0x400 && c <= 0x40F) return c + 80;
+    if (c >= 0x100 && c <= 0x17F && c != 0x130 && c != 0x131 && c != 0x138 && c != 0x149 && c != 0x178 && c != 0x17F) {
+        bool even_upper = (c < 0x138) || (c > 0x148 && c < 0x178);
+        if (even_upper) return (c % 2 == 0) ? c + 1 : c;
+        return (c % 2 == 1) ? c + 1 : c;
+    }
+    if (c == 0x178) return 0xFF;
+    return c;
+}
+uint32_t upper_cp(uint32_t c) {
+    if (c >= 'a' && c <= 'z') return c - 32;
+    if (c < 0x80) return c;
+    if ((c >= 0xE0 && c <= 0xFE && c != 0xF7)) return c - 32;
+    if (c == 0xFF) return 0x178;
+    if (c == 0xB5) return 0x39C;
+    if (c >= 0x3B1 && c <= 0x3C9 && c != 0x3C2) return c - 32;
+    if (c == 0x3C2) return 0x3A3;
+    if (c >= 0x430 && c <= 0x44F) return c - 32;
+    if (c >= 0x450 && c <= 0x45F) return c - 80;
+    if (c >= 0x100 && c <= 0x17F && c != 0x130 && c != 0x131 && c != 0x138 && c != 0x149 && c != 0x178 && c != 0x17F) {
+        bool even_upper = (c < 0x138) || (c > 0x148 && c < 0x178);
+        if (even_upper) return (c % 2 == 1) ? c - 1 : c;
+        return (c % 2 == 0) ? c - 1 : c;
+    }
+    return c;
+}
+std::string map_case(const std::string& s, bool upper) {
+    std::string o;
+    o.reserve(s.size());
+    for (size_t i = 0; i < s.size();) {
+        uint32_t cp; size_t len;
+        bool ok = decode_cp(s, i, cp, len);
+        if (!ok) { o += s[i]; i += 1; continue; }
+        if (upper && cp == 0xDF) { o += "SS"; i += len; continue; }
+        encode_cp(upper ? upper_cp(cp) : lower_cp(cp), o);
+        i += len;
+    }
+    return o;
+}
+
+bool match_int(const std::string& s) {
+    size_t i = 0;
+    if (i < s.size() && (s[i] == '+' || s[i] == '-')) ++i;
+    size_t st = i;
+    while (i < s.size() && s[i] >= '0' && s[i] <= '9') ++i;
+    return i > st && i == s.size();
+}
+bool match_num(const std::string& s) {
+    size_t i = 0, n = s.size();
+    auto dig = [&](size_t k) { return k < n && s[k] >= '0' && s[k] <= '9'; };
+    if (i < n && (s[i] == '+' || s[i] == '-')) ++i;
+    if (dig(i)) {
+        while (dig(i)) ++i;
+        if (i < n && s[i] == '.') { ++i; while (dig(i)) ++i; }
+    } else if (i < n && s[i] == '.' && dig(i + 1)) {
+        ++i;
+        while (dig(i)) ++i;
+    } else {
+        return false;
+    }
+    if (i < n && (s[i] == 'e' || s[i] == 'E')) {
+        size_t j = i + 1;
+        if (j < n && (s[j] == '+' || s[j] == '-')) ++j;
+        if (!dig(j)) return false;
+        while (dig(j)) ++j;
+        i = j;
+    }
+    return i == n;
+}
+
+std::optional<Num> to_num(const Value& v) {
+    if (is_num(v)) return as_num(v);
+    if (v.type == ValueType::String) {
+        std::string s = py_strip(v.string_value);
+        if (match_num(s)) {
+            if (match_int(s)) {
+                errno = 0;
+                long long x = std::strtoll(s.c_str(), nullptr, 10);
+                if (errno == 0) return ni(x);
+                return nd(std::strtod(s.c_str(), nullptr));
+            }
+            return nd(std::strtod(s.c_str(), nullptr));
+        }
+    }
+    return std::nullopt;
+}
+
+std::string to_str(const Value& v) {
+    switch (v.type) {
+        case ValueType::Null: return "";
+        case ValueType::Bool: return v.bool_value ? "true" : "false";
+        case ValueType::Int: return std::to_string(v.int_value);
+        case ValueType::Double: return py_repr(v.double_value);
+        case ValueType::String: return v.string_value;
+    }
+    return "";
+}
+
+bool same(const Value& a, const Value& b) {
+    if (a.type == ValueType::Bool || b.type == ValueType::Bool)
+        return a.type == b.type && a.bool_value == b.bool_value;
+    if (a.type == ValueType::Null || b.type == ValueType::Null)
+        return a.type == b.type;
+    if (is_num(a) && is_num(b)) return neq(as_num(a), as_num(b));
+    return a.type == b.type && a.string_value == b.string_value;
+}
+
+// ---------------------------------------------------------------------------
+// JSON tree / parser / writer
+// ---------------------------------------------------------------------------
+struct J {
+    enum K { NUL, BOOL, INT, DBL, STR, ARR, OBJ } k = NUL;
+    bool b = false;
+    long long i = 0;
+    double d = 0;
+    std::string s;
+    std::vector<J> a;
+    std::vector<std::pair<std::string, J>> o;
+
+    const J* get(const std::string& key) const {
+        for (const auto& p : o) if (p.first == key) return &p.second;
+        return nullptr;
+    }
+    const J& operator[](const std::string& key) const {
+        static const J nul;
+        const J* p = get(key);
+        return p ? *p : nul;
+    }
+    long long as_ll() const { return k == INT ? i : (k == DBL ? (long long)d : 0); }
+};
+
+void write_str(const std::string& s, std::string& o) {
+    o += '"';
+    for (unsigned char c : s) {
+        if (c == '"') o += "\\\"";
+        else if (c == '\\') o += "\\\\";
+        else if (c == '\n') o += "\\n";
+        else if (c == '\r') o += "\\r";
+        else if (c == '\t') o += "\\t";
+        else if (c < 0x20) { char b[8]; std::snprintf(b, sizeof b, "\\u%04x", c); o += b; }
+        else o += (char)c;
+    }
+    o += '"';
+}
+
+void write_json(const J& j, std::string& o) {
+    switch (j.k) {
+        case J::NUL: o += "null"; break;
+        case J::BOOL: o += j.b ? "true" : "false"; break;
+        case J::INT: o += std::to_string(j.i); break;
+        case J::DBL: o += py_repr(j.d); break;
+        case J::STR: write_str(j.s, o); break;
+        case J::ARR:
+            o += '[';
+            for (size_t x = 0; x < j.a.size(); ++x) { if (x) o += ','; write_json(j.a[x], o); }
+            o += ']';
+            break;
+        case J::OBJ:
+            o += '{';
+            for (size_t x = 0; x < j.o.size(); ++x) {
+                if (x) o += ',';
+                write_str(j.o[x].first, o);
+                o += ':';
+                write_json(j.o[x].second, o);
+            }
+            o += '}';
+            break;
+    }
+}
+
+struct JParser {
+    const std::string& s;
+    size_t p = 0;
+    explicit JParser(const std::string& str) : s(str) {}
+
+    [[noreturn]] void fail() { throw std::runtime_error("invalid JSON"); }
+    void ws() { while (p < s.size() && (s[p] == ' ' || s[p] == '\t' || s[p] == '\n' || s[p] == '\r')) ++p; }
+    bool lit(const char* w) {
+        size_t n = std::strlen(w);
+        if (s.compare(p, n, w) == 0) { p += n; return true; }
+        return false;
+    }
+    uint32_t hex4() {
+        if (p + 4 > s.size()) fail();
+        uint32_t v = 0;
+        for (int k = 0; k < 4; ++k) {
+            char c = s[p++];
+            v <<= 4;
+            if (c >= '0' && c <= '9') v |= (uint32_t)(c - '0');
+            else if (c >= 'a' && c <= 'f') v |= (uint32_t)(c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F') v |= (uint32_t)(c - 'A' + 10);
+            else fail();
+        }
+        return v;
+    }
+    std::string str() {
+        if (s[p] != '"') fail();
+        ++p;
+        std::string o;
+        while (true) {
+            if (p >= s.size()) fail();
+            char c = s[p++];
+            if (c == '"') break;
+            if (c != '\\') { o += c; continue; }
+            if (p >= s.size()) fail();
+            char e = s[p++];
+            switch (e) {
+                case '"': o += '"'; break;
+                case '\\': o += '\\'; break;
+                case '/': o += '/'; break;
+                case 'b': o += '\b'; break;
+                case 'f': o += '\f'; break;
+                case 'n': o += '\n'; break;
+                case 'r': o += '\r'; break;
+                case 't': o += '\t'; break;
+                case 'u': {
+                    uint32_t cp = hex4();
+                    if (cp >= 0xD800 && cp <= 0xDBFF && p + 6 <= s.size() && s[p] == '\\' && s[p + 1] == 'u') {
+                        size_t save = p;
+                        p += 2;
+                        uint32_t lo = hex4();
+                        if (lo >= 0xDC00 && lo <= 0xDFFF) cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                        else p = save;
+                    }
+                    encode_cp(cp, o);
+                    break;
+                }
+                default: fail();
+            }
+        }
+        return o;
+    }
+    J value() {
+        ws();
+        if (p >= s.size()) fail();
+        J j;
+        char c = s[p];
+        if (c == '{') {
+            ++p;
+            j.k = J::OBJ;
+            ws();
+            if (p < s.size() && s[p] == '}') { ++p; return j; }
+            while (true) {
+                ws();
+                if (p >= s.size()) fail();
+                std::string key = str();
+                ws();
+                if (p >= s.size() || s[p] != ':') fail();
+                ++p;
+                J v = value();
+                bool replaced = false;
+                for (auto& kv : j.o) if (kv.first == key) { kv.second = v; replaced = true; break; }
+                if (!replaced) j.o.emplace_back(std::move(key), std::move(v));
+                ws();
+                if (p < s.size() && s[p] == ',') { ++p; continue; }
+                if (p < s.size() && s[p] == '}') { ++p; break; }
+                fail();
+            }
+            return j;
+        }
+        if (c == '[') {
+            ++p;
+            j.k = J::ARR;
+            ws();
+            if (p < s.size() && s[p] == ']') { ++p; return j; }
+            while (true) {
+                j.a.push_back(value());
+                ws();
+                if (p < s.size() && s[p] == ',') { ++p; continue; }
+                if (p < s.size() && s[p] == ']') { ++p; break; }
+                fail();
+            }
+            return j;
+        }
+        if (c == '"') { j.k = J::STR; j.s = str(); return j; }
+        if (lit("true")) { j.k = J::BOOL; j.b = true; return j; }
+        if (lit("false")) { j.k = J::BOOL; j.b = false; return j; }
+        if (lit("null")) { j.k = J::NUL; return j; }
+        if (lit("NaN")) { j.k = J::DBL; j.d = NAN; return j; }
+        if (lit("Infinity")) { j.k = J::DBL; j.d = INFINITY; return j; }
+        if (lit("-Infinity")) { j.k = J::DBL; j.d = -INFINITY; return j; }
+        size_t st = p;
+        bool flt = false;
+        if (p < s.size() && s[p] == '-') ++p;
+        while (p < s.size()) {
+            char d = s[p];
+            if (d >= '0' && d <= '9') { ++p; continue; }
+            if (d == '.' || d == 'e' || d == 'E' || d == '+' || d == '-') { flt = true; ++p; continue; }
+            break;
+        }
+        if (p == st) fail();
+        std::string num = s.substr(st, p - st);
+        if (!flt) {
+            errno = 0;
+            long long x = std::strtoll(num.c_str(), nullptr, 10);
+            if (errno == 0) { j.k = J::INT; j.i = x; return j; }
+        }
+        j.k = J::DBL;
+        j.d = std::strtod(num.c_str(), nullptr);
+        return j;
+    }
+    J parse_all() {
+        J v = value();
+        ws();
+        if (p != s.size()) fail();
+        return v;
+    }
+};
+
+J parse_json(const std::string& s) {
+    JParser jp(s);
+    return jp.parse_all();
+}
+
+Value j2v(const J& j) {
+    switch (j.k) {
+        case J::NUL: return mk_null();
+        case J::BOOL: return mk_bool(j.b);
+        case J::INT: return mk_int(j.i);
+        case J::DBL: return mk_dbl(j.d);
+        case J::STR: return mk_str(j.s);
+        default: {
+            std::string o;
+            write_json(j, o);
+            return mk_str(o);
+        }
+    }
+}
+J v2j(const Value& v) {
+    J j;
+    switch (v.type) {
+        case ValueType::Null: j.k = J::NUL; break;
+        case ValueType::Bool: j.k = J::BOOL; j.b = v.bool_value; break;
+        case ValueType::Int: j.k = J::INT; j.i = v.int_value; break;
+        case ValueType::Double: j.k = J::DBL; j.d = v.double_value; break;
+        case ValueType::String: j.k = J::STR; j.s = v.string_value; break;
+    }
+    return j;
+}
+Num j2num(const J& j) { return j.k == J::INT ? ni(j.i) : nd(j.k == J::DBL ? j.d : 0.0); }
+J num2j(const Num& n) { J j; if (n.is_int) { j.k = J::INT; j.i = n.i; } else { j.k = J::DBL; j.d = n.d; } return j; }
+J mk_jint(long long x) { J j; j.k = J::INT; j.i = x; return j; }
+J mk_jbool(bool b) { J j; j.k = J::BOOL; j.b = b; return j; }
+J mk_jstr(const std::string& s) { J j; j.k = J::STR; j.s = s; return j; }
+
+J row2j(const Row& r) {
+    J j;
+    j.k = J::OBJ;
+    for (const auto& kv : r) j.o.emplace_back(kv.first, v2j(kv.second));
+    return j;
+}
+Row j2row(const J& j) {
+    Row r;
+    for (const auto& kv : j.o) r[kv.first] = j2v(kv.second);
+    return r;
+}
+
+// ---------------------------------------------------------------------------
+// spec interpretation
+// ---------------------------------------------------------------------------
+const J& spec() {
+    static const J s = parse_json(SPEC_JSON);
+    return s;
+}
+bool delim_format() {
+    static const bool d = spec()["format"].s == "csv" || spec()["format"].s == "tsv";
+    return d;
+}
+
+Value rget(const Row& r, const std::string& k) {
+    auto it = r.find(k);
+    return it == r.end() ? mk_null() : it->second;
+}
+
+std::string str_ops(std::string s, const J& ops) {
+    for (const J& op : ops.a) {
+        if (op.s == "strip") s = py_strip(s);
+        else if (op.s == "lower") s = map_case(s, false);
+        else if (op.s == "upper") s = map_case(s, true);
+    }
+    return s;
+}
+
+bool atom(const J& a, const Row& row) {
+    Value v = rget(row, a["col"].s);
+    const std::string& cmp = a["cmp"].s;
+    const J& num = a["num"];
+    if (num.k == J::BOOL && num.b) {
+        std::optional<Num> x;
+        if (delim_format()) x = to_num(v);
+        else if (is_num(v)) x = as_num(v);
+        if (!x) return false;
+        Num c = j2num(a["value"]);
+        if (cmp == "<") return ncmp(*x, c) < 0;
+        if (cmp == "<=") return ncmp(*x, c) <= 0;
+        if (cmp == ">") return ncmp(*x, c) > 0;
+        if (cmp == ">=") return ncmp(*x, c) >= 0;
+        if (cmp == "==") return neq(*x, c);
+        if (cmp == "!=") return !neq(*x, c);
+        return false;
+    }
+    bool eq = same(v, j2v(a["value"]));
+    return cmp == "==" ? eq : !eq;
+}
+
+struct Ctx {
+    const Row* r[3];
+};
+
+bool ev(const J& a, const Ctx& ctx) {
+    long long at = a["at"].as_ll();
+    const Row* other = ctx.r[1 + at];
+    if (a["op"].s == "samecol") {
+        const std::string& col = a["col"].s;
+        bool eq = other != nullptr && same(rget(*ctx.r[1], col), rget(*other, col));
+        return a["cmp"].s == "==" ? eq : !eq;
+    }
+    static const Row empty;
+    return atom(a, other ? *other : empty);
+}
+
+bool pred(const J& p, const Ctx& ctx) {
+    const std::string& op = p["op"].s;
+    if (op == "true") return true;
+    if (op == "false") return false;
+    if (op == "atom" || op == "samecol") return ev(p, ctx);
+    if (op == "and") { for (const J& q : p["args"].a) if (!pred(q, ctx)) return false; return true; }
+    if (op == "or") { for (const J& q : p["args"].a) if (pred(q, ctx)) return true; return false; }
+    if (op == "not") return !pred(p["arg"], ctx);
+    return true;
+}
+
+Value fmt_num(const Num& y, bool int_out, bool as_str) {
+    Value v;
+    if (int_out && (y.is_int || std::fabs(y.d - std::round(y.d)) < 1e-9)) {
+        v = y.is_int ? mk_int(y.i) : mk_int((long long)std::llround(y.d));
+    } else {
+        v = mk_dbl(y.f());
+    }
+    if (as_str) return mk_str(to_str(v));
+    return v;
+}
+
+std::vector<std::string> py_split(const std::string& s, const std::string& sep) {
+    std::vector<std::string> out;
+    if (sep.empty()) { out.push_back(s); return out; }
+    size_t i = 0;
+    while (true) {
+        size_t j = s.find(sep, i);
+        if (j == std::string::npos) { out.push_back(s.substr(i)); break; }
+        out.push_back(s.substr(i, j - i));
+        i = j + sep.size();
+    }
+    return out;
+}
+
+Value col_value(const J& t, const Row& row) {
+    const std::string& k = t["kind"].s;
+    if (k == "copy") return rget(row, t["src"].s);
+    if (k == "const") return j2v(t["value"]);
+    if (k == "str") {
+        Value v = rget(row, t["src"].s);
+        if (t["prefix"].s.empty() && t["suffix"].s.empty() && v.type != ValueType::String) return v;
+        return mk_str(t["prefix"].s + str_ops(to_str(v), t["ops"]) + t["suffix"].s);
+    }
+    if (k == "linear") {
+        std::optional<Num> x = to_num(rget(row, t["src"].s));
+        bool as_str = t["as_str"].b;
+        if (!x) return as_str ? mk_str("") : mk_null();
+        Num y = nadd(nmul(j2num(t["a"]), *x), j2num(t["b"]));
+        return fmt_num(y, t["int_out"].b, as_str);
+    }
+    if (k == "split") {
+        std::vector<std::string> parts = py_split(to_str(rget(row, t["src"].s)), t["sep"].s);
+        long long i = t["index"].as_ll();
+        if (i < 0) i += (long long)parts.size();
+        if (i >= 0 && i < (long long)parts.size()) return mk_str(str_ops(parts[(size_t)i], t["ops"]));
+        return mk_str("");
+    }
+    if (k == "concat") {
+        std::string o;
+        const J& srcs = t["srcs"];
+        for (size_t x = 0; x < srcs.a.size(); ++x) {
+            if (x) o += t["sep"].s;
+            o += to_str(rget(row, srcs.a[x].s));
+        }
+        return mk_str(o);
+    }
+    return mk_null();
+}
+
+bool is_stateful(const J& t) {
+    const std::string& k = t["kind"].s;
+    return k == "agg" || k == "fsm";
+}
+
+struct ColState {
+    Num s = ni(0);
+    long long n = 0;
+    std::deque<Num> win;
+    Value pv = mk_null();
+    bool has = false;
+    Value cur = mk_null();
+};
+
+ColState init_state(const J& t) {
+    ColState cs;
+    if (t["kind"].s == "fsm") cs.cur = j2v(t["init"]);
+    return cs;
+}
+
+J cs2j(const ColState& cs) {
+    J j;
+    j.k = J::OBJ;
+    j.o.emplace_back("s", num2j(cs.s));
+    j.o.emplace_back("n", mk_jint(cs.n));
+    J w;
+    w.k = J::ARR;
+    for (const Num& x : cs.win) w.a.push_back(num2j(x));
+    j.o.emplace_back("win", w);
+    j.o.emplace_back("pv", v2j(cs.pv));
+    j.o.emplace_back("has", mk_jbool(cs.has));
+    j.o.emplace_back("cur", v2j(cs.cur));
+    return j;
+}
+ColState j2cs(const J& j) {
+    ColState cs;
+    cs.s = j2num(j["s"]);
+    cs.n = j["n"].as_ll();
+    for (const J& x : j["win"].a) cs.win.push_back(j2num(x));
+    cs.pv = j2v(j["pv"]);
+    cs.has = j["has"].b;
+    cs.cur = j2v(j["cur"]);
+    return cs;
+}
+
+Num src_val(const J& src, const Row& row, ColState& cs) {
+    const std::string& k = src["k"].s;
+    if (k == "col") {
+        std::optional<Num> x = to_num(rget(row, src["col"].s));
+        return x ? *x : ni(0);
+    }
+    if (k == "one") return ni(1);
+    if (k == "pred") return ni(atom(src["pred"], row) ? 1 : 0);
+    int r;
+    if (k == "change") {
+        Value v = rget(row, src["col"].s);
+        r = (!cs.has || !same(v, cs.pv)) ? 1 : 0;
+        cs.pv = v;
+    } else {
+        Ctx ctx{{nullptr, &row, nullptr}};
+        bool v = pred(src["pred"], ctx);
+        bool pvb = cs.pv.type == ValueType::Bool && cs.pv.bool_value;
+        if (k == "pchange") r = (!cs.has || cs.pv.type != ValueType::Bool || v != pvb) ? 1 : 0;
+        else r = (v && !(cs.has && pvb)) ? 1 : 0;
+        cs.pv = mk_bool(v);
+    }
+    cs.has = true;
+    return ni(r);
+}
+
+Value step(const J& t, const Row& row, ColState& cs) {
+    if (t["kind"].s == "fsm") {
+        Ctx ctx{{nullptr, &row, nullptr}};
+        for (const J& rule : t["rules"].a) {
+            if (rule.a.size() >= 2 && pred(rule.a[0], ctx)) {
+                cs.cur = j2v(rule.a[1]);
+                break;
+            }
+        }
+        return cs.cur;
+    }
+    Num x = src_val(t["source"], row, cs);
+    long long w = t["window"].as_ll();
+    bool is_sum = t["agg"].s == "sum";
+    Num y;
+    if (w == 0) {
+        cs.s = nadd(cs.s, x);
+        cs.n += 1;
+        y = is_sum ? cs.s : ndiv(cs.s, ni(cs.n));
+    } else {
+        cs.win.push_back(x);
+        while ((long long)cs.win.size() > w) cs.win.pop_front();
+        Num s = ni(0);
+        for (const Num& v : cs.win) s = nadd(s, v);
+        y = is_sum ? s : ndiv(s, ni((long long)cs.win.size()));
+    }
+    return fmt_num(nadd(nmul(j2num(t["a"]), y), j2num(t["b"])), t["int_out"].b, t["as_str"].b);
+}
+
+// ---------------------------------------------------------------------------
+// input parsing
+// ---------------------------------------------------------------------------
+std::vector<std::string> parse_delim(const std::string& line, char sep) {
+    std::vector<std::string> out;
+    size_t i = 0, n = line.size();
+    while (true) {
+        if (i < n && line[i] == '"') {
+            ++i;
+            std::string buf;
+            while (i < n) {
+                char ch = line[i];
+                if (ch == '"') {
+                    if (i + 1 < n && line[i + 1] == '"') { buf += '"'; i += 2; continue; }
+                    ++i;
+                    break;
+                }
+                buf += ch;
+                ++i;
+            }
+            while (i < n && line[i] != sep) { buf += line[i]; ++i; }
+            out.push_back(buf);
+        } else {
+            size_t j = line.find(sep, i);
+            if (j == std::string::npos) j = n;
+            out.push_back(line.substr(i, j - i));
+            i = j;
+        }
+        if (i >= n) break;
+        ++i;
+        if (i == n) { out.push_back(""); break; }
+    }
+    return out;
+}
+
+std::string rstrip_crlf(std::string s) {
+    while (!s.empty() && (s.back() == '\r' || s.back() == '\n')) s.pop_back();
+    return s;
+}
+
+struct Record {
+    Row row;
+    unsigned long long end;
+};
+
+class Reader {
+public:
+    ~Reader() { close(); }
+    void close() { if (f_) { std::fclose(f_); f_ = nullptr; } }
+    void open(const std::string& path) {
+        close();
+        f_ = std::fopen(path.c_str(), "rb");
+        if (!f_) throw std::runtime_error("cannot open " + path);
+        pos_ = 0;
+        blen_ = bpos_ = 0;
+    }
+    void seek(unsigned long long off) {
+        if (fseeko(f_, (off_t)off, SEEK_SET) != 0) std::fseek(f_, 0, SEEK_END);
+        blen_ = bpos_ = 0;
+        pos_ = off;
+    }
+    // returns false on EOF with no bytes
+    bool readline(std::string& line) {
+        line.clear();
+        bool any = false;
+        while (true) {
+            int c = getc_();
+            if (c < 0) break;
+            any = true;
+            line += (char)c;
+            if (c == '\n') break;
+        }
+        return any;
+    }
+    int getc_() {
+        if (bpos_ >= blen_) {
+            blen_ = std::fread(buf_, 1, sizeof buf_, f_);
+            bpos_ = 0;
+            if (blen_ == 0) return -1;
+        }
+        ++pos_;
+        return (unsigned char)buf_[bpos_++];
+    }
+    unsigned long long pos() const { return pos_; }
+
+private:
+    std::FILE* f_ = nullptr;
+    char buf_[65536];
+    size_t blen_ = 0, bpos_ = 0;
+    unsigned long long pos_ = 0;
+};
+
+std::string hash_hex(const std::string& s) {
+    uint64_t h1 = 1469598103934665603ULL, h2 = 0x9E3779B97F4A7C15ULL;
+    for (unsigned char c : s) {
+        h1 ^= c; h1 *= 1099511628211ULL;
+        h2 ^= c; h2 *= 0x100000001B3ULL; h2 ^= (h2 >> 29);
+    }
+    char b[40];
+    std::snprintf(b, sizeof b, "%016llx%016llx", (unsigned long long)h1, (unsigned long long)h2);
+    return b;
+}
+
+// ---------------------------------------------------------------------------
+// window columns (partitioned, segmented, centered frames)
+// ---------------------------------------------------------------------------
+struct WEnt { long long seq; Value x; };
+struct PState {
+    long long seg = 0, n = 0, base = 0, nxt = 0, dc = 0;
+    Num ds = ni(0);
+    bool has_last = false;
+    Row last;
+    std::deque<WEnt> buf;
+};
+struct QEnt { bool has; Row row; long long miss; };
+
+std::string vtag(const Value& v) {
+    switch (v.type) {
+        case ValueType::Null: return "n";
+        case ValueType::Bool: return v.bool_value ? "b1" : "b0";
+        case ValueType::Int: return "f" + py_repr((double)v.int_value);
+        case ValueType::Double: return "f" + py_repr(v.double_value);
+        case ValueType::String: return "s" + v.string_value;
+    }
+    return "n";
+}
+
+int vcmp(const Value& a, const Value& b) {
+    if (is_num(a) && is_num(b)) return ncmp(as_num(a), as_num(b));
+    std::string x = to_str(a), y = to_str(b);
+    return x < y ? -1 : (x > y ? 1 : 0);
+}
+
+Value wx(const J& t, const Row& row) {
+    const J& src = t["src"];
+    if (src.k != J::STR) return mk_int(0);
+    Value v = rget(row, src.s);
+    if (t["num"].b) {
+        std::optional<Num> x = to_num(v);
+        return x ? num_val(*x) : mk_int(0);
+    }
+    return mk_str(to_str(v));
+}
+
+bool reset_hit(const J& t, const Row& row, const Row& last) {
+    for (const J& r : t["reset"].a) {
+        const std::string& k = r["t"].s;
+        if (k == "pred") {
+            Ctx ctx{{nullptr, &row, nullptr}};
+            if (pred(r["p"], ctx)) return true;
+        } else if (k == "change") {
+            for (const J& c : r["cols"].a)
+                if (!same(rget(row, c.s), rget(last, c.s))) return true;
+        } else if (k == "gap") {
+            std::optional<Num> a = to_num(rget(row, r["col"].s));
+            std::optional<Num> b = to_num(rget(last, r["col"].s));
+            if (!a || !b) continue;
+            Num d = (a->is_int && b->is_int) ? ni(a->i - b->i) : nd(a->f() - b->f());
+            if (r["abs"].b) d = d.is_int ? ni(d.i < 0 ? -d.i : d.i) : nd(std::fabs(d.d));
+            int c = ncmp(d, j2num(r["value"]));
+            if (r["cmp"].s == ">=" ? c >= 0 : c > 0) return true;
+        }
+    }
+    return false;
+}
+
+J ps2j(const PState& ps) {
+    J j;
+    j.k = J::OBJ;
+    j.o.emplace_back("seg", mk_jint(ps.seg));
+    j.o.emplace_back("n", mk_jint(ps.n));
+    j.o.emplace_back("base", mk_jint(ps.base));
+    j.o.emplace_back("nxt", mk_jint(ps.nxt));
+    j.o.emplace_back("dc", mk_jint(ps.dc));
+    j.o.emplace_back("ds", num2j(ps.ds));
+    j.o.emplace_back("last", ps.has_last ? row2j(ps.last) : J());
+    J b;
+    b.k = J::ARR;
+    for (const WEnt& e : ps.buf) {
+        J pr;
+        pr.k = J::ARR;
+        pr.a.push_back(mk_jint(e.seq));
+        pr.a.push_back(v2j(e.x));
+        b.a.push_back(pr);
+    }
+    j.o.emplace_back("buf", b);
+    return j;
+}
+PState j2ps(const J& j) {
+    PState ps;
+    ps.seg = j["seg"].as_ll();
+    ps.n = j["n"].as_ll();
+    ps.base = j["base"].as_ll();
+    ps.nxt = j["nxt"].as_ll();
+    ps.dc = j["dc"].as_ll();
+    ps.ds = j2num(j["ds"]);
+    ps.has_last = j["last"].k == J::OBJ;
+    if (ps.has_last) ps.last = j2row(j["last"]);
+    for (const J& e : j["buf"].a) {
+        if (e.a.size() < 2) continue;
+        ps.buf.push_back(WEnt{e.a[0].as_ll(), j2v(e.a[1])});
+    }
+    return ps;
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// DynamicPreprocessor implementation
+// ---------------------------------------------------------------------------
+struct DynamicPreprocessor::Impl {
+    std::size_t buffer = 1024;
+    bool use_cache = false;
+    std::string cache_dir;
+
+    bool opened = false;
+    bool finished = false;
+    bool exhausted = false;
+    std::string fmt;
+    char sep = ',';
+    std::vector<std::string> header;
+    Reader reader;
+    std::deque<Record> queue;
+    // json-array scanner state
+    int depth = 0;
+    bool in_str = false, esc = false, collecting = false;
+    std::string piece;
+
+    // persistent state
+    std::string state_path;
+    std::string abspath;
+    long long fp_size = 0, fp_mtime = 0;
+    unsigned long long offset = 0;
+    long long out_count = 0;
+    bool done = false;
+    bool has_prev = false, has_pend = false;
+    Row prev, pend;
+    std::vector<std::string> stateful_names;
+    std::map<std::string, ColState> cols;
+    long long seq = 0, q0 = 0;
+    std::deque<QEnt> q;
+    std::vector<std::pair<std::string, const J*>> wins;
+    std::map<std::string, std::map<std::string, PState>> win;
+
+    J state_json() const {
+        J j;
+        j.k = J::OBJ;
+        j.o.emplace_back("path", mk_jstr(abspath));
+        J fp;
+        fp.k = J::OBJ;
+        fp.o.emplace_back("size", mk_jint(fp_size));
+        fp.o.emplace_back("mtime", mk_jint(fp_mtime));
+        j.o.emplace_back("fp", fp);
+        j.o.emplace_back("spec", mk_jstr(SPEC_HASH));
+        j.o.emplace_back("offset", mk_jint((long long)offset));
+        j.o.emplace_back("out", mk_jint(out_count));
+        j.o.emplace_back("done", mk_jbool(done));
+        j.o.emplace_back("prev", has_prev ? row2j(prev) : J());
+        j.o.emplace_back("pend", has_pend ? row2j(pend) : J());
+        J c;
+        c.k = J::OBJ;
+        for (const auto& kv : cols) c.o.emplace_back(kv.first, cs2j(kv.second));
+        j.o.emplace_back("cols", c);
+        j.o.emplace_back("seq", mk_jint(seq));
+        j.o.emplace_back("q0", mk_jint(q0));
+        J qa;
+        qa.k = J::ARR;
+        for (const QEnt& e : q) {
+            J pr;
+            pr.k = J::ARR;
+            pr.a.push_back(e.has ? row2j(e.row) : J());
+            pr.a.push_back(mk_jint(e.miss));
+            qa.a.push_back(pr);
+        }
+        j.o.emplace_back("q", qa);
+        J w;
+        w.k = J::OBJ;
+        for (const auto& kv : win) {
+            J parts;
+            parts.k = J::OBJ;
+            for (const auto& pk : kv.second) parts.o.emplace_back(pk.first, ps2j(pk.second));
+            w.o.emplace_back(kv.first, parts);
+        }
+        j.o.emplace_back("win", w);
+        return j;
+    }
+
+    void save() {
+        if (!use_cache) return;
+        std::string o;
+        write_json(state_json(), o);
+        std::string tmp = state_path + ".tmp";
+        std::FILE* f = std::fopen(tmp.c_str(), "wb");
+        if (!f) return;
+        std::fwrite(o.data(), 1, o.size(), f);
+        std::fclose(f);
+        std::rename(tmp.c_str(), state_path.c_str());
+    }
+
+    bool load_resume() {
+        std::FILE* f = std::fopen(state_path.c_str(), "rb");
+        if (!f) return false;
+        std::string data;
+        char b[65536];
+        size_t n;
+        while ((n = std::fread(b, 1, sizeof b, f)) > 0) data.append(b, n);
+        std::fclose(f);
+        try {
+            J j = parse_json(data);
+            if (j.k != J::OBJ) return false;
+            if (j["path"].s != abspath || j["spec"].s != SPEC_HASH) return false;
+            if (j["fp"]["size"].as_ll() != fp_size || j["fp"]["mtime"].as_ll() != fp_mtime) return false;
+            if (j["done"].b) return false;
+            offset = (unsigned long long)j["offset"].as_ll();
+            out_count = j["out"].as_ll();
+            has_prev = j["prev"].k == J::OBJ;
+            prev = has_prev ? j2row(j["prev"]) : Row();
+            has_pend = j["pend"].k == J::OBJ;
+            pend = has_pend ? j2row(j["pend"]) : Row();
+            for (const std::string& name : stateful_names) {
+                const J* c = j["cols"].get(name);
+                if (!c) return false;
+                cols[name] = j2cs(*c);
+            }
+            seq = j["seq"].as_ll();
+            q0 = j["q0"].as_ll();
+            q.clear();
+            for (const J& e : j["q"].a) {
+                if (e.a.size() < 2) return false;
+                QEnt qe{e.a[0].k == J::OBJ, Row(), e.a[1].as_ll()};
+                if (qe.has) qe.row = j2row(e.a[0]);
+                q.push_back(std::move(qe));
+            }
+            for (auto& kv : wins) {
+                const J* wj = j["win"].get(kv.first);
+                if (!wj) return false;
+                auto& parts = win[kv.first];
+                parts.clear();
+                for (const auto& pk : wj->o) parts[pk.first] = j2ps(pk.second);
+            }
+            return true;
+        } catch (...) {
+            return false;
+        }
+    }
+
+    void reset_state(unsigned long long data_start) {
+        offset = data_start;
+        out_count = 0;
+        done = false;
+        has_prev = has_pend = false;
+        prev.clear();
+        pend.clear();
+        cols.clear();
+        for (const auto& c : spec()["columns"].a)
+            if (is_stateful(c.a[1])) cols[c.a[0].s] = init_state(c.a[1]);
+        seq = 0;
+        q0 = 0;
+        q.clear();
+        win.clear();
+        for (auto& kv : wins) win[kv.first];
+    }
+
+    void open(const std::string& path) {
+        opened = false;
+        finished = false;
+        exhausted = false;
+        queue.clear();
+        depth = 0;
+        in_str = esc = collecting = false;
+        piece.clear();
+        fmt = spec()["format"].s;
+        sep = fmt == "tsv" ? '\t' : ',';
+        stateful_names.clear();
+        for (const auto& c : spec()["columns"].a)
+            if (is_stateful(c.a[1])) stateful_names.push_back(c.a[0].s);
+        wins.clear();
+        for (const auto& c : spec()["columns"].a)
+            if (c.a[1]["kind"].s == "win") wins.emplace_back(c.a[0].s, &c.a[1]);
+
+        fs::path ap = fs::absolute(fs::path(path)).lexically_normal();
+        abspath = ap.string();
+        std::error_code ec;
+        fp_size = (long long)fs::file_size(ap, ec);
+        if (ec) fp_size = -1;
+        auto mt = fs::last_write_time(ap, ec);
+        fp_mtime = ec ? 0 : (long long)mt.time_since_epoch().count();
+
+        reader.open(abspath);
+        unsigned long long data_start = 0;
+        header.clear();
+        if (fmt == "csv" || fmt == "tsv") {
+            std::string first;
+            reader.readline(first);
+            data_start = first.size();
+            if (first.compare(0, 3, "\xEF\xBB\xBF") == 0) first.erase(0, 3);
+            header = parse_delim(rstrip_crlf(first), sep);
+        }
+
+        reset_state(data_start);
+        if (use_cache) {
+            fs::create_directories(fs::path(cache_dir), ec);
+            fs::path d = fs::path(cache_dir) / hash_hex(std::string(SPEC_HASH) + '\0' + abspath);
+            fs::create_directories(d, ec);
+            state_path = (d / "state.json").string();
+            if (!load_resume()) reset_state(data_start);
+            save();
+        }
+        depth = offset == 0 ? 0 : 1;
+        reader.seek(offset);
+        opened = true;
+    }
+
+    // read one record; false at EOF
+    bool read_record(Record& rec) {
+        std::string line;
+        if (fmt == "csv" || fmt == "tsv") {
+            while (reader.readline(line)) {
+                std::string text = rstrip_crlf(line);
+                if (py_strip(text).empty()) continue;
+                std::vector<std::string> vals = parse_delim(text, sep);
+                rec.row.clear();
+                for (size_t i = 0; i < header.size(); ++i)
+                    rec.row[header[i]] = mk_str(i < vals.size() ? vals[i] : std::string());
+                rec.end = reader.pos();
+                return true;
+            }
+            return false;
+        }
+        if (fmt == "jsonl") {
+            while (reader.readline(line)) {
+                std::string text = py_strip(line);
+                if (text.compare(0, 3, "\xEF\xBB\xBF") == 0) text.erase(0, 3);
+                if (text.empty()) continue;
+                J j = parse_json(text);
+                if (j.k != J::OBJ) continue;
+                rec.row = j2row(j);
+                rec.end = reader.pos();
+                return true;
+            }
+            return false;
+        }
+        // json array: scan for top-level objects
+        while (true) {
+            int c = reader.getc_();
+            if (c < 0) return false;
+            if (collecting) piece += (char)c;
+            if (in_str) {
+                if (esc) esc = false;
+                else if (c == '\\') esc = true;
+                else if (c == '"') in_str = false;
+                continue;
+            }
+            if (c == '"') {
+                in_str = true;
+            } else if (c == '{' || c == '[') {
+                if (c == '{' && depth == 1) {
+                    collecting = true;
+                    piece = "{";
+                }
+                ++depth;
+            } else if (c == '}' || c == ']') {
+                --depth;
+                if (c == '}' && depth == 1 && collecting) {
+                    collecting = false;
+                    J j = parse_json(piece);
+                    piece.clear();
+                    if (j.k == J::OBJ) {
+                        rec.row = j2row(j);
+                        rec.end = reader.pos();
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+
+    void fill() {
+        std::size_t lim = buffer == 0 ? 1 : buffer;
+        while (queue.size() < lim) {
+            Record rec;
+            if (!read_record(rec)) { exhausted = true; return; }
+            queue.push_back(std::move(rec));
+        }
+    }
+
+    std::optional<Row> decide(const Ctx& ctx) {
+        const Row& row = *ctx.r[1];
+        bool keep = pred(spec()["filter"], ctx);
+        std::map<std::string, Value> vals;
+        for (const auto& c : spec()["columns"].a) {
+            const J& t = c.a[1];
+            if (is_stateful(t) && (t["scope"].s == "all" || keep))
+                vals[c.a[0].s] = step(t, row, cols[c.a[0].s]);
+        }
+        if (!keep) return std::nullopt;
+        Row out;
+        for (const auto& c : spec()["columns"].a) {
+            const std::string& name = c.a[0].s;
+            auto it = vals.find(name);
+            if (c.a[1]["kind"].s == "win") out[name] = mk_null();
+            else out[name] = it != vals.end() ? it->second : col_value(c.a[1], row);
+        }
+        return out;
+    }
+
+    void wset(const std::string& name, long long sq, Value val) {
+        if (sq < q0) return;
+        QEnt& e = q[(size_t)(sq - q0)];
+        if (e.has) {
+            e.row[name] = std::move(val);
+            e.miss -= 1;
+        }
+    }
+
+    void wresolve(const std::string& name, const J& t, PState& ps, long long p) {
+        const std::string& fn = t["fn"].s;
+        long long n = ps.n, base = ps.base;
+        long long L = t["L"].as_ll(), R = t["R"].as_ll();
+        Num y = ni(0);
+        if (fn == "segid") {
+            y = ni(ps.seg);
+        } else {
+            long long lo = L < 0 ? 0 : std::max(0LL, p - L);
+            long long hi = R < 0 ? n - 1 : std::min(n - 1, p + R);
+            if (fn == "count") {
+                y = ni(hi - lo + 1);
+            } else {
+                std::vector<Value> vals;
+                for (long long k = std::max(lo, base); k <= hi; ++k) vals.push_back(ps.buf[(size_t)(k - base)].x);
+                if (fn == "sum" || fn == "mean") {
+                    Num s = ni(0);
+                    for (const Value& v : vals) s = nadd(s, as_num(v));
+                    long long c = (long long)vals.size();
+                    if (lo < base) { s = nadd(ps.ds, s); c += ps.dc; }
+                    y = fn == "sum" ? s : ndiv(s, ni(c));
+                } else if (fn == "median") {
+                    std::stable_sort(vals.begin(), vals.end(),
+                                     [](const Value& a, const Value& b) { return vcmp(a, b) < 0; });
+                    const Value& m = vals[(vals.size() - 1) / 2];
+                    y = is_num(m) ? as_num(m) : ni(0);
+                } else {
+                    const Value& xi = ps.buf[(size_t)(p - base)].x;
+                    bool desc = t["desc"].b;
+                    std::vector<Value> bigger;
+                    for (const Value& v : vals) {
+                        int c = vcmp(v, xi);
+                        if (desc ? c > 0 : c < 0) bigger.push_back(v);
+                    }
+                    long long cnt = (long long)bigger.size();
+                    if (fn == "dense") {
+                        std::sort(bigger.begin(), bigger.end(),
+                                  [](const Value& a, const Value& b) { return vcmp(a, b) < 0; });
+                        cnt = 0;
+                        for (size_t k = 0; k < bigger.size(); ++k)
+                            if (k == 0 || vcmp(bigger[k - 1], bigger[k]) != 0) ++cnt;
+                    }
+                    y = ni(1 + cnt);
+                }
+            }
+        }
+        y = nadd(y, j2num(t["b"]));
+        wset(name, ps.buf[(size_t)(p - base)].seq, fmt_num(y, t["int_out"].b, t["as_str"].b));
+    }
+
+    void wadvance(const std::string& name, const J& t, PState& ps, bool final_) {
+        const std::string& fn = t["fn"].s;
+        long long R = t["R"].as_ll(), L = t["L"].as_ll();
+        while (ps.nxt < ps.n) {
+            long long p = ps.nxt;
+            if (!final_ && fn != "segid" && (R < 0 || p + R > ps.n - 1)) break;
+            wresolve(name, t, ps, p);
+            ps.nxt = p + 1;
+        }
+        long long keep_from;
+        if (L >= 0) keep_from = std::max(0LL, ps.nxt - L);
+        else if (fn == "sum" || fn == "mean" || fn == "count" || fn == "segid") keep_from = ps.nxt;
+        else keep_from = 0;
+        while (ps.base < keep_from && !ps.buf.empty()) {
+            WEnt e = ps.buf.front();
+            ps.buf.pop_front();
+            ps.base += 1;
+            if (L < 0) {
+                if (fn == "sum" || fn == "mean") ps.ds = nadd(ps.ds, as_num(e.x));
+                ps.dc += 1;
+            }
+        }
+    }
+
+    void wfeed(const std::string& name, const J& t, const Row& row, long long sq) {
+        std::string key;
+        bool first = true;
+        for (const J& c : t["part"].a) {
+            if (!first) key += '\x1f';
+            first = false;
+            key += vtag(rget(row, c.s));
+        }
+        PState& ps = win[name][key];
+        if (!ps.has_last || reset_hit(t, row, ps.last)) {
+            if (ps.has_last) wadvance(name, t, ps, true);
+            ps.seg += 1;
+            ps.n = 0; ps.base = 0; ps.nxt = 0; ps.dc = 0;
+            ps.ds = ni(0);
+            ps.buf.clear();
+        }
+        ps.buf.push_back(WEnt{sq, wx(t, row)});
+        ps.n += 1;
+        ps.last.clear();
+        for (const J& c : t["need"].a) ps.last[c.s] = rget(row, c.s);
+        ps.has_last = true;
+        wadvance(name, t, ps, false);
+    }
+
+    void push_row(std::optional<Row>&& o, const Row& row) {
+        bool keep = o.has_value();
+        long long sq = seq++;
+        long long feeds = 0;
+        for (auto& kv : wins)
+            if ((*kv.second)["scope"].s == "all" || keep) ++feeds;
+        QEnt e{keep, keep ? std::move(*o) : Row(), keep ? feeds : 0};
+        q.push_back(std::move(e));
+        for (auto& kv : wins)
+            if ((*kv.second)["scope"].s == "all" || keep) wfeed(kv.first, *kv.second, row, sq);
+    }
+
+    void finish_windows() {
+        for (auto& kv : wins)
+            for (auto& pk : win[kv.first]) wadvance(kv.first, *kv.second, pk.second, true);
+    }
+
+    bool pop_ready(Row& out) {
+        while (!q.empty() && q.front().miss == 0) {
+            QEnt e = std::move(q.front());
+            q.pop_front();
+            ++q0;
+            if (e.has) {
+                ++out_count;
+                save();
+                out = std::move(e.row);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool next(Row& out) {
+        if (!opened || finished) return false;
+        while (true) {
+            if (pop_ready(out)) return true;
+            if (queue.empty() && !exhausted) fill();
+            if (!queue.empty()) {
+                Record rec = std::move(queue.front());
+                queue.pop_front();
+                if (has_pend) {
+                    Ctx ctx{{has_prev ? &prev : nullptr, &pend, &rec.row}};
+                    push_row(decide(ctx), pend);
+                    prev = pend;
+                    has_prev = true;
+                }
+                pend = std::move(rec.row);
+                has_pend = true;
+                offset = rec.end;
+                continue;
+            }
+            if (has_pend) {
+                Ctx ctx{{has_prev ? &prev : nullptr, &pend, nullptr}};
+                push_row(decide(ctx), pend);
+                prev = pend;
+                has_prev = true;
+                has_pend = false;
+                pend.clear();
+            }
+            finish_windows();
+            if (pop_ready(out)) return true;
+            done = true;
+            save();
+            finished = true;
+            reader.close();
+            return false;
+        }
+    }
+};
+
+DynamicPreprocessor::DynamicPreprocessor(std::size_t buffer) : impl_(new Impl()) {
+    impl_->buffer = buffer == 0 ? 1 : buffer;
+}
+
+DynamicPreprocessor::DynamicPreprocessor(std::size_t buffer, const std::string& cache_dir) : impl_(new Impl()) {
+    impl_->buffer = buffer == 0 ? 1 : buffer;
+    impl_->use_cache = true;
+    impl_->cache_dir = cache_dir;
+}
+
+DynamicPreprocessor::~DynamicPreprocessor() { delete impl_; }
+
+void DynamicPreprocessor::open(const std::string& path) { impl_->open(path); }
+
+bool DynamicPreprocessor::next(Row& out) { return impl_->next(out); }
+
+} // namespace __MODULE__

@@ -1,0 +1,1395 @@
+#!/usr/bin/env python3
+"""sheeteval: grade a submission workbook against an annotated answer key."""
+import argparse
+import os
+import re
+import sys
+import math
+import traceback
+from decimal import Decimal, ROUND_HALF_UP
+
+MANIFEST_SHEET = "EvalManifest"
+CHECKLIST_SUFFIX = "_Checklist"
+MANIFEST_HEADERS = ("name", "sheet", "tab")
+CHECKLIST_ID_HEADERS = ("number", "cell-id", "id")
+SUPPORTED_KINDS = ("literal", "expression", "computed")
+
+_COORD_RE = re.compile(r"^\$?([A-Za-z]{1,3})\$?([0-9]+)$")
+_MAX_COL = 16384
+_MAX_ROW = 1048576
+
+
+# ===== Formula engine =====
+
+
+class FormulaError(Exception):
+    """Base class for formula problems that make a rule score 0."""
+
+
+class FormulaSyntaxError(FormulaError):
+    pass
+
+
+class UnsupportedFunctionError(FormulaError):
+    def __init__(self, name, cell=None):
+        FormulaError.__init__(self, name)
+        self.name = name
+        self.cell = cell
+
+
+class CircularReferenceError(FormulaError):
+    def __init__(self, cell):
+        FormulaError.__init__(self, cell)
+        self.cell = cell
+
+
+class ErrorValue(object):
+    """Spreadsheet error value (#DIV/0!, #VALUE!, ...); propagates."""
+
+    def __init__(self, code):
+        self.code = code
+
+    def __eq__(self, other):
+        return isinstance(other, ErrorValue) and other.code == self.code
+
+    def __hash__(self):
+        return hash(self.code)
+
+    def __repr__(self):
+        return self.code
+
+
+DIV0 = ErrorValue("#DIV/0!")
+VALUE = ErrorValue("#VALUE!")
+NUM = ErrorValue("#NUM!")
+
+
+class _Propagate(Exception):
+    def __init__(self, err):
+        Exception.__init__(self, err.code)
+        self.err = err
+
+
+# --------------------------------------------------------------------------
+# Tokenizer
+# --------------------------------------------------------------------------
+
+_TOKEN_RE = re.compile(r"""
+    (?P<ws>\s+)
+  | (?P<string>"(?:[^"]|"")*")
+  | (?P<ref>(?:(?:'(?:[^']|'')+'|[A-Za-z_][A-Za-z0-9_.]*)!)?
+            \$?[A-Za-z]{1,3}\$?[0-9]+
+            (?::\$?[A-Za-z]{1,3}\$?[0-9]+)?)(?![A-Za-z0-9_(])
+  | (?P<number>(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)
+  | (?P<name>[A-Za-z_][A-Za-z0-9_.]*)
+  | (?P<op><=|>=|<>|[-+*/^&=<>%(),:])
+""", re.VERBOSE)
+
+
+def tokenize(text):
+    tokens = []
+    pos = 0
+    n = len(text)
+    while pos < n:
+        m = _TOKEN_RE.match(text, pos)
+        if not m:
+            raise FormulaSyntaxError("unexpected character %r at position %d"
+                                     % (text[pos], pos))
+        kind = m.lastgroup
+        val = m.group(kind)
+        pos = m.end()
+        if kind == "ws":
+            continue
+        tokens.append((kind, val))
+    return tokens
+
+
+def strip_formula(text):
+    text = text.strip()
+    if text.startswith("="):
+        text = text[1:]
+    return text
+
+
+def normalize_formula(text):
+    """Normalize formula text for textual comparison."""
+    body = strip_formula(str(text))
+    try:
+        toks = tokenize(body)
+    except FormulaSyntaxError:
+        # Fallback: drop whitespace outside string literals.
+        out = []
+        in_str = False
+        for ch in body:
+            if ch == '"':
+                in_str = not in_str
+            if not in_str and ch.isspace():
+                continue
+            out.append(ch)
+        return "".join(out).upper()
+    return "".join(v for _, v in toks).upper()
+
+
+# --------------------------------------------------------------------------
+# Parser (Excel precedence)
+#   comparison  <  &  <  + -  <  * /  <  ^  <  %  <  unary -  <  primary
+# --------------------------------------------------------------------------
+
+_COORD_RE = re.compile(r"^\$?([A-Za-z]{1,3})\$?([0-9]+)$")
+
+
+def col_to_index(letters):
+    col = 0
+    for ch in letters.upper():
+        col = col * 26 + (ord(ch) - ord("A") + 1)
+    return col
+
+
+def index_to_col(idx):
+    out = ""
+    while idx > 0:
+        idx, rem = divmod(idx - 1, 26)
+        out = chr(ord("A") + rem) + out
+    return out
+
+
+def _parse_coord(text):
+    m = _COORD_RE.match(text)
+    if not m:
+        raise FormulaSyntaxError("bad cell reference %r" % text)
+    col = col_to_index(m.group(1))
+    row = int(m.group(2))
+    if row < 1 or row > 1048576 or col < 1 or col > 16384:
+        raise FormulaSyntaxError("bad cell reference %r" % text)
+    return col, row
+
+
+class Parser(object):
+    def __init__(self, tokens):
+        self.toks = tokens
+        self.i = 0
+
+    def peek(self):
+        if self.i < len(self.toks):
+            return self.toks[self.i]
+        return (None, None)
+
+    def next(self):
+        tok = self.peek()
+        self.i += 1
+        return tok
+
+    def accept_op(self, *ops):
+        k, v = self.peek()
+        if k == "op" and v in ops:
+            self.i += 1
+            return v
+        return None
+
+    def expect_op(self, op):
+        if not self.accept_op(op):
+            raise FormulaSyntaxError("expected %r" % op)
+
+    def parse(self):
+        if not self.toks:
+            raise FormulaSyntaxError("empty formula")
+        node = self.comparison()
+        if self.i != len(self.toks):
+            raise FormulaSyntaxError("unexpected token %r" % (self.peek()[1],))
+        return node
+
+    def comparison(self):
+        node = self.concat()
+        while True:
+            op = self.accept_op("=", "<>", "<", ">", "<=", ">=")
+            if not op:
+                return node
+            node = ("bin", op, node, self.concat())
+
+    def concat(self):
+        node = self.additive()
+        while self.accept_op("&"):
+            node = ("bin", "&", node, self.additive())
+        return node
+
+    def additive(self):
+        node = self.term()
+        while True:
+            op = self.accept_op("+", "-")
+            if not op:
+                return node
+            node = ("bin", op, node, self.term())
+
+    def term(self):
+        node = self.power()
+        while True:
+            op = self.accept_op("*", "/")
+            if not op:
+                return node
+            node = ("bin", op, node, self.power())
+
+    def power(self):
+        node = self.percent()
+        while self.accept_op("^"):
+            node = ("bin", "^", node, self.percent())
+        return node
+
+    def percent(self):
+        node = self.unary()
+        while self.accept_op("%"):
+            node = ("pct", node)
+        return node
+
+    def unary(self):
+        op = self.accept_op("-", "+")
+        if op:
+            operand = self.unary()
+            return ("neg", operand) if op == "-" else ("pos", operand)
+        return self.primary()
+
+    def primary(self):
+        kind, val = self.next()
+        if kind is None:
+            raise FormulaSyntaxError("unexpected end of formula")
+        if kind == "number":
+            return ("num", float(val))
+        if kind == "string":
+            return ("str", val[1:-1].replace('""', '"'))
+        if kind == "ref":
+            return self._ref(val)
+        if kind == "name":
+            k2, v2 = self.peek()
+            if k2 == "op" and v2 == "(":
+                self.i += 1
+                args = []
+                if not self.accept_op(")"):
+                    while True:
+                        k3, v3 = self.peek()
+                        if k3 == "op" and v3 in (",", ")"):
+                            args.append(("empty",))
+                        else:
+                            args.append(self.comparison())
+                        if self.accept_op(")"):
+                            break
+                        self.expect_op(",")
+                return ("call", val, args)
+            up = val.upper()
+            if up == "TRUE":
+                return ("bool", True)
+            if up == "FALSE":
+                return ("bool", False)
+            raise FormulaSyntaxError("unknown name %r" % val)
+        if kind == "op" and val == "(":
+            node = self.comparison()
+            self.expect_op(")")
+            return node
+        raise FormulaSyntaxError("unexpected token %r" % val)
+
+    def _ref(self, text):
+        sheet = None
+        if "!" in text:
+            sheet, text = text.rsplit("!", 1)
+            if sheet.startswith("'"):
+                sheet = sheet[1:-1].replace("''", "'")
+        if ":" in text:
+            a, b = text.split(":", 1)
+            c1, r1 = _parse_coord(a)
+            c2, r2 = _parse_coord(b)
+            return ("range", sheet, min(c1, c2), min(r1, r2),
+                    max(c1, c2), max(r1, r2))
+        c, r = _parse_coord(text)
+        return ("cell", sheet, c, r)
+
+
+def parse_formula(text):
+    return Parser(tokenize(strip_formula(text))).parse()
+
+
+# --------------------------------------------------------------------------
+# Evaluation
+# --------------------------------------------------------------------------
+
+SUPPORTED_FUNCTIONS = ("SUM", "AVERAGE", "MIN", "MAX", "COUNT", "COUNTIF",
+                       "ABS", "ROUND", "INT", "MOD", "IF")
+
+
+def find_unsupported(node):
+    """Return the first unsupported function name (original case) or None."""
+    if node[0] == "call":
+        if node[1].upper() not in SUPPORTED_FUNCTIONS:
+            return node[1]
+        for a in node[2]:
+            r = find_unsupported(a)
+            if r:
+                return r
+    elif node[0] == "bin":
+        return find_unsupported(node[2]) or find_unsupported(node[3])
+    elif node[0] in ("neg", "pos", "pct"):
+        return find_unsupported(node[1])
+    return None
+
+
+def formula_text(value):
+    """Return formula string if a raw cell value is a formula, else None."""
+    if value is None:
+        return None
+    text = getattr(value, "text", None)  # ArrayFormula
+    if isinstance(text, str):
+        return text if text.startswith("=") else "=" + text
+    if isinstance(value, str) and value.startswith("=") and len(value) > 1:
+        return value
+    return None
+
+
+class RangeValue(object):
+    def __init__(self, values):
+        self.values = values
+
+
+def _to_num(v):
+    """Coerce a scalar for arithmetic (raises _Propagate on failure)."""
+    if isinstance(v, ErrorValue):
+        raise _Propagate(v)
+    if v is None:
+        return 0.0
+    if isinstance(v, bool):
+        return 1.0 if v else 0.0
+    if isinstance(v, (int, float)):
+        return float(v)
+    if isinstance(v, str):
+        try:
+            return float(v.strip())
+        except ValueError:
+            raise _Propagate(VALUE)
+    raise _Propagate(VALUE)
+
+
+def _to_text(v):
+    if isinstance(v, ErrorValue):
+        raise _Propagate(v)
+    if v is None:
+        return ""
+    if isinstance(v, bool):
+        return "TRUE" if v else "FALSE"
+    if isinstance(v, (int, float)):
+        f = float(v)
+        if f == int(f) and abs(f) < 1e15:
+            return str(int(f))
+        return repr(f)
+    return str(v)
+
+
+def _is_number(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _compare(op, a, b):
+    if isinstance(a, ErrorValue):
+        raise _Propagate(a)
+    if isinstance(b, ErrorValue):
+        raise _Propagate(b)
+
+    def rank(v):
+        if v is None:
+            return None
+        if isinstance(v, bool):
+            return 2
+        if _is_number(v):
+            return 0
+        return 1
+
+    # Empty cells take the type of the other operand.
+    if a is None:
+        a = "" if isinstance(b, str) else (False if isinstance(b, bool) else 0.0)
+    if b is None:
+        b = "" if isinstance(a, str) else (False if isinstance(a, bool) else 0.0)
+    ra, rb = rank(a), rank(b)
+    if ra != rb:
+        ka, kb = ra, rb
+    elif ra == 1:
+        ka, kb = a.lower(), b.lower()
+    else:
+        ka, kb = float(a), float(b)
+    if op == "=":
+        r = ka == kb
+    elif op == "<>":
+        r = ka != kb
+    elif op == "<":
+        r = ka < kb
+    elif op == ">":
+        r = ka > kb
+    elif op == "<=":
+        r = ka <= kb
+    else:
+        r = ka >= kb
+    return 1.0 if r else 0.0
+
+
+class Evaluator(object):
+    """Evaluate formulas against a workbook of raw (formula) cell values."""
+
+    def __init__(self, workbook, default_sheet):
+        self.wb = workbook
+        self.sheet = default_sheet
+        self.cache = {}
+        self.stack = []
+
+    # -- cell access --------------------------------------------------------
+    def _ws(self, sheet):
+        name = sheet or self.sheet
+        if self.wb is None or name not in self.wb.sheetnames:
+            return None
+        return self.wb[name]
+
+    def cell_value(self, sheet, col, row):
+        sheet = sheet or self.sheet
+        key = (sheet, col, row)
+        if key in self.cache:
+            return self.cache[key]
+        ws = self._ws(sheet)
+        if ws is None:
+            return None
+        raw = ws.cell(row=row, column=col).value
+        ftext = formula_text(raw)
+        if ftext is None:
+            return raw
+        label = "%s!%s%d" % (sheet, index_to_col(col), row)
+        if key in self.stack:
+            raise CircularReferenceError(label)
+        self.stack.append(key)
+        try:
+            result = self.evaluate_text(ftext, label)
+        finally:
+            self.stack.pop()
+        self.cache[key] = result
+        return result
+
+    def evaluate_cell(self, coord_col, coord_row):
+        return self.cell_value(self.sheet, coord_col, coord_row)
+
+    def evaluate_text(self, text, label):
+        node = parse_formula(text)
+        bad = find_unsupported(node)
+        if bad:
+            raise UnsupportedFunctionError(bad, label)
+        try:
+            return self.ev(node)
+        except _Propagate as p:
+            return p.err
+        except UnsupportedFunctionError as e:
+            if e.cell is None:
+                e.cell = label
+            raise
+
+    def evaluate_formula_at(self, sheet, col, row, text):
+        """Evaluate `text` as if it were the formula in sheet!col row."""
+        key = (sheet, col, row)
+        label = "%s!%s%d" % (sheet, index_to_col(col), row)
+        self.stack.append(key)
+        try:
+            return self.evaluate_text(text, label)
+        finally:
+            self.stack.pop()
+
+    # -- node evaluation ----------------------------------------------------
+    def ev(self, node):
+        t = node[0]
+        if t == "num":
+            return node[1]
+        if t == "str":
+            return node[1]
+        if t == "bool":
+            return node[1]
+        if t == "empty":
+            return None
+        if t == "cell":
+            return self.cell_value(node[1], node[2], node[3])
+        if t == "range":
+            return RangeValue(self._range_values(node))
+        if t == "neg":
+            return -_to_num(self.scalar(node[1]))
+        if t == "pos":
+            return self.scalar(node[1])
+        if t == "pct":
+            return _to_num(self.scalar(node[1])) / 100.0
+        if t == "bin":
+            return self._binary(node[1], node[2], node[3])
+        if t == "call":
+            return self._call(node[1], node[2])
+        raise FormulaSyntaxError("bad node")
+
+    def _range_values(self, node):
+        _, sheet, c1, r1, c2, r2 = node
+        out = []
+        for r in range(r1, r2 + 1):
+            for c in range(c1, c2 + 1):
+                out.append(self.cell_value(sheet, c, r))
+        return out
+
+    def scalar(self, node):
+        v = self.ev(node)
+        if isinstance(v, RangeValue):
+            if len(v.values) == 1:
+                v = v.values[0]
+            else:
+                raise _Propagate(VALUE)
+        if isinstance(v, ErrorValue):
+            raise _Propagate(v)
+        return v
+
+    def _binary(self, op, ln, rn):
+        a = self.scalar(ln)
+        b = self.scalar(rn)
+        if op in ("=", "<>", "<", ">", "<=", ">="):
+            return _compare(op, a, b)
+        if op == "&":
+            return _to_text(a) + _to_text(b)
+        x = _to_num(a)
+        y = _to_num(b)
+        if op == "+":
+            return x + y
+        if op == "-":
+            return x - y
+        if op == "*":
+            return x * y
+        if op == "/":
+            if y == 0:
+                raise _Propagate(DIV0)
+            return x / y
+        if op == "^":
+            try:
+                r = math.pow(x, y)
+            except (ValueError, OverflowError, ZeroDivisionError):
+                raise _Propagate(NUM)
+            if isinstance(r, complex) or r != r:
+                raise _Propagate(NUM)
+            return r
+        raise FormulaSyntaxError("bad operator %r" % op)
+
+    # -- functions ----------------------------------------------------------
+    def _numbers(self, args):
+        """Collect numeric values for aggregate functions."""
+        nums = []
+        for a in args:
+            v = self.ev(a)
+            if isinstance(v, RangeValue):
+                for item in v.values:
+                    if isinstance(item, ErrorValue):
+                        raise _Propagate(item)
+                    if _is_number(item):
+                        nums.append(float(item))
+                continue
+            if isinstance(v, ErrorValue):
+                raise _Propagate(v)
+            if a[0] == "cell":
+                # Referenced cells: only true numbers count.
+                if _is_number(v):
+                    nums.append(float(v))
+                continue
+            if v is None:
+                continue
+            nums.append(_to_num(v))
+        return nums
+
+    def _count(self, args):
+        n = 0
+        for a in args:
+            v = self.ev(a)
+            if isinstance(v, RangeValue):
+                n += sum(1 for item in v.values if _is_number(item))
+                continue
+            if a[0] == "cell":
+                if _is_number(v):
+                    n += 1
+                continue
+            if _is_number(v) or isinstance(v, bool):
+                n += 1
+            elif isinstance(v, str):
+                try:
+                    float(v.strip())
+                    n += 1
+                except ValueError:
+                    pass
+        return float(n)
+
+    def _nargs(self, name, args, lo, hi):
+        if len(args) < lo or len(args) > hi:
+            raise FormulaSyntaxError("wrong number of arguments to %s" % name)
+
+    def _call(self, name, args):
+        up = name.upper()
+        if up not in SUPPORTED_FUNCTIONS:
+            raise UnsupportedFunctionError(name)
+        if up == "SUM":
+            self._nargs(name, args, 1, 255)
+            return float(math.fsum(self._numbers(args)))
+        if up == "AVERAGE":
+            self._nargs(name, args, 1, 255)
+            nums = self._numbers(args)
+            if not nums:
+                raise _Propagate(DIV0)
+            return math.fsum(nums) / len(nums)
+        if up == "MIN":
+            self._nargs(name, args, 1, 255)
+            nums = self._numbers(args)
+            return min(nums) if nums else 0.0
+        if up == "MAX":
+            self._nargs(name, args, 1, 255)
+            nums = self._numbers(args)
+            return max(nums) if nums else 0.0
+        if up == "COUNT":
+            self._nargs(name, args, 1, 255)
+            return self._count(args)
+        if up == "COUNTIF":
+            self._nargs(name, args, 2, 2)
+            return self._countif(args[0], args[1])
+        if up == "ABS":
+            self._nargs(name, args, 1, 1)
+            return abs(_to_num(self.scalar(args[0])))
+        if up == "ROUND":
+            self._nargs(name, args, 2, 2)
+            x = _to_num(self.scalar(args[0]))
+            places = int(math.trunc(_to_num(self.scalar(args[1]))))
+            return _round_half_away(x, places)
+        if up == "INT":
+            self._nargs(name, args, 1, 1)
+            return float(math.floor(_to_num(self.scalar(args[0]))))
+        if up == "MOD":
+            self._nargs(name, args, 2, 2)
+            n = _to_num(self.scalar(args[0]))
+            d = _to_num(self.scalar(args[1]))
+            if d == 0:
+                raise _Propagate(DIV0)
+            return n - d * math.floor(n / d)
+        if up == "IF":
+            self._nargs(name, args, 2, 3)
+            cond = self.scalar(args[0])
+            if isinstance(cond, str):
+                u = cond.strip().upper()
+                if u == "TRUE":
+                    truth = True
+                elif u == "FALSE":
+                    truth = False
+                else:
+                    raise _Propagate(VALUE)
+            else:
+                truth = _to_num(cond) != 0
+            if truth:
+                return self._if_branch(args[1])
+            if len(args) < 3:
+                return 0.0
+            return self._if_branch(args[2])
+        raise UnsupportedFunctionError(name)
+
+    def _if_branch(self, node):
+        if node[0] == "empty":
+            return 0.0
+        v = self.scalar(node)
+        return 0.0 if v is None else v
+
+    def _countif(self, range_node, crit_node):
+        v = self.ev(range_node)
+        if isinstance(v, RangeValue):
+            values = v.values
+        else:
+            values = [v]
+        crit = self.scalar(crit_node)
+        pred = _criteria(crit)
+        return float(sum(1 for item in values if pred(item)))
+
+
+def _round_half_away(x, places):
+    if x != x or x in (float("inf"), float("-inf")):
+        return x
+    d = Decimal(repr(x))
+    q = Decimal(1).scaleb(-places)
+    try:
+        return float(d.quantize(q, rounding=ROUND_HALF_UP))
+    except Exception:
+        return x
+
+
+def _wildcard_regex(text):
+    out = []
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "~" and i + 1 < len(text) and text[i + 1] in "*?~":
+            out.append(re.escape(text[i + 1]))
+            i += 2
+            continue
+        if ch == "*":
+            out.append(".*")
+        elif ch == "?":
+            out.append(".")
+        else:
+            out.append(re.escape(ch))
+        i += 1
+    return re.compile("^" + "".join(out) + "$", re.IGNORECASE | re.DOTALL)
+
+
+def _criteria(crit):
+    if isinstance(crit, bool):
+        return lambda v: isinstance(v, bool) and v == crit
+    if _is_number(crit):
+        target = float(crit)
+        return lambda v: _is_number(v) and float(v) == target
+    if crit is None:
+        crit = ""
+    text = str(crit)
+    op = "="
+    for cand in ("<=", ">=", "<>", "<", ">", "="):
+        if text.startswith(cand):
+            op = cand
+            text = text[len(cand):]
+            break
+    has_op = op != "=" or str(crit).startswith("=")
+    num = None
+    try:
+        num = float(text.strip()) if text.strip() != "" else None
+    except ValueError:
+        num = None
+    upper = text.upper()
+    boolval = True if upper == "TRUE" else False if upper == "FALSE" else None
+
+    if num is not None:
+        def pred(v):
+            if not _is_number(v):
+                if op == "<>":
+                    return True
+                if isinstance(v, str) and op == "=":
+                    try:
+                        return float(v.strip()) == num
+                    except ValueError:
+                        return False
+                return False
+            x = float(v)
+            return {"=": x == num, "<>": x != num, "<": x < num,
+                    ">": x > num, "<=": x <= num, ">=": x >= num}[op]
+        return pred
+
+    if boolval is not None:
+        def bpred(v):
+            match = isinstance(v, bool) and v == boolval
+            return (not match) if op == "<>" else (match if op == "=" else False)
+        return bpred
+
+    if text == "":
+        if op == "=":
+            if has_op:
+                return lambda v: v is None
+            return lambda v: v is None or v == ""
+        if op == "<>":
+            return lambda v: not (v is None or v == "")
+        return lambda v: False
+
+    if op in ("=", "<>"):
+        rx = _wildcard_regex(text)
+
+        def spred(v):
+            m = isinstance(v, str) and rx.match(v) is not None
+            return m if op == "=" else not m
+        return spred
+
+    low = text.lower()
+
+    def cpred(v):
+        if not isinstance(v, str):
+            return False
+        x = v.lower()
+        return {"<": x < low, ">": x > low, "<=": x <= low, ">=": x >= low}[op]
+    return cpred
+
+
+# ===== Grading =====
+formula = sys.modules[__name__]
+
+
+class FatalError(Exception):
+    """Expected fatal error with a user-facing message."""
+
+
+class Context:
+    def __init__(self, log=False, quiet=False):
+        self.log_enabled = log
+        self.quiet = quiet
+
+    def warn(self, msg):
+        if not self.quiet:
+            sys.stderr.write("Warning: %s\n" % msg)
+
+    def log(self, msg):
+        if self.log_enabled:
+            sys.stderr.write("LOG %s\n" % msg)
+
+
+def format_number(value):
+    value = float(value)
+    rounded = round(value, 2)
+    if rounded == int(rounded):
+        return str(int(rounded))
+    text = ("%.2f" % rounded).rstrip("0").rstrip(".")
+    if text in ("-0", ""):
+        text = "0"
+    return text
+
+
+def parse_coordinate(raw):
+    """Validate an A1 reference; return normalized coordinate string."""
+    if raw is None or isinstance(raw, bool) or not isinstance(raw, str):
+        raise ValueError("Invalid cell coordinate: %r" % (raw,))
+    text = raw.strip()
+    m = _COORD_RE.match(text)
+    if not m:
+        raise ValueError("Invalid cell coordinate: %r" % (raw,))
+    col_letters = m.group(1).upper()
+    row = int(m.group(2))
+    col = 0
+    for ch in col_letters:
+        col = col * 26 + (ord(ch) - ord("A") + 1)
+    if row < 1 or row > _MAX_ROW or col < 1 or col > _MAX_COL:
+        raise ValueError("Invalid cell coordinate: %r" % (raw,))
+    return "%s%d" % (col_letters, row)
+
+
+def find_header_column(ws, candidates, case_sensitive=True):
+    """Return 1-based column index of the leftmost header matching candidates."""
+    if ws.max_row < 1:
+        return None
+    for row in ws.iter_rows(min_row=1, max_row=1):
+        for cell in row:
+            val = cell.value
+            if not isinstance(val, str):
+                continue
+            v = val.strip()
+            if case_sensitive:
+                if v in candidates:
+                    return cell.column
+            else:
+                if v.lower() in [c.lower() for c in candidates]:
+                    return cell.column
+    return None
+
+
+def column_values(ws, col_idx):
+    """Yield (row_number, value) for rows 2..max_row in a given column."""
+    for r in range(2, ws.max_row + 1):
+        yield r, ws.cell(row=r, column=col_idx).value
+
+
+def is_blank(value):
+    return value is None or (isinstance(value, str) and value.strip() == "")
+
+
+def parse_annotation(text):
+    """Return a dict describing the rule, or None if unusable."""
+    import yaml
+
+    if text is None or not str(text).strip():
+        return None
+    text = str(text)
+    candidates = [text]
+    # Excel notes often begin with an "Author:" line; try without it too.
+    lines = text.splitlines()
+    if len(lines) > 1:
+        candidates.append("\n".join(lines[1:]))
+    for cand in candidates:
+        try:
+            data = yaml.safe_load(cand)
+        except Exception:
+            continue
+        rule = _extract_rule(data)
+        if rule is not None:
+            return rule
+    return None
+
+
+def _to_number(value):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        try:
+            value = float(value.strip())
+        except ValueError:
+            return None
+    if not isinstance(value, (int, float)):
+        return None
+    if value != value:  # NaN
+        return None
+    return value
+
+
+def _extract_rule(data):
+    if not isinstance(data, dict):
+        return None
+    rule = data.get("rule")
+    if not isinstance(rule, dict):
+        return None
+    if "kind" not in rule or "points" not in rule:
+        return None
+    kind = rule.get("kind")
+    if kind is None or isinstance(kind, (dict, list)):
+        return None
+    points = _to_number(rule.get("points"))
+    if points is None:
+        return None
+    alternates = data.get("alternates")
+    if alternates is None and "alternates" in rule:
+        alternates = rule.get("alternates")
+    return {
+        "kind": str(kind),
+        "points": points,
+        "has_tolerance": "tolerance" in rule and rule.get("tolerance") is not None,
+        "tolerance": rule.get("tolerance"),
+        "has_mode": "mode" in rule and rule.get("mode") is not None,
+        "mode": rule.get("mode"),
+        "alternates": alternates,
+    }
+
+
+def _type_category(value):
+    if value is None:
+        return "none"
+    if isinstance(value, bool):
+        return "bool"
+    if isinstance(value, (int, float)):
+        return "number"
+    if isinstance(value, str):
+        return "string"
+    return type(value).__name__
+
+
+def literal_match(expected, actual, tolerance=None):
+    if _type_category(expected) != _type_category(actual):
+        return False
+    if tolerance is not None and _type_category(expected) == "number":
+        return abs(float(expected) - float(actual)) <= tolerance
+    return expected == actual
+
+
+def get_sheet(wb, name):
+    if name in wb.sheetnames:
+        return wb[name]
+    return None
+
+
+def load_workbook(path, data_only):
+    import openpyxl
+
+    try:
+        return openpyxl.load_workbook(path, data_only=data_only)
+    except FileNotFoundError:
+        raise FatalError("File not found: %s" % path)
+    except Exception as exc:
+        raise FatalError("Unable to read workbook %s: %s" % (path, exc))
+
+
+class Reporter:
+    """Collects report lines; optionally streams them to stdout."""
+
+    def __init__(self, stream=False):
+        self.stream = stream
+        self.lines = []
+
+    def emit(self, line):
+        self.lines.append(line)
+        if self.stream:
+            sys.stdout.write(line + "\n")
+            sys.stdout.flush()
+
+    def text(self):
+        return "".join(line + "\n" for line in self.lines)
+
+
+def _resolve_tolerance(ctx, rule_id, parsed):
+    if not parsed["has_tolerance"]:
+        return None
+    tol = _to_number(parsed["tolerance"])
+    if tol is None:
+        ctx.warn("Rule %s: invalid tolerance %r; ignoring tolerance"
+                 % (rule_id, parsed["tolerance"]))
+        return None
+    if tol < 0:
+        ctx.warn("Rule %s: negative tolerance %s; ignoring tolerance"
+                 % (rule_id, format_number(tol)))
+        return None
+    return tol
+
+
+def _resolve_mode(ctx, rule_id, parsed):
+    if not parsed["has_mode"]:
+        return "award"
+    mode = parsed["mode"]
+    if isinstance(mode, str) and mode.strip().lower() in ("award", "penalty"):
+        return mode.strip().lower()
+    ctx.warn("Rule %s: unrecognized mode %r; defaulting to 'award'"
+             % (rule_id, mode))
+    return "award"
+
+
+def _alternate_list(ctx, rule_id, alternates):
+    if alternates is None:
+        return []
+    if isinstance(alternates, (list, tuple)):
+        return list(alternates)
+    if isinstance(alternates, str):
+        return [alternates]
+    ctx.warn("Rule %s: 'alternates' is not a list; ignoring" % rule_id)
+    return []
+
+
+def _match_alternates(ctx, rule_id, key_ws, alternates, sub_value, tolerance):
+    for alt in _alternate_list(ctx, rule_id, alternates):
+        try:
+            alt_coord = parse_coordinate(alt)
+        except ValueError:
+            ctx.warn("Rule %s: alternate cell reference %r could not be "
+                     "found or resolved; skipping alternate" % (rule_id, alt))
+            continue
+        if key_ws is None:
+            ctx.warn("Rule %s: alternate cell reference '%s' could not be "
+                     "found or resolved (answer key sheet missing); "
+                     "skipping alternate" % (rule_id, alt_coord))
+            continue
+        if literal_match(key_ws[alt_coord].value, sub_value, tolerance):
+            return True
+    return False
+
+
+def _raw_formula(ws, coord):
+    if ws is None:
+        return None
+    return formula.formula_text(ws[coord].value)
+
+
+def _cell_label(sheet_name, coord):
+    return "%s!%s" % (sheet_name, coord)
+
+
+def _formula_warning(ctx, rule_id, sheet_name, coord, exc):
+    where = _cell_label(sheet_name, coord)
+    if isinstance(exc, formula.UnsupportedFunctionError):
+        ctx.warn("Rule %s: unsupported function '%s' in cell %s; scoring 0"
+                 % (rule_id, exc.name, exc.cell or where))
+    elif isinstance(exc, formula.CircularReferenceError):
+        ctx.warn("Rule %s: circular reference detected involving cell %s; "
+                 "scoring 0" % (rule_id, exc.cell or where))
+    else:
+        ctx.warn("Rule %s: malformed formula in cell %s (%s); scoring 0"
+                 % (rule_id, where, exc))
+
+
+def _computed_match(expected, actual, tolerance):
+    if isinstance(actual, formula.ErrorValue) or actual is None:
+        return isinstance(expected, formula.ErrorValue) and expected == actual
+    if isinstance(expected, bool):
+        expected = 1.0 if expected else 0.0
+    if isinstance(actual, bool):
+        actual = 1.0 if actual else 0.0
+    if isinstance(expected, (int, float)) and isinstance(actual, (int, float)):
+        diff = abs(float(expected) - float(actual))
+        tol = tolerance if tolerance is not None else 0.0
+        eps = 1e-9 * max(1.0, abs(float(expected)), abs(float(actual)))
+        return diff <= tol + eps
+    if isinstance(expected, str) and isinstance(actual, str):
+        return expected == actual
+    return False
+
+
+def _key_cell_value(ctx, key_ws, key_fws, key_eval, sheet_name, coord):
+    """Value of an answer-key cell; evaluates formulas lacking a cache."""
+    value = key_ws[coord].value if key_ws is not None else None
+    if value is None and key_fws is not None:
+        ftext = _raw_formula(key_fws, coord)
+        if ftext is not None:
+            col, row = formula._parse_coord(coord)
+            value = key_eval.cell_value(sheet_name, col, row)
+    return value
+
+
+def _grade_formula_rule(ctx, rule_id, kind, sheet_name, coord, key_ws,
+                        key_fws, sub_fws, key_eval, sub_eval, key_value,
+                        alternates, tolerance):
+    """Return True (correct), False (incorrect) or None (error -> 0)."""
+    sub_formula = _raw_formula(sub_fws, coord)
+    if kind == "expression":
+        key_formula = _raw_formula(key_fws, coord)
+        if key_formula is None:
+            ctx.warn("Rule %s: answer key cell %s has no formula for "
+                     "'expression' rule; scoring 0"
+                     % (rule_id, _cell_label(sheet_name, coord)))
+            return None
+        if sub_formula is None:
+            return False
+        norm_sub = formula.normalize_formula(sub_formula)
+        if formula.normalize_formula(key_formula) == norm_sub:
+            return True
+        for alt in _alternate_list(ctx, rule_id, alternates):
+            alt_coord = _resolve_alt(ctx, rule_id, alt, key_fws)
+            if alt_coord is None:
+                continue
+            alt_formula = _raw_formula(key_fws, alt_coord)
+            if alt_formula is None:
+                continue
+            if formula.normalize_formula(alt_formula) == norm_sub:
+                return True
+        return False
+
+    # computed
+    if sub_formula is None:
+        return False
+    col, row = formula._parse_coord(coord)
+    try:
+        actual = sub_eval.evaluate_formula_at(sheet_name, col, row,
+                                              sub_formula)
+    except formula.FormulaError as exc:
+        _formula_warning(ctx, rule_id, sheet_name, coord, exc)
+        return None
+    except RecursionError:
+        _formula_warning(ctx, rule_id, sheet_name, coord,
+                         formula.FormulaSyntaxError("formula too deeply nested"))
+        return None
+    try:
+        expected = _key_cell_value(ctx, key_ws, key_fws, key_eval,
+                                   sheet_name, coord)
+    except (formula.FormulaError, RecursionError):
+        expected = key_value
+    if _computed_match(expected, actual, tolerance):
+        return True
+    for alt in _alternate_list(ctx, rule_id, alternates):
+        alt_coord = _resolve_alt(ctx, rule_id, alt, key_ws)
+        if alt_coord is None:
+            continue
+        try:
+            alt_val = _key_cell_value(ctx, key_ws, key_fws, key_eval,
+                                      sheet_name, alt_coord)
+        except (formula.FormulaError, RecursionError):
+            continue
+        if _computed_match(alt_val, actual, tolerance):
+            return True
+    return False
+
+
+def _resolve_alt(ctx, rule_id, alt, ws):
+    try:
+        alt_coord = parse_coordinate(alt)
+    except ValueError:
+        ctx.warn("Rule %s: alternate cell reference %r could not be "
+                 "found or resolved; skipping alternate" % (rule_id, alt))
+        return None
+    if ws is None:
+        ctx.warn("Rule %s: alternate cell reference '%s' could not be "
+                 "found or resolved (answer key sheet missing); "
+                 "skipping alternate" % (rule_id, alt_coord))
+        return None
+    return alt_coord
+
+
+def grade_sheet(ctx, key_wb, sub_wb, sheet_name, reporter, key_fwb=None,
+                sub_fwb=None):
+    """Return (earned, max) or None if the sheet could not be graded."""
+    checklist_name = sheet_name + CHECKLIST_SUFFIX
+    checklist = get_sheet(key_wb, checklist_name)
+    if checklist is None:
+        ctx.warn("Missing checklist sheet '%s'; skipping sheet '%s'"
+                 % (checklist_name, sheet_name))
+        return None
+
+    id_col = find_header_column(checklist, CHECKLIST_ID_HEADERS)
+    if id_col is None:
+        id_col = find_header_column(checklist, CHECKLIST_ID_HEADERS,
+                                    case_sensitive=False)
+    if id_col is None:
+        ctx.warn("Checklist sheet '%s' has no cell-reference column; "
+                 "skipping sheet '%s'" % (checklist_name, sheet_name))
+        return None
+    flags_col = find_header_column(checklist, ("flags",))
+    if flags_col is None:
+        flags_col = find_header_column(checklist, ("flags",),
+                                       case_sensitive=False)
+
+    key_ws = get_sheet(key_wb, sheet_name)
+    sub_ws = get_sheet(sub_wb, sheet_name)
+    key_fws = get_sheet(key_fwb, sheet_name) if key_fwb is not None else None
+    sub_fws = get_sheet(sub_fwb, sheet_name) if sub_fwb is not None else None
+    sub_eval = formula.Evaluator(sub_fwb, sheet_name)
+    key_eval = formula.Evaluator(key_fwb, sheet_name)
+    if key_ws is None:
+        ctx.warn("Answer key has no sheet '%s'" % sheet_name)
+    if sub_ws is None:
+        ctx.warn("Submission has no sheet '%s'" % sheet_name)
+
+    reporter.emit("Sheet '%s':" % sheet_name)
+    earned = 0
+    max_score = 0
+    for row_num, raw_id in column_values(checklist, id_col):
+        if is_blank(raw_id):
+            continue
+        coord = parse_coordinate(raw_id)
+        rule_id = "%s.%s" % (sheet_name, coord)
+
+        flags = None
+        if flags_col is not None:
+            flags = checklist.cell(row=row_num, column=flags_col).value
+        if isinstance(flags, str) and flags.strip().lower() == "manual":
+            continue
+
+        comment_text = None
+        key_value = None
+        if key_ws is not None:
+            key_cell = key_ws[coord]
+            key_value = key_cell.value
+            if key_cell.comment is not None:
+                comment_text = key_cell.comment.text
+        parsed = parse_annotation(comment_text)
+        if parsed is None:
+            ctx.warn("Rule %s: missing or invalid annotation; skipping"
+                     % rule_id)
+            continue
+        kind = parsed["kind"]
+        points = parsed["points"]
+        kind_norm = kind.strip()
+        if kind_norm not in SUPPORTED_KINDS:
+            ctx.warn("Rule %s: unknown rule kind '%s'; skipping"
+                     % (rule_id, kind))
+            continue
+        tolerance = _resolve_tolerance(ctx, rule_id, parsed)
+        mode = _resolve_mode(ctx, rule_id, parsed)
+
+        failed = False
+        if kind_norm == "literal":
+            sub_value = sub_ws[coord].value if sub_ws is not None else None
+            correct = literal_match(key_value, sub_value, tolerance)
+            if not correct and parsed["alternates"] is not None:
+                correct = _match_alternates(ctx, rule_id, key_ws,
+                                            parsed["alternates"], sub_value,
+                                            tolerance)
+        else:
+            state = _grade_formula_rule(
+                ctx, rule_id, kind_norm, sheet_name, coord, key_ws, key_fws,
+                sub_fws, key_eval, sub_eval, key_value, parsed["alternates"],
+                tolerance)
+            correct = state is True
+            failed = state is None
+        if mode == "penalty":
+            possible = abs(points)
+            got = 0 if (correct or failed) else -abs(points)
+        else:
+            possible = points
+            max_score += points
+            got = points if (correct and not failed) else 0
+        earned += got
+        outcome = "CORRECT" if correct else "INCORRECT"
+        ctx.log("%s: %s %s" % (rule_id, kind_norm, outcome))
+        reporter.emit("  [%s] %s %s: %s / %s"
+                      % (outcome, coord, coord, format_number(got),
+                         format_number(possible)))
+    reporter.emit("Sheet '%s': %s / %s"
+                  % (sheet_name, format_number(earned),
+                     format_number(max_score)))
+    reporter.emit("")
+    return earned, max_score
+
+
+def run(args, ctx):
+    for path in (args.answer_key, args.submission):
+        if not os.path.isfile(path):
+            raise FatalError("File not found: %s" % path)
+
+    key_wb = load_workbook(args.answer_key, data_only=True)
+    sub_wb = load_workbook(args.submission, data_only=True)
+    key_fwb = load_workbook(args.answer_key, data_only=False)
+    sub_fwb = load_workbook(args.submission, data_only=False)
+
+    manifest = get_sheet(key_wb, MANIFEST_SHEET)
+    if manifest is None:
+        raise FatalError("Answer key is missing the '%s' worksheet"
+                         % MANIFEST_SHEET)
+    name_col = find_header_column(manifest, MANIFEST_HEADERS)
+    if name_col is None:
+        raise FatalError("'%s' worksheet has no sheet-name column "
+                         "(expected one of: %s)"
+                         % (MANIFEST_SHEET, ", ".join(MANIFEST_HEADERS)))
+
+    reporter = Reporter(stream=args.detailed)
+    total_earned = 0
+    total_max = 0
+    for _, raw_name in column_values(manifest, name_col):
+        if is_blank(raw_name):
+            continue
+        sheet_name = str(raw_name).strip() if isinstance(raw_name, str) \
+            else format_number(raw_name) if isinstance(raw_name, (int, float)) \
+            else str(raw_name)
+        result = grade_sheet(ctx, key_wb, sub_wb, sheet_name, reporter,
+                             key_fwb, sub_fwb)
+        if result is None:
+            continue
+        earned, mx = result
+        total_earned += earned
+        total_max += mx
+
+    reporter.emit("Total: %s / %s" % (format_number(total_earned),
+                                      format_number(total_max)))
+
+    sys.stdout.write("Assignment Score: %s / %s\n"
+                     % (format_number(total_earned), format_number(total_max)))
+    sys.stdout.flush()
+
+    errors = []
+    if args.report_file:
+        try:
+            with open(args.report_file, "w", encoding="utf-8",
+                      newline="\n") as fh:
+                fh.write(reporter.text())
+        except OSError as exc:
+            errors.append("Unable to write report file %s: %s"
+                          % (args.report_file, exc))
+    if args.score_file:
+        try:
+            with open(args.score_file, "w", encoding="utf-8") as fh:
+                fh.write(format_number(total_earned) + "\n")
+        except OSError as exc:
+            errors.append("Unable to write score file %s: %s"
+                          % (args.score_file, exc))
+    if errors:
+        for msg in errors[:-1]:
+            sys.stderr.write("Error: %s\n" % msg)
+        raise FatalError(errors[-1])
+    return 0
+
+
+def build_parser():
+    p = argparse.ArgumentParser(prog="sheeteval",
+                                description="Grade a spreadsheet submission.")
+    p.add_argument("answer_key", metavar="<answer-key>")
+    p.add_argument("submission", metavar="<submission>")
+    p.add_argument("--score-file", dest="score_file", metavar="<path>")
+    p.add_argument("--report-file", dest="report_file", metavar="<path>")
+    p.add_argument("--detailed", action="store_true")
+    p.add_argument("--debug", "-d", action="store_true")
+    p.add_argument("--log", "-l", action="store_true")
+    p.add_argument("--quiet-warnings", dest="quiet_warnings",
+                   action="store_true")
+    return p
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    ctx = Context(log=args.log, quiet=args.quiet_warnings)
+    try:
+        return run(args, ctx)
+    except FatalError as exc:
+        if args.debug:
+            traceback.print_exc(file=sys.stderr)
+        sys.stderr.write("Error: %s\n" % exc)
+        return 1
+    except Exception as exc:
+        if args.debug:
+            traceback.print_exc(file=sys.stderr)
+        else:
+            sys.stderr.write("Error: %s\n" % exc)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

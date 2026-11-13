@@ -1,0 +1,560 @@
+#!/usr/bin/env python3
+"""LogQL: parse a tiny SQL-like query, filter NDJSON logs, project / group / aggregate."""
+import argparse
+import json
+import sys
+
+KEYWORDS = {"SELECT", "FROM", "WHERE", "AND", "OR", "TRUE", "FALSE", "NULL"}
+AGG_FUNCS = {"COUNT": "COUNT", "SUM": "SUM", "AVG": "AVG", "AVERAGE": "AVG",
+             "MIN": "MIN", "MAX": "MAX", "UNIQUE": "UNIQUE"}
+OPS = ("<=", ">=", "!=", "=", "<", ">")
+
+
+class LogQLError(Exception):
+    def __init__(self, code, message, **extra):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.extra = extra
+
+
+def fail(code, message, **extra):
+    raise LogQLError(code, message, **extra)
+
+
+# ---------------------------------------------------------------- lexer
+def tokenize(q):
+    toks = []  # (kind, value, pos)
+    i, n = 0, len(q)
+    while i < n:
+        c = q[i]
+        if c.isspace():
+            i += 1
+            continue
+        start = i
+        if c.isascii() and (c.isalpha() or c == "_"):
+            while i < n and q[i].isascii() and (q[i].isalnum() or q[i] == "_"):
+                i += 1
+            word = q[start:i]
+            if word.upper() in KEYWORDS:
+                toks.append(("KW", word.upper(), start))
+            else:
+                toks.append(("IDENT", word, start))
+            continue
+        if c == '"':
+            i += 1
+            buf = []
+            while True:
+                if i >= n:
+                    fail("PARSE_ERROR", "unterminated string literal", position=start)
+                ch = q[i]
+                if ch == "\\":
+                    if i + 1 < n and q[i + 1] in ('"', "\\"):
+                        buf.append(q[i + 1])
+                        i += 2
+                        continue
+                    fail("PARSE_ERROR", "invalid escape sequence in string literal", position=i)
+                if ch == '"':
+                    i += 1
+                    break
+                buf.append(ch)
+                i += 1
+            toks.append(("STRING", "".join(buf), start))
+            continue
+        if c.isdigit() or (c == "-" and i + 1 < n and q[i + 1].isdigit()):
+            if c == "-":
+                i += 1
+            if q[i] == "0":
+                i += 1
+            else:
+                while i < n and q[i].isdigit():
+                    i += 1
+            is_float = False
+            if i < n and q[i] == ".":
+                i += 1
+                if not (i < n and q[i].isdigit()):
+                    fail("PARSE_ERROR", "invalid number literal", position=start)
+                while i < n and q[i].isdigit():
+                    i += 1
+                is_float = True
+            # Reject things like 01, 1e5, 12abc
+            if i < n and (q[i].isalnum() or q[i] in "_."):
+                fail("PARSE_ERROR", "invalid number literal", position=start)
+            text = q[start:i]
+            toks.append(("NUMBER", float(text) if is_float else int(text), start))
+            continue
+        matched = False
+        for op in OPS:
+            if q.startswith(op, i):
+                toks.append(("OP", op, start))
+                i += len(op)
+                matched = True
+                break
+        if matched:
+            continue
+        if c in "(),.*":
+            toks.append((c, c, start))
+            i += 1
+            continue
+        fail("PARSE_ERROR", "unexpected character %r" % c, position=start)
+    toks.append(("EOF", None, n))
+    return toks
+
+
+# ---------------------------------------------------------------- parser
+class Parser:
+    def __init__(self, q):
+        self.toks = tokenize(q)
+        self.i = 0
+
+    def peek(self):
+        return self.toks[self.i]
+
+    def next(self):
+        t = self.toks[self.i]
+        self.i += 1
+        return t
+
+    def is_kw(self, kw):
+        t = self.peek()
+        return t[0] == "KW" and t[1] == kw
+
+    def expect_kw(self, kw):
+        t = self.next()
+        if not (t[0] == "KW" and t[1] == kw):
+            self.err("expected %s" % kw, t)
+
+    def err(self, msg, t):
+        found = "end of query" if t[0] == "EOF" else repr(t[1])
+        fail("PARSE_ERROR", "%s, found %s" % (msg, found), position=t[2])
+
+    def is_word(self, word, offset=0):
+        t = self.toks[self.i + offset]
+        return t[0] == "IDENT" and t[1].upper() == word
+
+    def parse_query(self):
+        self.expect_kw("SELECT")
+        select = self.parse_select_list()
+        self.expect_kw("FROM")
+        t = self.next()
+        if t[0] != "IDENT" or t[1] != "logs":
+            if t[0] in ("IDENT", "KW"):
+                fail("UNKNOWN_TABLE" if t[0] == "IDENT" else "PARSE_ERROR",
+                     "table must be 'logs', found %r" % t[1], position=t[2])
+            self.err("expected table name 'logs'", t)
+        where = None
+        if self.is_kw("WHERE"):
+            self.next()
+            where = self.parse_or()
+        group = None
+        if self.is_word("GROUP"):
+            self.next()
+            t = self.next()
+            if not (t[0] == "IDENT" and t[1].upper() == "BY"):
+                self.err("expected BY", t)
+            group = [self.parse_field_ref()]
+            while self.peek()[0] == ",":
+                self.next()
+                group.append(self.parse_field_ref())
+        t = self.peek()
+        if t[0] != "EOF":
+            self.err("unexpected token", t)
+        return select, where, group
+
+    def parse_select_list(self):
+        items = [self.parse_select_item()]
+        while self.peek()[0] == ",":
+            self.next()
+            items.append(self.parse_select_item())
+        has_star = any(it[0] == "STAR" for it in items)
+        has_agg = any(it[0] == "AGG" for it in items)
+        if has_star:
+            if has_agg:
+                fail("E_SEMANTIC", "SELECT * cannot be combined with aggregate functions")
+            if len(items) > 1:
+                fail("PARSE_ERROR", "'*' cannot be combined with other select items")
+            return None
+        seen = set()
+        for it in items:
+            key = it[-1]
+            if key in seen:
+                fail("E_SEMANTIC", "duplicate output key in select list: %s" % key)
+            seen.add(key)
+        return items
+
+    def parse_select_item(self):
+        t = self.peek()
+        if t[0] == "*":
+            self.next()
+            return ("STAR",)
+        if t[0] == "IDENT" and self.toks[self.i + 1][0] == "(":
+            fname = t[1].upper()
+            if fname not in AGG_FUNCS:
+                fail("PARSE_ERROR", "unknown function %r" % t[1], position=t[2])
+            self.next()
+            self.next()  # (
+            if self.peek()[0] == "*":
+                if fname != "COUNT":
+                    self.err("'*' is only allowed in COUNT", self.peek())
+                self.next()
+                arg = None
+                argtext = "*"
+            else:
+                arg = self.parse_field_ref()
+                argtext = ".".join(arg)
+            t2 = self.next()
+            if t2[0] != ")":
+                self.err("expected ')'", t2)
+            canon = AGG_FUNCS[fname]
+            name = self.parse_alias() or "%s(%s)" % (canon, argtext)
+            return ("AGG", canon, arg, name)
+        field = self.parse_field_ref()
+        name = self.parse_alias() or ".".join(field)
+        return ("FIELD", field, name)
+
+    def parse_alias(self):
+        if self.is_word("AS"):
+            self.next()
+            t = self.next()
+            if t[0] != "IDENT":
+                self.err("expected alias name after AS", t)
+            return t[1]
+        return None
+
+    def parse_field_ref(self):
+        t = self.next()
+        if t[0] != "IDENT":
+            self.err("expected field name", t)
+        parts = [t[1]]
+        while self.peek()[0] == ".":
+            self.next()
+            t = self.next()
+            if t[0] != "IDENT":
+                self.err("expected field name after '.'", t)
+            parts.append(t[1])
+        return tuple(parts)
+
+    def parse_or(self):
+        left = self.parse_and()
+        while self.is_kw("OR"):
+            self.next()
+            left = ("OR", left, self.parse_and())
+        return left
+
+    def parse_and(self):
+        left = self.parse_primary()
+        while self.is_kw("AND"):
+            self.next()
+            left = ("AND", left, self.parse_primary())
+        return left
+
+    def parse_primary(self):
+        if self.peek()[0] == "(":
+            self.next()
+            e = self.parse_or()
+            t = self.next()
+            if t[0] != ")":
+                self.err("expected ')'", t)
+            return e
+        field = self.parse_field_ref()
+        t = self.next()
+        if t[0] != "OP":
+            self.err("expected comparison operator", t)
+        op = t[1]
+        lit = self.parse_literal()
+        return ("CMP", field, op, lit)
+
+    def parse_literal(self):
+        t = self.next()
+        if t[0] in ("NUMBER", "STRING"):
+            return t[1]
+        if t[0] == "KW" and t[1] in ("TRUE", "FALSE", "NULL"):
+            return {"TRUE": True, "FALSE": False, "NULL": None}[t[1]]
+        self.err("expected literal", t)
+
+
+# ---------------------------------------------------------------- evaluation
+_MISSING = object()
+
+
+def resolve(record, path):
+    cur = record
+    for p in path:
+        if isinstance(cur, dict) and p in cur:
+            cur = cur[p]
+        else:
+            return None
+    return cur
+
+
+def kind(v):
+    if v is None:
+        return "null"
+    if isinstance(v, bool):
+        return "bool"
+    if isinstance(v, (int, float)):
+        return "number"
+    if isinstance(v, str):
+        return "string"
+    return "complex"
+
+
+def compare(value, op, lit):
+    vk, lk = kind(value), kind(lit)
+    if lk == "null":
+        if op == "=":
+            return vk == "null"
+        if op == "!=":
+            return vk in ("bool", "number", "string")
+        return False
+    if vk != lk:
+        return False
+    if vk == "bool":
+        if op == "=":
+            return value == lit
+        if op == "!=":
+            return value != lit
+        return False
+    if op == "=":
+        return value == lit
+    if op == "!=":
+        return value != lit
+    if op == "<":
+        return value < lit
+    if op == "<=":
+        return value <= lit
+    if op == ">":
+        return value > lit
+    if op == ">=":
+        return value >= lit
+    return False
+
+
+def evaluate(expr, record):
+    tag = expr[0]
+    if tag == "AND":
+        return evaluate(expr[1], record) and evaluate(expr[2], record)
+    if tag == "OR":
+        return evaluate(expr[1], record) or evaluate(expr[2], record)
+    _, field, op, lit = expr
+    return compare(resolve(record, field), op, lit)
+
+
+# ---------------------------------------------------------------- aggregation
+def resolve_present(record, path):
+    cur = record
+    for p in path:
+        if isinstance(cur, dict) and p in cur:
+            cur = cur[p]
+        else:
+            return _MISSING
+    return cur
+
+
+def validate(select, group):
+    if group is not None:
+        seen = set()
+        for g in group:
+            if g in seen:
+                fail("E_SEMANTIC", "duplicate field in GROUP BY: %s" % ".".join(g))
+            seen.add(g)
+    if select is None or not any(it[0] == "AGG" for it in select):
+        return
+    gset = set(group or ())
+    for it in select:
+        if it[0] == "FIELD" and it[1] not in gset:
+            fail("E_SEMANTIC", "field %s must appear in GROUP BY or be used in an aggregate"
+                 % ".".join(it[1]))
+
+
+def group_value(v):
+    if isinstance(v, (dict, list)):
+        return None
+    return v
+
+
+def group_key(v):
+    k = kind(v)
+    if k == "null":
+        return ("null",)
+    return (k, v)
+
+
+def canon(v):
+    if isinstance(v, dict):
+        return ("o", frozenset((k, canon(x)) for k, x in v.items()))
+    if isinstance(v, list):
+        return ("a", tuple(canon(x) for x in v))
+    return group_key(v)
+
+
+def is_num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+class Acc:
+    def __init__(self, func, arg):
+        self.func, self.arg = func, arg
+        self.count = 0
+        self.total = 0
+        self.n = 0
+        self.num_best = None
+        self.str_best = None
+        self.uniq = []
+        self.uniq_seen = set()
+
+    def add(self, rec):
+        f = self.func
+        if f == "COUNT" and self.arg is None:
+            self.count += 1
+            return
+        v = resolve_present(rec, self.arg)
+        if f == "COUNT":
+            if v is not _MISSING and v is not None:
+                self.count += 1
+        elif f in ("SUM", "AVG"):
+            if is_num(v):
+                self.total += v
+                self.n += 1
+        elif f in ("MIN", "MAX"):
+            better = (lambda a, b: a < b) if f == "MIN" else (lambda a, b: a > b)
+            if is_num(v):
+                if self.num_best is None or better(v, self.num_best):
+                    self.num_best = v
+            elif isinstance(v, str):
+                if self.str_best is None or better(v, self.str_best):
+                    self.str_best = v
+        elif f == "UNIQUE":
+            if v is _MISSING:
+                return
+            c = canon(v)
+            if c not in self.uniq_seen:
+                self.uniq_seen.add(c)
+                self.uniq.append(v)
+
+    def result(self):
+        f = self.func
+        if f == "COUNT":
+            return self.count
+        if f == "SUM":
+            return self.total if self.n else None
+        if f == "AVG":
+            return self.total / self.n if self.n else None
+        if f in ("MIN", "MAX"):
+            return self.num_best if self.num_best is not None else self.str_best
+        return self.uniq
+
+
+def aggregate(select, group, rows):
+    aggs = [it for it in select if it[0] == "AGG"]
+    if not group:
+        accs = [Acc(it[1], it[2]) for it in aggs]
+        for rec in rows:
+            for a in accs:
+                a.add(rec)
+        return [{it[3]: a.result() for it, a in zip(aggs, accs)}]
+    groups = {}
+    order = []
+    for rec in rows:
+        vals = tuple(group_value(resolve(rec, g)) for g in group)
+        key = tuple(group_key(v) for v in vals)
+        entry = groups.get(key)
+        if entry is None:
+            entry = (dict(zip(group, vals)), [Acc(it[1], it[2]) for it in aggs])
+            groups[key] = entry
+            order.append(key)
+        for a in entry[1]:
+            a.add(rec)
+    out = []
+    for key in order:
+        gvals, accs = groups[key]
+        ai = iter(accs)
+        row = {}
+        for it in select:
+            if it[0] == "FIELD":
+                row[it[2]] = gvals[it[1]]
+            else:
+                row[it[3]] = next(ai).result()
+        out.append(row)
+    return out
+
+
+# ---------------------------------------------------------------- I/O
+def read_records(path):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            lines = f.read().split("\n")
+    except FileNotFoundError:
+        fail("FILE_NOT_FOUND", "log file not found: %s" % path)
+    except UnicodeDecodeError:
+        fail("INVALID_LOG_FILE", "log file is not valid UTF-8: %s" % path)
+    except OSError as e:
+        fail("FILE_ERROR", "cannot read log file: %s" % e)
+    records = []
+    for lineno, line in enumerate(lines, 1):
+        if line.strip() == "":
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError as e:
+            fail("INVALID_JSON", "invalid JSON on line %d: %s" % (lineno, e), line=lineno)
+        if not isinstance(obj, dict):
+            fail("INVALID_JSON", "line %d is not a JSON object" % lineno, line=lineno)
+        records.append(obj)
+    return records
+
+
+class _ArgParser(argparse.ArgumentParser):
+    def error(self, message):
+        fail("INVALID_ARGUMENTS", message)
+
+
+def run(argv):
+    ap = _ArgParser(prog="logql.py", add_help=False)
+    ap.add_argument("--log-file", required=True)
+    ap.add_argument("--query", required=True)
+    ap.add_argument("--output")
+    args = ap.parse_args(argv)
+
+    select, where, group = Parser(args.query).parse_query()
+    validate(select, group)
+    records = read_records(args.log_file)
+    rows = [r for r in records if where is None or evaluate(where, r)]
+
+    if select is not None and any(it[0] == "AGG" for it in select):
+        out = aggregate(select, group, rows)
+    elif select is None:
+        out = rows
+    else:
+        out = [{it[2]: resolve(rec, it[1]) for it in select} for rec in rows]
+
+    text = json.dumps(out, ensure_ascii=False)
+    if args.output:
+        try:
+            with open(args.output, "w", encoding="utf-8") as f:
+                f.write(text)
+                f.write("\n")
+        except OSError as e:
+            fail("OUTPUT_ERROR", "cannot write output file: %s" % e)
+    else:
+        sys.stdout.write(text + "\n")
+
+
+def main():
+    try:
+        run(sys.argv[1:])
+    except LogQLError as e:
+        err = {"code": e.code, "message": e.message}
+        err.update(e.extra)
+        sys.stderr.write(json.dumps({"error": err}, ensure_ascii=False) + "\n")
+        sys.exit(1)
+    except Exception as e:  # pragma: no cover
+        sys.stderr.write(json.dumps({"error": {"code": "INTERNAL_ERROR", "message": str(e)}}) + "\n")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+        sys.stderr.reconfigure(encoding="utf-8")
+    main()

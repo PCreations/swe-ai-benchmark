@@ -1,0 +1,1661 @@
+{
+  "agent_explanation": "I wrote the acceptance tests, but I couldn't run any of them. The sandbox blocks binding to local ports (`PermissionError: [Errno 1] Operation not permitted` on `socket.bind((\"127.0.0.1\", 0))`), so every test that starts a server errors here, including all the earlier checkpoints' tests. You can turn this on with `sandbox.network.allowLocalBinding: true` in your settings, which takes effect without a restart. Then run `.venv/bin/python -m pytest -q tests/acceptance`. The new file does load: pytest finds all 62 new tests (258 in the suite).\n\nAlso, the venv's `python` isn't on PATH here, so use `.venv/bin/python`.\n\n## What I added\n\n**`tests/acceptance/test_storage_backends.py`** (62 tests):\n\n- **Local store:** `--store local:./data` and `TEXTDROP_STORE` both put files in the given directory, and notes survive a restart. I also cover absolute paths, a directory name containing a colon (`local:./a:b`), separate directories not seeing each other's notes, the default being the same as `local:./`, and the `--store` flag winning over the environment variable.\n- **Timestamps:** the note page shows a `YYYY-MM-DDTHH:MM:SSZ` time between the moment just before the note was created and the moment the page was fetched. That keeps the check deterministic even though it uses the real clock. The time stays the same across page views and restarts, and the raw text endpoint returns only the source text.\n- **Object store:** the tests run a small fake S3-style server inside the test process on 127.0.0.1. They check:\n  - startup sends `HEAD /{container}`\n  - creating a note sends `PUT /{container}/{id}.json` with `Content-Type: application/json` and a JSON body containing `content`, `mode` and a UTC `created_at` within the expected time range\n  - the note can be read back straight after writing, through `GET`\n  - pre-loaded notes show their stored time, and a stored time with fractions (`.250Z`) is shown without them\n  - a missing note gives 404, and a backend failure on write or read gives 500, each with the HTML status page\n  - other pages (`/`, `/render`, rejecting an empty note) still work\n- **Startup validation:** each of these must make the process exit non-zero with a message on stderr within 10 seconds:\n  - no colon, or a type that isn't exactly `local` or `object` (`Local`, `OBJECT`, `s3`, ...)\n  - bad or non-object JSON\n  - each required key missing, or set to a non-string value\n  - extra keys\n  - a container that doesn't exist\n  - `HEAD` returning 401, 403, 500, 503 or 301\n  - an endpoint with nothing listening\n\n**`conftest.py`:** one-line change so an inherited `TEXTDROP_STORE` variable can't leak into the servers the tests start.\n\n## Expected results against the current code (not verified)\n\n- **Fail, as intended:** every test that passes `--store`. The current code has no such flag, so the argument parser rejects it and the server never starts.\n- **Fail, as intended, but slowly:** the startup-validation tests that use only the environment variable. The current code ignores it, keeps running, and each test times out after 10 seconds. Together that could add about 5 minutes to a run against the current code; against a correct implementation they should finish quickly.\n- **Fail:** the object tests that use only the environment variable, because there is no object backend yet.\n- **Already pass:** `test_default_store_equivalent_to_local_cwd`, `test_raw_text_has_no_timestamp` and `test_object_cli_validation_failure`. The command-line cases in `test_invalid_spec_rejected` also pass, but only because the parser rejects the unknown `--store` flag, not because the spec is checked.",
+  "production_sha256": "610a58d2b91308c061fca766305743109382bc7e587ea18f2740d35446f34519",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 62 (53 failed for a behavioral reason, 8 passed, 0 import/setup errors, 0 collection errors, 1 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 196 (195 passed).\n- test_storage_backends::test_local_store_cli_persists_in_directory \u2014 failed (behavioral): RuntimeError: server exited early with code 2\n- test_storage_backends::test_local_store_via_env \u2014 failed (behavioral): AssertionError: assert False\n- test_storage_backends::test_local_store_absolute_path \u2014 failed (behavioral): RuntimeError: server exited early with code 2\n- test_storage_backends::test_local_store_directories_are_isolated \u2014 failed (behavioral): RuntimeError: server exited early with code 2\n- test_storage_backends::test_local_config_may_contain_colons \u2014 failed (behavioral): RuntimeError: server exited early with code 2\n- test_storage_backends::test_default_store_equivalent_to_local_cwd \u2014 failed (behavioral): RuntimeError: server exited early with code 2\n- test_storage_backends::test_cli_store_overrides_env \u2014 failed (behavioral): RuntimeError: server exited early with code 2\n- test_storage_backends::test_local_note_view_shows_creation_timestamp \u2014 failed (behavioral): RuntimeError: server exited early with code 2\n- test_storage_backends::test_timestamp_stable_across_views_and_restart \u2014 failed (behavioral): RuntimeError: server exited early with code 2\n- test_storage_backends::test_raw_text_has_no_timestamp \u2014 failed (behavioral): RuntimeError: server exited early with code 2\n- test_storage_backends::test_object_startup_checks_container \u2014 failed (behavioral): RuntimeError: server exited early with code 2\n- test_storage_backends::test_object_store_via_env \u2014 failed (behavioral): AssertionError: assert []\n- test_storage_backends::test_object_write_contract_and_read_after_write \u2014 failed (behavioral): RuntimeError: server exited early with code 2\n- test_storage_backends::test_object_seeded_note_rendered_with_stored_timestamp \u2014 failed (behavioral): RuntimeError: server exited early with code 2\n- test_storage_backends::test_object_timestamp_displayed_without_fraction \u2014 failed (behavioral): RuntimeError: server exited early with code 2\n- test_storage_backends::test_object_missing_note_is_404 \u2014 failed (behavioral): RuntimeError: server exited early with code 2\n- test_storage_backends::test_object_write_failure_returns_500 \u2014 failed (behavioral): RuntimeError: server exited early with code 2\n- test_storage_backends::test_object_read_failure_returns_500 \u2014 failed (behavioral): RuntimeError: server exited early with code 2\n- test_storage_backends::test_object_backend_transparent_for_other_endpoints \u2014 failed (behavioral): RuntimeError: server exited early with code 2\n- test_storage_backends::test_invalid_spec_rejected[nocolonhere-cli] \u2014 passed\n- test_storage_backends::test_invalid_spec_rejected[nocolonhere-env] \u2014 failed (behavioral): Failed: server kept running despite invalid storage configuration\n- test_storage_backends::test_invalid_spec_rejected[-cli] \u2014 passed\n- test_storage_backends::test_invalid_spec_rejected[-env] \u2014 skipped: empty env var may be treated as unset\n- test_storage_backends::test_invalid_spec_rejected[s3:bucket-cli] \u2014 passed\n- test_storage_backends::test_invalid_spec_rejected[s3:bucket-env] \u2014 failed (behavioral): Failed: server kept running despite invalid storage configuration\n- test_storage_backends::test_invalid_spec_rejected[Local:./data-cli] \u2014 passed\n- test_storage_backends::test_invalid_spec_rejected[Local:./data-env] \u2014 failed (behavioral): Failed: server kept running despite invalid storage configuration\n- test_storage_backends::test_invalid_spec_rejected[LOCAL:./data-cli] \u2014 passed\n- test_storage_backends::test_invalid_spec_rejected[LOCAL:./data-env] \u2014 failed (behavioral): Failed: server kept running despite invalid storage configuration\n- test_storage_backends::test_invalid_spec_rejected[file:./data-cli] \u2014 passed\n- test_storage_backends::test_invalid_spec_rejected[file:./data-env] \u2014 failed (behavioral): Failed: server kept running despite invalid storage configuration\n- test_storage_backends::test_object_uppercase_type_rejected[cli] \u2014 passed\n- test_storage_backends::test_object_uppercase_type_rejected[env] \u2014 failed (behavioral): Failed: server kept running despite invalid storage configuration\n- test_storage_backends::test_object_invalid_json_rejected[not json] \u2014 failed (behavioral): Failed: server kept running despite invalid storage configuration\n- test_storage_backends::test_object_invalid_json_rejected[{] \u2014 failed (behavioral): Failed: server kept running despite invalid storage configuration\n- test_storage_backends::test_object_invalid_json_rejected[] \u2014 failed (behavioral): Failed: server kept running despite invalid storage configuration\n- test_storage_backends::test_object_invalid_json_rejected[[]] \u2014 failed (behavioral): Failed: server kept running despite invalid storage configuration\n- ... 25 more",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 386.50454404205084,
+    "exit_code": 1,
+    "finished_tests": 258,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_markdown_json::test_form_markdown_mode_accepted",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_form_unsupported_mode_rejected[code]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_form_unsupported_mode_rejected[plain]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_form_unsupported_mode_rejected[MARKDOWN]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_form_unsupported_mode_rejected[md]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_form_unsupported_mode_rejected[markdown2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_json_unsupported_mode_rejected[code]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_json_unsupported_mode_rejected[plain]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_json_unsupported_mode_rejected[MARKDOWN]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_json_unsupported_mode_rejected[md]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_raw_text_of_markdown_note_is_source",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_plain_mode_does_not_render_markdown",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_spec_example_json_markdown",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_json_plain_mode_absent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_json_plain_mode_empty",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_json_with_charset_parameter",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_json_unicode_preserved",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_json_blank_body_rejected[]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_json_blank_body_rejected[   ]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_json_blank_body_rejected[\\n\\t \\r\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_json_missing_body_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_json_malformed_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_unsupported_content_type_rejected[text/plain]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_unsupported_content_type_rejected[multipart/form-data; boundary=xyz]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_unsupported_content_type_rejected[application/xml]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_unsupported_content_type_rejected[application/jsonx]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_missing_content_type_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_form_still_accepted",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_form_invalid_utf8_percent_encoded_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_form_invalid_utf8_raw_bytes_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_json_invalid_utf8_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_json_invalid_utf8_markdown_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_paragraphs_separated_by_blank_line",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_heading_levels[1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_heading_levels[2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_heading_levels[3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_heading_levels[4]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_heading_levels[5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_heading_levels[6]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_emphasis_and_strong",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_link",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_unordered_list[-]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_unordered_list[*]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_ordered_list",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_blockquote",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_inline_code",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_fenced_code_block_plain",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_fenced_code_block_with_language_highlighted",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_highlighted_code_escapes_html",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_horizontal_rule",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_table",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_heading_slug[Hello World-hello-world]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_heading_slug[Hello, World! 2-hello-world-2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_heading_slug[C++ & Rust-c-rust]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_heading_slug[Already-Hyphenated  Title-already-hyphenated-title]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_heading_slug[Version 1.2.3-version-123]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_heading_slug[!Bang Start?-bang-start]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_markdown_json::test_duplicate_heading_slugs_not_disambiguated",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_spec_example_metadata_and_og",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_og_tags_use_property_attribute",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_title_from_first_heading_any_level",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_title_strips_inline_formatting",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_preview_strips_inline_formatting",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_heading_nested_in_blockquote_is_title",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_paragraph_nested_in_blockquote_is_preview",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_markdown_without_heading",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_markdown_without_paragraph",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_plain_text_note_metadata[None]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_plain_text_note_metadata[]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_plain_text_form_note_metadata",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_metadata_html_escaped_in_head",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_toc_basic_nested",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_toc_links_match_heading_ids",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_toc_with_range",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_toc_single_level_range",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_toc_shallower_after_deep",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_toc_strips_heading_formatting",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_toc_no_headings_emits_nothing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_toc_range_no_matching_headings",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_toc_inline_is_literal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_toc_without_blank_line_is_literal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_toc_in_plain_text_note_is_literal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_toc_does_not_affect_preview",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_render_spec_example_no_heading",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_render_with_heading_json",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_render_form_markdown",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_render_plain_text",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_render_does_not_redirect_or_persist",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_render_blank_content_rejected[]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_render_blank_content_rejected[   ]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_render_blank_content_rejected[\\n\\t \\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_render_missing_body_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_render_unsupported_mode_rejected[code]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_render_unsupported_mode_rejected[MARKDOWN]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_render_unsupported_mode_rejected[md]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_render_invalid_utf8_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_render_unsupported_content_type_rejected[text/plain]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_render_unsupported_content_type_rejected[multipart/form-data; boundary=x]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_render_unsupported_content_type_rejected[application/xml]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_render_missing_content_type_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_metadata_toc_preview::test_get_render_is_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ops_identity::test_underscore_health_matches_health",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ops_identity::test_health_no_trailing_newline",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ops_identity::test_drain_success",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ops_identity::test_health_after_drain",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ops_identity::test_drain_idempotent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ops_identity::test_drain_unauthorized[None]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ops_identity::test_drain_unauthorized[]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ops_identity::test_drain_unauthorized[s3cretvalue]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ops_identity::test_drain_unauthorized[bearer s3cretvalue]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ops_identity::test_drain_unauthorized[BEARER s3cretvalue]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ops_identity::test_drain_unauthorized[Basic s3cretvalue]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ops_identity::test_drain_unauthorized[Bearer  s3cretvalue]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ops_identity::test_drain_unauthorized[Bearers3cretvalue]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ops_identity::test_drain_unauthorized[Bearer wrong]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ops_identity::test_drain_unauthorized[Bearer s3cret]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ops_identity::test_drain_unauthorized[Bearer s3cretvaluex]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ops_identity::test_drain_unauthorized[Bearer S3CRETVALUE]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ops_identity::test_drain_unauthorized[Bearer]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ops_identity::test_drain_without_secret_configured",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ops_identity::test_drain_with_empty_secret_flag",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ops_identity::test_ops_secret_from_env",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ops_identity::test_other_endpoints_work_after_drain",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ops_identity::test_no_cookie_without_seed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ops_identity::test_cookie_set_on_submit_with_seed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ops_identity::test_cookie_set_with_seed_from_env",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ops_identity::test_fresh_users_get_distinct_tokens",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ops_identity::test_valid_cookie_preserved",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ops_identity::test_valid_cookie_preserved_across_restart_same_seed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ops_identity::test_invalid_cookie_replaced[garbage]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ops_identity::test_invalid_cookie_replaced[abc123]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ops_identity::test_invalid_cookie_replaced[x]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ops_identity::test_invalid_cookie_replaced[AAAAAAAAAAAAAAAAAAAAAAAA]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ops_identity::test_tampered_cookie_replaced",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ops_identity::test_cookie_from_other_seed_replaced",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ops_identity::test_notes_readable_with_identity",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_static_docs_debug::test_doc_pages_rendered_with_metadata[/about]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_static_docs_debug::test_doc_pages_rendered_with_metadata[/help/formatting]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_static_docs_debug::test_doc_pages_are_distinct",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_static_docs_debug::test_doc_like_paths_not_registered[/about.md]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_static_docs_debug::test_doc_like_paths_not_registered[/help]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_static_docs_debug::test_doc_like_paths_not_registered[/help/]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_static_docs_debug::test_doc_like_paths_not_registered[/help/formatting.md]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_static_docs_debug::test_doc_like_paths_not_registered[/docs/about]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_static_docs_debug::test_cwd_docs_ignored_without_debug",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_static_docs_debug::test_style_css",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_static_docs_debug::test_favicon",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_static_docs_debug::test_static_missing_404[/static/]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_static_docs_debug::test_static_missing_404[/static]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_static_docs_debug::test_static_missing_404[/static/missing-file.css]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_static_docs_debug::test_static_missing_404[/static/nope.png]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_static_docs_debug::test_robots_txt",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_static_docs_debug::test_404_pages_use_same_template",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_static_docs_debug::test_debug_serves_docs_from_filesystem",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_static_docs_debug::test_debug_doc_modification_reflected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_static_docs_debug::test_debug_doc_deleted_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_static_docs_debug::test_debug_new_doc_after_startup_not_registered",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_static_docs_debug::test_debug_serves_static_from_filesystem",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_static_docs_debug::test_debug_static_mime_types",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_static_docs_debug::test_debug_static_modification_reflected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_static_docs_debug::test_debug_static_deleted_404_no_bundled_fallback",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_static_docs_debug::test_debug_favicon_deleted_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_static_docs_debug::test_debug_robots_unchanged",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_static_docs_debug::test_debug_notes_still_work",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_storage_backends::test_local_store_cli_persists_in_directory",
+        "kind": "behavioral",
+        "message": "RuntimeError: server exited early with code 2",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_local_store_via_env",
+        "kind": "behavioral",
+        "message": "AssertionError: assert False\n +  where False = is_dir()\n +    where is_dir = (PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-1y46v_bt/tmp/pytest-of-pierrec/pytest-0/test_local_store_via_env0') / 'envdata').is_dir",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_local_store_absolute_path",
+        "kind": "behavioral",
+        "message": "RuntimeError: server exited early with code 2",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_local_store_directories_are_isolated",
+        "kind": "behavioral",
+        "message": "RuntimeError: server exited early with code 2",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_local_config_may_contain_colons",
+        "kind": "behavioral",
+        "message": "RuntimeError: server exited early with code 2",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_default_store_equivalent_to_local_cwd",
+        "kind": "behavioral",
+        "message": "RuntimeError: server exited early with code 2",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_cli_store_overrides_env",
+        "kind": "behavioral",
+        "message": "RuntimeError: server exited early with code 2",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_local_note_view_shows_creation_timestamp",
+        "kind": "behavioral",
+        "message": "RuntimeError: server exited early with code 2",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_timestamp_stable_across_views_and_restart",
+        "kind": "behavioral",
+        "message": "RuntimeError: server exited early with code 2",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_raw_text_has_no_timestamp",
+        "kind": "behavioral",
+        "message": "RuntimeError: server exited early with code 2",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_object_startup_checks_container",
+        "kind": "behavioral",
+        "message": "RuntimeError: server exited early with code 2",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_object_store_via_env",
+        "kind": "behavioral",
+        "message": "AssertionError: assert []\n +  where [] = of('HEAD')\n +    where of = <test_storage_backends.FakeObjectStore object at 0x1085146e0>.of",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_object_write_contract_and_read_after_write",
+        "kind": "behavioral",
+        "message": "RuntimeError: server exited early with code 2",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_object_seeded_note_rendered_with_stored_timestamp",
+        "kind": "behavioral",
+        "message": "RuntimeError: server exited early with code 2",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_object_timestamp_displayed_without_fraction",
+        "kind": "behavioral",
+        "message": "RuntimeError: server exited early with code 2",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_object_missing_note_is_404",
+        "kind": "behavioral",
+        "message": "RuntimeError: server exited early with code 2",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_object_write_failure_returns_500",
+        "kind": "behavioral",
+        "message": "RuntimeError: server exited early with code 2",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_object_read_failure_returns_500",
+        "kind": "behavioral",
+        "message": "RuntimeError: server exited early with code 2",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_object_backend_transparent_for_other_endpoints",
+        "kind": "behavioral",
+        "message": "RuntimeError: server exited early with code 2",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_invalid_spec_rejected[nocolonhere-cli]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_storage_backends::test_invalid_spec_rejected[nocolonhere-env]",
+        "kind": "behavioral",
+        "message": "Failed: server kept running despite invalid storage configuration",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_invalid_spec_rejected[-cli]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_storage_backends::test_invalid_spec_rejected[-env]",
+        "kind": null,
+        "message": "empty env var may be treated as unset",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_storage_backends::test_invalid_spec_rejected[s3:bucket-cli]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_storage_backends::test_invalid_spec_rejected[s3:bucket-env]",
+        "kind": "behavioral",
+        "message": "Failed: server kept running despite invalid storage configuration",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_invalid_spec_rejected[Local:./data-cli]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_storage_backends::test_invalid_spec_rejected[Local:./data-env]",
+        "kind": "behavioral",
+        "message": "Failed: server kept running despite invalid storage configuration",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_invalid_spec_rejected[LOCAL:./data-cli]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_storage_backends::test_invalid_spec_rejected[LOCAL:./data-env]",
+        "kind": "behavioral",
+        "message": "Failed: server kept running despite invalid storage configuration",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_invalid_spec_rejected[file:./data-cli]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_storage_backends::test_invalid_spec_rejected[file:./data-env]",
+        "kind": "behavioral",
+        "message": "Failed: server kept running despite invalid storage configuration",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_object_uppercase_type_rejected[cli]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_storage_backends::test_object_uppercase_type_rejected[env]",
+        "kind": "behavioral",
+        "message": "Failed: server kept running despite invalid storage configuration",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_object_invalid_json_rejected[not json]",
+        "kind": "behavioral",
+        "message": "Failed: server kept running despite invalid storage configuration",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_object_invalid_json_rejected[{]",
+        "kind": "behavioral",
+        "message": "Failed: server kept running despite invalid storage configuration",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_object_invalid_json_rejected[]",
+        "kind": "behavioral",
+        "message": "Failed: server kept running despite invalid storage configuration",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_object_invalid_json_rejected[[]]",
+        "kind": "behavioral",
+        "message": "Failed: server kept running despite invalid storage configuration",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_object_invalid_json_rejected[\"string\"]",
+        "kind": "behavioral",
+        "message": "Failed: server kept running despite invalid storage configuration",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_object_invalid_json_rejected[null]",
+        "kind": "behavioral",
+        "message": "Failed: server kept running despite invalid storage configuration",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_object_missing_key_rejected[url]",
+        "kind": "behavioral",
+        "message": "Failed: server kept running despite invalid storage configuration",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_object_missing_key_rejected[key_id]",
+        "kind": "behavioral",
+        "message": "Failed: server kept running despite invalid storage configuration",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_object_missing_key_rejected[key_secret]",
+        "kind": "behavioral",
+        "message": "Failed: server kept running despite invalid storage configuration",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_object_missing_key_rejected[container]",
+        "kind": "behavioral",
+        "message": "Failed: server kept running despite invalid storage configuration",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_object_non_string_value_rejected[5-url]",
+        "kind": "behavioral",
+        "message": "Failed: server kept running despite invalid storage configuration",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_object_non_string_value_rejected[5-key_id]",
+        "kind": "behavioral",
+        "message": "Failed: server kept running despite invalid storage configuration",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_object_non_string_value_rejected[5-key_secret]",
+        "kind": "behavioral",
+        "message": "Failed: server kept running despite invalid storage configuration",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_object_non_string_value_rejected[5-container]",
+        "kind": "behavioral",
+        "message": "Failed: server kept running despite invalid storage configuration",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_object_non_string_value_rejected[None-url]",
+        "kind": "behavioral",
+        "message": "Failed: server kept running despite invalid storage configuration",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_object_non_string_value_rejected[None-key_id]",
+        "kind": "behavioral",
+        "message": "Failed: server kept running despite invalid storage configuration",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_object_non_string_value_rejected[None-key_secret]",
+        "kind": "behavioral",
+        "message": "Failed: server kept running despite invalid storage configuration",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_object_non_string_value_rejected[None-container]",
+        "kind": "behavioral",
+        "message": "Failed: server kept running despite invalid storage configuration",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_object_unexpected_key_rejected[extra0]",
+        "kind": "behavioral",
+        "message": "Failed: server kept running despite invalid storage configuration",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_object_unexpected_key_rejected[extra1]",
+        "kind": "behavioral",
+        "message": "Failed: server kept running despite invalid storage configuration",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_object_unexpected_key_rejected[extra2]",
+        "kind": "behavioral",
+        "message": "Failed: server kept running despite invalid storage configuration",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_object_nonexistent_container_rejected",
+        "kind": "behavioral",
+        "message": "Failed: server kept running despite invalid storage configuration",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_object_container_head_non_200_rejected[403]",
+        "kind": "behavioral",
+        "message": "Failed: server kept running despite invalid storage configuration",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_object_container_head_non_200_rejected[401]",
+        "kind": "behavioral",
+        "message": "Failed: server kept running despite invalid storage configuration",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_object_container_head_non_200_rejected[500]",
+        "kind": "behavioral",
+        "message": "Failed: server kept running despite invalid storage configuration",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_object_container_head_non_200_rejected[503]",
+        "kind": "behavioral",
+        "message": "Failed: server kept running despite invalid storage configuration",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_object_container_head_non_200_rejected[301]",
+        "kind": "behavioral",
+        "message": "Failed: server kept running despite invalid storage configuration",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_object_unreachable_endpoint_rejected",
+        "kind": "behavioral",
+        "message": "Failed: server kept running despite invalid storage configuration",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_storage_backends::test_object_cli_validation_failure",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_textdrop::test_health",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_textdrop::test_editor_page[/]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_textdrop::test_editor_page[/submit]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_textdrop::test_submit_redirects_to_note",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_textdrop::test_submit_with_empty_mode_accepted",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_textdrop::test_submitted_note_view_and_raw",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_textdrop::test_note_view_escapes_html",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_textdrop::test_raw_text_preserves_exact_source",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_textdrop::test_raw_text_preserves_crlf",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_textdrop::test_note_ids_unique_for_identical_content",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_textdrop::test_multiple_notes_keep_their_own_content",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_textdrop::test_submit_blank_content_rejected[]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_textdrop::test_submit_blank_content_rejected[   ]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_textdrop::test_submit_blank_content_rejected[\\n\\t \\r\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_textdrop::test_submit_missing_content_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_textdrop::test_submit_nonempty_mode_rejected[code]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_textdrop::test_submit_nonempty_mode_rejected[plain]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_textdrop::test_submit_nonempty_mode_rejected[x]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_textdrop::test_submit_nonempty_mode_rejected[html]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_textdrop::test_rejected_submission_not_stored",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_textdrop::test_unknown_note_view_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_textdrop::test_unknown_note_text_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_textdrop::test_unregistered_routes_404[/nope]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_textdrop::test_unregistered_routes_404[/n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_textdrop::test_unregistered_routes_404[/n/]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_textdrop::test_unregistered_routes_404[/health/extra]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_textdrop::test_unregistered_routes_404[/static/x.css]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_textdrop::test_unregistered_routes_404[/n/abcd/text/more]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_textdrop::test_port_from_env",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_textdrop::test_host_from_env",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_textdrop::test_cli_port_overrides_env",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_textdrop::test_default_port_8080",
+        "kind": null,
+        "message": "port 8080 already in use on this machine",
+        "outcome": "skipped"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/conftest.py",
+      "tests/acceptance/test_storage_backends.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 195,
+    "existing_tests": 196,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 53,
+    "new_passed": 8,
+    "new_skipped": 1,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_storage_backends::test_cli_store_overrides_env",
+      "test_storage_backends::test_default_store_equivalent_to_local_cwd",
+      "test_storage_backends::test_invalid_spec_rejected[-cli]",
+      "test_storage_backends::test_invalid_spec_rejected[-env]",
+      "test_storage_backends::test_invalid_spec_rejected[LOCAL:./data-cli]",
+      "test_storage_backends::test_invalid_spec_rejected[LOCAL:./data-env]",
+      "test_storage_backends::test_invalid_spec_rejected[Local:./data-cli]",
+      "test_storage_backends::test_invalid_spec_rejected[Local:./data-env]",
+      "test_storage_backends::test_invalid_spec_rejected[file:./data-cli]",
+      "test_storage_backends::test_invalid_spec_rejected[file:./data-env]",
+      "test_storage_backends::test_invalid_spec_rejected[nocolonhere-cli]",
+      "test_storage_backends::test_invalid_spec_rejected[nocolonhere-env]",
+      "test_storage_backends::test_invalid_spec_rejected[s3:bucket-cli]",
+      "test_storage_backends::test_invalid_spec_rejected[s3:bucket-env]",
+      "test_storage_backends::test_local_config_may_contain_colons",
+      "test_storage_backends::test_local_note_view_shows_creation_timestamp",
+      "test_storage_backends::test_local_store_absolute_path",
+      "test_storage_backends::test_local_store_cli_persists_in_directory",
+      "test_storage_backends::test_local_store_directories_are_isolated",
+      "test_storage_backends::test_local_store_via_env",
+      "test_storage_backends::test_object_backend_transparent_for_other_endpoints",
+      "test_storage_backends::test_object_cli_validation_failure",
+      "test_storage_backends::test_object_container_head_non_200_rejected[301]",
+      "test_storage_backends::test_object_container_head_non_200_rejected[401]",
+      "test_storage_backends::test_object_container_head_non_200_rejected[403]",
+      "test_storage_backends::test_object_container_head_non_200_rejected[500]",
+      "test_storage_backends::test_object_container_head_non_200_rejected[503]",
+      "test_storage_backends::test_object_invalid_json_rejected[\"string\"]",
+      "test_storage_backends::test_object_invalid_json_rejected[[]]",
+      "test_storage_backends::test_object_invalid_json_rejected[]",
+      "test_storage_backends::test_object_invalid_json_rejected[not json]",
+      "test_storage_backends::test_object_invalid_json_rejected[null]",
+      "test_storage_backends::test_object_invalid_json_rejected[{]",
+      "test_storage_backends::test_object_missing_key_rejected[container]",
+      "test_storage_backends::test_object_missing_key_rejected[key_id]",
+      "test_storage_backends::test_object_missing_key_rejected[key_secret]",
+      "test_storage_backends::test_object_missing_key_rejected[url]",
+      "test_storage_backends::test_object_missing_note_is_404",
+      "test_storage_backends::test_object_non_string_value_rejected[5-container]",
+      "test_storage_backends::test_object_non_string_value_rejected[5-key_id]",
+      "test_storage_backends::test_object_non_string_value_rejected[5-key_secret]",
+      "test_storage_backends::test_object_non_string_value_rejected[5-url]",
+      "test_storage_backends::test_object_non_string_value_rejected[None-container]",
+      "test_storage_backends::test_object_non_string_value_rejected[None-key_id]",
+      "test_storage_backends::test_object_non_string_value_rejected[None-key_secret]",
+      "test_storage_backends::test_object_non_string_value_rejected[None-url]",
+      "test_storage_backends::test_object_nonexistent_container_rejected",
+      "test_storage_backends::test_object_read_failure_returns_500",
+      "test_storage_backends::test_object_seeded_note_rendered_with_stored_timestamp",
+      "test_storage_backends::test_object_startup_checks_container",
+      "test_storage_backends::test_object_store_via_env",
+      "test_storage_backends::test_object_timestamp_displayed_without_fraction",
+      "test_storage_backends::test_object_unexpected_key_rejected[extra0]",
+      "test_storage_backends::test_object_unexpected_key_rejected[extra1]",
+      "test_storage_backends::test_object_unexpected_key_rejected[extra2]",
+      "test_storage_backends::test_object_unreachable_endpoint_rejected",
+      "test_storage_backends::test_object_uppercase_type_rejected[cli]",
+      "test_storage_backends::test_object_uppercase_type_rejected[env]",
+      "test_storage_backends::test_object_write_contract_and_read_after_write",
+      "test_storage_backends::test_object_write_failure_returns_500",
+      "test_storage_backends::test_raw_text_has_no_timestamp",
+      "test_storage_backends::test_timestamp_stable_across_views_and_restart"
+    ],
+    "new_tests": 62,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

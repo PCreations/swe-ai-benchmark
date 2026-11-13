@@ -1,0 +1,866 @@
+{
+  "agent_explanation": "I wrote the acceptance tests, but I couldn't run any of them. The sandbox blocks binding local ports (`bind` fails with `PermissionError: [Errno 1] Operation not permitted`), so even the existing `test_http_basic.py::test_basic_get` fails before `hmock.py` starts. So I can't tell you which new tests fail against the current code, and I haven't seen the fake Redis server in the tests run either. All I could check is that the suite collects: 130 tests in total, 35 of them new.\n\nTo run them, allow local binding by setting `sandbox.network.allowLocalBinding: true` in your settings (it takes effect without a restart), then run `.venv/bin/python -m pytest -q tests/acceptance`. Bare `python` was also blocked in this sandbox; the venv's interpreter works.\n\n**What I expect once they can run (my reading of the code, not observed):** the current code has no admin server, so nearly all new tests should fail at startup with \"admin server did not start\". Two might behave differently:\n- `test_admin_disabled` would likely pass already, since nothing listens on the admin port today.\n- `test_redis_do_blocks_internal_keyspace` should fail on its `/probe` and `/read` checks, because `redisDo` doesn't block the internal keys yet.\n\n**What changed in `tests/acceptance/`:**\n- **`conftest.py`:** each server now gets its own admin port (`HM_ADMIN_HTTP_PORT` on a free port, `HM_ADMIN_HTTP_HOST=127.0.0.1`), so tests don't collide on the default 9998. I also added `admin(...)` and `wait_admin()` helpers. Earlier tests are unchanged.\n- **`test_admin_api.py`** (new) covers:\n  - **Admin basics:** health check, the admin API being on a separate port, `HM_ADMIN_HTTP_ENABLED=false`, and `GET /templates` with and without filesystem mocks.\n  - **`POST /templates`:** adding, updating, overriding a filesystem mock, adding across several posts, five kinds of invalid input returning 400 with nothing changed, and a batch with one invalid mock adding nothing.\n  - **Deletes:** delete by key, 404 for unknown keys and filesystem-only keys, a filesystem mock coming back after its API override is deleted, and delete-all leaving filesystem mocks and sets alone.\n  - **Template sets:** creating, replacing the whole set, deleting one set without touching the others or the base mocks, and validation errors.\n  - **Restarts:** a small Redis stand-in written in Python runs inside the tests (`HM_REDIS_TYPE=redis`). Added mocks, sets and deletes survive a restart, and API mocks still override filesystem mocks afterwards.\n  - **Reserved keyspace:** `redisDo` on `__hmock_internal:*` fails as a render error, which skips the mock in a condition or gives an empty body. Recording the commands the stand-in receives confirms the blocked command never reaches Redis.\n\n**Assumptions the next phase will have to meet:**\n- Mutations are polled for up to 20 seconds as the \"reload window\".\n- Admin request bodies are JSON arrays of mocks.\n- A mock posted through the API wins over a filesystem mock with the same key.\n- Mocks are stored only under `__hmock_internal:*` keys, including `__hmock_internal:templates`, with sets kept in separate keys.\n- Persistence across restarts is only tested with the external Redis backend, because the in-memory store is wiped on restart by an earlier test's own definition.",
+  "production_sha256": "881e28d3d1b851f4b87d2a4630a6697a54312034d44db64a051782c4744406cc",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 35 (34 failed for a behavioral reason, 1 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 95 (95 passed).\n- test_admin_api::test_health \u2014 failed (behavioral): AssertionError: admin server did not start\n- test_admin_api::test_admin_runs_on_separate_port_from_mock_server \u2014 failed (behavioral): AssertionError: admin server did not start\n- test_admin_api::test_admin_disabled \u2014 passed\n- test_admin_api::test_get_templates_lists_filesystem_mocks \u2014 failed (behavioral): AssertionError: admin server did not start\n- test_admin_api::test_get_templates_empty \u2014 failed (behavioral): AssertionError: admin server did not start\n- test_admin_api::test_post_templates_adds_mock_and_serves_it \u2014 failed (behavioral): AssertionError: admin server did not start\n- test_admin_api::test_post_templates_updates_existing_api_mock \u2014 failed (behavioral): AssertionError: admin server did not start\n- test_admin_api::test_post_templates_overrides_filesystem_mock_with_same_key \u2014 failed (behavioral): AssertionError: admin server did not start\n- test_admin_api::test_post_templates_accumulates_across_posts \u2014 failed (behavioral): AssertionError: admin server did not start\n- test_admin_api::test_post_templates_validation_failure[this is {not json] \u2014 failed (behavioral): AssertionError: admin server did not start\n- test_admin_api::test_post_templates_validation_failure[payload1] \u2014 failed (behavioral): AssertionError: admin server did not start\n- test_admin_api::test_post_templates_validation_failure[payload2] \u2014 failed (behavioral): AssertionError: admin server did not start\n- test_admin_api::test_post_templates_validation_failure[payload3] \u2014 failed (behavioral): AssertionError: admin server did not start\n- test_admin_api::test_post_templates_validation_failure[payload4] \u2014 failed (behavioral): AssertionError: admin server did not start\n- test_admin_api::test_post_templates_invalid_batch_adds_nothing \u2014 failed (behavioral): AssertionError: admin server did not start\n- test_admin_api::test_delete_template_by_key \u2014 failed (behavioral): AssertionError: admin server did not start\n- test_admin_api::test_delete_template_by_key_not_found \u2014 failed (behavioral): AssertionError: admin server did not start\n- test_admin_api::test_delete_template_by_key_twice \u2014 failed (behavioral): AssertionError: admin server did not start\n- test_admin_api::test_delete_api_mock_reveals_filesystem_mock_with_same_key \u2014 failed (behavioral): AssertionError: admin server did not start\n- test_admin_api::test_delete_all_templates_keeps_filesystem_and_sets \u2014 failed (behavioral): AssertionError: admin server did not start\n- test_admin_api::test_delete_all_templates_when_empty \u2014 failed (behavioral): AssertionError: admin server did not start\n- test_admin_api::test_template_set_create_and_serve \u2014 failed (behavioral): AssertionError: admin server did not start\n- test_admin_api::test_template_set_post_replaces_whole_set \u2014 failed (behavioral): AssertionError: admin server did not start\n- test_admin_api::test_template_set_delete_leaves_other_sets_and_base \u2014 failed (behavioral): AssertionError: admin server did not start\n- test_admin_api::test_template_set_not_affected_by_base_delete_by_key \u2014 failed (behavioral): AssertionError: admin server did not start\n- test_admin_api::test_template_set_validation_failure \u2014 failed (behavioral): AssertionError: admin server did not start\n- test_admin_api::test_api_mocks_and_sets_persist_across_restart \u2014 failed (behavioral): AssertionError: admin server did not start\n- test_admin_api::test_deletes_persist_across_restart \u2014 failed (behavioral): AssertionError: admin server did not start\n- test_admin_api::test_persisted_mock_overrides_filesystem_mock_after_restart \u2014 failed (behavioral): AssertionError: admin server did not start\n- test_admin_api::test_persistent_storage_uses_internal_keyspace \u2014 failed (behavioral): AssertionError: admin server did not start\n- test_admin_api::test_redis_do_blocks_internal_keyspace[__hmock_internal:templates] \u2014 failed (behavioral): AssertionError: admin server did not start\n- test_admin_api::test_redis_do_blocks_internal_keyspace[__hmock_internal:template_sets:myset] \u2014 failed (behavioral): AssertionError: admin server did not start\n- test_admin_api::test_redis_do_blocks_internal_keyspace[__hmock_internal:anything] \u2014 failed (behavioral): AssertionError: admin server did not start\n- test_admin_api::test_redis_do_blocked_command_not_executed \u2014 failed (behavioral): AssertionError: admin server did not start\n- test_admin_api::test_redis_do_blocks_internal_keyspace_in_memory_store_after_api_post \u2014 failed (behavioral): AssertionError: admin server did not start",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 535.3239394589327,
+    "exit_code": 1,
+    "finished_tests": 130,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_admin_api::test_health",
+        "kind": "behavioral",
+        "message": "AssertionError: admin server did not start\nassert False\n +  where False = wait_admin()\n +    where wait_admin = <conftest.Server object at 0x10a130350>.wait_admin",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_admin_api::test_admin_runs_on_separate_port_from_mock_server",
+        "kind": "behavioral",
+        "message": "AssertionError: admin server did not start\nassert False\n +  where False = wait_admin()\n +    where wait_admin = <conftest.Server object at 0x10b13a840>.wait_admin",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_admin_api::test_admin_disabled",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_admin_api::test_get_templates_lists_filesystem_mocks",
+        "kind": "behavioral",
+        "message": "AssertionError: admin server did not start\nassert False\n +  where False = wait_admin()\n +    where wait_admin = <conftest.Server object at 0x10b140440>.wait_admin",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_admin_api::test_get_templates_empty",
+        "kind": "behavioral",
+        "message": "AssertionError: admin server did not start\nassert False\n +  where False = wait_admin()\n +    where wait_admin = <conftest.Server object at 0x10b140f80>.wait_admin",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_admin_api::test_post_templates_adds_mock_and_serves_it",
+        "kind": "behavioral",
+        "message": "AssertionError: admin server did not start\nassert False\n +  where False = wait_admin()\n +    where wait_admin = <conftest.Server object at 0x10b141bb0>.wait_admin",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_admin_api::test_post_templates_updates_existing_api_mock",
+        "kind": "behavioral",
+        "message": "AssertionError: admin server did not start\nassert False\n +  where False = wait_admin()\n +    where wait_admin = <conftest.Server object at 0x10b142780>.wait_admin",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_admin_api::test_post_templates_overrides_filesystem_mock_with_same_key",
+        "kind": "behavioral",
+        "message": "AssertionError: admin server did not start\nassert False\n +  where False = wait_admin()\n +    where wait_admin = <conftest.Server object at 0x10b143770>.wait_admin",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_admin_api::test_post_templates_accumulates_across_posts",
+        "kind": "behavioral",
+        "message": "AssertionError: admin server did not start\nassert False\n +  where False = wait_admin()\n +    where wait_admin = <conftest.Server object at 0x10b528590>.wait_admin",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_admin_api::test_post_templates_validation_failure[this is {not json]",
+        "kind": "behavioral",
+        "message": "AssertionError: admin server did not start\nassert False\n +  where False = wait_admin()\n +    where wait_admin = <conftest.Server object at 0x10b143b60>.wait_admin",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_admin_api::test_post_templates_validation_failure[payload1]",
+        "kind": "behavioral",
+        "message": "AssertionError: admin server did not start\nassert False\n +  where False = wait_admin()\n +    where wait_admin = <conftest.Server object at 0x10b142f90>.wait_admin",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_admin_api::test_post_templates_validation_failure[payload2]",
+        "kind": "behavioral",
+        "message": "AssertionError: admin server did not start\nassert False\n +  where False = wait_admin()\n +    where wait_admin = <conftest.Server object at 0x10b140fe0>.wait_admin",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_admin_api::test_post_templates_validation_failure[payload3]",
+        "kind": "behavioral",
+        "message": "AssertionError: admin server did not start\nassert False\n +  where False = wait_admin()\n +    where wait_admin = <conftest.Server object at 0x10b13a660>.wait_admin",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_admin_api::test_post_templates_validation_failure[payload4]",
+        "kind": "behavioral",
+        "message": "AssertionError: admin server did not start\nassert False\n +  where False = wait_admin()\n +    where wait_admin = <conftest.Server object at 0x10a192150>.wait_admin",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_admin_api::test_post_templates_invalid_batch_adds_nothing",
+        "kind": "behavioral",
+        "message": "AssertionError: admin server did not start\nassert False\n +  where False = wait_admin()\n +    where wait_admin = <conftest.Server object at 0x10b52a870>.wait_admin",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_admin_api::test_delete_template_by_key",
+        "kind": "behavioral",
+        "message": "AssertionError: admin server did not start\nassert False\n +  where False = wait_admin()\n +    where wait_admin = <conftest.Server object at 0x10b52b470>.wait_admin",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_admin_api::test_delete_template_by_key_not_found",
+        "kind": "behavioral",
+        "message": "AssertionError: admin server did not start\nassert False\n +  where False = wait_admin()\n +    where wait_admin = <conftest.Server object at 0x10b5297f0>.wait_admin",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_admin_api::test_delete_template_by_key_twice",
+        "kind": "behavioral",
+        "message": "AssertionError: admin server did not start\nassert False\n +  where False = wait_admin()\n +    where wait_admin = <conftest.Server object at 0x10b52afc0>.wait_admin",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_admin_api::test_delete_api_mock_reveals_filesystem_mock_with_same_key",
+        "kind": "behavioral",
+        "message": "AssertionError: admin server did not start\nassert False\n +  where False = wait_admin()\n +    where wait_admin = <conftest.Server object at 0x10b564530>.wait_admin",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_admin_api::test_delete_all_templates_keeps_filesystem_and_sets",
+        "kind": "behavioral",
+        "message": "AssertionError: admin server did not start\nassert False\n +  where False = wait_admin()\n +    where wait_admin = <conftest.Server object at 0x10b564e90>.wait_admin",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_admin_api::test_delete_all_templates_when_empty",
+        "kind": "behavioral",
+        "message": "AssertionError: admin server did not start\nassert False\n +  where False = wait_admin()\n +    where wait_admin = <conftest.Server object at 0x10b565970>.wait_admin",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_admin_api::test_template_set_create_and_serve",
+        "kind": "behavioral",
+        "message": "AssertionError: admin server did not start\nassert False\n +  where False = wait_admin()\n +    where wait_admin = <conftest.Server object at 0x10b52b590>.wait_admin",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_admin_api::test_template_set_post_replaces_whole_set",
+        "kind": "behavioral",
+        "message": "AssertionError: admin server did not start\nassert False\n +  where False = wait_admin()\n +    where wait_admin = <conftest.Server object at 0x10b52b7d0>.wait_admin",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_admin_api::test_template_set_delete_leaves_other_sets_and_base",
+        "kind": "behavioral",
+        "message": "AssertionError: admin server did not start\nassert False\n +  where False = wait_admin()\n +    where wait_admin = <conftest.Server object at 0x10b529820>.wait_admin",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_admin_api::test_template_set_not_affected_by_base_delete_by_key",
+        "kind": "behavioral",
+        "message": "AssertionError: admin server did not start\nassert False\n +  where False = wait_admin()\n +    where wait_admin = <conftest.Server object at 0x10a04dd60>.wait_admin",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_admin_api::test_template_set_validation_failure",
+        "kind": "behavioral",
+        "message": "AssertionError: admin server did not start\nassert False\n +  where False = wait_admin()\n +    where wait_admin = <conftest.Server object at 0x10b140b30>.wait_admin",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_admin_api::test_api_mocks_and_sets_persist_across_restart",
+        "kind": "behavioral",
+        "message": "AssertionError: admin server did not start\nassert False\n +  where False = wait_admin()\n +    where wait_admin = <conftest.Server object at 0x109fffbc0>.wait_admin",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_admin_api::test_deletes_persist_across_restart",
+        "kind": "behavioral",
+        "message": "AssertionError: admin server did not start\nassert False\n +  where False = wait_admin()\n +    where wait_admin = <conftest.Server object at 0x10b5663c0>.wait_admin",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_admin_api::test_persisted_mock_overrides_filesystem_mock_after_restart",
+        "kind": "behavioral",
+        "message": "AssertionError: admin server did not start\nassert False\n +  where False = wait_admin()\n +    where wait_admin = <conftest.Server object at 0x10b567410>.wait_admin",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_admin_api::test_persistent_storage_uses_internal_keyspace",
+        "kind": "behavioral",
+        "message": "AssertionError: admin server did not start\nassert False\n +  where False = wait_admin()\n +    where wait_admin = <conftest.Server object at 0x10b567a40>.wait_admin",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_admin_api::test_redis_do_blocks_internal_keyspace[__hmock_internal:templates]",
+        "kind": "behavioral",
+        "message": "AssertionError: admin server did not start\nassert False\n +  where False = wait_admin()\n +    where wait_admin = <conftest.Server object at 0x10b50c650>.wait_admin",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_admin_api::test_redis_do_blocks_internal_keyspace[__hmock_internal:template_sets:myset]",
+        "kind": "behavioral",
+        "message": "AssertionError: admin server did not start\nassert False\n +  where False = wait_admin()\n +    where wait_admin = <conftest.Server object at 0x10b50d100>.wait_admin",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_admin_api::test_redis_do_blocks_internal_keyspace[__hmock_internal:anything]",
+        "kind": "behavioral",
+        "message": "AssertionError: admin server did not start\nassert False\n +  where False = wait_admin()\n +    where wait_admin = <conftest.Server object at 0x10b50de20>.wait_admin",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_admin_api::test_redis_do_blocked_command_not_executed",
+        "kind": "behavioral",
+        "message": "AssertionError: admin server did not start\nassert False\n +  where False = wait_admin()\n +    where wait_admin = <conftest.Server object at 0x10b564170>.wait_admin",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_admin_api::test_redis_do_blocks_internal_keyspace_in_memory_store_after_api_post",
+        "kind": "behavioral",
+        "message": "AssertionError: admin server did not start\nassert False\n +  where False = wait_admin()\n +    where wait_admin = <conftest.Server object at 0x10b5661b0>.wait_admin",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_helpers_and_files::test_new_template_helpers",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_helpers_and_files::test_gjsonpath_wildcard_returns_all_values",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_helpers_and_files::test_gjsonpath_returns_object_value",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_helpers_and_files::test_gjsonpath_invalid_json_is_render_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_helpers_and_files::test_helpers_in_conditions",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_helpers_and_files::test_html_escape_string_quotes",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_helpers_and_files::test_body_from_file_static",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_helpers_and_files::test_body_from_file_is_template_with_request_context",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_helpers_and_files::test_body_takes_precedence_over_body_from_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_helpers_and_files::test_body_from_file_snapshot_is_stable",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_helpers_and_files::test_all_header_values_are_templated",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_basic::test_basic_get",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_basic::test_unmatched_path_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_basic::test_method_mismatch_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_basic::test_default_content_type_json_and_length",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_basic::test_empty_body_default",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_basic::test_kind_defaults_and_custom_headers",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_basic::test_content_length_multibyte",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_basic::test_path_params",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_basic::test_query_string_does_not_affect_path_match",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_basic::test_recursive_scan_yaml_and_yml",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_basic::test_sleep_action",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_basic::test_sleep_units_accepted",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_basic::test_duplicate_key_last_wins",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_basic::test_request_logged",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_basic::test_log_level_error_suppresses_info",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_basic::test_reject_multiple_reply_http",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_basic::test_reject_empty_key",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_basic::test_reject_missing_key",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_inheritance::test_template_and_inheritance_spec_example",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_inheritance::test_template_with_values_context",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_inheritance::test_template_defined_in_other_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_inheritance::test_template_kind_never_matches",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_inheritance::test_abstract_behavior_never_matches",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_inheritance::test_extend_parent_defined_after_child_and_in_other_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_inheritance::test_values_merge_child_overrides_parent_keeps_others",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_inheritance::test_expect_merge_child_overrides_method_inherits_path",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_inheritance::test_expect_merge_child_overrides_path_inherits_method",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_inheritance::test_expect_merge_inherits_condition",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_inheritance::test_values_in_condition_spec_example",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_inheritance::test_extend_concrete_behavior",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_inheritance::test_multi_level_extend",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_inheritance::test_missing_parent_skips_extension",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_inheritance::test_values_in_plain_behavior_body_and_headers",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_inheritance::test_values_in_redis_action",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_inheritance::test_actions_sorted_by_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_inheritance::test_actions_equal_order_is_stable",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_inheritance::test_reply_with_default_order_before_higher_order_action",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_inheritance::test_parent_actions_precede_child_actions",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_inheritance::test_inherited_actions_included_in_sort",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_inheritance::test_good_mock_loads_alongside_valid_kinds",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_inheritance::test_invalid_definitions_rejected[unknown-kind]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_inheritance::test_invalid_definitions_rejected[lowercase-kind]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_inheritance::test_invalid_definitions_rejected[template-expect]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_inheritance::test_invalid_definitions_rejected[template-actions]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_inheritance::test_invalid_definitions_rejected[template-values]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_inheritance::test_invalid_definitions_rejected[template-extend]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_inheritance::test_invalid_definitions_rejected[template-no-key]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_inheritance::test_invalid_definitions_rejected[template-empty-key]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_inheritance::test_invalid_definitions_rejected[behavior-template]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_inheritance::test_invalid_definitions_rejected[abstract-template]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_inheritance::test_invalid_definitions_rejected[abstract-extend]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_inheritance::test_invalid_definitions_rejected[abstract-no-key]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_inheritance::test_invalid_definitions_rejected[abstract-empty-key]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_redis_and_send_http::test_redis_set_then_get_across_requests[None]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_redis_and_send_http::test_redis_set_then_get_across_requests[env1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_redis_and_send_http::test_redis_get_missing_key_is_empty",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_redis_and_send_http::test_redis_memory_data_lost_on_restart",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_redis_and_send_http::test_redis_action_items_rendered_in_order_with_request_context",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_redis_and_send_http::test_redis_action_runs_before_reply_in_same_behavior",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_redis_and_send_http::test_lrange_split_list_round_trip",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_redis_and_send_http::test_lpush_lpop_rpop",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_redis_and_send_http::test_hash_commands",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_redis_and_send_http::test_del_and_keys",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_redis_and_send_http::test_exists",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_redis_and_send_http::test_redis_do_in_condition",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_redis_and_send_http::test_redis_do_in_header",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_redis_and_send_http::test_redis_state_shared_between_behaviors_and_counter_pattern",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_redis_and_send_http::test_send_http_templated_url_headers_body",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_redis_and_send_http::test_send_http_get_without_body",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_redis_and_send_http::test_send_http_body_from_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_redis_and_send_http::test_send_http_one_request_per_inbound",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_redis_and_send_http::test_send_http_failure_does_not_affect_response",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_redis_and_send_http::test_mixed_redis_send_http_sleep_reply",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_templates::test_condition_routing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_templates::test_first_matching_in_load_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_templates::test_condition_must_be_exactly_true",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_templates::test_condition_false_falls_to_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_templates::test_condition_render_error_skips_behavior",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_templates::test_condition_on_body_with_newlines",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_templates::test_condition_on_query_string",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_templates::test_echo_request_body_and_header",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_templates::test_template_functions",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_templates::test_uuidv4_format",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_templates::test_newlines_tabs_replaced_in_body",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/conftest.py",
+      "tests/acceptance/test_admin_api.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 95,
+    "existing_tests": 95,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 34,
+    "new_passed": 1,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_admin_api::test_admin_disabled",
+      "test_admin_api::test_admin_runs_on_separate_port_from_mock_server",
+      "test_admin_api::test_api_mocks_and_sets_persist_across_restart",
+      "test_admin_api::test_delete_all_templates_keeps_filesystem_and_sets",
+      "test_admin_api::test_delete_all_templates_when_empty",
+      "test_admin_api::test_delete_api_mock_reveals_filesystem_mock_with_same_key",
+      "test_admin_api::test_delete_template_by_key",
+      "test_admin_api::test_delete_template_by_key_not_found",
+      "test_admin_api::test_delete_template_by_key_twice",
+      "test_admin_api::test_deletes_persist_across_restart",
+      "test_admin_api::test_get_templates_empty",
+      "test_admin_api::test_get_templates_lists_filesystem_mocks",
+      "test_admin_api::test_health",
+      "test_admin_api::test_persisted_mock_overrides_filesystem_mock_after_restart",
+      "test_admin_api::test_persistent_storage_uses_internal_keyspace",
+      "test_admin_api::test_post_templates_accumulates_across_posts",
+      "test_admin_api::test_post_templates_adds_mock_and_serves_it",
+      "test_admin_api::test_post_templates_invalid_batch_adds_nothing",
+      "test_admin_api::test_post_templates_overrides_filesystem_mock_with_same_key",
+      "test_admin_api::test_post_templates_updates_existing_api_mock",
+      "test_admin_api::test_post_templates_validation_failure[payload1]",
+      "test_admin_api::test_post_templates_validation_failure[payload2]",
+      "test_admin_api::test_post_templates_validation_failure[payload3]",
+      "test_admin_api::test_post_templates_validation_failure[payload4]",
+      "test_admin_api::test_post_templates_validation_failure[this is {not json]",
+      "test_admin_api::test_redis_do_blocked_command_not_executed",
+      "test_admin_api::test_redis_do_blocks_internal_keyspace[__hmock_internal:anything]",
+      "test_admin_api::test_redis_do_blocks_internal_keyspace[__hmock_internal:template_sets:myset]",
+      "test_admin_api::test_redis_do_blocks_internal_keyspace[__hmock_internal:templates]",
+      "test_admin_api::test_redis_do_blocks_internal_keyspace_in_memory_store_after_api_post",
+      "test_admin_api::test_template_set_create_and_serve",
+      "test_admin_api::test_template_set_delete_leaves_other_sets_and_base",
+      "test_admin_api::test_template_set_not_affected_by_base_delete_by_key",
+      "test_admin_api::test_template_set_post_replaces_whole_set",
+      "test_admin_api::test_template_set_validation_failure"
+    ],
+    "new_tests": 35,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

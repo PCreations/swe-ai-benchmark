@@ -1,0 +1,434 @@
+"use strict";
+// Generated streaming preprocessor (do not edit by hand).
+const fs = require("fs");
+const nodePath = require("path");
+const crypto = require("crypto");
+
+const SPEC = __SPEC_LITERAL__;
+const SPEC_HASH = __HASH_LITERAL__;
+
+const NUM_RE = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
+const CHUNK = 65536;
+
+function toNum(v) {
+  if (typeof v === "number") return v;
+  if (typeof v === "string") {
+    const s = v.trim();
+    if (NUM_RE.test(s)) return Number(s);
+  }
+  return null;
+}
+
+function toStr(v) {
+  if (v === null || v === undefined) return "";
+  if (typeof v === "boolean") return v ? "true" : "false";
+  return String(v);
+}
+
+function same(a, b) {
+  if (a === undefined) a = null;
+  if (b === undefined) b = null;
+  return a === b;
+}
+
+function strOps(s, ops) {
+  for (const op of ops) {
+    if (op === "strip") s = s.trim();
+    else if (op === "lower") s = s.toLowerCase();
+    else if (op === "upper") s = s.toUpperCase();
+  }
+  return s;
+}
+
+function get(row, k) {
+  return Object.prototype.hasOwnProperty.call(row, k) ? row[k] : null;
+}
+
+function atom(a, row) {
+  const v = get(row, a.col);
+  const cmp = a.cmp;
+  if (a.num) {
+    let x;
+    if (SPEC.format === "csv" || SPEC.format === "tsv") x = toNum(v);
+    else x = typeof v === "number" ? v : null;
+    if (x === null) return false;
+    const c = a.value;
+    switch (cmp) {
+      case "<": return x < c;
+      case "<=": return x <= c;
+      case ">": return x > c;
+      case ">=": return x >= c;
+      case "==": return x === c;
+      case "!=": return x !== c;
+      default: return false;
+    }
+  }
+  const eq = same(v, a.value);
+  return cmp === "==" ? eq : !eq;
+}
+
+function ev(a, ctx) {
+  const at = a.at || 0;
+  const other = ctx[1 + at];
+  if (a.op === "samecol") {
+    const eq = other !== null && other !== undefined && same(get(ctx[1], a.col), get(other, a.col));
+    return a.cmp === "==" ? eq : !eq;
+  }
+  return atom(a, other !== null && other !== undefined ? other : {});
+}
+
+function pred(p, ctx) {
+  switch (p.op) {
+    case "true": return true;
+    case "false": return false;
+    case "atom": case "samecol": return ev(p, ctx);
+    case "and": return p.args.every((q) => pred(q, ctx));
+    case "or": return p.args.some((q) => pred(q, ctx));
+    case "not": return !pred(p.arg, ctx);
+    default: return true;
+  }
+}
+
+function fmtNum(y, intOut, asStr) {
+  if (intOut && Math.abs(y - Math.round(y)) < 1e-9) {
+    y = Math.round(y);
+    return asStr ? String(y) : y;
+  }
+  if (!asStr) return y;
+  let s = String(y);
+  if (Number.isInteger(y) && !/[eE]/.test(s)) s += ".0";
+  return s;
+}
+
+function col(t, row) {
+  switch (t.kind) {
+    case "copy": return get(row, t.src);
+    case "const": return t.value;
+    case "str": {
+      const v = get(row, t.src);
+      if (!t.prefix && !t.suffix && typeof v !== "string") return v;
+      return t.prefix + strOps(toStr(v), t.ops) + t.suffix;
+    }
+    case "linear": {
+      const x = toNum(get(row, t.src));
+      if (x === null) return t.as_str ? "" : null;
+      return fmtNum(t.a * x + t.b, t.int_out, t.as_str);
+    }
+    case "split": {
+      const parts = toStr(get(row, t.src)).split(t.sep);
+      let i = t.index;
+      if (i < 0) i += parts.length;
+      if (i >= 0 && i < parts.length) return strOps(parts[i], t.ops);
+      return "";
+    }
+    case "concat":
+      return t.srcs.map((s) => toStr(get(row, s))).join(t.sep);
+    default: return null;
+  }
+}
+
+function isStateful(t) { return t.kind === "agg" || t.kind === "fsm"; }
+
+function initState(t) {
+  if (t.kind === "agg") return { s: 0, n: 0, win: [], pv: null, has: false };
+  if (t.kind === "fsm") return { cur: t.init };
+  return null;
+}
+
+function srcVal(src, row, cs) {
+  const k = src.k;
+  if (k === "col") {
+    const x = toNum(get(row, src.col));
+    return x === null ? 0 : x;
+  }
+  if (k === "one") return 1;
+  if (k === "pred") return atom(src.pred, row) ? 1 : 0;
+  let v;
+  let r;
+  if (k === "change") {
+    v = get(row, src.col);
+    r = (!cs.has || !same(v, cs.pv)) ? 1 : 0;
+  } else {
+    v = !!pred(src.pred, [null, row, null]);
+    if (k === "pchange") r = (!cs.has || v !== cs.pv) ? 1 : 0;
+    else r = (v && !(cs.has && cs.pv)) ? 1 : 0;
+  }
+  cs.pv = v;
+  cs.has = true;
+  return r;
+}
+
+function step(t, row, cs) {
+  if (t.kind === "fsm") {
+    for (const [p, lab] of t.rules) {
+      if (pred(p, [null, row, null])) { cs.cur = lab; break; }
+    }
+    return cs.cur;
+  }
+  const x = srcVal(t.source, row, cs);
+  const w = t.window;
+  let y;
+  if (w === 0) {
+    cs.s += x;
+    cs.n += 1;
+    y = t.agg === "sum" ? cs.s : cs.s / cs.n;
+  } else {
+    cs.win.push(x);
+    if (cs.win.length > w) cs.win.shift();
+    let s = 0;
+    for (const v of cs.win) s += v;
+    y = t.agg === "sum" ? s : s / cs.win.length;
+  }
+  return fmtNum(t.a * y + t.b, t.int_out, t.as_str);
+}
+
+function decide(ctx, colsState) {
+  const row = ctx[1];
+  const keep = pred(SPEC.filter, ctx);
+  const vals = {};
+  for (const [name, t] of SPEC.columns) {
+    if (isStateful(t) && (t.scope === "all" || keep)) vals[name] = step(t, row, colsState[name]);
+  }
+  if (!keep) return null;
+  const out = {};
+  for (const [name, t] of SPEC.columns) {
+    out[name] = Object.prototype.hasOwnProperty.call(vals, name) ? vals[name] : col(t, row);
+  }
+  return out;
+}
+
+function parseDelim(line, sep) {
+  const out = [];
+  let i = 0;
+  const n = line.length;
+  for (;;) {
+    if (i < n && line[i] === '"') {
+      i += 1;
+      let buf = "";
+      while (i < n) {
+        const ch = line[i];
+        if (ch === '"') {
+          if (i + 1 < n && line[i + 1] === '"') { buf += '"'; i += 2; continue; }
+          i += 1;
+          break;
+        }
+        buf += ch;
+        i += 1;
+      }
+      while (i < n && line[i] !== sep) { buf += line[i]; i += 1; }
+      out.push(buf);
+    } else {
+      let j = line.indexOf(sep, i);
+      if (j < 0) j = n;
+      out.push(line.slice(i, j));
+      i = j;
+    }
+    if (i >= n) break;
+    i += 1;
+    if (i === n) { out.push(""); break; }
+  }
+  return out;
+}
+
+function* readLines(fd, start) {
+  const chunk = Buffer.alloc(CHUNK);
+  let readPos = start;
+  let pending = Buffer.alloc(0);
+  let pendingStart = start;
+  for (;;) {
+    const n = fs.readSync(fd, chunk, 0, CHUNK, readPos);
+    if (n <= 0) break;
+    readPos += n;
+    const data = Buffer.concat([pending, chunk.subarray(0, n)]);
+    let s = 0;
+    for (;;) {
+      const nl = data.indexOf(10, s);
+      if (nl < 0) break;
+      yield [data.subarray(s, nl + 1), pendingStart + nl + 1];
+      s = nl + 1;
+    }
+    pendingStart += s;
+    pending = data.subarray(s);
+  }
+  if (pending.length) yield [pending, pendingStart + pending.length];
+}
+
+function decodeLine(buf) {
+  return buf.toString("utf8").replace(/[\r\n]+$/, "");
+}
+
+function* iterDelim(fd, start, header, sep) {
+  for (const [raw, end] of readLines(fd, start)) {
+    const text = decodeLine(raw);
+    if (!text.trim()) continue;
+    const vals = parseDelim(text, sep);
+    const row = {};
+    header.forEach((name, idx) => { row[name] = idx < vals.length ? vals[idx] : ""; });
+    yield [row, end];
+  }
+}
+
+function* iterJsonl(fd, start) {
+  for (const [raw, end] of readLines(fd, start)) {
+    let text = raw.toString("utf8").trim();
+    if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+    if (!text) continue;
+    yield [JSON.parse(text), end];
+  }
+}
+
+function* iterJson(fd, start) {
+  const chunk = Buffer.alloc(CHUNK);
+  let pos = start;
+  let depth = start === 0 ? 0 : 1;
+  let inStr = false;
+  let esc = false;
+  let pieces = null;
+  for (;;) {
+    const n = fs.readSync(fd, chunk, 0, CHUNK, pos);
+    if (n <= 0) return;
+    let seg = 0;
+    const ready = [];
+    for (let i = 0; i < n; i++) {
+      const b = chunk[i];
+      if (inStr) {
+        if (esc) esc = false;
+        else if (b === 0x5c) esc = true;
+        else if (b === 0x22) inStr = false;
+        continue;
+      }
+      if (b === 0x22) inStr = true;
+      else if (b === 0x7b || b === 0x5b) {
+        if (b === 0x7b && depth === 1) { pieces = []; seg = i; }
+        depth += 1;
+      } else if (b === 0x7d || b === 0x5d) {
+        depth -= 1;
+        if (b === 0x7d && depth === 1 && pieces !== null) {
+          pieces.push(Buffer.from(chunk.subarray(seg, i + 1)));
+          const obj = JSON.parse(Buffer.concat(pieces).toString("utf8"));
+          pieces = null;
+          if (obj && typeof obj === "object" && !Array.isArray(obj)) ready.push([obj, pos + i + 1]);
+        }
+      }
+    }
+    if (pieces !== null) { pieces.push(Buffer.from(chunk.subarray(seg, n))); }
+    pos += n;
+    for (const r of ready) yield r;
+  }
+}
+
+function saveState(statePath, state) {
+  const tmp = statePath + ".tmp";
+  fs.writeFileSync(tmp, JSON.stringify(state));
+  fs.renameSync(tmp, statePath);
+}
+
+function* run(opts, file) {
+  const abspath = nodePath.resolve(String(file));
+  const st = fs.statSync(abspath);
+  const fp = { size: st.size, mtime: st.mtimeMs };
+  let statePath = null;
+  let resume = null;
+  if (opts.cache_dir !== null && opts.cache_dir !== undefined) {
+    fs.mkdirSync(opts.cache_dir, { recursive: true });
+    const key = crypto.createHash("sha256").update(SPEC_HASH + "\0" + abspath, "utf8").digest("hex").slice(0, 40);
+    const d = nodePath.join(opts.cache_dir, key);
+    fs.mkdirSync(d, { recursive: true });
+    statePath = nodePath.join(d, "state.json");
+    try {
+      const old = JSON.parse(fs.readFileSync(statePath, "utf8"));
+      if (old && old.fp && old.fp.size === fp.size && old.fp.mtime === fp.mtime &&
+          old.spec === SPEC_HASH && old.path === abspath && !old.done) resume = old;
+    } catch (e) { resume = null; }
+  }
+  const fmt = SPEC.format;
+  const fd = fs.openSync(abspath, "r");
+  try {
+    let header = null;
+    let dataStart = 0;
+    const sep = fmt === "csv" ? "," : "\t";
+    if (fmt === "csv" || fmt === "tsv") {
+      const it = readLines(fd, 0);
+      const first = it.next();
+      if (!first.done) {
+        dataStart = first.value[1];
+        let text = decodeLine(first.value[0]);
+        if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+        header = parseDelim(text, sep);
+      } else header = [];
+    }
+    let state;
+    if (resume) state = resume;
+    else {
+      const cols = {};
+      for (const [name, t] of SPEC.columns) if (isStateful(t)) cols[name] = initState(t);
+      state = { path: abspath, fp, spec: SPEC_HASH, offset: dataStart, out: 0, done: false,
+        prev: null, pend: null, cols };
+    }
+    if (statePath) saveState(statePath, state);
+    const offset = state.offset;
+    let records;
+    if (fmt === "csv" || fmt === "tsv") records = iterDelim(fd, offset, header, sep);
+    else if (fmt === "jsonl") records = iterJsonl(fd, offset);
+    else records = iterJson(fd, offset);
+    const buffer = opts.buffer;
+    let exhausted = false;
+    while (!exhausted) {
+      const batch = [];
+      while (batch.length < buffer) {
+        const r = records.next();
+        if (r.done) { exhausted = true; break; }
+        batch.push(r.value);
+      }
+      for (const [row, end] of batch) {
+        let out = null;
+        if (state.pend !== null) {
+          out = decide([state.prev, state.pend, row], state.cols);
+          state.prev = state.pend;
+        }
+        state.pend = row;
+        state.offset = end;
+        if (out !== null) {
+          state.out += 1;
+          if (statePath) saveState(statePath, state);
+          yield out;
+        }
+      }
+    }
+    if (state.pend !== null) {
+      const out = decide([state.prev, state.pend, null], state.cols);
+      state.prev = state.pend;
+      state.pend = null;
+      if (out !== null) {
+        state.out += 1;
+        if (statePath) saveState(statePath, state);
+        yield out;
+      }
+    }
+    if (statePath) {
+      state.done = true;
+      saveState(statePath, state);
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function DynamicPreprocessor(options, cacheDir) {
+  let opts;
+  if (options !== null && typeof options === "object") opts = Object.assign({}, options);
+  else opts = { buffer: options, cache_dir: cacheDir === undefined ? null : cacheDir };
+  if (opts.cache_dir === undefined && opts.cacheDir !== undefined) opts.cache_dir = opts.cacheDir;
+  if (opts.cache_dir === undefined) opts.cache_dir = null;
+  let b = parseInt(opts.buffer, 10);
+  if (!Number.isFinite(b) || b < 1) b = 1024;
+  opts.buffer = b;
+  const pre = function (file) { return run(opts, file); };
+  pre.process = pre;
+  pre.buffer = opts.buffer;
+  pre.cache_dir = opts.cache_dir;
+  return pre;
+}
+
+module.exports = { DynamicPreprocessor };
+module.exports.default = DynamicPreprocessor;

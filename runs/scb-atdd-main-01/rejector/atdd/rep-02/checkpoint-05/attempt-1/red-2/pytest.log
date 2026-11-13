@@ -1,0 +1,1200 @@
+........................................................................ [ 32%]
+........................................................................ [ 65%]
+.....................FF.FF.F.FF.FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF.FFFF.FF [ 97%]
+F....                                                                    [100%]
+=================================== FAILURES ===================================
+______________________ test_max_concurrent_caps_in_flight ______________________
+
+server = <conftest.MockServer object at 0x1063a1df0>
+runner = <conftest.Runner object at 0x1063a8080>
+
+    def test_max_concurrent_caps_in_flight(server, runner):
+        server.responder = lambda b, i: Reply("#### 5", delay=1.5)
+        cfg = base_cfg(server.url, rate_limits={"rpm": 6000, "max_concurrent": 1})
+        r = runner.run(cfg, rows_n(6))
+        assert r.code == 0, r.stderr
+        assert len(r.rows) == 6
+>       assert server.max_in_flight == 1, server.max_in_flight
+E       AssertionError: 2
+E       assert 2 == 1
+E        +  where 2 = <conftest.MockServer object at 0x1063a1df0>.max_in_flight
+
+tests/acceptance/test_scheduling_cost.py:75: AssertionError
+_________________________ test_max_concurrent_cli_flag _________________________
+
+server = <conftest.MockServer object at 0x106363d10>
+runner = <conftest.Runner object at 0x106360860>
+
+    def test_max_concurrent_cli_flag(server, runner):
+        server.responder = lambda b, i: Reply("#### 5", delay=0.3)
+        cfg = base_cfg(server.url, rate_limits={"rpm": 6000,
+                                                "max_concurrent": 10})
+        r = runner.run(cfg, rows_n(6), extra=["--max-concurrent", "1"])
+>       assert r.code == 0, r.stderr
+E       AssertionError: usage: rejector.py [-h] {run} ...
+E         error: unrecognized arguments: --max-concurrent 1
+E         
+E       assert 1 == 0
+E        +  where 1 = <conftest.Result object at 0x106686c00>.code
+
+tests/acceptance/test_scheduling_cost.py:83: AssertionError
+_____________________ test_rpm_omitted_disables_rpm_limit ______________________
+
+server = <conftest.MockServer object at 0x10637df10>
+runner = <conftest.Runner object at 0x10637c770>
+
+    def test_rpm_omitted_disables_rpm_limit(server, runner):
+        server.responder = lambda b, i: Reply("#### 5")
+        cfg = base_cfg(server.url, rate_limits={"max_concurrent": 4})
+        start = time.monotonic()
+        r = runner.run(cfg, rows_n(20))
+        wall = time.monotonic() - start
+        assert r.code == 0, r.stderr
+        assert len(r.rows) == 20
+        # the previous implicit default of 60 rpm would need ~19s
+>       assert wall < 15, wall
+E       AssertionError: 19.099289291072637
+E       assert 19.099289291072637 < 15
+
+tests/acceptance/test_scheduling_cost.py:115: AssertionError
+___________________ test_rpm_sliding_window_bounds_requests ____________________
+
+server = <conftest.MockServer object at 0x1063a9430>
+runner = <conftest.Runner object at 0x1063a9370>
+
+    def test_rpm_sliding_window_bounds_requests(server, runner):
+        server.responder = lambda b, i: Reply("#### 5")
+        cfg = base_cfg(server.url, rate_limits={"rpm": 3, "max_concurrent": 10})
+        n = _count_after(server, runner, cfg, rows_n(10), 3.0)
+>       assert 1 <= n <= 3, n
+E       AssertionError: 4
+E       assert 4 <= 3
+
+tests/acceptance/test_scheduling_cost.py:142: AssertionError
+______________________________ test_tpm_cli_flag _______________________________
+
+server = <conftest.MockServer object at 0x10637ddc0>
+runner = <conftest.Runner object at 0x1063afec0>
+
+    def test_tpm_cli_flag(server, runner):
+        server.responder = lambda b, i: Reply("#### 5", prompt_tokens=10,
+                                              completion_tokens=290)
+        cfg = base_cfg(server.url, max_tokens=50,
+                       rate_limits={"rpm": 6000, "max_concurrent": 1})
+        n = _count_after(server, runner, cfg, rows_n(12), 3.0,
+                         extra=["--tpm", "1000"])
+>       assert 1 <= n <= 4, n
+E       AssertionError: 0
+E       assert 1 <= 0
+
+tests/acceptance/test_scheduling_cost.py:164: AssertionError
+__________________ test_multitask_rate_limits_defaults_merge ___________________
+
+server = <conftest.MockServer object at 0x1063addf0>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/tmp/pytest-of-pierrec/pytest-0/test_multitask_rate_limits_def0')
+
+    def test_multitask_rate_limits_defaults_merge(server, tmp_path):
+        server.responder = lambda b, i: Reply("#### 5", delay=1.5)
+        cfg = {
+            "defaults": {"api_url": server.url, "model": "m",
+                         "rate_limits": {"rpm": 6000, "max_concurrent": 1},
+                         "generation": {"max_tokens": 20}},
+            "tasks": {
+                "a": {"prompt": {"user": "{question}"},
+                      "rate_limits": {"rpm": 3000},
+                      "output_field": "solution"},
+            },
+        }
+        p = tmp_path / "multi.yaml"
+        p.write_text(json.dumps(cfg))
+        inp = tmp_path / "a.jsonl"
+        inp.write_text("".join(json.dumps(r) + "\n" for r in rows_n(5)))
+        out = tmp_path / "res"
+        out.mkdir()
+        proc = cli("--config", p, "--input", f"a={inp}", "--output", out)
+        assert proc.returncode == 0, proc.stderr
+        assert len(read_jsonl(out / "a.jsonl")) == 5
+>       assert server.max_in_flight == 1
+E       assert 2 == 1
+E        +  where 2 = <conftest.MockServer object at 0x1063addf0>.max_in_flight
+
+tests/acceptance/test_scheduling_cost.py:200: AssertionError
+______________________________ test_cost_summary _______________________________
+
+server = <conftest.MockServer object at 0x1063acbc0>
+runner = <conftest.Runner object at 0x1063af7d0>
+
+    def test_cost_summary(server, runner):
+        server.responder = lambda b, i: Reply("#### 5", prompt_tokens=1000,
+                                              completion_tokens=500)
+        cfg = base_cfg(server.url, cost=dict(COST))
+        r = runner.run(cfg, rows_n(2))
+        assert r.code == 0, r.stderr
+>       c = r.summary["cost"]
+E       KeyError: 'cost'
+
+tests/acceptance/test_scheduling_cost.py:215: KeyError
+________________________ test_cost_includes_judge_calls ________________________
+
+server = <conftest.MockServer object at 0x1063aa2a0>
+runner = <conftest.Runner object at 0x1063abcb0>
+
+    def test_cost_includes_judge_calls(server, runner):
+        def resp(body, idx):
+            if system_content(body) == "judge":
+                return Reply("9", prompt_tokens=2000, completion_tokens=0)
+            return Reply("essay", prompt_tokens=1000, completion_tokens=1000)
+        server.responder = resp
+        ev = {"type": "llm_judge", "threshold": 5, "extract": "first_number",
+              "judge_prompt": {"system": "judge",
+                               "user": "{question} {__response__}"}}
+        cfg = base_cfg(server.url, evaluation=ev,
+                       cost={"prompt_cost_per_1k": 0.01,
+                             "completion_cost_per_1k": 0.03})
+        r = runner.run(cfg, rows_n(1))
+        assert r.code == 0, r.stderr
+>       c = r.summary["cost"]
+E       KeyError: 'cost'
+
+tests/acceptance/test_scheduling_cost.py:245: KeyError
+__________________ test_cost_includes_every_rejection_attempt __________________
+
+server = <conftest.MockServer object at 0x1063abd70>
+runner = <conftest.Runner object at 0x1063a8800>
+
+    def test_cost_includes_every_rejection_attempt(server, runner):
+        server.responder = lambda b, i: Reply("#### 5" if i == 2 else "#### 0",
+                                              prompt_tokens=1000,
+                                              completion_tokens=0)
+        cfg = base_cfg(server.url, scheme="rejection", n=5,
+                       cost={"prompt_cost_per_1k": 0.1,
+                             "completion_cost_per_1k": 0.0})
+        r = runner.run(cfg, rows_n(1))
+        assert r.code == 0, r.stderr
+>       assert r.summary["cost"]["total"] == pytest.approx(0.3, abs=1e-6)
+E       KeyError: 'cost'
+
+tests/acceptance/test_scheduling_cost.py:261: KeyError
+__________________ test_budget_exceeded_stops_and_exits_zero ___________________
+
+server = <conftest.MockServer object at 0x1063ab8c0>
+runner = <conftest.Runner object at 0x1063a9580>
+
+    def test_budget_exceeded_stops_and_exits_zero(server, runner):
+        server.responder = lambda b, i: Reply("#### 5", prompt_tokens=0,
+                                              completion_tokens=1000)
+        rows = rows_n(5)
+        r = runner.run(_budget_cfg(server.url, 1.0), rows)
+>       _check_budget_stop(server, r, rows)
+
+tests/acceptance/test_scheduling_cost.py:287: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+server = <conftest.MockServer object at 0x1063ab8c0>
+r = <conftest.Result object at 0x106684bc0>
+rows = [{'answer': '5', 'question': 'q0'}, {'answer': '5', 'question': 'q1'}, {'answer': '5', 'question': 'q2'}, {'answer': '5', 'question': 'q3'}, {'answer': '5', 'question': 'q4'}]
+
+    def _check_budget_stop(server, r, rows):
+        assert r.code == 0, r.stderr
+>       assert len(server.requests) == 2
+E       AssertionError: assert 5 == 2
+E        +  where 5 = len([{'max_tokens': 128, 'messages': [{'content': 'Solve the math problem. Put your final answer after ####.', 'role': 'sy...answer after ####.', 'role': 'system'}, {'content': 'q4', 'role': 'user'}], 'model': 'test-model', 'temperature': 0.0}])
+E        +    where [{'max_tokens': 128, 'messages': [{'content': 'Solve the math problem. Put your final answer after ####.', 'role': 'sy...answer after ####.', 'role': 'system'}, {'content': 'q4', 'role': 'user'}], 'model': 'test-model', 'temperature': 0.0}] = <conftest.MockServer object at 0x1063ab8c0>.requests
+
+tests/acceptance/test_scheduling_cost.py:274: AssertionError
+_____________________________ test_budget_cli_flag _____________________________
+
+server = <conftest.MockServer object at 0x1063a8d10>
+runner = <conftest.Runner object at 0x10637c620>
+
+    def test_budget_cli_flag(server, runner):
+        server.responder = lambda b, i: Reply("#### 5", prompt_tokens=0,
+                                              completion_tokens=1000)
+        rows = rows_n(5)
+        r = runner.run(_budget_cfg(server.url), rows, extra=["--budget", "1.0"])
+>       _check_budget_stop(server, r, rows)
+
+tests/acceptance/test_scheduling_cost.py:295: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+server = <conftest.MockServer object at 0x1063a8d10>
+r = <conftest.Result object at 0x106362e40>
+rows = [{'answer': '5', 'question': 'q0'}, {'answer': '5', 'question': 'q1'}, {'answer': '5', 'question': 'q2'}, {'answer': '5', 'question': 'q3'}, {'answer': '5', 'question': 'q4'}]
+
+    def _check_budget_stop(server, r, rows):
+>       assert r.code == 0, r.stderr
+E       AssertionError: usage: rejector.py [-h] {run} ...
+E         error: unrecognized arguments: --budget 1.0
+E         
+E       assert 1 == 0
+E        +  where 1 = <conftest.Result object at 0x106362e40>.code
+
+tests/acceptance/test_scheduling_cost.py:273: AssertionError
+___________________________ test_budget_not_reached ____________________________
+
+server = <conftest.MockServer object at 0x1063629c0>
+runner = <conftest.Runner object at 0x106363e90>
+
+    def test_budget_not_reached(server, runner):
+        server.responder = lambda b, i: Reply("#### 5", prompt_tokens=0,
+                                              completion_tokens=1000)
+        r = runner.run(_budget_cfg(server.url, 10.0), rows_n(3))
+        assert r.code == 0, r.stderr
+        assert len(r.rows) == 3
+>       c = r.summary["cost"]
+E       KeyError: 'cost'
+
+tests/acceptance/test_scheduling_cost.py:304: KeyError
+______________________ test_multitask_cost_defaults_merge ______________________
+
+server = <conftest.MockServer object at 0x106362870>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/tmp/pytest-of-pierrec/pytest-0/test_multitask_cost_defaults_m0')
+
+    def test_multitask_cost_defaults_merge(server, tmp_path):
+        server.responder = lambda b, i: Reply("x", prompt_tokens=1000,
+                                              completion_tokens=1000)
+        cfg = {
+            "defaults": {"api_url": server.url, "model": "m",
+                         "rate_limits": {"rpm": 6000},
+                         "cost": {"prompt_cost_per_1k": 0.01,
+                                  "completion_cost_per_1k": 0.03,
+                                  "budget": 100.0}},
+            "tasks": {
+                "a": {"prompt": {"user": "{question}"}},
+                "b": {"prompt": {"user": "{question}"},
+                      "cost": {"prompt_cost_per_1k": 0.1}},
+            },
+        }
+        p = tmp_path / "multi.yaml"
+        p.write_text(json.dumps(cfg))
+        ia = tmp_path / "a.jsonl"
+        ib = tmp_path / "b.jsonl"
+        ia.write_text(json.dumps({"question": "qa"}) + "\n")
+        ib.write_text(json.dumps({"question": "qb"}) + "\n")
+        out = tmp_path / "res"
+        out.mkdir()
+        proc = cli("--config", p, "--input", f"a={ia}", "--input", f"b={ib}",
+                   "--output", out)
+        assert proc.returncode == 0, proc.stderr
+>       c = json.loads(proc.stdout.strip())["cost"]
+E       KeyError: 'cost'
+
+tests/acceptance/test_scheduling_cost.py:336: KeyError
+____________________ test_schema_success_stores_parsed_json ____________________
+
+server = <conftest.MockServer object at 0x1063ad790>
+runner = <conftest.Runner object at 0x1063ad460>
+
+    def test_schema_success_stores_parsed_json(server, runner):
+        obj = {"code": "def add(a, b): return a + b",
+               "explanation": "Simple addition function"}
+        server.responder = lambda b, i: Reply(json.dumps(obj))
+        r = runner.run(schema_cfg(server.url), rows_n(1))
+        assert r.code == 0, r.stderr
+        row = r.rows[0]
+>       assert row["output"] == {"code": obj}
+E       assert {'code': '{"c...n function"}'} == {'code': {'co...on function'}}
+E         
+E         Differing items:
+E         {'code': '{"code": "def add(a, b): return a + b", "explanation": "Simple addition function"}'} != {'code': {'code': 'def add(a, b): return a + b', 'explanation': 'Simple addition function'}}
+E         Use -v to get more diff
+
+tests/acceptance/test_scheduling_cost.py:366: AssertionError
+______________________ test_schema_missing_required_field ______________________
+
+server = <conftest.MockServer object at 0x1063acf20>
+runner = <conftest.Runner object at 0x1063af800>
+
+    def test_schema_missing_required_field(server, runner):
+        server.responder = lambda b, i: Reply(json.dumps({"code": "x"}))
+        r = runner.run(schema_cfg(server.url), rows_n(1))
+        assert r.code == 0, r.stderr
+        row = r.rows[0]
+>       assert row["output"] is None
+E       assert {'code': '{"code": "x"}'} is None
+
+tests/acceptance/test_scheduling_cost.py:376: AssertionError
+___________________________ test_schema_invalid_json ___________________________
+
+server = <conftest.MockServer object at 0x1063adee0>
+runner = <conftest.Runner object at 0x1063af470>
+
+    def test_schema_invalid_json(server, runner):
+        server.responder = lambda b, i: Reply("this is not json {")
+        r = runner.run(schema_cfg(server.url, scheme="sample"), rows_n(1))
+        assert r.code == 0, r.stderr
+        row = r.rows[0]
+>       assert row["output"] is None
+E       AssertionError: assert {'code': 'this is not json {'} is None
+
+tests/acceptance/test_scheduling_cost.py:389: AssertionError
+____________________ test_schema_rule_violations[minLength] ____________________
+
+server = <conftest.MockServer object at 0x106612510>
+runner = <conftest.Runner object at 0x1066107d0>, patch = {'name': 'b'}
+
+    @pytest.mark.parametrize("patch", [
+        {"name": "b"},            # minLength
+        {"name": "bobbyy"},       # maxLength
+        {"name": "Bob"},          # pattern
+        {"name": 5},              # type string
+        {"age": -1},              # minimum
+        {"age": 121},             # maximum
+        {"age": 3.5},             # integer
+        {"age": "3"},             # integer vs string
+        {"score": "x"},           # number
+        {"ok": "true"},           # boolean
+        {"tags": ["a", 1]},       # items
+        {"tags": "a"},            # array
+        {"color": "blue"},        # enum
+        {"extra": 0},             # null
+    ], ids=["minLength", "maxLength", "pattern", "type_string", "minimum",
+            "maximum", "integer_float", "integer_str", "number", "boolean",
+            "items", "array", "enum", "null"])
+    def test_schema_rule_violations(server, runner, patch):
+        obj = dict(GOOD)
+        obj.update(patch)
+        server.responder = lambda b, i: Reply(json.dumps(obj))
+        r = runner.run(schema_cfg(server.url, schema=RICH), rows_n(1))
+        assert r.code == 0, r.stderr
+        row = r.rows[0]
+>       assert row["result"]["schema_valid"] is False
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost.py:436: KeyError
+____________________ test_schema_rule_violations[maxLength] ____________________
+
+server = <conftest.MockServer object at 0x106613fe0>
+runner = <conftest.Runner object at 0x106613140>, patch = {'name': 'bobbyy'}
+
+    @pytest.mark.parametrize("patch", [
+        {"name": "b"},            # minLength
+        {"name": "bobbyy"},       # maxLength
+        {"name": "Bob"},          # pattern
+        {"name": 5},              # type string
+        {"age": -1},              # minimum
+        {"age": 121},             # maximum
+        {"age": 3.5},             # integer
+        {"age": "3"},             # integer vs string
+        {"score": "x"},           # number
+        {"ok": "true"},           # boolean
+        {"tags": ["a", 1]},       # items
+        {"tags": "a"},            # array
+        {"color": "blue"},        # enum
+        {"extra": 0},             # null
+    ], ids=["minLength", "maxLength", "pattern", "type_string", "minimum",
+            "maximum", "integer_float", "integer_str", "number", "boolean",
+            "items", "array", "enum", "null"])
+    def test_schema_rule_violations(server, runner, patch):
+        obj = dict(GOOD)
+        obj.update(patch)
+        server.responder = lambda b, i: Reply(json.dumps(obj))
+        r = runner.run(schema_cfg(server.url, schema=RICH), rows_n(1))
+        assert r.code == 0, r.stderr
+        row = r.rows[0]
+>       assert row["result"]["schema_valid"] is False
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost.py:436: KeyError
+_____________________ test_schema_rule_violations[pattern] _____________________
+
+server = <conftest.MockServer object at 0x106612d20>
+runner = <conftest.Runner object at 0x106610f80>, patch = {'name': 'Bob'}
+
+    @pytest.mark.parametrize("patch", [
+        {"name": "b"},            # minLength
+        {"name": "bobbyy"},       # maxLength
+        {"name": "Bob"},          # pattern
+        {"name": 5},              # type string
+        {"age": -1},              # minimum
+        {"age": 121},             # maximum
+        {"age": 3.5},             # integer
+        {"age": "3"},             # integer vs string
+        {"score": "x"},           # number
+        {"ok": "true"},           # boolean
+        {"tags": ["a", 1]},       # items
+        {"tags": "a"},            # array
+        {"color": "blue"},        # enum
+        {"extra": 0},             # null
+    ], ids=["minLength", "maxLength", "pattern", "type_string", "minimum",
+            "maximum", "integer_float", "integer_str", "number", "boolean",
+            "items", "array", "enum", "null"])
+    def test_schema_rule_violations(server, runner, patch):
+        obj = dict(GOOD)
+        obj.update(patch)
+        server.responder = lambda b, i: Reply(json.dumps(obj))
+        r = runner.run(schema_cfg(server.url, schema=RICH), rows_n(1))
+        assert r.code == 0, r.stderr
+        row = r.rows[0]
+>       assert row["result"]["schema_valid"] is False
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost.py:436: KeyError
+___________________ test_schema_rule_violations[type_string] ___________________
+
+server = <conftest.MockServer object at 0x106610410>
+runner = <conftest.Runner object at 0x106611130>, patch = {'name': 5}
+
+    @pytest.mark.parametrize("patch", [
+        {"name": "b"},            # minLength
+        {"name": "bobbyy"},       # maxLength
+        {"name": "Bob"},          # pattern
+        {"name": 5},              # type string
+        {"age": -1},              # minimum
+        {"age": 121},             # maximum
+        {"age": 3.5},             # integer
+        {"age": "3"},             # integer vs string
+        {"score": "x"},           # number
+        {"ok": "true"},           # boolean
+        {"tags": ["a", 1]},       # items
+        {"tags": "a"},            # array
+        {"color": "blue"},        # enum
+        {"extra": 0},             # null
+    ], ids=["minLength", "maxLength", "pattern", "type_string", "minimum",
+            "maximum", "integer_float", "integer_str", "number", "boolean",
+            "items", "array", "enum", "null"])
+    def test_schema_rule_violations(server, runner, patch):
+        obj = dict(GOOD)
+        obj.update(patch)
+        server.responder = lambda b, i: Reply(json.dumps(obj))
+        r = runner.run(schema_cfg(server.url, schema=RICH), rows_n(1))
+        assert r.code == 0, r.stderr
+        row = r.rows[0]
+>       assert row["result"]["schema_valid"] is False
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost.py:436: KeyError
+_____________________ test_schema_rule_violations[minimum] _____________________
+
+server = <conftest.MockServer object at 0x106613d40>
+runner = <conftest.Runner object at 0x1066107d0>, patch = {'age': -1}
+
+    @pytest.mark.parametrize("patch", [
+        {"name": "b"},            # minLength
+        {"name": "bobbyy"},       # maxLength
+        {"name": "Bob"},          # pattern
+        {"name": 5},              # type string
+        {"age": -1},              # minimum
+        {"age": 121},             # maximum
+        {"age": 3.5},             # integer
+        {"age": "3"},             # integer vs string
+        {"score": "x"},           # number
+        {"ok": "true"},           # boolean
+        {"tags": ["a", 1]},       # items
+        {"tags": "a"},            # array
+        {"color": "blue"},        # enum
+        {"extra": 0},             # null
+    ], ids=["minLength", "maxLength", "pattern", "type_string", "minimum",
+            "maximum", "integer_float", "integer_str", "number", "boolean",
+            "items", "array", "enum", "null"])
+    def test_schema_rule_violations(server, runner, patch):
+        obj = dict(GOOD)
+        obj.update(patch)
+        server.responder = lambda b, i: Reply(json.dumps(obj))
+        r = runner.run(schema_cfg(server.url, schema=RICH), rows_n(1))
+        assert r.code == 0, r.stderr
+        row = r.rows[0]
+>       assert row["result"]["schema_valid"] is False
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost.py:436: KeyError
+_____________________ test_schema_rule_violations[maximum] _____________________
+
+server = <conftest.MockServer object at 0x106610b90>
+runner = <conftest.Runner object at 0x107022ff0>, patch = {'age': 121}
+
+    @pytest.mark.parametrize("patch", [
+        {"name": "b"},            # minLength
+        {"name": "bobbyy"},       # maxLength
+        {"name": "Bob"},          # pattern
+        {"name": 5},              # type string
+        {"age": -1},              # minimum
+        {"age": 121},             # maximum
+        {"age": 3.5},             # integer
+        {"age": "3"},             # integer vs string
+        {"score": "x"},           # number
+        {"ok": "true"},           # boolean
+        {"tags": ["a", 1]},       # items
+        {"tags": "a"},            # array
+        {"color": "blue"},        # enum
+        {"extra": 0},             # null
+    ], ids=["minLength", "maxLength", "pattern", "type_string", "minimum",
+            "maximum", "integer_float", "integer_str", "number", "boolean",
+            "items", "array", "enum", "null"])
+    def test_schema_rule_violations(server, runner, patch):
+        obj = dict(GOOD)
+        obj.update(patch)
+        server.responder = lambda b, i: Reply(json.dumps(obj))
+        r = runner.run(schema_cfg(server.url, schema=RICH), rows_n(1))
+        assert r.code == 0, r.stderr
+        row = r.rows[0]
+>       assert row["result"]["schema_valid"] is False
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost.py:436: KeyError
+__________________ test_schema_rule_violations[integer_float] __________________
+
+server = <conftest.MockServer object at 0x1070227b0>
+runner = <conftest.Runner object at 0x1063ada00>, patch = {'age': 3.5}
+
+    @pytest.mark.parametrize("patch", [
+        {"name": "b"},            # minLength
+        {"name": "bobbyy"},       # maxLength
+        {"name": "Bob"},          # pattern
+        {"name": 5},              # type string
+        {"age": -1},              # minimum
+        {"age": 121},             # maximum
+        {"age": 3.5},             # integer
+        {"age": "3"},             # integer vs string
+        {"score": "x"},           # number
+        {"ok": "true"},           # boolean
+        {"tags": ["a", 1]},       # items
+        {"tags": "a"},            # array
+        {"color": "blue"},        # enum
+        {"extra": 0},             # null
+    ], ids=["minLength", "maxLength", "pattern", "type_string", "minimum",
+            "maximum", "integer_float", "integer_str", "number", "boolean",
+            "items", "array", "enum", "null"])
+    def test_schema_rule_violations(server, runner, patch):
+        obj = dict(GOOD)
+        obj.update(patch)
+        server.responder = lambda b, i: Reply(json.dumps(obj))
+        r = runner.run(schema_cfg(server.url, schema=RICH), rows_n(1))
+        assert r.code == 0, r.stderr
+        row = r.rows[0]
+>       assert row["result"]["schema_valid"] is False
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost.py:436: KeyError
+___________________ test_schema_rule_violations[integer_str] ___________________
+
+server = <conftest.MockServer object at 0x1063ae930>
+runner = <conftest.Runner object at 0x1063ac980>, patch = {'age': '3'}
+
+    @pytest.mark.parametrize("patch", [
+        {"name": "b"},            # minLength
+        {"name": "bobbyy"},       # maxLength
+        {"name": "Bob"},          # pattern
+        {"name": 5},              # type string
+        {"age": -1},              # minimum
+        {"age": 121},             # maximum
+        {"age": 3.5},             # integer
+        {"age": "3"},             # integer vs string
+        {"score": "x"},           # number
+        {"ok": "true"},           # boolean
+        {"tags": ["a", 1]},       # items
+        {"tags": "a"},            # array
+        {"color": "blue"},        # enum
+        {"extra": 0},             # null
+    ], ids=["minLength", "maxLength", "pattern", "type_string", "minimum",
+            "maximum", "integer_float", "integer_str", "number", "boolean",
+            "items", "array", "enum", "null"])
+    def test_schema_rule_violations(server, runner, patch):
+        obj = dict(GOOD)
+        obj.update(patch)
+        server.responder = lambda b, i: Reply(json.dumps(obj))
+        r = runner.run(schema_cfg(server.url, schema=RICH), rows_n(1))
+        assert r.code == 0, r.stderr
+        row = r.rows[0]
+>       assert row["result"]["schema_valid"] is False
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost.py:436: KeyError
+_____________________ test_schema_rule_violations[number] ______________________
+
+server = <conftest.MockServer object at 0x1063ae960>
+runner = <conftest.Runner object at 0x106363d40>, patch = {'score': 'x'}
+
+    @pytest.mark.parametrize("patch", [
+        {"name": "b"},            # minLength
+        {"name": "bobbyy"},       # maxLength
+        {"name": "Bob"},          # pattern
+        {"name": 5},              # type string
+        {"age": -1},              # minimum
+        {"age": 121},             # maximum
+        {"age": 3.5},             # integer
+        {"age": "3"},             # integer vs string
+        {"score": "x"},           # number
+        {"ok": "true"},           # boolean
+        {"tags": ["a", 1]},       # items
+        {"tags": "a"},            # array
+        {"color": "blue"},        # enum
+        {"extra": 0},             # null
+    ], ids=["minLength", "maxLength", "pattern", "type_string", "minimum",
+            "maximum", "integer_float", "integer_str", "number", "boolean",
+            "items", "array", "enum", "null"])
+    def test_schema_rule_violations(server, runner, patch):
+        obj = dict(GOOD)
+        obj.update(patch)
+        server.responder = lambda b, i: Reply(json.dumps(obj))
+        r = runner.run(schema_cfg(server.url, schema=RICH), rows_n(1))
+        assert r.code == 0, r.stderr
+        row = r.rows[0]
+>       assert row["result"]["schema_valid"] is False
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost.py:436: KeyError
+_____________________ test_schema_rule_violations[boolean] _____________________
+
+server = <conftest.MockServer object at 0x1063632c0>
+runner = <conftest.Runner object at 0x10637e030>, patch = {'ok': 'true'}
+
+    @pytest.mark.parametrize("patch", [
+        {"name": "b"},            # minLength
+        {"name": "bobbyy"},       # maxLength
+        {"name": "Bob"},          # pattern
+        {"name": 5},              # type string
+        {"age": -1},              # minimum
+        {"age": 121},             # maximum
+        {"age": 3.5},             # integer
+        {"age": "3"},             # integer vs string
+        {"score": "x"},           # number
+        {"ok": "true"},           # boolean
+        {"tags": ["a", 1]},       # items
+        {"tags": "a"},            # array
+        {"color": "blue"},        # enum
+        {"extra": 0},             # null
+    ], ids=["minLength", "maxLength", "pattern", "type_string", "minimum",
+            "maximum", "integer_float", "integer_str", "number", "boolean",
+            "items", "array", "enum", "null"])
+    def test_schema_rule_violations(server, runner, patch):
+        obj = dict(GOOD)
+        obj.update(patch)
+        server.responder = lambda b, i: Reply(json.dumps(obj))
+        r = runner.run(schema_cfg(server.url, schema=RICH), rows_n(1))
+        assert r.code == 0, r.stderr
+        row = r.rows[0]
+>       assert row["result"]["schema_valid"] is False
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost.py:436: KeyError
+______________________ test_schema_rule_violations[items] ______________________
+
+server = <conftest.MockServer object at 0x10637e8a0>
+runner = <conftest.Runner object at 0x1063a8fe0>, patch = {'tags': ['a', 1]}
+
+    @pytest.mark.parametrize("patch", [
+        {"name": "b"},            # minLength
+        {"name": "bobbyy"},       # maxLength
+        {"name": "Bob"},          # pattern
+        {"name": 5},              # type string
+        {"age": -1},              # minimum
+        {"age": 121},             # maximum
+        {"age": 3.5},             # integer
+        {"age": "3"},             # integer vs string
+        {"score": "x"},           # number
+        {"ok": "true"},           # boolean
+        {"tags": ["a", 1]},       # items
+        {"tags": "a"},            # array
+        {"color": "blue"},        # enum
+        {"extra": 0},             # null
+    ], ids=["minLength", "maxLength", "pattern", "type_string", "minimum",
+            "maximum", "integer_float", "integer_str", "number", "boolean",
+            "items", "array", "enum", "null"])
+    def test_schema_rule_violations(server, runner, patch):
+        obj = dict(GOOD)
+        obj.update(patch)
+        server.responder = lambda b, i: Reply(json.dumps(obj))
+        r = runner.run(schema_cfg(server.url, schema=RICH), rows_n(1))
+        assert r.code == 0, r.stderr
+        row = r.rows[0]
+>       assert row["result"]["schema_valid"] is False
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost.py:436: KeyError
+______________________ test_schema_rule_violations[array] ______________________
+
+server = <conftest.MockServer object at 0x1063a9970>
+runner = <conftest.Runner object at 0x1063aa810>, patch = {'tags': 'a'}
+
+    @pytest.mark.parametrize("patch", [
+        {"name": "b"},            # minLength
+        {"name": "bobbyy"},       # maxLength
+        {"name": "Bob"},          # pattern
+        {"name": 5},              # type string
+        {"age": -1},              # minimum
+        {"age": 121},             # maximum
+        {"age": 3.5},             # integer
+        {"age": "3"},             # integer vs string
+        {"score": "x"},           # number
+        {"ok": "true"},           # boolean
+        {"tags": ["a", 1]},       # items
+        {"tags": "a"},            # array
+        {"color": "blue"},        # enum
+        {"extra": 0},             # null
+    ], ids=["minLength", "maxLength", "pattern", "type_string", "minimum",
+            "maximum", "integer_float", "integer_str", "number", "boolean",
+            "items", "array", "enum", "null"])
+    def test_schema_rule_violations(server, runner, patch):
+        obj = dict(GOOD)
+        obj.update(patch)
+        server.responder = lambda b, i: Reply(json.dumps(obj))
+        r = runner.run(schema_cfg(server.url, schema=RICH), rows_n(1))
+        assert r.code == 0, r.stderr
+        row = r.rows[0]
+>       assert row["result"]["schema_valid"] is False
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost.py:436: KeyError
+______________________ test_schema_rule_violations[enum] _______________________
+
+server = <conftest.MockServer object at 0x1063aa3f0>
+runner = <conftest.Runner object at 0x106619460>, patch = {'color': 'blue'}
+
+    @pytest.mark.parametrize("patch", [
+        {"name": "b"},            # minLength
+        {"name": "bobbyy"},       # maxLength
+        {"name": "Bob"},          # pattern
+        {"name": 5},              # type string
+        {"age": -1},              # minimum
+        {"age": 121},             # maximum
+        {"age": 3.5},             # integer
+        {"age": "3"},             # integer vs string
+        {"score": "x"},           # number
+        {"ok": "true"},           # boolean
+        {"tags": ["a", 1]},       # items
+        {"tags": "a"},            # array
+        {"color": "blue"},        # enum
+        {"extra": 0},             # null
+    ], ids=["minLength", "maxLength", "pattern", "type_string", "minimum",
+            "maximum", "integer_float", "integer_str", "number", "boolean",
+            "items", "array", "enum", "null"])
+    def test_schema_rule_violations(server, runner, patch):
+        obj = dict(GOOD)
+        obj.update(patch)
+        server.responder = lambda b, i: Reply(json.dumps(obj))
+        r = runner.run(schema_cfg(server.url, schema=RICH), rows_n(1))
+        assert r.code == 0, r.stderr
+        row = r.rows[0]
+>       assert row["result"]["schema_valid"] is False
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost.py:436: KeyError
+______________________ test_schema_rule_violations[null] _______________________
+
+server = <conftest.MockServer object at 0x10661a2a0>
+runner = <conftest.Runner object at 0x10661b4d0>, patch = {'extra': 0}
+
+    @pytest.mark.parametrize("patch", [
+        {"name": "b"},            # minLength
+        {"name": "bobbyy"},       # maxLength
+        {"name": "Bob"},          # pattern
+        {"name": 5},              # type string
+        {"age": -1},              # minimum
+        {"age": 121},             # maximum
+        {"age": 3.5},             # integer
+        {"age": "3"},             # integer vs string
+        {"score": "x"},           # number
+        {"ok": "true"},           # boolean
+        {"tags": ["a", 1]},       # items
+        {"tags": "a"},            # array
+        {"color": "blue"},        # enum
+        {"extra": 0},             # null
+    ], ids=["minLength", "maxLength", "pattern", "type_string", "minimum",
+            "maximum", "integer_float", "integer_str", "number", "boolean",
+            "items", "array", "enum", "null"])
+    def test_schema_rule_violations(server, runner, patch):
+        obj = dict(GOOD)
+        obj.update(patch)
+        server.responder = lambda b, i: Reply(json.dumps(obj))
+        r = runner.run(schema_cfg(server.url, schema=RICH), rows_n(1))
+        assert r.code == 0, r.stderr
+        row = r.rows[0]
+>       assert row["result"]["schema_valid"] is False
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost.py:436: KeyError
+____________________________ test_schema_rich_valid ____________________________
+
+server = <conftest.MockServer object at 0x10661b350>
+runner = <conftest.Runner object at 0x106619640>
+
+    def test_schema_rich_valid(server, runner):
+        server.responder = lambda b, i: Reply(json.dumps(GOOD))
+        r = runner.run(schema_cfg(server.url, schema=RICH), rows_n(1))
+        assert r.code == 0, r.stderr
+        row = r.rows[0]
+>       assert row["result"]["schema_valid"] is True
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost.py:446: KeyError
+_________________________ test_schema_top_level_array __________________________
+
+server = <conftest.MockServer object at 0x10637e900>
+runner = <conftest.Runner object at 0x1063a8800>
+
+    def test_schema_top_level_array(server, runner):
+        schema = {"type": "array", "items": {"type": "integer", "minimum": 1}}
+        server.responder = lambda b, i: Reply(
+            "[1, 2, 3]" if user_content(b) == "q0" else "[1, 0]")
+        r = runner.run(schema_cfg(server.url, schema=schema), rows_n(2))
+        assert r.code == 0, r.stderr
+>       assert r.rows[0]["output"] == {"code": [1, 2, 3]}
+E       AssertionError: assert {'code': '[1, 2, 3]'} == {'code': [1, 2, 3]}
+E         
+E         Differing items:
+E         {'code': '[1, 2, 3]'} != {'code': [1, 2, 3]}
+E         Use -v to get more diff
+
+tests/acceptance/test_scheduling_cost.py:457: AssertionError
+___________________ test_rejection_retries_on_schema_failure ___________________
+
+server = <conftest.MockServer object at 0x1063a98e0>
+runner = <conftest.Runner object at 0x1063a9970>
+
+    def test_rejection_retries_on_schema_failure(server, runner):
+        obj = {"code": "c", "explanation": "e"}
+        server.responder = lambda b, i: Reply(
+            json.dumps(obj) if i == 1 else json.dumps({"code": "c"}))
+        r = runner.run(schema_cfg(server.url, scheme="rejection", n=3),
+                       rows_n(1))
+>       assert r.code == 0, r.stderr
+E       AssertionError: configuration error: scheme 'rejection' requires an 'evaluation' section
+E         
+E       assert 1 == 0
+E        +  where 1 = <conftest.Result object at 0x1063a81d0>.code
+
+tests/acceptance/test_scheduling_cost.py:469: AssertionError
+________________________ test_rejection_schema_all_fail ________________________
+
+server = <conftest.MockServer object at 0x1063a9250>
+runner = <conftest.Runner object at 0x106363bc0>
+
+    def test_rejection_schema_all_fail(server, runner):
+        server.responder = lambda b, i: Reply("nope")
+        r = runner.run(schema_cfg(server.url, scheme="rejection", n=3),
+                       rows_n(1))
+>       assert r.code == 0, r.stderr
+E       AssertionError: configuration error: scheme 'rejection' requires an 'evaluation' section
+E         
+E       assert 1 == 0
+E        +  where 1 = <conftest.Result object at 0x106363320>.code
+
+tests/acceptance/test_scheduling_cost.py:481: AssertionError
+_________________________ test_schema_then_evaluation __________________________
+
+server = <conftest.MockServer object at 0x1063632c0>
+runner = <conftest.Runner object at 0x10663e750>
+
+    def test_schema_then_evaluation(server, runner):
+        def resp(body, idx):
+            q = user_content(body)
+            if q == "q0":
+                return Reply(json.dumps({"code": "#### 5", "explanation": "e"}))
+            if q == "q1":
+                return Reply(json.dumps({"code": "#### 7", "explanation": "e"}))
+            return Reply(json.dumps({"code": "#### 5"}))
+        server.responder = resp
+        ev = {"type": "exact_match", "answer_field": "answer",
+              "extract": "last_number"}
+        r = runner.run(schema_cfg(server.url, evaluation=ev), rows_n(3))
+        assert r.code == 0, r.stderr
+        res = [row["result"] for row in r.rows]
+>       assert [x["passed"] for x in res] == [True, False, False]
+E       assert [True, False, True] == [True, False, False]
+E         
+E         At index 2 diff: True != False
+E         Use -v to get more diff
+
+tests/acceptance/test_scheduling_cost.py:502: AssertionError
+_______________________ test_schema_failure_skips_judge ________________________
+
+server = <conftest.MockServer object at 0x10663f980>
+runner = <conftest.Runner object at 0x1063af140>
+
+    def test_schema_failure_skips_judge(server, runner):
+        def resp(body, idx):
+            if system_content(body) == "judge":
+                return Reply("9")
+            if user_content(body) == "q0":
+                return Reply(json.dumps({"code": "c", "explanation": "e"}))
+            return Reply("not json")
+        server.responder = resp
+        ev = {"type": "llm_judge", "threshold": 5, "extract": "first_number",
+              "judge_prompt": {"system": "judge", "user": "{__response__}"}}
+        r = runner.run(schema_cfg(server.url, evaluation=ev), rows_n(2))
+        assert r.code == 0, r.stderr
+        judge_calls = [b for b in server.requests
+                       if system_content(b) == "judge"]
+>       assert len(judge_calls) == 1
+E       assert 2 == 1
+E        +  where 2 = len([{'max_tokens': 128, 'messages': [{'content': 'judge', 'role': 'system'}, {'content': '{"code": "c", "explanation": "e...ent': 'judge', 'role': 'system'}, {'content': 'not json', 'role': 'user'}], 'model': 'test-model', 'temperature': 0.0}])
+
+tests/acceptance/test_scheduling_cost.py:521: AssertionError
+_______________________ test_resume_skips_completed_rows _______________________
+
+server = <conftest.MockServer object at 0x1063afd10>
+runner = <conftest.Runner object at 0x1063ad070>
+
+    def test_resume_skips_completed_rows(server, runner):
+        server.responder = lambda b, i: Reply("#### 5")
+        cfg = base_cfg(server.url)
+        rows = rows_n(5)
+        r1 = runner.run(cfg, rows[:3])
+        assert r1.code == 0, r1.stderr
+        server.requests.clear()
+        r2 = runner.run(cfg, rows, extra=["--resume"])
+>       assert r2.code == 0, r2.stderr
+E       AssertionError: usage: rejector.py [-h] {run} ...
+E         error: unrecognized arguments: --resume
+E         
+E       assert 1 == 0
+E        +  where 1 = <conftest.Result object at 0x106613230>.code
+
+tests/acceptance/test_scheduling_cost.py:537: AssertionError
+_____________________ test_resume_without_existing_output ______________________
+
+server = <conftest.MockServer object at 0x106612ab0>
+runner = <conftest.Runner object at 0x106610ad0>
+
+    def test_resume_without_existing_output(server, runner):
+        server.responder = lambda b, i: Reply("#### 5")
+        rows = rows_n(3)
+        r = runner.run(base_cfg(server.url), rows, extra=["--resume"])
+>       assert r.code == 0, r.stderr
+E       AssertionError: usage: rejector.py [-h] {run} ...
+E         error: unrecognized arguments: --resume
+E         
+E       assert 1 == 0
+E        +  where 1 = <conftest.Result object at 0x106610a10>.code
+
+tests/acceptance/test_scheduling_cost.py:551: AssertionError
+___________________ test_resume_all_complete_makes_no_calls ____________________
+
+server = <conftest.MockServer object at 0x1066122a0>
+runner = <conftest.Runner object at 0x106612420>
+
+    def test_resume_all_complete_makes_no_calls(server, runner):
+        server.responder = lambda b, i: Reply("#### 5")
+        cfg = base_cfg(server.url)
+        rows = rows_n(3)
+        assert runner.run(cfg, rows).code == 0
+        server.requests.clear()
+        r = runner.run(cfg, rows, extra=["--resume"])
+>       assert r.code == 0, r.stderr
+E       AssertionError: usage: rejector.py [-h] {run} ...
+E         error: unrecognized arguments: --resume
+E         
+E       assert 1 == 0
+E        +  where 1 = <conftest.Result object at 0x106618fe0>.code
+
+tests/acceptance/test_scheduling_cost.py:564: AssertionError
+____________ test_resume_reprocesses_incomplete_multi_solution_row _____________
+
+server = <conftest.MockServer object at 0x1066189e0>
+runner = <conftest.Runner object at 0x106618050>
+
+    def test_resume_reprocesses_incomplete_multi_solution_row(server, runner):
+        phase = {"p": 1}
+    
+        def resp(body, idx):
+            q = user_content(body)
+            if phase["p"] == 1 and q == "q1" and idx == 0:
+                return Reply("#### 0")
+            if phase["p"] == 1 and q == "q1":
+                return Reply("#### 0")
+            return Reply("#### 5")
+        server.responder = resp
+        cfg = base_cfg(server.url, scheme="rejection", n=2)
+        cfg["task"]["num_solutions"] = 2
+        rows = rows_n(3)
+        r1 = runner.run(cfg, rows[:2])
+        assert r1.code == 0, r1.stderr
+        assert [row["result"]["passed"] for row in r1.rows] == [2, 0]
+        phase["p"] = 2
+        server.requests.clear()
+        r2 = runner.run(cfg, rows, extra=["--resume"])
+>       assert r2.code == 0, r2.stderr
+E       AssertionError: usage: rejector.py [-h] {run} ...
+E         error: unrecognized arguments: --resume
+E         
+E       assert 1 == 0
+E        +  where 1 = <conftest.Result object at 0x1063a9d00>.code
+
+tests/acceptance/test_scheduling_cost.py:602: AssertionError
+________________________ test_resume_multitask_per_file ________________________
+
+server = <conftest.MockServer object at 0x10661a7e0>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/tmp/pytest-of-pierrec/pytest-0/test_resume_multitask_per_file0')
+
+    def test_resume_multitask_per_file(server, tmp_path):
+        server.responder = lambda b, i: Reply("x")
+        cfg = {
+            "defaults": {"api_url": server.url, "model": "m",
+                         "rate_limits": {"rpm": 6000}},
+            "tasks": {"a": {"prompt": {"user": "{question}"}},
+                      "b": {"prompt": {"user": "{question}"}}},
+        }
+        p = tmp_path / "multi.yaml"
+        p.write_text(json.dumps(cfg))
+        ra = [{"question": f"a{i}"} for i in range(3)]
+        rb = [{"question": f"b{i}"} for i in range(3)]
+        ia = tmp_path / "a.jsonl"
+        ib = tmp_path / "b.jsonl"
+        ia.write_text("".join(json.dumps(r) + "\n" for r in ra[:2]))
+        ib.write_text("".join(json.dumps(r) + "\n" for r in rb[:1]))
+        out = tmp_path / "res"
+        out.mkdir()
+        args = ("--config", p, "--input", f"a={ia}", "--input", f"b={ib}",
+                "--output", out)
+        p1 = cli(*args)
+        assert p1.returncode == 0, p1.stderr
+        ia.write_text("".join(json.dumps(r) + "\n" for r in ra))
+        ib.write_text("".join(json.dumps(r) + "\n" for r in rb))
+        server.requests.clear()
+        p2 = cli(*args, "--resume")
+>       assert p2.returncode == 0, p2.stderr
+E       AssertionError: usage: rejector.py [-h] {run} ...
+E         error: unrecognized arguments: --resume
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/venv/bin/pyth...sume'], returncode=1, stdout='', stderr='usage: rejector.py [-h] {run} ...\nerror: unrecognized arguments: --resume\n').returncode
+
+tests/acceptance/test_scheduling_cost.py:639: AssertionError
+____________________________ test_dry_run_estimate _____________________________
+
+runner = <conftest.Runner object at 0x106623e30>
+
+    def test_dry_run_estimate(runner):
+        r = runner.run(dry_cfg(DEAD_URL), THREE_WORD, extra=["--dry-run"])
+>       assert r.code == 0, r.stderr
+E       AssertionError: usage: rejector.py [-h] {run} ...
+E         error: unrecognized arguments: --dry-run
+E         
+E       assert 1 == 0
+E        +  where 1 = <conftest.Result object at 0x106622cc0>.code
+
+tests/acceptance/test_scheduling_cost.py:668: AssertionError
+______________________ test_dry_run_rejection_time_uses_n ______________________
+
+runner = <conftest.Runner object at 0x106622c90>
+
+    def test_dry_run_rejection_time_uses_n(runner):
+        r = runner.run(dry_cfg(DEAD_URL, scheme="rejection", n=4), THREE_WORD,
+                       extra=["--dry-run"])
+>       assert r.code == 0, r.stderr
+E       AssertionError: usage: rejector.py [-h] {run} ...
+E         error: unrecognized arguments: --dry-run
+E         
+E       assert 1 == 0
+E        +  where 1 = <conftest.Result object at 0x106622b10>.code
+
+tests/acceptance/test_scheduling_cost.py:686: AssertionError
+____________________________ test_dry_run_multitask ____________________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/tmp/pytest-of-pierrec/pytest-0/test_dry_run_multitask0')
+
+    def test_dry_run_multitask(tmp_path):
+        cfg = {
+            "defaults": {"api_url": DEAD_URL, "model": "m",
+                         "rate_limits": {"rpm": 60},
+                         "generation": {"max_tokens": 10}},
+            "tasks": {"a": {"prompt": {"user": "{question}"}},
+                      "b": {"prompt": {"user": "{question}"},
+                            "generation": {"max_tokens": 20}}},
+        }
+        p = tmp_path / "multi.yaml"
+        p.write_text(json.dumps(cfg))
+        ia = tmp_path / "a.jsonl"
+        ib = tmp_path / "b.jsonl"
+        ia.write_text("".join(json.dumps({"question": "w"}) + "\n"
+                              for _ in range(3)))
+        ib.write_text("".join(json.dumps({"question": "w"}) + "\n"
+                              for _ in range(2)))
+        out = tmp_path / "res"
+        out.mkdir()
+        proc = cli("--config", p, "--input", f"a={ia}", "--input", f"b={ib}",
+                   "--output", out, "--dry-run")
+>       assert proc.returncode == 0, proc.stderr
+E       AssertionError: usage: rejector.py [-h] {run} ...
+E         error: unrecognized arguments: --dry-run
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/venv/bin/pyth...run'], returncode=1, stdout='', stderr='usage: rejector.py [-h] {run} ...\nerror: unrecognized arguments: --dry-run\n').returncode
+
+tests/acceptance/test_scheduling_cost.py:718: AssertionError
+_______________________ test_progress_with_eval_and_cost _______________________
+
+server = <conftest.MockServer object at 0x1066182f0>
+runner = <conftest.Runner object at 0x106618710>
+
+    def test_progress_with_eval_and_cost(server, runner):
+        server.responder = lambda b, i: Reply(
+            "#### 5" if user_content(b) != "q9" else "#### 0")
+        cfg = base_cfg(server.url, cost={"prompt_cost_per_1k": 0.01,
+                                         "completion_cost_per_1k": 0.03})
+        r = runner.run(cfg, rows_n(10), extra=["--progress"])
+>       assert r.code == 0, r.stderr
+E       AssertionError: usage: rejector.py [-h] {run} ...
+E         error: unrecognized arguments: --progress
+E         
+E       assert 1 == 0
+E        +  where 1 = <conftest.Result object at 0x106610ef0>.code
+
+tests/acceptance/test_scheduling_cost.py:743: AssertionError
+______________________ test_progress_without_eval_or_cost ______________________
+
+server = <conftest.MockServer object at 0x1066122a0>
+runner = <conftest.Runner object at 0x106611df0>
+
+    def test_progress_without_eval_or_cost(server, runner):
+        server.responder = lambda b, i: Reply("x")
+        cfg = base_cfg(server.url, evaluation=None)
+        r = runner.run(cfg, rows_n(10), extra=["--progress"])
+>       assert r.code == 0, r.stderr
+E       AssertionError: usage: rejector.py [-h] {run} ...
+E         error: unrecognized arguments: --progress
+E         
+E       assert 1 == 0
+E        +  where 1 = <conftest.Result object at 0x106610a40>.code
+
+tests/acceptance/test_scheduling_cost.py:757: AssertionError
+- generated xml file: /var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/junit.xml -
+=========================== short test summary info ============================
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_max_concurrent_caps_in_flight
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_max_concurrent_cli_flag
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_rpm_omitted_disables_rpm_limit
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_rpm_sliding_window_bounds_requests
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_tpm_cli_flag
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_multitask_rate_limits_defaults_merge
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_cost_summary
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_cost_includes_judge_calls
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_cost_includes_every_rejection_attempt
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_budget_exceeded_stops_and_exits_zero
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_budget_cli_flag
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_budget_not_reached
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_multitask_cost_defaults_merge
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_schema_success_stores_parsed_json
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_schema_missing_required_field
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_schema_invalid_json
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_schema_rule_violations[minLength]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_schema_rule_violations[maxLength]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_schema_rule_violations[pattern]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_schema_rule_violations[type_string]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_schema_rule_violations[minimum]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_schema_rule_violations[maximum]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_schema_rule_violations[integer_float]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_schema_rule_violations[integer_str]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_schema_rule_violations[number]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_schema_rule_violations[boolean]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_schema_rule_violations[items]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_schema_rule_violations[array]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_schema_rule_violations[enum]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_schema_rule_violations[null]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_schema_rich_valid
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_schema_top_level_array
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_rejection_retries_on_schema_failure
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_rejection_schema_all_fail
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_schema_then_evaluation
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_schema_failure_skips_judge
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_resume_skips_completed_rows
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_resume_without_existing_output
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_resume_all_complete_makes_no_calls
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_resume_reprocesses_incomplete_multi_solution_row
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_resume_multitask_per_file
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_dry_run_estimate
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_dry_run_rejection_time_uses_n
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_dry_run_multitask
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_progress_with_eval_and_cost
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-u7srfdxy/ws/test_scheduling_cost.py::test_progress_without_eval_or_cost
+46 failed, 175 passed in 257.70s (0:04:17)

@@ -1,0 +1,885 @@
+#!/usr/bin/env python3
+"""mvault: local vaults for media-platform metadata with tracked-field history."""
+
+import argparse
+import http.client
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+import time
+import urllib.parse
+import urllib.error
+import urllib.request
+import mimetypes
+from datetime import date, datetime, timedelta, timezone
+
+VERSION = 3
+CATEGORIES = ("episodes", "streams", "clips")
+SOURCE_FIELDS = {
+    "id": "str",
+    "published": "str",
+    "width": "int",
+    "height": "int",
+    "title": "str",
+    "description": "str",
+    "views": "int",
+    "likes": "int_or_null",
+    "preview": "str",
+}
+STATIC_FIELDS = ("id", "published", "width", "height")
+SOURCE_TRACKED = ("title", "description", "views", "likes", "preview")
+DT_FMT = "%Y-%m-%dT%H:%M:%S"
+
+
+class MvaultError(Exception):
+    pass
+
+
+class SourceError(MvaultError):
+    pass
+
+
+# ---------------------------------------------------------------- datetimes
+
+def parse_datetime(text):
+    """Parse ISO 8601 datetime or date-only text into a naive datetime."""
+    if not isinstance(text, str):
+        raise ValueError("not a string")
+    s = text.strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+        d = date.fromisoformat(s)
+        return datetime(d.year, d.month, d.day)
+    if s.endswith(("Z", "z")):
+        s = s[:-1] + "+00:00"
+    # Python 3.9 fromisoformat only accepts 3 or 6 fractional digits.
+    m = re.match(r"^(.*T\d{2}:\d{2}:\d{2})\.(\d+)(.*)$", s)
+    if m:
+        frac = (m.group(2) + "000000")[:6]
+        s = m.group(1) + "." + frac + m.group(3)
+    s = s.replace(" ", "T", 1) if "T" not in s else s
+    dt = datetime.fromisoformat(s)
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt.replace(microsecond=0)
+
+
+def fmt_dt(dt):
+    return dt.strftime(DT_FMT)
+
+
+def normalize_published(text):
+    return fmt_dt(parse_datetime(text))
+
+
+def _key_dt(key):
+    try:
+        return parse_datetime(key)
+    except (ValueError, TypeError):
+        return datetime.min
+
+
+def current_value(history):
+    if not history:
+        return None
+    latest = max(history.keys(), key=_key_dt)
+    return history[latest]
+
+
+# ---------------------------------------------------------------- catalog io
+
+def new_catalog(url):
+    return {"version": VERSION, "source": url, "episodes": [], "streams": [], "clips": []}
+
+
+def catalog_path(name):
+    return os.path.join(name, "catalog.json")
+
+
+V1_SOURCE_PREFIX = "https://media.example.com/channel/"
+LEGACY_TRACKED = SOURCE_TRACKED
+
+
+def read_catalog_raw(name):
+    """Read and version-check catalog.json; return (data, version)."""
+    if not os.path.isdir(name):
+        raise MvaultError(f"vault '{name}' does not exist")
+    path = catalog_path(name)
+    if not os.path.isfile(path):
+        raise MvaultError(f"vault '{name}' is invalid: missing catalog.json")
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as exc:
+        raise MvaultError(f"vault '{name}' is invalid: cannot read catalog.json ({exc})")
+    if not isinstance(data, dict):
+        raise MvaultError(f"vault '{name}' is invalid: catalog root is not an object")
+    if "version" not in data:
+        raise MvaultError(f"vault '{name}' is invalid: catalog version is missing")
+    version = data["version"]
+    if type(version) is not int:
+        raise MvaultError(f"vault '{name}' is invalid: catalog version is not an integer")
+    if version > VERSION:
+        raise MvaultError(
+            f"vault '{name}' has unsupported catalog version {version} "
+            f"(newest supported version is {VERSION})")
+    if version < 1:
+        raise MvaultError(f"vault '{name}' has unsupported catalog version {version}")
+    return data, version
+
+
+def _validate_v3(name, data):
+    if not isinstance(data.get("source"), str):
+        raise MvaultError(f"vault '{name}' is invalid: missing source URL")
+    for cat in CATEGORIES:
+        if not isinstance(data.get(cat), list):
+            raise MvaultError(f"vault '{name}' is invalid: missing '{cat}' array")
+        for entry in data[cat]:
+            if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
+                raise MvaultError(f"vault '{name}' is invalid: malformed entry in '{cat}'")
+
+
+def _epoch_key_to_iso(key):
+    if not isinstance(key, str) or not re.fullmatch(r"\s*-?\d+\s*", key):
+        raise ValueError(f"invalid UNIX-epoch history key {key!r}")
+    dt = datetime(1970, 1, 1) + timedelta(seconds=int(key))
+    return fmt_dt(dt)
+
+
+def _migrate_entry(name, where, entry, version, mig_ts):
+    if not isinstance(entry, dict):
+        raise MvaultError(f"vault '{name}' is invalid: {where} is not an object")
+    if not isinstance(entry.get("id"), str):
+        raise MvaultError(f"vault '{name}' is invalid: {where} has no string 'id'")
+    new = {}
+    for field, value in entry.items():
+        if field in LEGACY_TRACKED:
+            if not isinstance(value, dict):
+                raise MvaultError(
+                    f"vault '{name}' is invalid: {where} field '{field}' is not a "
+                    f"history object")
+            items = []
+            for key, val in value.items():
+                try:
+                    if version == 1:
+                        iso = _epoch_key_to_iso(key)
+                    else:
+                        parse_datetime(key)
+                        iso = key
+                except (ValueError, TypeError, OverflowError):
+                    raise MvaultError(
+                        f"vault '{name}' is invalid: {where} field '{field}' has "
+                        f"invalid history key {key!r}")
+                items.append((iso, val))
+            if version == 1:
+                items.sort(key=lambda kv: kv[0])
+            new[field] = dict(items)
+        else:
+            new[field] = value
+    if "published" in new and not isinstance(new["published"], str):
+        raise MvaultError(f"vault '{name}' is invalid: {where} has invalid 'published'")
+    for field in ("width", "height"):
+        if field in new and not _type_ok(new[field], "int"):
+            raise MvaultError(f"vault '{name}' is invalid: {where} has invalid '{field}'")
+    new["removed"] = {mig_ts: False}
+    new["annotations"] = []
+    return new
+
+
+def migrate_catalog(name, data, version, mig_ts=None):
+    """Convert a v1/v2 catalog dict into a new v3 catalog dict (in memory)."""
+    if mig_ts is None:
+        mig_ts = fmt_dt(datetime.now().replace(microsecond=0))
+    if version == 1:
+        source_id = data.get("source_id")
+        if not isinstance(source_id, str):
+            raise MvaultError(f"vault '{name}' is invalid: missing 'source_id'")
+        entries = data.get("entries")
+        if not isinstance(entries, list):
+            raise MvaultError(f"vault '{name}' is invalid: missing 'entries' array")
+        out = {"version": VERSION, "source": V1_SOURCE_PREFIX + source_id}
+        out["episodes"] = [
+            _migrate_entry(name, f"entries[{i}]", e, 1, mig_ts)
+            for i, e in enumerate(entries)]
+        out["streams"] = []
+        out["clips"] = []
+    elif version == 2:
+        if not isinstance(data.get("source"), str):
+            raise MvaultError(f"vault '{name}' is invalid: missing source URL")
+        out = {"version": VERSION, "source": data["source"]}
+        for cat in CATEGORIES:
+            items = data.get(cat)
+            if not isinstance(items, list):
+                raise MvaultError(f"vault '{name}' is invalid: missing '{cat}' array")
+            out[cat] = [
+                _migrate_entry(name, f"{cat}[{i}]", e, 2, mig_ts)
+                for i, e in enumerate(items)]
+    else:
+        raise MvaultError(f"vault '{name}' has unsupported catalog version {version}")
+    for key, value in data.items():
+        if key not in out and key not in ("source_id", "entries"):
+            out[key] = value
+    return out
+
+
+def load_catalog_versioned(name):
+    """Load any supported catalog version; return (v3 catalog, original version)."""
+    data, version = read_catalog_raw(name)
+    if version == VERSION:
+        _validate_v3(name, data)
+        return data, version
+    return migrate_catalog(name, data, version), version
+
+
+def load_catalog(name):
+    """Load a vault catalog as an in-memory v3 structure (never writes)."""
+    return load_catalog_versioned(name)[0]
+
+
+def write_json_atomic(path, data):
+    directory = os.path.dirname(path) or "."
+    fd, tmp = tempfile.mkstemp(prefix=".catalog-", suffix=".tmp", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def save_catalog(name, data):
+    path = catalog_path(name)
+    if os.path.exists(path):
+        try:
+            shutil.copyfile(path, os.path.join(name, "catalog.bak"))
+        except OSError as exc:
+            raise MvaultError(f"failed to write backup for vault '{name}': {exc}")
+    try:
+        write_json_atomic(path, data)
+    except OSError as exc:
+        raise MvaultError(f"failed to write catalog for vault '{name}': {exc}")
+
+
+# ---------------------------------------------------------------- source
+
+def _type_ok(value, kind):
+    if kind == "str":
+        return isinstance(value, str)
+    if kind == "int":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if kind == "int_or_null":
+        return value is None or (isinstance(value, int) and not isinstance(value, bool))
+    return False
+
+
+def fetch_source(url):
+    try:
+        req = urllib.request.Request(url, method="GET", headers={"Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            raw = resp.read()
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        raise SourceError(f"failed to fetch source metadata from {url}: {exc}")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise SourceError(f"failed to fetch source metadata: invalid JSON ({exc})")
+    if not isinstance(data, dict):
+        raise SourceError("failed to fetch source metadata: response is not an object")
+    result = {}
+    for cat in CATEGORIES:
+        items = data.get(cat)
+        if not isinstance(items, list):
+            raise SourceError(f"failed to fetch source metadata: missing '{cat}' array")
+        validated = []
+        for i, item in enumerate(items):
+            if not isinstance(item, dict):
+                raise SourceError(
+                    f"failed to fetch source metadata: {cat}[{i}] is not an object")
+            for field, kind in SOURCE_FIELDS.items():
+                if field not in item:
+                    raise SourceError(
+                        f"failed to fetch source metadata: {cat}[{i}] missing field '{field}'")
+                if not _type_ok(item[field], kind):
+                    raise SourceError(
+                        f"failed to fetch source metadata: {cat}[{i}] field '{field}' "
+                        f"has wrong type")
+            try:
+                published = normalize_published(item["published"])
+            except (ValueError, TypeError):
+                raise SourceError(
+                    f"failed to fetch source metadata: {cat}[{i}] has invalid 'published'")
+            clean = dict(item)
+            clean["published"] = published
+            validated.append(clean)
+        result[cat] = validated
+    return result
+
+
+# ---------------------------------------------------------------- sync
+
+def latest_history_dt(catalog):
+    latest = None
+    for cat in CATEGORIES:
+        for entry in catalog[cat]:
+            for value in entry.values():
+                if isinstance(value, dict):
+                    for key in value.keys():
+                        try:
+                            dt = parse_datetime(key)
+                        except (ValueError, TypeError):
+                            continue
+                        if latest is None or dt > latest:
+                            latest = dt
+    return latest
+
+
+def sync_timestamp(catalog):
+    now = datetime.now().replace(microsecond=0)
+    latest = latest_history_dt(catalog)
+    if latest is not None and now <= latest:
+        now = latest + timedelta(seconds=1)
+    return fmt_dt(now)
+
+
+def _sort_key(entry):
+    try:
+        pub = parse_datetime(entry.get("published"))
+    except (ValueError, TypeError):
+        pub = datetime.min
+    return (-pub.toordinal() * 86400 - (pub.hour * 3600 + pub.minute * 60 + pub.second),
+            entry.get("id", ""))
+
+
+def sort_entries(entries):
+    entries.sort(key=_sort_key)
+
+
+def apply_sync(catalog, source, ts):
+    """Merge source metadata into catalog; return (added, removed, updated) counts."""
+    added = removed_count = updated = 0
+    for cat in CATEGORIES:
+        existing = {e["id"]: e for e in catalog[cat]}
+        seen = set()
+        for item in source[cat]:
+            eid = item["id"]
+            if eid in seen:
+                continue
+            seen.add(eid)
+            entry = existing.get(eid)
+            if entry is None:
+                entry = {
+                    "id": eid,
+                    "published": item["published"],
+                    "width": item["width"],
+                    "height": item["height"],
+                }
+                for field in SOURCE_TRACKED:
+                    entry[field] = {ts: item[field]}
+                entry["removed"] = {ts: False}
+                catalog[cat].append(entry)
+                existing[eid] = entry
+                added += 1
+                continue
+            changed = False
+            for field in SOURCE_TRACKED:
+                hist = entry.get(field)
+                if not isinstance(hist, dict):
+                    hist = {}
+                    entry[field] = hist
+                if not hist or current_value(hist) != item[field] or \
+                        type(current_value(hist)) is not type(item[field]):
+                    hist[ts] = item[field]
+                    changed = True
+            removed = entry.get("removed")
+            if not isinstance(removed, dict):
+                removed = {}
+                entry["removed"] = removed
+            if not removed or current_value(removed) is not False:
+                if removed and current_value(removed) is True:
+                    changed = True
+                removed[ts] = False
+            if changed:
+                updated += 1
+        for eid, entry in existing.items():
+            if eid in seen:
+                continue
+            removed = entry.get("removed")
+            if not isinstance(removed, dict):
+                removed = {}
+                entry["removed"] = removed
+            if current_value(removed) is not True:
+                removed[ts] = True
+                removed_count += 1
+        sort_entries(catalog[cat])
+    return added, removed_count, updated
+
+
+# ---------------------------------------------------------------- downloads
+
+PARTIAL_SUFFIXES = (".part", ".partial", ".tmp", ".download", ".crdownload")
+PARTIAL_PREFIX = ".mvault-partial-"
+CONTENT_TYPE_EXT = {
+    "video/mp4": "mp4",
+    "video/webm": "webm",
+    "video/x-matroska": "mkv",
+    "video/quicktime": "mov",
+    "video/x-msvideo": "avi",
+    "video/mpeg": "mpeg",
+    "video/mp2t": "ts",
+    "audio/mpeg": "mp3",
+    "audio/mp4": "m4a",
+    "audio/ogg": "ogg",
+    "audio/webm": "weba",
+    "audio/wav": "wav",
+    "audio/x-wav": "wav",
+    "audio/flac": "flac",
+    "image/jpeg": "jpg",
+    "image/jpg": "jpg",
+    "image/png": "png",
+    "image/gif": "gif",
+    "image/webp": "webp",
+    "image/avif": "avif",
+    "image/svg+xml": "svg",
+    "text/plain": "txt",
+    "text/html": "html",
+    "application/json": "json",
+    "application/octet-stream": "bin",
+}
+DOWNLOAD_ATTEMPTS = 3
+RETRY_DELAY = 0.5
+
+
+class TransientDownloadError(Exception):
+    pass
+
+
+class PermanentDownloadError(Exception):
+    pass
+
+
+def non_negative_int(text):
+    if not re.fullmatch(r"\+?\d+", text.strip() if isinstance(text, str) else ""):
+        raise argparse.ArgumentTypeError(f"invalid non-negative integer: {text!r}")
+    return int(text)
+
+
+def ext_from_content_type(content_type):
+    if not content_type:
+        return "bin"
+    mime = content_type.split(";", 1)[0].strip().lower()
+    if not mime:
+        return "bin"
+    if mime in CONTENT_TYPE_EXT:
+        return CONTENT_TYPE_EXT[mime]
+    guessed = mimetypes.guess_extension(mime)
+    if guessed:
+        return guessed.lstrip(".")
+    sub = mime.split("/", 1)[-1]
+    sub = sub.split("+", 1)[0]
+    if sub.startswith("x-"):
+        sub = sub[2:]
+    sub = re.sub(r"[^a-z0-9]", "", sub)
+    return sub or "bin"
+
+
+def _is_partial(fname):
+    return fname.startswith(PARTIAL_PREFIX) or fname.lower().endswith(PARTIAL_SUFFIXES)
+
+
+def find_local_file(directory, entry_id):
+    """Return the name of a completed file for entry_id in directory, or None."""
+    try:
+        names = sorted(os.listdir(directory))
+    except OSError:
+        return None
+    for fname in names:
+        if _is_partial(fname):
+            continue
+        if fname == entry_id or fname.startswith(entry_id + "."):
+            path = os.path.join(directory, fname)
+            if os.path.isfile(path):
+                return fname
+    return None
+
+
+def _cleanup_partials(directory, entry_id):
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return
+    for fname in names:
+        if not _is_partial(fname):
+            continue
+        if entry_id in fname:
+            try:
+                os.unlink(os.path.join(directory, fname))
+            except OSError:
+                pass
+
+
+def _fetch_once(url, directory, entry_id):
+    """Download url into a partial file; return (partial_path, content_type)."""
+    try:
+        req = urllib.request.Request(url, method="GET")
+        resp = urllib.request.urlopen(req, timeout=60)
+    except urllib.error.HTTPError as exc:
+        code = exc.code
+        try:
+            exc.close()
+        except Exception:
+            pass
+        if code >= 500 or code in (408, 425, 429):
+            raise TransientDownloadError(f"HTTP {code}")
+        raise PermanentDownloadError(f"HTTP {code}")
+    except urllib.error.URLError as exc:
+        raise TransientDownloadError(str(exc.reason))
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        raise TransientDownloadError(str(exc) or type(exc).__name__)
+    fd, tmp = tempfile.mkstemp(prefix=PARTIAL_PREFIX + entry_id + "-", suffix=".part",
+                               dir=directory)
+    try:
+        with resp, os.fdopen(fd, "wb") as out:
+            content_type = resp.headers.get("Content-Type", "")
+            expected = resp.headers.get("Content-Length")
+            total = 0
+            while True:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                out.write(chunk)
+                total += len(chunk)
+            out.flush()
+            os.fsync(out.fileno())
+        if expected is not None and expected.strip().isdigit() and int(expected) != total:
+            raise TransientDownloadError(
+                f"incomplete download ({total} of {expected} bytes)")
+        return tmp, content_type
+    except BaseException as exc:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        if isinstance(exc, (OSError, ValueError, http.client.HTTPException)):
+            raise TransientDownloadError(str(exc) or type(exc).__name__)
+        raise
+
+
+def download_file(url, directory, entry_id, ext=None):
+    """Download url to directory/<entry_id>.<ext>. Raise *DownloadError on failure."""
+    last = None
+    for attempt in range(DOWNLOAD_ATTEMPTS):
+        if attempt:
+            time.sleep(RETRY_DELAY * attempt)
+        try:
+            tmp, content_type = _fetch_once(url, directory, entry_id)
+        except TransientDownloadError as exc:
+            last = exc
+            continue
+        final_ext = ext if ext is not None else ext_from_content_type(content_type)
+        final = os.path.join(directory, f"{entry_id}.{final_ext}")
+        try:
+            os.replace(tmp, final)
+        except OSError as exc:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise PermanentDownloadError(f"cannot write {final}: {exc}")
+        return final
+    raise TransientDownloadError(f"{last} (gave up after {DOWNLOAD_ATTEMPTS} attempts)")
+
+
+def _asset_url(source, kind, entry_id, fmt=None):
+    base = source.rstrip("/")
+    quoted = urllib.parse.quote(entry_id, safe="")
+    url = f"{base}/{kind}/{quoted}"
+    if fmt is not None:
+        url += "." + urllib.parse.quote(fmt, safe="")
+    return url
+
+
+def _warn(msg):
+    print(f"mvault: warning: {msg}", file=sys.stderr)
+
+
+def _safe_id(entry_id):
+    return bool(entry_id) and "/" not in entry_id and "\\" not in entry_id \
+        and entry_id not in (".", "..") and "\0" not in entry_id
+
+
+def run_downloads(name, catalog, limits, fmt):
+    media_dir = os.path.join(name, "media")
+    preview_dir = os.path.join(name, "previews")
+    try:
+        os.makedirs(media_dir, exist_ok=True)
+        os.makedirs(preview_dir, exist_ok=True)
+    except OSError as exc:
+        raise MvaultError(f"cannot create download directories for vault '{name}': {exc}")
+    source = catalog["source"]
+    for cat in CATEGORIES:
+        limit = limits.get(cat)
+        selected = []
+        for entry in catalog[cat]:
+            eid = entry.get("id")
+            if not isinstance(eid, str) or not _safe_id(eid):
+                continue
+            if find_local_file(media_dir, eid) is None:
+                selected.append(eid)
+        if limit is not None:
+            selected = selected[:limit]
+        for eid in selected:
+            _cleanup_partials(media_dir, eid)
+            url = _asset_url(source, "media", eid, fmt)
+            try:
+                download_file(url, media_dir, eid, fmt)
+            except (TransientDownloadError, PermanentDownloadError) as exc:
+                _warn(f"skipped media download for {cat[:-1]} '{eid}' from {url}: {exc}")
+        for entry in catalog[cat]:
+            eid = entry.get("id")
+            if not isinstance(eid, str) or not _safe_id(eid):
+                continue
+            if find_local_file(preview_dir, eid) is not None:
+                continue
+            _cleanup_partials(preview_dir, eid)
+            url = _asset_url(source, "preview", eid)
+            try:
+                download_file(url, preview_dir, eid)
+            except (TransientDownloadError, PermanentDownloadError) as exc:
+                _warn(f"skipped preview download for {cat[:-1]} '{eid}' from {url}: {exc}")
+
+
+# ---------------------------------------------------------------- digest
+
+DIGEST_TRACKED = SOURCE_TRACKED
+
+
+def _v1_key(key):
+    try:
+        return (0, int(str(key).strip()), str(key))
+    except ValueError:
+        return (-1, 0, str(key))
+
+
+def _ordered_values(history, version):
+    if not isinstance(history, dict) or not history:
+        return []
+    if version == 1:
+        keys = sorted(history.keys(), key=_v1_key)
+    else:
+        keys = sorted(history.keys())
+    return [history[k] for k in keys]
+
+
+def _values_differ(a, b):
+    return a != b or type(a) is not type(b)
+
+
+def classify_entry(entry, version):
+    """Return (group, detail) where group in removed/added/updated or None."""
+    tracked = list(DIGEST_TRACKED)
+    if version >= 3:
+        tracked.append("removed")
+    hists = {f: _ordered_values(entry.get(f), version) for f in tracked if f in entry}
+    if version >= 3:
+        rem = hists.get("removed", [])
+        if rem and rem[-1] is True and (len(rem) < 2 or rem[-2] is False):
+            return "removed", []
+    if not any(len(v) >= 2 for v in hists.values()):
+        return "added", []
+    changed = []
+    reappeared = False
+    for field in tracked:
+        vals = hists.get(field, [])
+        if len(vals) >= 2 and _values_differ(vals[-1], vals[-2]):
+            if field == "removed":
+                if vals[-1] is False and vals[-2] is True:
+                    reappeared = True
+            else:
+                changed.append(field)
+    if reappeared:
+        changed.append("reappeared")
+    if changed:
+        return "updated", changed
+    return None, []
+
+
+def _entry_title(entry, version):
+    vals = _ordered_values(entry.get("title"), version)
+    if vals and vals[-1] is not None:
+        return str(vals[-1])
+    return str(entry.get("id", ""))
+
+
+def cmd_digest(args):
+    name = args.name
+    data, version = read_catalog_raw(name)
+    if version == 1:
+        source_id = data.get("source_id")
+        if not isinstance(source_id, str):
+            raise MvaultError(f"vault '{name}' is invalid: missing 'source_id'")
+        source = V1_SOURCE_PREFIX + source_id
+        entries = data.get("entries")
+        if not isinstance(entries, list):
+            raise MvaultError(f"vault '{name}' is invalid: missing 'entries' array")
+        groups = [("Entries", entries)]
+    else:
+        source = data.get("source")
+        if not isinstance(source, str):
+            raise MvaultError(f"vault '{name}' is invalid: missing source URL")
+        groups = []
+        for cat in CATEGORIES:
+            items = data.get(cat)
+            if not isinstance(items, list):
+                raise MvaultError(f"vault '{name}' is invalid: missing '{cat}' array")
+            groups.append((cat.capitalize(), items))
+    group_order = (("removed", "Removed"), ("added", "Added"), ("updated", "Updated"))
+    if version < 3:
+        group_order = group_order[1:]
+    lines = []
+    total = 0
+    for label, items in groups:
+        buckets = {g: [] for g, _ in group_order}
+        for entry in items:
+            if not isinstance(entry, dict):
+                continue
+            group, detail = classify_entry(entry, version)
+            if group is None or group not in buckets:
+                continue
+            text = _entry_title(entry, version)
+            if detail:
+                text += " (" + ", ".join(detail) + ")"
+            buckets[group].append(text)
+        if not any(buckets.values()):
+            continue
+        if lines:
+            lines.append("")
+        lines.append(f"{label}:")
+        for group, glabel in group_order:
+            if not buckets[group]:
+                continue
+            lines.append(f"  {glabel} ({len(buckets[group])}):")
+            for text in buckets[group]:
+                lines.append(f"    - {text}")
+                total += 1
+    if not lines:
+        lines.append("No notable changes found.")
+    lines.append("")
+    generated = datetime.now(timezone.utc).replace(microsecond=0).strftime(DT_FMT) + "Z"
+    lines.append(f"Digest of vault '{name}' (catalog version {version}, {total} notable "
+                 f"changes) from {source} generated {generated}")
+    print("\n".join(lines))
+    return 0
+
+# ---------------------------------------------------------------- commands
+
+def cmd_init(args):
+    name = args.name
+    if os.path.lexists(name):
+        raise MvaultError(f"vault '{name}' already exists")
+    try:
+        os.makedirs(name)
+    except FileExistsError:
+        raise MvaultError(f"vault '{name}' already exists")
+    write_json_atomic(catalog_path(name), new_catalog(args.url))
+    print(f"Initialized vault '{name}'")
+    return 0
+
+
+def cmd_sync(args):
+    name = args.name
+    if args.format is not None:
+        fmt = args.format.strip().lstrip(".")
+        if not fmt or not re.fullmatch(r"[A-Za-z0-9_+-][A-Za-z0-9_.+-]*", fmt):
+            raise MvaultError(f"invalid --format value {args.format!r}")
+        args.format = fmt
+    catalog = load_catalog(name)
+    counts = None
+    if not args.skip_metadata:
+        source = fetch_source(catalog["source"])
+        ts = sync_timestamp(catalog)
+        counts = apply_sync(catalog, source, ts)
+        save_catalog(name, catalog)
+    if not args.skip_download:
+        limits = {"episodes": args.episodes, "streams": args.streams, "clips": args.clips}
+        run_downloads(name, catalog, limits, args.format)
+    print(f"Synced vault '{name}'")
+    if counts is not None:
+        added, removed, updated = counts
+        print(f"Added: {added}, removed: {removed}, updated: {updated}")
+    return 0
+
+
+def cmd_migrate(args):
+    name = args.name
+    catalog, version = load_catalog_versioned(name)
+    if version == VERSION:
+        print(f"Vault '{name}' is already at version {VERSION}")
+        return 0
+    save_catalog(name, catalog)
+    print(f"Migrated vault '{name}' from version {version} to version {VERSION}")
+    return 0
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog="mvault",
+        allow_abbrev=False,
+        description="Create local vaults for media-platform metadata and record "
+                    "tracked-field history.",
+    )
+    sub = parser.add_subparsers(dest="command", metavar="{init,sync,migrate,digest}")
+    p_init = sub.add_parser("init", help="create a new vault")
+    p_init.add_argument("name", help="vault directory name")
+    p_init.add_argument("url", help="source metadata URL")
+    p_init.set_defaults(func=cmd_init)
+    p_sync = sub.add_parser("sync", help="sync a vault with its source",
+                            allow_abbrev=False)
+    p_sync.add_argument("name", help="vault directory name")
+    for cat in CATEGORIES:
+        p_sync.add_argument(f"--{cat}", type=non_negative_int, default=None, metavar="N",
+                            help=f"maximum number of {cat[:-1]} media downloads")
+    p_sync.add_argument("--skip-metadata", action="store_true",
+                        help="skip source fetch and metadata update")
+    p_sync.add_argument("--skip-download", action="store_true",
+                        help="skip the download phase")
+    p_sync.add_argument("--format", default=None, metavar="FMT",
+                        help="override media download format and extension")
+    p_sync.set_defaults(func=cmd_sync)
+    p_mig = sub.add_parser("migrate",
+                           help="convert a legacy vault catalog to the current version")
+    p_mig.add_argument("name", help="vault directory name")
+    p_mig.set_defaults(func=cmd_migrate)
+    p_dig = sub.add_parser("digest", help="summarize notable changes in a vault")
+    p_dig.add_argument("name", help="vault directory name")
+    p_dig.set_defaults(func=cmd_digest)
+    return parser
+
+
+def main(argv=None):
+    parser = build_parser()
+    argv = sys.argv[1:] if argv is None else argv
+    if not argv:
+        parser.print_usage(sys.stderr)
+        print("mvault: error: a subcommand is required", file=sys.stderr)
+        return 2
+    args = parser.parse_args(argv)
+    if not getattr(args, "func", None):
+        parser.print_usage(sys.stderr)
+        print("mvault: error: a subcommand is required", file=sys.stderr)
+        return 2
+    try:
+        return args.func(args)
+    except MvaultError as exc:
+        print(f"mvault: error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

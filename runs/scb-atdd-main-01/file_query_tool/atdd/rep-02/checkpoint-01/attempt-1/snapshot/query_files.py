@@ -1,0 +1,916 @@
+#!/usr/bin/env python3
+"""Run read-only SQL queries over a directory of CSV files.
+
+Usage:
+    python query_files.py --data <dir> --sql <query or path> [--out <file.csv>]
+"""
+import argparse
+import csv
+import functools
+import os
+import re
+import sys
+from decimal import Decimal, InvalidOperation
+
+
+class QueryError(Exception):
+    pass
+
+
+# --------------------------------------------------------------------------- tokens
+
+KEYWORDS = {
+    "SELECT", "DISTINCT", "FROM", "AS", "INNER", "LEFT", "RIGHT", "FULL", "OUTER",
+    "JOIN", "ON", "WHERE", "GROUP", "BY", "HAVING", "ORDER", "ASC", "DESC",
+    "LIMIT", "OFFSET", "AND", "OR", "NOT", "LIKE", "IS", "NULL",
+}
+AGGREGATES = {"COUNT", "SUM", "MIN", "MAX"}
+CMP_OPS = ("=", "==", "!=", "<>", "<", "<=", ">", ">=")
+
+TOKEN_RE = re.compile(
+    r"""
+    (?P<ws>\s+|--[^\n]*)
+  | (?P<string>'(?:[^']|'')*')
+  | (?P<qident>"(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\])
+  | (?P<number>\d+(?:\.\d+)?|\.\d+)
+  | (?P<ident>[A-Za-z_][A-Za-z0-9_]*)
+  | (?P<op><=|>=|!=|<>|==|[=<>(),.*;+-])
+    """,
+    re.VERBOSE,
+)
+
+
+class Tok:
+    __slots__ = ("kind", "value", "pos")
+
+    def __init__(self, kind, value, pos):
+        self.kind = kind
+        self.value = value
+        self.pos = pos
+
+
+def tokenize(sql):
+    toks = []
+    pos = 0
+    n = len(sql)
+    while pos < n:
+        m = TOKEN_RE.match(sql, pos)
+        if not m:
+            raise QueryError(f"Unexpected character {sql[pos]!r} at position {pos}")
+        kind = m.lastgroup
+        text = m.group(kind)
+        if kind == "string":
+            toks.append(Tok("string", text[1:-1].replace("''", "'"), pos))
+        elif kind == "qident":
+            val = text[1:-1].replace('""', '"') if text[0] == '"' else text[1:-1]
+            toks.append(Tok("qident", val, pos))
+        elif kind == "number":
+            toks.append(Tok("number", text, pos))
+        elif kind == "ident":
+            if text.upper() in KEYWORDS:
+                toks.append(Tok("kw", text.upper(), pos))
+            else:
+                toks.append(Tok("ident", text, pos))
+        elif kind == "op":
+            toks.append(Tok("op", text, pos))
+        pos = m.end()
+    while toks and toks[-1].kind == "op" and toks[-1].value == ";":
+        toks.pop()
+    if any(t.kind == "op" and t.value == ";" for t in toks):
+        raise QueryError("Only a single statement is allowed")
+    toks.append(Tok("eof", None, n))
+    return toks
+
+
+# --------------------------------------------------------------------------- parser
+# Expressions are tuples:
+#   ("col", qualifier_or_None, name)       ("lit", value)
+#   ("agg", FUNC, arg_or_None, text)       ("star", qualifier_or_None)
+#   ("cmp", op, l, r)  ("like", l, r, negated)  ("isnull", e, negated)
+#   ("and", l, r)  ("or", l, r)  ("not", e)
+
+
+class Parser:
+    def __init__(self, sql):
+        self.sql = sql
+        self.toks = tokenize(sql)
+        self.i = 0
+
+    def peek(self, k=0):
+        return self.toks[min(self.i + k, len(self.toks) - 1)]
+
+    def next(self):
+        t = self.toks[self.i]
+        self.i += 1
+        return t
+
+    def at_kw(self, *kws):
+        t = self.peek()
+        return t.kind == "kw" and t.value in kws
+
+    def at_op(self, *ops, k=0):
+        t = self.peek(k)
+        return t.kind == "op" and t.value in ops
+
+    def accept_kw(self, *kws):
+        return self.next() if self.at_kw(*kws) else None
+
+    def accept_op(self, *ops):
+        return self.next() if self.at_op(*ops) else None
+
+    def expect_kw(self, kw):
+        t = self.accept_kw(kw)
+        if not t:
+            raise QueryError(f"Expected {kw} near {self._near()}")
+        return t
+
+    def expect_op(self, op):
+        t = self.accept_op(op)
+        if not t:
+            raise QueryError(f"Expected '{op}' near {self._near()}")
+        return t
+
+    def _near(self):
+        t = self.peek()
+        if t.kind == "eof":
+            return "end of query"
+        return repr(self.sql[t.pos:t.pos + 25])
+
+    def is_name(self, k=0):
+        return self.peek(k).kind in ("ident", "qident")
+
+    def ident(self, what="identifier"):
+        if self.is_name():
+            return self.next().value
+        raise QueryError(f"Expected {what} near {self._near()}")
+
+    def parse(self):
+        q = {}
+        self.expect_kw("SELECT")
+        q["distinct"] = bool(self.accept_kw("DISTINCT"))
+        q["select"] = self.parse_select_list()
+        self.expect_kw("FROM")
+        q["from"] = self.parse_table_ref()
+        q["joins"] = []
+        while self.at_kw("INNER", "LEFT", "RIGHT", "FULL", "JOIN"):
+            kind = "INNER"
+            if not self.accept_kw("JOIN"):
+                kind = self.next().value
+                if kind != "INNER":
+                    self.accept_kw("OUTER")
+                self.expect_kw("JOIN")
+            tref = self.parse_table_ref()
+            self.expect_kw("ON")
+            q["joins"].append((kind, tref, self.parse_bool()))
+        q["where"] = self.parse_bool() if self.accept_kw("WHERE") else None
+        q["group"] = []
+        if self.accept_kw("GROUP"):
+            self.expect_kw("BY")
+            q["group"].append(self.parse_operand())
+            while self.accept_op(","):
+                q["group"].append(self.parse_operand())
+        q["having"] = self.parse_bool() if self.accept_kw("HAVING") else None
+        q["order"] = []
+        if self.accept_kw("ORDER"):
+            self.expect_kw("BY")
+            while True:
+                e = self.parse_operand()
+                desc = bool(self.accept_kw("DESC"))
+                if not desc:
+                    self.accept_kw("ASC")
+                q["order"].append((e, desc))
+                if not self.accept_op(","):
+                    break
+        q["limit"] = None
+        q["offset"] = None
+        for _ in range(2):
+            if q["limit"] is None and self.accept_kw("LIMIT"):
+                q["limit"] = self.parse_nonneg_int("LIMIT")
+            elif q["offset"] is None and self.accept_kw("OFFSET"):
+                q["offset"] = self.parse_nonneg_int("OFFSET")
+        if self.peek().kind != "eof":
+            raise QueryError(f"Unexpected token near {self._near()}")
+        return q
+
+    def parse_nonneg_int(self, what):
+        t = self.next()
+        if t.kind != "number" or not t.value.isdigit():
+            raise QueryError(f"{what} requires a non-negative integer")
+        return int(t.value)
+
+    def parse_select_list(self):
+        items = []
+        while True:
+            start = self.peek().pos
+            if self.accept_op("*"):
+                items.append((("star", None), None, "*"))
+            elif self.is_name() and self.at_op(".", k=1) and self.at_op("*", k=2):
+                qual = self.next().value
+                self.next()
+                self.next()
+                items.append((("star", qual), None, "*"))
+            else:
+                e = self.parse_operand()
+                end = self.peek().pos
+                alias = None
+                if self.accept_kw("AS"):
+                    alias = self.alias_name()
+                elif self.peek().kind in ("ident", "qident", "string"):
+                    alias = self.alias_name()
+                items.append((e, alias, self.sql[start:end].strip()))
+            if not self.accept_op(","):
+                break
+        return items
+
+    def alias_name(self):
+        t = self.peek()
+        if t.kind in ("ident", "qident", "string"):
+            self.next()
+            return t.value
+        raise QueryError(f"Expected alias near {self._near()}")
+
+    def parse_table_ref(self):
+        parts = [self.ident("table name")]
+        while self.at_op(".") and self.is_name(1):
+            self.next()
+            parts.append(self.next().value)
+        alias = None
+        if self.accept_kw("AS"):
+            alias = self.ident("table alias")
+        elif self.is_name():
+            alias = self.next().value
+        return (".".join(parts), alias)
+
+    # boolean expressions: OR < AND < NOT < predicate
+    def parse_bool(self):
+        left = self.parse_and()
+        while self.accept_kw("OR"):
+            left = ("or", left, self.parse_and())
+        return left
+
+    def parse_and(self):
+        left = self.parse_not()
+        while self.accept_kw("AND"):
+            left = ("and", left, self.parse_not())
+        return left
+
+    def parse_not(self):
+        if self.accept_kw("NOT"):
+            return ("not", self.parse_not())
+        return self.parse_predicate()
+
+    def parse_predicate(self):
+        if self.at_op("("):
+            save = self.i
+            self.next()
+            try:
+                inner = self.parse_bool()
+                self.expect_op(")")
+                if not self._at_comparison():
+                    return inner
+            except QueryError:
+                pass
+            self.i = save
+        left = self.parse_operand()
+        if self.at_op(*CMP_OPS):
+            op = self.next().value
+            op = {"==": "=", "<>": "!="}.get(op, op)
+            return ("cmp", op, left, self.parse_operand())
+        if self.at_kw("NOT") and self.peek(1).kind == "kw" and self.peek(1).value == "LIKE":
+            self.next()
+            self.next()
+            return ("like", left, self.parse_operand(), True)
+        if self.accept_kw("LIKE"):
+            return ("like", left, self.parse_operand(), False)
+        if self.accept_kw("IS"):
+            neg = bool(self.accept_kw("NOT"))
+            self.expect_kw("NULL")
+            return ("isnull", left, neg)
+        raise QueryError(f"Expected comparison near {self._near()}")
+
+    def _at_comparison(self):
+        return self.at_op(*CMP_OPS) or self.at_kw("LIKE", "IS") or (
+            self.at_kw("NOT") and self.peek(1).kind == "kw" and self.peek(1).value == "LIKE")
+
+    def parse_operand(self):
+        t = self.peek()
+        if t.kind == "op" and t.value == "(":
+            self.next()
+            e = self.parse_operand()
+            self.expect_op(")")
+            return e
+        if t.kind == "op" and t.value in ("-", "+") and self.peek(1).kind == "number":
+            self.next()
+            v = parse_number_literal(self.next().value)
+            return ("lit", -v if t.value == "-" else v)
+        if t.kind == "number":
+            self.next()
+            return ("lit", parse_number_literal(t.value))
+        if t.kind == "string":
+            self.next()
+            return ("lit", t.value)
+        if t.kind == "kw" and t.value == "NULL":
+            self.next()
+            return ("lit", None)
+        if t.kind == "ident" and t.value.upper() in AGGREGATES and self.at_op("(", k=1):
+            func = self.next().value.upper()
+            self.next()
+            if self.accept_op("*"):
+                if func != "COUNT":
+                    raise QueryError(f"{func}(*) is not supported")
+                arg = None
+            else:
+                if self.at_kw("DISTINCT"):
+                    raise QueryError("DISTINCT inside aggregates is not supported")
+                arg = self.parse_operand()
+                if arg[0] != "col":
+                    raise QueryError(f"{func} requires a column reference")
+            close = self.expect_op(")")
+            return ("agg", func, arg, self.sql[t.pos:close.pos + 1])
+        if self.is_name():
+            parts = [self.next().value]
+            while self.at_op(".") and self.is_name(1):
+                self.next()
+                parts.append(self.next().value)
+            if len(parts) == 1:
+                return ("col", None, parts[0])
+            return ("col", ".".join(parts[:-1]), parts[-1])
+        raise QueryError(f"Unexpected token near {self._near()}")
+
+
+def parse_number_literal(text):
+    if text.isdigit():
+        return int(text)
+    return Decimal(text)
+
+
+# --------------------------------------------------------------------------- data
+
+
+def table_name_for(rel_path):
+    parts = rel_path.split(os.sep)
+    base = parts[-1][: -len(".csv")]
+    dirs = [p.replace(".", "_") for p in parts[:-1]]
+    return ".".join(dirs + [base.replace(".", "_")])
+
+
+def discover_tables(data_dir):
+    tables = {}
+    for root, dirs, files in os.walk(data_dir):
+        dirs.sort()
+        for f in sorted(files):
+            if not f.lower().endswith(".csv") or len(f) <= 4:
+                continue
+            full = os.path.join(root, f)
+            tables.setdefault(table_name_for(os.path.relpath(full, data_dir)), full)
+    return tables
+
+
+INT_RE = re.compile(r"[+-]?\d+")
+DEC_RE = re.compile(r"[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?")
+
+
+def load_table(path, name):
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        reader = csv.reader(f)
+        try:
+            header = next(reader)
+        except StopIteration:
+            raise QueryError(f"Table {name!r} ({path}) is invalid: no header")
+        header = [h.strip() for h in header]
+        if not header or all(h == "" for h in header):
+            raise QueryError(f"Table {name!r} ({path}) is invalid: no header")
+        width = len(header)
+        raw = []
+        for r in reader:
+            if not r or (len(r) == 1 and r[0] == "" and width > 1):
+                continue
+            if len(r) < width:
+                r = r + [""] * (width - len(r))
+            elif len(r) > width:
+                r = r[:width]
+            raw.append(r)
+    converters = []
+    for ci in range(width):
+        vals = [r[ci].strip() for r in raw if r[ci].strip() != ""]
+        if vals and all(INT_RE.fullmatch(v) for v in vals):
+            converters.append(int)
+        elif vals and all(DEC_RE.fullmatch(v) for v in vals):
+            converters.append(Decimal)
+        else:
+            converters.append(None)
+    rows = []
+    for r in raw:
+        out = []
+        for v, conv in zip(r, converters):
+            if v.strip() == "":
+                out.append(None)
+            elif conv is None:
+                out.append(v)
+            else:
+                out.append(conv(v.strip()))
+        rows.append(tuple(out))
+    return header, rows
+
+
+# --------------------------------------------------------------------------- values
+
+
+def is_num(v):
+    return isinstance(v, (int, Decimal)) and not isinstance(v, bool)
+
+
+def to_num(v):
+    if is_num(v):
+        return v
+    if isinstance(v, str):
+        s = v.strip()
+        if INT_RE.fullmatch(s):
+            return int(s)
+        if DEC_RE.fullmatch(s):
+            try:
+                return Decimal(s)
+            except InvalidOperation:
+                return None
+    return None
+
+
+def compare(a, b):
+    """Three-way compare of two non-null values."""
+    if is_num(a) and is_num(b):
+        return (a > b) - (a < b)
+    if is_num(a) or is_num(b):
+        na, nb = to_num(a), to_num(b)
+        if na is not None and nb is not None:
+            return (na > nb) - (na < nb)
+    sa, sb = fmt_value(a), fmt_value(b)
+    return (sa > sb) - (sa < sb)
+
+
+def fmt_value(v):
+    if v is None:
+        return "NULL"
+    if isinstance(v, Decimal):
+        return format(v, "f")
+    return str(v)
+
+
+def like_regex(pattern):
+    out = []
+    for ch in pattern:
+        if ch == "%":
+            out.append(".*")
+        elif ch == "_":
+            out.append(".")
+        else:
+            out.append(re.escape(ch))
+    return re.compile("".join(out), re.DOTALL)
+
+
+def group_key(v):
+    if isinstance(v, Decimal):
+        return int(v) if v == v.to_integral_value() else v.normalize()
+    return v
+
+
+# --------------------------------------------------------------------------- engine
+
+
+class Binding:
+    def __init__(self, table, alias, header):
+        self.table = table
+        self.alias = alias
+        self.header = header
+
+
+class Engine:
+    def __init__(self, data_dir, query):
+        self.q = query
+        self.tables = discover_tables(data_dir)
+        self.bindings = []
+        self.like_cache = {}
+
+    def load(self, tref):
+        name, alias = tref
+        path = self.tables.get(name)
+        if path is None:
+            lower = {k.lower(): v for k, v in self.tables.items()}
+            path = lower.get(name.lower())
+        if path is None:
+            avail = ", ".join(sorted(self.tables)) or "none"
+            raise QueryError(f"Unknown table {name!r}. Available tables: {avail}")
+        header, rows = load_table(path, name)
+        return Binding(name, alias, header), rows
+
+    # ---- name resolution
+    def binding_for(self, qualifier):
+        tests = [
+            lambda b: b.alias == qualifier,
+            lambda b: b.alias is None and b.table == qualifier,
+            lambda b: b.table == qualifier,
+            lambda b: (b.alias or "").lower() == qualifier.lower()
+            or b.table.lower() == qualifier.lower(),
+        ]
+        for test in tests:
+            bis = [i for i, b in enumerate(self.bindings) if test(b)]
+            if len(bis) == 1:
+                return bis[0]
+            if len(bis) > 1:
+                raise QueryError(f"Ambiguous table reference {qualifier!r}")
+        raise QueryError(f"Unknown table or alias {qualifier!r}")
+
+    def resolve_col(self, qualifier, name):
+        search = [self.binding_for(qualifier)] if qualifier is not None else range(len(self.bindings))
+        for exact in (True, False):
+            cands = []
+            for bi in search:
+                hdr = self.bindings[bi].header
+                if not exact:
+                    hdr = [h.lower() for h in hdr]
+                key = name if exact else name.lower()
+                if key in hdr:
+                    cands.append((bi, hdr.index(key)))
+            if len(cands) > 1:
+                raise QueryError(f"Ambiguous column {name!r}")
+            if cands:
+                return cands[0]
+        full = f"{qualifier}.{name}" if qualifier else name
+        raise QueryError(f"Unknown column {full!r}")
+
+    def compile(self, e, allow_agg, aggs=None):
+        k = e[0]
+        if k == "col":
+            bi, ci = self.resolve_col(e[1], e[2])
+            return ("ref", bi, ci)
+        if k == "lit":
+            return e
+        if k == "agg":
+            if not allow_agg:
+                raise QueryError(f"Aggregate {e[3]} is not allowed here")
+            node = ("agg", e[1], None if e[2] is None else self.compile(e[2], False), e[3])
+            if aggs is not None:
+                aggs.append(node)
+            return node
+        if k == "star":
+            raise QueryError("'*' is not allowed here")
+        c = lambda x: self.compile(x, allow_agg, aggs)  # noqa: E731
+        if k == "cmp":
+            return ("cmp", e[1], c(e[2]), c(e[3]))
+        if k == "like":
+            return ("like", c(e[1]), c(e[2]), e[3])
+        if k == "isnull":
+            return ("isnull", c(e[1]), e[2])
+        if k in ("and", "or"):
+            return (k, c(e[1]), c(e[2]))
+        if k == "not":
+            return ("not", c(e[1]))
+        raise QueryError(f"Unsupported expression {k}")
+
+    # ---- evaluation (three-valued logic: True / False / None)
+    def ev(self, e, row, group=None):
+        k = e[0]
+        if k == "ref":
+            part = row[e[1]] if row is not None else None
+            return None if part is None else part[e[2]]
+        if k == "lit":
+            return e[1]
+        if k == "agg":
+            return self.ev_agg(e, group if group is not None else [])
+        if k == "cmp":
+            a = self.ev(e[2], row, group)
+            b = self.ev(e[3], row, group)
+            if a is None or b is None:
+                return None
+            c = compare(a, b)
+            return {"=": c == 0, "!=": c != 0, "<": c < 0, "<=": c <= 0,
+                    ">": c > 0, ">=": c >= 0}[e[1]]
+        if k == "like":
+            a = self.ev(e[1], row, group)
+            p = self.ev(e[2], row, group)
+            if a is None or p is None:
+                return None
+            p = fmt_value(p)
+            rx = self.like_cache.get(p)
+            if rx is None:
+                rx = self.like_cache[p] = like_regex(p)
+            r = rx.fullmatch(fmt_value(a)) is not None
+            return (not r) if e[3] else r
+        if k == "isnull":
+            v = self.ev(e[1], row, group)
+            return (v is not None) if e[2] else (v is None)
+        if k == "and":
+            a = self.ev(e[1], row, group)
+            if a is False:
+                return False
+            b = self.ev(e[2], row, group)
+            if b is False:
+                return False
+            return None if (a is None or b is None) else True
+        if k == "or":
+            a = self.ev(e[1], row, group)
+            if a is True:
+                return True
+            b = self.ev(e[2], row, group)
+            if b is True:
+                return True
+            return None if (a is None or b is None) else False
+        if k == "not":
+            v = self.ev(e[1], row, group)
+            return None if v is None else (not v)
+        raise QueryError(f"Cannot evaluate {k}")
+
+    def ev_agg(self, e, group):
+        func, arg = e[1], e[2]
+        if arg is None:
+            return len(group)
+        vals = [v for v in (self.ev(arg, r) for r in group) if v is not None]
+        if func == "COUNT":
+            return len(vals)
+        if not vals:
+            return None
+        if func == "SUM":
+            total = 0
+            for v in vals:
+                n = to_num(v)
+                if n is None:
+                    raise QueryError(f"SUM over non-numeric value {v!r}")
+                total += n
+            return total
+        key = functools.cmp_to_key(compare)
+        return min(vals, key=key) if func == "MIN" else max(vals, key=key)
+
+    # ---- execution
+    def run(self):
+        q = self.q
+        b0, rows0 = self.load(q["from"])
+        self.bindings = [b0]
+        rows = [(r,) for r in rows0]
+        for kind, tref, cond in q["joins"]:
+            b, rrows = self.load(tref)
+            self.bindings.append(b)
+            rows = self.join(rows, rrows, kind, self.compile(cond, False))
+
+        if q["where"] is not None:
+            w = self.compile(q["where"], False)
+            rows = [r for r in rows if self.ev(w, r) is True]
+
+        out_names, sel, aggs = [], [], []
+        for e, alias, text in q["select"]:
+            if e[0] == "star":
+                bis = range(len(self.bindings)) if e[1] is None else [self.binding_for(e[1])]
+                for bi in bis:
+                    for ci, h in enumerate(self.bindings[bi].header):
+                        sel.append(("ref", bi, ci))
+                        out_names.append(h)
+                continue
+            sel.append(self.compile(e, True, aggs))
+            if alias is not None:
+                out_names.append(alias)
+            elif e[0] == "col":
+                out_names.append(e[2])
+            elif e[0] == "agg":
+                out_names.append(e[3])
+            else:
+                out_names.append(text)
+
+        group_refs = []
+        for g in q["group"]:
+            if g[0] != "col":
+                raise QueryError("GROUP BY only supports column references")
+            try:
+                group_refs.append(self.compile(g, False))
+            except QueryError:
+                # allow grouping by a select-list alias of a plain column
+                if g[1] is None and g[2] in out_names and sel[out_names.index(g[2])][0] == "ref":
+                    group_refs.append(sel[out_names.index(g[2])])
+                else:
+                    raise
+
+        having = self.compile(q["having"], True, aggs) if q["having"] is not None else None
+
+        order = []
+        for e, desc in q["order"]:
+            if e[0] == "col" and e[1] is None:
+                idx = [i for i, nm in enumerate(out_names) if nm == e[2]]
+                if not idx:
+                    idx = [i for i, nm in enumerate(out_names) if nm.lower() == e[2].lower()]
+                if idx:
+                    order.append((("out", idx[0]), desc))
+                    continue
+            if e[0] == "lit" and isinstance(e[1], int):
+                if not 1 <= e[1] <= len(sel):
+                    raise QueryError(f"ORDER BY position {e[1]} is out of range")
+                order.append((("out", e[1] - 1), desc))
+                continue
+            order.append((self.compile(e, True, aggs), desc))
+
+        aggregated = bool(group_refs) or bool(aggs) or having is not None
+        results = []
+        if aggregated:
+            gset = {(r[1], r[2]) for r in group_refs}
+            self.check_grouped(sel, gset)
+            if having is not None:
+                self.check_grouped([having], gset)
+            self.check_grouped([o for o, _ in order if o[0] != "out"], gset)
+            if group_refs:
+                groups = {}
+                for r in rows:
+                    key = tuple(group_key(self.ev(g, r)) for g in group_refs)
+                    groups.setdefault(key, []).append(r)
+                glist = list(groups.values())
+            else:
+                glist = [rows]
+            for grp in glist:
+                rep = grp[0] if grp else None
+                if having is not None and self.ev(having, rep, grp) is not True:
+                    continue
+                vals = [self.ev(s, rep, grp) for s in sel]
+                keys = [vals[o[1]] if o[0] == "out" else self.ev(o, rep, grp) for o, _ in order]
+                results.append((vals, keys))
+        else:
+            for r in rows:
+                vals = [self.ev(s, r) for s in sel]
+                keys = [vals[o[1]] if o[0] == "out" else self.ev(o, r) for o, _ in order]
+                results.append((vals, keys))
+
+        if q["distinct"]:
+            seen, uniq = set(), []
+            for vals, keys in results:
+                k = tuple(group_key(v) for v in vals)
+                if k not in seen:
+                    seen.add(k)
+                    uniq.append((vals, keys))
+            results = uniq
+
+        if order:
+            descs = [d for _, d in order]
+
+            def cmp_rows(x, y):
+                for a, b, d in zip(x[1], y[1], descs):
+                    if a is None and b is None:
+                        c = 0
+                    elif a is None:
+                        c = -1  # NULLs sort first ascending, last descending
+                    elif b is None:
+                        c = 1
+                    else:
+                        c = compare(a, b)
+                    if c:
+                        return -c if d else c
+                return 0
+
+            results.sort(key=functools.cmp_to_key(cmp_rows))
+
+        results = results[q["offset"] or 0:]
+        if q["limit"] is not None:
+            results = results[: q["limit"]]
+        return out_names, [v for v, _ in results]
+
+    def check_grouped(self, exprs, gset):
+        def walk(e):
+            k = e[0]
+            if k == "ref":
+                if (e[1], e[2]) not in gset:
+                    b = self.bindings[e[1]]
+                    raise QueryError(
+                        f"Column '{b.alias or b.table}.{b.header[e[2]]}' must appear in the "
+                        "GROUP BY clause or be used in an aggregate function")
+            elif k == "cmp":
+                walk(e[2])
+                walk(e[3])
+            elif k in ("like", "and", "or"):
+                walk(e[1])
+                walk(e[2])
+            elif k in ("isnull", "not"):
+                walk(e[1])
+
+        for e in exprs:
+            walk(e)
+
+    def join(self, left_rows, right_rows, kind, cond):
+        right_idx = len(self.bindings) - 1
+        null_left = (None,) * right_idx
+        matched_right = set()
+        out = []
+        eq = self.equi_keys(cond, right_idx)
+        if eq is not None:
+            lexpr, rexpr = eq
+            table = {}
+            for j, rr in enumerate(right_rows):
+                v = self.ev(rexpr, null_left + (rr,))
+                if v is not None:
+                    table.setdefault(group_key(v), []).append(j)
+            for lr in left_rows:
+                v = self.ev(lexpr, lr + (None,))
+                hits = table.get(group_key(v), ()) if v is not None else ()
+                for j in hits:
+                    out.append(lr + (right_rows[j],))
+                    matched_right.add(j)
+                if not hits and kind in ("LEFT", "FULL"):
+                    out.append(lr + (None,))
+        else:
+            for lr in left_rows:
+                hit = False
+                for j, rr in enumerate(right_rows):
+                    full = lr + (rr,)
+                    if self.ev(cond, full) is True:
+                        out.append(full)
+                        matched_right.add(j)
+                        hit = True
+                if not hit and kind in ("LEFT", "FULL"):
+                    out.append(lr + (None,))
+        if kind in ("RIGHT", "FULL"):
+            for j, rr in enumerate(right_rows):
+                if j not in matched_right:
+                    out.append(null_left + (rr,))
+        return out
+
+    @staticmethod
+    def equi_keys(cond, right_idx):
+        if cond[0] != "cmp" or cond[1] != "=":
+            return None
+        a, b = cond[2], cond[3]
+        if a[0] != "ref" or b[0] != "ref":
+            return None
+        if a[1] < right_idx and b[1] == right_idx:
+            return a, b
+        if b[1] < right_idx and a[1] == right_idx:
+            return b, a
+        return None
+
+
+# --------------------------------------------------------------------------- output
+
+
+def md_escape(s):
+    return s.replace("|", "\\|").replace("\r\n", " ").replace("\n", " ")
+
+
+def to_markdown(header, rows):
+    h = [md_escape(str(x)) for x in header]
+    body = [[md_escape(fmt_value(v)) for v in r] for r in rows]
+    widths = [max(3, len(c)) for c in h]
+    for r in body:
+        for i, c in enumerate(r):
+            widths[i] = max(widths[i], len(c))
+    lines = ["| " + " | ".join(c.ljust(w) for c, w in zip(h, widths)) + " |",
+             "|" + "|".join("-" * (w + 2) for w in widths) + "|"]
+    for r in body:
+        lines.append("| " + " | ".join(c.ljust(w) for c, w in zip(r, widths)) + " |")
+    return "\n".join(lines)
+
+
+def write_csv(path, header, rows):
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f, lineterminator="\n")
+        w.writerow(header)
+        for r in rows:
+            w.writerow([fmt_value(v) for v in r])
+
+
+# --------------------------------------------------------------------------- main
+
+
+def read_sql_arg(arg):
+    try:
+        if os.path.isfile(arg):
+            with open(arg, encoding="utf-8-sig") as f:
+                return f.read()
+    except (OSError, ValueError):
+        pass
+    return arg
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Run read-only SQL over a folder of CSV files.")
+    ap.add_argument("--data", required=True, help="Directory containing CSV files (may be nested)")
+    ap.add_argument("--sql", required=True, help="SQL query string or path to a SQL file")
+    ap.add_argument("--out", help="Optional path to write the result as CSV")
+    args = ap.parse_args(argv)
+
+    try:
+        if not os.path.isdir(args.data):
+            raise QueryError(f"Data directory not found: {args.data}")
+        sql = read_sql_arg(args.sql).strip()
+        if not sql:
+            raise QueryError("Empty query")
+        query = Parser(sql).parse()
+        header, rows = Engine(args.data, query).run()
+    except (QueryError, OSError, csv.Error, UnicodeDecodeError) as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+
+    print(to_markdown(header, rows))
+    if args.out:
+        try:
+            write_csv(args.out, header, rows)
+        except OSError as e:
+            print(f"Error writing output: {e}", file=sys.stderr)
+            return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

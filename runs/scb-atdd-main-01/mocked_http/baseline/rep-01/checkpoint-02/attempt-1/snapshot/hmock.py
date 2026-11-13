@@ -1,0 +1,525 @@
+#!/usr/bin/env python3
+"""hmock - a YAML driven multi-protocol mock server (HTTP)."""
+import datetime
+import json
+import os
+import re
+import signal
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import unquote, parse_qsl
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import yaml  # noqa: E402
+
+import gotemplate  # noqa: E402
+from gotemplate import GoStruct, GoValues, TemplateError  # noqa: E402
+import helpers  # noqa: E402
+
+helpers.register(gotemplate.FUNCS)
+
+# ---------------------------------------------------------------------------
+# Logging
+# ---------------------------------------------------------------------------
+
+LEVELS = {"debug": 10, "info": 20, "warn": 30, "warning": 30, "error": 40}
+_log_lock = threading.Lock()
+_log_level = 20
+
+
+def set_log_level(name):
+    global _log_level
+    _log_level = LEVELS.get((name or "info").strip().lower(), 20)
+
+
+def log(level, msg, **fields):
+    if LEVELS[level] < _log_level:
+        return
+    rec = {"level": level, "msg": msg,
+           "time": datetime.datetime.now(datetime.timezone.utc).astimezone().isoformat(timespec="seconds")}
+    rec.update(fields)
+    line = json.dumps(rec, default=str, ensure_ascii=False)
+    with _log_lock:
+        try:
+            sys.stderr.write(line + "\n")
+            sys.stderr.flush()
+        except Exception:
+            pass
+
+
+# ---------------------------------------------------------------------------
+# Mock loading
+# ---------------------------------------------------------------------------
+
+class LoadError(Exception):
+    pass
+
+
+def scalar_str(v):
+    if v is None:
+        return ""
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, str):
+        return v
+    if isinstance(v, (datetime.date, datetime.datetime)):
+        return v.isoformat()
+    if isinstance(v, float):
+        return gotemplate.go_float(v)
+    if isinstance(v, (dict, list)):
+        return json.dumps(v, default=str)
+    return str(v)
+
+
+_DUR_UNITS = {"ns": 1e-9, "us": 1e-6, "µs": 1e-6, "μs": 1e-6, "ms": 1e-3,
+              "s": 1.0, "m": 60.0, "h": 3600.0}
+_DUR_RE = re.compile(r"(\d+(?:\.\d*)?|\.\d+)(ns|us|µs|μs|ms|s|m|h)")
+
+
+def parse_duration(v):
+    """Parse a Go-style duration; returns seconds."""
+    if isinstance(v, bool):
+        raise LoadError("invalid duration %r" % v)
+    if isinstance(v, (int, float)):
+        return float(v) / 1e9  # bare integers are nanoseconds (time.Duration)
+    s = str(v).strip()
+    if s in ("0", "+0", "-0"):
+        return 0.0
+    sign = 1.0
+    if s[:1] in "+-":
+        sign = -1.0 if s[0] == "-" else 1.0
+        s = s[1:]
+    if not s:
+        raise LoadError("invalid duration %r" % v)
+    pos = 0
+    total = 0.0
+    while pos < len(s):
+        m = _DUR_RE.match(s, pos)
+        if not m:
+            raise LoadError("invalid duration %r" % v)
+        total += float(m.group(1)) * _DUR_UNITS[m.group(2)]
+        pos = m.end()
+    return max(0.0, sign * total)
+
+
+class PathPattern(object):
+    def __init__(self, pattern):
+        self.pattern = pattern
+        self.names = []
+        rx = []
+        i = 0
+        n = len(pattern)
+        while i < n:
+            c = pattern[i]
+            if c == ":":
+                j = i + 1
+                while j < n and pattern[j] != "/":
+                    j += 1
+                self.names.append(pattern[i + 1:j])
+                rx.append("([^/]+)")
+                i = j
+            elif c == "*":
+                self.names.append("*")
+                rx.append("(.*)")
+                i += 1
+            else:
+                j = i
+                while j < n and pattern[j] not in ":*":
+                    j += 1
+                rx.append(re.escape(pattern[i:j]))
+                i = j
+        self.regex = re.compile("^" + "".join(rx) + "$", re.S)
+
+    def match(self, path):
+        m = self.regex.match(path)
+        if not m:
+            return None
+        return list(zip(self.names, m.groups()))
+
+
+class Behavior(object):
+    def _load_body_file(self, rel, templates_dir):
+        path = rel if os.path.isabs(rel) else os.path.join(templates_dir or ".", rel)
+        try:
+            with open(path, "rb") as f:
+                return f.read().decode("utf-8", "replace")
+        except OSError as e:
+            raise LoadError("mock %r: failed to read body_from_file %s: %s" % (self.key, path, e))
+
+    def __init__(self, raw, source, templates_dir=None):
+        self.raw = raw
+        self.source = source
+        self.key = raw["key"]
+        self.kind = raw.get("kind") or "Behavior"
+        expect = raw.get("expect") or {}
+        if not isinstance(expect, dict):
+            raise LoadError("mock %r: expect must be a mapping" % self.key)
+        http = expect.get("http")
+        self.http = None
+        if isinstance(http, dict):
+            method = scalar_str(http.get("method")).strip().upper()
+            path = scalar_str(http.get("path"))
+            self.http = (method, PathPattern(path) if path else None, path)
+        cond = expect.get("condition")
+        self.condition = "" if cond is None else scalar_str(cond)
+        self.template = scalar_str(raw.get("template")) if raw.get("template") is not None else None
+        self.actions = []
+        actions = raw.get("actions") or []
+        if not isinstance(actions, list):
+            raise LoadError("mock %r: actions must be a list" % self.key)
+        replies = 0
+        for a in actions:
+            if not isinstance(a, dict):
+                raise LoadError("mock %r: invalid action %r" % (self.key, a))
+            if "reply_http" in a:
+                replies += 1
+                r = a.get("reply_http") or {}
+                if not isinstance(r, dict):
+                    raise LoadError("mock %r: reply_http must be a mapping" % self.key)
+                status = r.get("status_code", 200)
+                try:
+                    status = int(status)
+                except (TypeError, ValueError):
+                    raise LoadError("mock %r: invalid status_code %r" % (self.key, status))
+                headers = r.get("headers") or {}
+                if not isinstance(headers, dict):
+                    raise LoadError("mock %r: headers must be a mapping" % self.key)
+                headers = [(scalar_str(k), scalar_str(v)) for k, v in headers.items()]
+                body = scalar_str(r.get("body"))
+                bff = r.get("body_from_file")
+                if body == "" and bff is not None and scalar_str(bff) != "":
+                    body = self._load_body_file(scalar_str(bff), templates_dir)
+                self.actions.append(("reply_http", (status, headers, body)))
+            if "sleep" in a:
+                s = a.get("sleep") or {}
+                if not isinstance(s, dict) or "duration" not in s:
+                    raise LoadError("mock %r: sleep requires duration" % self.key)
+                self.actions.append(("sleep", parse_duration(s.get("duration"))))
+            if "reply_http" not in a and "sleep" not in a:
+                log("warn", "unsupported action ignored", key=self.key,
+                    action=",".join(str(k) for k in a.keys()))
+        if replies > 1:
+            raise LoadError("mock %r: more than one reply_http action" % self.key)
+
+    def match(self, method, path):
+        if self.http is None:
+            return None
+        m, pat, _ = self.http
+        if m and m != method:
+            return None
+        if pat is None:
+            return None
+        return pat.match(path)
+
+
+def _walk_files(root):
+    """Lexical-order walk (like Go filepath.Walk)."""
+    try:
+        names = sorted(os.listdir(root))
+    except OSError as e:
+        log("error", "failed to read templates dir", dir=root, err=str(e))
+        return
+    for name in names:
+        p = os.path.join(root, name)
+        if os.path.isdir(p):
+            for x in _walk_files(p):
+                yield x
+        elif name.lower().endswith((".yaml", ".yml")) and os.path.isfile(p):
+            yield p
+
+
+def load_mocks(templates_dir):
+    raw_items = []
+    if not os.path.isdir(templates_dir):
+        log("warn", "templates dir not found", dir=templates_dir)
+    else:
+        for path in _walk_files(templates_dir):
+            try:
+                with open(path, "rb") as f:
+                    docs = list(yaml.safe_load_all(f))
+            except Exception as e:
+                raise LoadError("failed to parse %s: %s" % (path, e))
+            for doc in docs:
+                if doc is None:
+                    continue
+                if isinstance(doc, dict):
+                    doc = [doc]
+                if not isinstance(doc, list):
+                    raise LoadError("%s: expected a list of mocks" % path)
+                for item in doc:
+                    raw_items.append((item, path))
+
+    mocks = {}
+    for item, path in raw_items:
+        if not isinstance(item, dict):
+            raise LoadError("%s: mock must be a mapping, got %r" % (path, item))
+        if "key" not in item or item.get("key") is None:
+            raise LoadError("%s: mock key is required" % path)
+        key = item.get("key")
+        if not isinstance(key, str) or key == "":
+            raise LoadError("%s: mock key must be a non-empty string" % path)
+        b = Behavior(item, path, templates_dir)
+        if key in mocks:
+            log("warn", "mock key overridden", key=key, previous=mocks[key].source, file=path)
+        mocks[key] = b
+    return list(mocks.values())
+
+
+# ---------------------------------------------------------------------------
+# HTTP serving
+# ---------------------------------------------------------------------------
+
+class App(object):
+    def __init__(self, mocks):
+        self.mocks = mocks
+        self.behaviors = [m for m in mocks if m.kind == "Behavior" and m.http is not None]
+        self.named = {m.key: m.template for m in mocks if m.template is not None}
+
+    def render(self, src, ctx):
+        return gotemplate.render(src, ctx, self.named)
+
+    def build_context(self, req, params, route):
+        qs = req["query"]
+        qvals = GoValues(canonical=False, typename="url.Values")
+        for k, v in parse_qsl(qs, keep_blank_values=True):
+            qvals.add(k, v)
+        pdict = dict(params)
+
+        def param(name):
+            return pdict.get(gotemplate._need_str(name), "")
+
+        def qparam(name):
+            vs = dict.get(qvals, gotemplate._need_str(name))
+            return vs[0] if vs else ""
+
+        url = GoStruct("*url.URL",
+                       {"Path": req["path"], "RawQuery": qs, "Scheme": "", "Host": req["host"]},
+                       {"Query": (lambda: qvals, 0)})
+        request = GoStruct("*http.Request",
+                           {"Method": req["method"], "URL": url, "Host": req["host"],
+                            "RequestURI": req["uri"], "Header": req["headers"],
+                            "Proto": req["proto"]},
+                           {})
+        echo_ctx = GoStruct("echo.Context", {}, {
+            "Param": (param, 1),
+            "QueryParam": (qparam, 1),
+            "QueryParams": (lambda: qvals, 0),
+            "QueryString": (lambda: qs, 0),
+            "Path": (lambda: route, 0),
+            "ParamNames": (lambda: [k for k, _ in params], 0),
+            "ParamValues": (lambda: [v for _, v in params], 0),
+            "Request": (lambda: request, 0),
+            "RealIP": (lambda: req["client"], 0),
+        })
+        return GoStruct("templates.Context", {
+            "HTTPContext": echo_ctx,
+            "HTTPHeader": req["headers"],
+            "HTTPBody": req["body"],
+            "HTTPPath": req["uri"],
+            "HTTPQueryString": qs,
+        })
+
+    def condition_ok(self, b, ctx):
+        if b.condition == "":
+            return True
+        try:
+            out = self.render(b.condition, ctx)
+        except TemplateError as e:
+            log("debug", "condition render failed", key=b.key, err=str(e))
+            return False
+        except Exception as e:  # defensive
+            log("debug", "condition render failed", key=b.key, err=str(e))
+            return False
+        return out == "true"
+
+    def handle(self, req):
+        """Returns (status, [(header, value)], body_bytes, key)."""
+        for b in self.behaviors:
+            params = b.match(req["method"], req["path"])
+            if params is None:
+                continue
+            ctx = self.build_context(req, params, b.http[2])
+            if not self.condition_ok(b, ctx):
+                continue
+            return self.execute(b, ctx)
+        return 404, [("Content-Type", "text/plain; charset=utf-8")], b"not found", None
+
+    def execute(self, b, ctx):
+        response = None
+        for kind, arg in b.actions:
+            if kind == "sleep":
+                if arg > 0:
+                    time.sleep(arg)
+            elif kind == "reply_http":
+                status, headers, body = arg
+                try:
+                    out_headers = []
+                    for k, v in headers:
+                        out_headers.append((gotemplate.canonical_header_key(k), self.render(v, ctx)))
+                    out_body = self.render(body, ctx).encode("utf-8")
+                except TemplateError as e:
+                    log("error", "failed to render reply_http", key=b.key, err=str(e))
+                    return (500, [("Content-Type", "application/json; charset=UTF-8")],
+                            b'{"message":"Internal Server Error"}\n', b.key)
+                if not any(k.lower() == "content-type" for k, _ in out_headers):
+                    out_headers.insert(0, ("Content-Type", "application/json"))
+                response = (status, out_headers, out_body, b.key)
+        if response is None:
+            response = (200, [], b"", b.key)
+        return response
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "hmock"
+    sys_version = ""
+    app = None
+
+    def version_string(self):
+        return self.server_version
+
+    def log_message(self, fmt, *args):
+        log("debug", "http server: " + (fmt % args))
+
+    def __getattr__(self, name):
+        if name.startswith("do_"):
+            return self._handle_any
+        raise AttributeError(name)
+
+    def _read_body(self):
+        te = (self.headers.get("Transfer-Encoding") or "").lower()
+        if "chunked" in te:
+            chunks = []
+            while True:
+                line = self.rfile.readline(65537)
+                if not line:
+                    break
+                size = int(line.split(b";", 1)[0].strip() or b"0", 16)
+                if size == 0:
+                    # trailers
+                    while True:
+                        t = self.rfile.readline(65537)
+                        if not t or t in (b"\r\n", b"\n"):
+                            break
+                    break
+                chunks.append(self.rfile.read(size))
+                self.rfile.readline(65537)
+            return b"".join(chunks)
+        cl = self.headers.get("Content-Length")
+        if cl:
+            try:
+                n = int(cl)
+            except ValueError:
+                n = 0
+            if n > 0:
+                return self.rfile.read(n)
+        return b""
+
+    def _handle_any(self):
+        try:
+            raw_body = self._read_body()
+        except Exception:
+            self.close_connection = True
+            return
+        uri = self.path
+        if "://" in uri.split("?", 1)[0]:
+            # absolute-form request target
+            rest = uri.split("://", 1)[1]
+            uri = "/" + rest.split("/", 1)[1] if "/" in rest else "/"
+        raw_path, _, query = uri.partition("?")
+        query = query.split("#", 1)[0]
+        raw_path = raw_path.split("#", 1)[0]
+        headers = GoValues()
+        for k, v in self.headers.items():
+            headers.add(k, v)
+        host = self.headers.get("Host", "")
+        body_str = raw_body.decode("utf-8", "replace")
+        req = {
+            "method": self.command.upper(),
+            "path": unquote(raw_path) or "/",
+            "uri": uri,
+            "query": query,
+            "headers": headers,
+            "host": host,
+            "body": body_str,
+            "proto": self.request_version,
+            "client": self.client_address[0] if self.client_address else "",
+        }
+        try:
+            status, out_headers, out_body, key = self.app.handle(req)
+        except Exception as e:
+            log("error", "request handling failed", err=str(e))
+            status, out_headers, out_body, key = (
+                500, [("Content-Type", "application/json; charset=UTF-8")],
+                b'{"message":"Internal Server Error"}\n', None)
+        no_body = self.command.upper() == "HEAD" or status in (204, 304) or 100 <= status < 200
+        try:
+            self.send_response(status)
+            for k, v in out_headers:
+                if k.lower() in ("content-length",):
+                    continue
+                self.send_header(k, v)
+            if not (status in (204, 304) or 100 <= status < 200):
+                self.send_header("Content-Length", str(len(out_body)))
+            self.end_headers()
+            if not no_body and out_body:
+                self.wfile.write(out_body)
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+        log("info", "", http_path=req["path"], http_method=req["method"], http_host=host,
+            http_req=body_str, http_res=out_body.decode("utf-8", "replace"),
+            http_status=status, key=key)
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def handle_error(self, request, client_address):
+        log("debug", "connection error", client=str(client_address), err=str(sys.exc_info()[1]))
+
+
+def main():
+    set_log_level(os.environ.get("HM_LOG_LEVEL", "info"))
+    templates_dir = os.environ.get("HM_TEMPLATES_DIR", "./templates")
+    host = os.environ.get("HM_HTTP_HOST", "0.0.0.0")
+    try:
+        port = int(os.environ.get("HM_HTTP_PORT", "9999"))
+    except ValueError:
+        log("error", "invalid HM_HTTP_PORT", value=os.environ.get("HM_HTTP_PORT"))
+        return 1
+    try:
+        mocks = load_mocks(templates_dir)
+    except LoadError as e:
+        log("error", "failed to load mocks", err=str(e))
+        return 1
+    app = App(mocks)
+    log("info", "mocks loaded", count=len(mocks), dir=templates_dir)
+    for m in app.behaviors:
+        log("debug", "registered behavior", key=m.key, method=m.http[0], path=m.http[2])
+    Handler.app = app
+    try:
+        server = Server((host, port), Handler)
+    except OSError as e:
+        log("error", "failed to start http server", err=str(e), host=host, port=port)
+        return 1
+
+    def stop(signum, frame):
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    log("info", "starting http server", host=host, port=port)
+    try:
+        server.serve_forever(poll_interval=0.2)
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

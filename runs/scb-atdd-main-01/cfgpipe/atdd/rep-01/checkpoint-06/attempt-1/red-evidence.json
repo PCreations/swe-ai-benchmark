@@ -1,0 +1,2110 @@
+{
+  "agent_explanation": "I couldn't run the new tests in this sandbox, so none of the outcomes below have been observed. Local port binding is turned off here, and every test that starts the in-process mock HTTP store fails with `PermissionError: [Errno 1] Operation not permitted`. That covers all the new store tests and the 98 earlier store-backed tests too. The full run gave **239 passed, 1 failed, 98 errors**, and every error and the one failure were that same permission error. All tests that don't need a mock store passed, and the new file was collected without import errors.\n\nTo run these tests, allow port binding with `sandbox.network.allowLocalBinding: true` in your settings, then run `python -m pytest -q tests/acceptance`. There was also no `python` on PATH, so I made a throwaway Python 3.12 venv with only pytest at `$TMPDIR/venv312`. Nothing in the project or `requirements.txt` changed.\n\n## What I added\nOne new file, `tests/acceptance/test_store_refinements.py`. It reuses the existing `MockStores` fixture and watch helpers from `test_watch_mode.py`, and every subprocess call has a timeout.\n\n**Primary-store folder prefix**\n- Example 5.1: with the prefix, it looks up `staging/port` and `staging/host` and never the bare keys.\n- Ten prefix/key combinations: extra slashes on either side, nested paths like `a/b` + `c/d` \u2192 `a/b/c/d`, and empty or all-`/` prefixes, which fall back to just the key.\n- Without the flag, `/port` is looked up exactly as written.\n- A missing prefixed key falls back to the default.\n- Watch mode (5.3): the watch request lists the prefixed keys, and an update to `staging/port` at version 5 produces an event with path `server.port`. Updates with an older version, or under the prefix but matching no parameter, are ignored. Nested group paths are covered too.\n\n**Secondary-store key prefixing**\n- Separators `:`, `.`, empty, `::` and ` / ` are each used exactly as given.\n- An empty prefix means keys are used unchanged.\n- A missing prefixed key falls back to the default.\n- A prefix without a separator fails before any store request, both normally and in watch mode.\n- In watch mode, the batch reads use the prefixed keys.\n\n**Resilient secondary reads**\n- Example 5.4: one key errors while the other changes, and the event for the changed key still comes out. When the failed key recovers with a new value, its event follows.\n- Recovering with the same value as before the failures produces no event.\n- The same behaviour without a prefix.\n- A value that fails type parsing is still skipped.\n\n## Expected results on the current code (from reading the code, not running it)\n- **Should fail, for the right reason:** every test that passes `--primary-store-prefix` or `--secondary-store-key-prefix`/`--secondary-store-key-separator`. The current code doesn't recognise these flags, so it treats the flag as the schema filename and exits with an error.\n- **Should already pass:**\n  - `test_primary_without_prefix_flag_uses_key_as_is` and `test_secondary_without_prefix_uses_keys_as_is`: keys are already used as written.\n  - `test_resilient_reads_without_prefix`: the current polling loop already skips keys that report an error and keeps their last good value.\n  - Both `test_secondary_prefix_without_separator_fails_setup*` tests: they pass for the wrong reason, because the unknown flag is rejected. They will only check the real rule once the flag exists.",
+  "production_sha256": "21e106911dd2cd21ec79c67c8be7d8c088913e6babbfcbbe3f0252d1760fb806",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 32 (27 failed for a behavioral reason, 5 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 306 (306 passed).\n- test_store_refinements::test_example_primary_prefix_seed \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--primary-store-prefix': No such file or directory\n- test_store_refinements::test_primary_prefix_composition[staging-port-staging/port] \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--primary-store-prefix': No such file or directory\n- test_store_refinements::test_primary_prefix_composition[/staging/-port-staging/port] \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--primary-store-prefix': No such file or directory\n- test_store_refinements::test_primary_prefix_composition[staging/-/port-staging/port] \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--primary-store-prefix': No such file or directory\n- test_store_refinements::test_primary_prefix_composition[//staging//-//port-staging/port] \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--primary-store-prefix': No such file or directory\n- test_store_refinements::test_primary_prefix_composition[a/b-c/d-a/b/c/d] \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--primary-store-prefix': No such file or directory\n- test_store_refinements::test_primary_prefix_composition[/a/b/-/c/d-a/b/c/d] \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--primary-store-prefix': No such file or directory\n- test_store_refinements::test_primary_prefix_composition[-port-port] \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--primary-store-prefix': No such file or directory\n- test_store_refinements::test_primary_prefix_composition[-/port-port] \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--primary-store-prefix': No such file or directory\n- test_store_refinements::test_primary_prefix_composition[/-/port-port] \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--primary-store-prefix': No such file or directory\n- test_store_refinements::test_primary_prefix_composition[///-port-port] \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--primary-store-prefix': No such file or directory\n- test_store_refinements::test_primary_without_prefix_flag_uses_key_as_is \u2014 passed\n- test_store_refinements::test_primary_prefix_missing_key_falls_through \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--primary-store-prefix': No such file or directory\n- test_store_refinements::test_example_primary_prefix_watch \u2014 failed (behavioral): AssertionError: no resolved-configuration line in []\n- test_store_refinements::test_primary_prefix_watch_version_and_unknown_keys \u2014 failed (behavioral): AssertionError: no resolved-configuration line in []\n- test_store_refinements::test_primary_prefix_watch_nested_group_path \u2014 failed (behavioral): AssertionError: no resolved-configuration line in []\n- test_store_refinements::test_secondary_prefix_seed[:-myapp:ttl] \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--secondary-store-key-prefix': No such file or directory\n- test_store_refinements::test_secondary_prefix_seed[.-myapp.ttl] \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--secondary-store-key-prefix': No such file or directory\n- test_store_refinements::test_secondary_prefix_seed[-myappttl] \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--secondary-store-key-prefix': No such file or directory\n- test_store_refinements::test_secondary_prefix_seed[::-myapp::ttl] \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--secondary-store-key-prefix': No such file or directory\n- test_store_refinements::test_secondary_prefix_seed[ / -myapp / ttl] \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--secondary-store-key-prefix': No such file or directory\n- test_store_refinements::test_example_secondary_prefix_multiple_keys \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--secondary-store-key-prefix': No such file or directory\n- test_store_refinements::test_secondary_empty_prefix_uses_keys_as_is \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--secondary-store-key-prefix': No such file or directory\n- test_store_refinements::test_secondary_without_prefix_uses_keys_as_is \u2014 passed\n- test_store_refinements::test_secondary_prefix_missing_composed_key_falls_through \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--secondary-store-key-prefix': No such file or directory\n- test_store_refinements::test_secondary_prefix_without_separator_fails_setup \u2014 passed\n- test_store_refinements::test_secondary_prefix_without_separator_fails_setup_in_watch \u2014 passed\n- test_store_refinements::test_secondary_prefix_monitoring_uses_composed_keys \u2014 failed (behavioral): AssertionError: watch mode exited early rc=1 stderr=\"cfgpipe: error: cannot read schema file '--secondary-store-key-prefix': No such file or directory\\n\"\n- test_store_refinements::test_example_resilient_secondary_reads \u2014 failed (behavioral): AssertionError: watch mode exited early rc=1 stderr=\"cfgpipe: error: cannot read schema file '--secondary-store-key-prefix': No such file or directory\\n\"\n- test_store_refinements::test_resilient_reads_recovery_with_same_value_emits_nothing \u2014 failed (behavioral): AssertionError: watch mode exited early rc=1 stderr=\"cfgpipe: error: cannot read schema file '--secondary-store-key-prefix': No such file or directory\\n\"\n- test_store_refinements::test_resilient_reads_without_prefix \u2014 passed\n- test_store_refinements::test_resilient_reads_parse_failure_still_skipped \u2014 failed (behavioral): AssertionError: watch mode exited early rc=1 stderr=\"cfgpipe: error: cannot read schema file '--secondary-store-key-prefix': No such file or directory\\n\"",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 91.46638145903125,
+    "exit_code": 1,
+    "finished_tests": 338,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_core_resolution::test_example_defaults_and_env_override",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_example_highest_priority_source_wins",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_example_unresolved_parameters_all_named",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_example_parse_failure_halts",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_file_overrides_env_and_default",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_arg_overrides_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_env_used_when_no_higher_source",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_default_only",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_parameters_resolved_independently",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_empty_schema_object_is_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_file_content_is_trimmed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_whitespace_only_file_is_absent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_empty_file_is_absent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_missing_file_is_absent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_directory_file_path_is_absent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_file_integer_trimmed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_file_only_missing_is_unresolved",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_unset_env_is_absent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_env_string_preserved_as_is",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_arg_double_dash",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_arg_single_dash",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_arg_last_wins",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_arg_last_wins_mixed_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_arg_value_may_contain_equals",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_arg_name_differs_from_param_name",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_unrelated_args_ignored",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_schema_path_does_not_participate_in_matching",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_valid[42-42]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_valid[0-0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_valid[-17--17]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_valid[12345678901234567890-12345678901234567890]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_large_no_scientific_notation",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_invalid[abc]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_invalid[3.5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_invalid[1e3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_invalid[12abc]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_invalid[0x10]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_float_valid[0.75-0.75-0.750000]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_float_valid[1.25-1.25-1.250000]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_float_valid[-2.5--2.5--2.500000]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_float_valid[3-3.0-3.000000]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_float_valid[0.0-0.0-0.000000]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_float_invalid[abc]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_float_invalid[1.2.3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_float_invalid[1,5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_boolean_valid[true-True]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_boolean_valid[false-False]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_boolean_valid[TRUE-True]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_boolean_valid[False-False]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_boolean_valid[1-True]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_boolean_valid[0-False]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_boolean_invalid[maybe]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_boolean_invalid[2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_boolean_invalid[tru]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_all_output_values_are_type_native",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_parse_failure_does_not_fall_back_to_lower_source",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_parse_failure_from_file_names_source",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_parse_failure_reported_instead_of_unresolved",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_unresolved_mixed_with_resolved",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_parameter_with_no_sources_is_unresolved",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_missing_schema_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_invalid_json_schema",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_root_not_object",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_non_string_source_field_fails[default]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_non_string_source_field_fails[env]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_non_string_source_field_fails[file]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_non_string_source_field_fails[arg]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_non_string_source_field_halts_before_resolution",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_missing_type_field_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_parameter_declaration_not_object_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_no_arguments_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_example_new_types_resolved_output",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_example_parse_failures[schema0-env0-server.timeout-env-5x]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_example_parse_failures[schema1-env1-filter-default-[unclosed]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_example_parse_failures[schema2-env2-tags-env-badentry]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_pattern_error_names_path_and_pattern",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_duration_normalized[5s-5s]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_duration_normalized[90s-1m30s]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_duration_normalized[1h90m-2h30m]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_duration_normalized[3661s-1h1m1s]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_duration_normalized[0s-0s]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_duration_normalized[2h0m30s-2h30s]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_duration_normalized[2h-2h]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_duration_normalized[1m30s-1m30s]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_duration_normalized[2h1m30s-2h1m30s]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_duration_normalized[60s-1m]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_duration_normalized[3600s-1h]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_duration_normalized[120m-2h]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_duration_normalized[0h0m0s-0s]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_duration_normalized[0m-0s]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_duration_normalized[1h0m0s-1h]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_duration_normalized[59m60s-1h]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_duration_invalid[5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_duration_invalid[]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_duration_invalid[5x]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_duration_invalid[1h-2m]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_duration_invalid[1h2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_duration_invalid[1.5h]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_duration_invalid[-5s]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_duration_invalid[h]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_duration_invalid[s5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_duration_invalid[1d]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_duration_invalid[5ms]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_duration_invalid[1h 2m]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_duration_invalid_does_not_fall_back",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_duration_from_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_pattern_preserved_exactly[^https://.*\\\\.example\\\\.com$]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_pattern_preserved_exactly[(a|b)+]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_pattern_preserved_exactly[[a-z]{2,4}]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_pattern_preserved_exactly[ spaced ]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_pattern_preserved_exactly[a.b]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_pattern_preserved_exactly[^\\\\d+$]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_pattern_preserved_exactly[x*]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_pattern_invalid[[unclosed]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_pattern_invalid[(abc]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_pattern_invalid[*a]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_pattern_invalid[a)]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_pattern_invalid[a**]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_map_valid[region:us-east,env:prod-expected0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_map_valid[a:1-expected1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_map_valid[url:http://x:80,b:c-expected2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_map_valid[k:-expected3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_map_valid[-expected4]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_map_invalid[badentry]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_map_invalid[a:1,badentry]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_map_invalid[a:1,]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_map_values_that_look_typed_stay_strings",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_list_valid[auth,logging,metrics-expected0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_list_valid[c,a,b-expected1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_list_valid[a, b ,c-expected2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_list_valid[single-expected3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_list_valid[x,,y-expected4]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_list_valid[-expected5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_list_valid[1,2-expected6]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_list_from_arg",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_redacted_hides_value[sk-secret-12345]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_redacted_hides_value[hunter2-PASSWORD]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_redacted_hides_value[x y=z,a:b]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_redacted_accepts_any_input_from_default",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_redacted_follows_precedence",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_redacted_unresolved_is_reported",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_native_json_shapes_for_all_types",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_float_json_number_six_digits_no_exponent[1e3-1000.000000]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_float_json_number_six_digits_no_exponent[0.1-0.100000]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_float_json_number_six_digits_no_exponent[12345678901234567890.5-12345678901234567890.500000]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_float_json_number_six_digits_no_exponent[1.2345678-1.234568]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_integer_json_number_plain_decimal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_boolean_json_literals",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_unknown_type_still_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_watch_seed_events_use_string_forms",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_watch_redacted_seed_event",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_watch_redacted_runtime_events_are_masked",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_example_list_change_event",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_map_change_events_use_sorted_form",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_duration_change_events_use_normalized_form",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_pattern_change_event_preserves_original",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_example_nested_groups",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_example_custom_type_validation_failure",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_example_group_carries_source_annotation",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_example_duplicate_primary_store_across_groups",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_example_unrecognized_type_in_nested_group",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_deep_nesting_mirrors_schema",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_root_parameters_mixed_with_groups",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_same_leaf_name_in_different_groups_is_independent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_grouped_values_are_type_native",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_grouped_parameters_use_all_sources",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_annotation_named_parameter_inside_group_is_allowed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_unresolved_nested_parameters_use_full_paths",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_parse_failure_nested_uses_full_path",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_missing_store_configuration_nested_uses_full_path",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_store_failure_nested_uses_full_path",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_duplicate_primary_store_root_and_nested",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_distinct_primary_store_keys_across_groups_ok",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_valid[0-0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_valid[1-1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_valid[80-80]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_valid[8080-8080]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_valid[65535-65535]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_valid[00080-80]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_valid[000-0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_invalid[65536]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_invalid[99999]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_invalid[-1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_invalid[abc]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_invalid[80.0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_invalid[0x50]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_invalid[1e3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_invalid[8 080]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_from_default_and_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_from_primary_store",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_invalid_from_default_names_source",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_invalid_higher_source_does_not_fall_back",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_unresolved_is_reported",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_root_must_be_non_empty_object[{}]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_root_must_be_non_empty_object[[]]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_root_must_be_non_empty_object[null]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_root_must_be_non_empty_object[42]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_root_must_be_non_empty_object[\"text\"]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_root_must_be_non_empty_object[true]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_unrecognized_type_rejected[url]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_unrecognized_type_rejected[int]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_unrecognized_type_rejected[String]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_unrecognized_type_rejected[]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_unrecognized_type_rejected[Port]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_unrecognized_type_rejected[List]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_unrecognized_type_rejected[secret]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[X-default]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[X-env]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[X-file]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[X-arg]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[X-primary-store]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[5-default]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[5-env]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[5-file]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[5-arg]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[5-primary-store]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[True-default]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[True-env]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[True-file]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[True-arg]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[True-primary-store]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[None-default]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[None-env]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[None-file]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[None-arg]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[None-primary-store]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[value4-default]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[value4-env]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[value4-file]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[value4-arg]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[value4-primary-store]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_nested_group_with_annotation_uses_full_path",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_entry_must_be_object[str]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_entry_must_be_object[1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_entry_must_be_object[None]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_entry_must_be_object[value3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_entry_must_be_object[value4]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_entry_must_be_object[False]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_schema_error_halts_before_resolution",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_annotation_error_halts_before_resolution",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_nested_parameter_non_string_source_field_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_example_primary_store_overrides_default",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_example_missing_key_falls_through",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_example_missing_store_configuration_is_fatal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_flag_optional_when_no_parameter_uses_store",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_flag_accepted_when_no_parameter_uses_store",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_arg_candidates_still_work_after_global_flag",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_missing_configuration_fatal_even_with_default",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_missing_configuration_fatal_even_when_arg_given",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_store_overrides_env_and_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_arg_overrides_store",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_missing_key_falls_through_to_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_missing_key_falls_through_to_env",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_missing_key_with_no_other_source_is_unresolved",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_store_only_parameter_resolves",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_multiple_parameters_from_store",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_store_float_value_output_is_number",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_key_is_url_encoded",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_request_uses_kv_endpoint",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_version_field_ignored",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_store_parse_failure_is_fatal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_store_parse_failure_boolean",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_connector_failure_is_fatal[500]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_connector_failure_is_fatal[503-empty]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_connector_failure_is_fatal[403]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_connector_failure_is_fatal[200-not-json]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_connector_failure_is_fatal[200-no-value]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_connector_failure_is_fatal[200-non-string-value]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_connector_failure_is_fatal[200-array]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_network_error_is_fatal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_connector_failure_not_overridden_by_arg_elsewhere",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_duplicate_store_key_is_schema_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_distinct_store_keys_are_fine",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_store_refinements::test_example_primary_prefix_seed",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--primary-store-prefix': No such file or directory\n  \nassert 1 == 0",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_store_refinements::test_primary_prefix_composition[staging-port-staging/port]",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--primary-store-prefix': No such file or directory\n  \nassert 1 == 0",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_store_refinements::test_primary_prefix_composition[/staging/-port-staging/port]",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--primary-store-prefix': No such file or directory\n  \nassert 1 == 0",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_store_refinements::test_primary_prefix_composition[staging/-/port-staging/port]",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--primary-store-prefix': No such file or directory\n  \nassert 1 == 0",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_store_refinements::test_primary_prefix_composition[//staging//-//port-staging/port]",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--primary-store-prefix': No such file or directory\n  \nassert 1 == 0",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_store_refinements::test_primary_prefix_composition[a/b-c/d-a/b/c/d]",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--primary-store-prefix': No such file or directory\n  \nassert 1 == 0",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_store_refinements::test_primary_prefix_composition[/a/b/-/c/d-a/b/c/d]",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--primary-store-prefix': No such file or directory\n  \nassert 1 == 0",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_store_refinements::test_primary_prefix_composition[-port-port]",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--primary-store-prefix': No such file or directory\n  \nassert 1 == 0",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_store_refinements::test_primary_prefix_composition[-/port-port]",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--primary-store-prefix': No such file or directory\n  \nassert 1 == 0",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_store_refinements::test_primary_prefix_composition[/-/port-port]",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--primary-store-prefix': No such file or directory\n  \nassert 1 == 0",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_store_refinements::test_primary_prefix_composition[///-port-port]",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--primary-store-prefix': No such file or directory\n  \nassert 1 == 0",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_store_refinements::test_primary_without_prefix_flag_uses_key_as_is",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_store_refinements::test_primary_prefix_missing_key_falls_through",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--primary-store-prefix': No such file or directory\n  \nassert 1 == 0",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_store_refinements::test_example_primary_prefix_watch",
+        "kind": "behavioral",
+        "message": "AssertionError: no resolved-configuration line in []",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_store_refinements::test_primary_prefix_watch_version_and_unknown_keys",
+        "kind": "behavioral",
+        "message": "AssertionError: no resolved-configuration line in []",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_store_refinements::test_primary_prefix_watch_nested_group_path",
+        "kind": "behavioral",
+        "message": "AssertionError: no resolved-configuration line in []",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_store_refinements::test_secondary_prefix_seed[:-myapp:ttl]",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--secondary-store-key-prefix': No such file or directory\n  \nassert 1 == 0",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_store_refinements::test_secondary_prefix_seed[.-myapp.ttl]",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--secondary-store-key-prefix': No such file or directory\n  \nassert 1 == 0",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_store_refinements::test_secondary_prefix_seed[-myappttl]",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--secondary-store-key-prefix': No such file or directory\n  \nassert 1 == 0",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_store_refinements::test_secondary_prefix_seed[::-myapp::ttl]",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--secondary-store-key-prefix': No such file or directory\n  \nassert 1 == 0",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_store_refinements::test_secondary_prefix_seed[ / -myapp / ttl]",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--secondary-store-key-prefix': No such file or directory\n  \nassert 1 == 0",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_store_refinements::test_example_secondary_prefix_multiple_keys",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--secondary-store-key-prefix': No such file or directory\n  \nassert 1 == 0",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_store_refinements::test_secondary_empty_prefix_uses_keys_as_is",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--secondary-store-key-prefix': No such file or directory\n  \nassert 1 == 0",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_store_refinements::test_secondary_without_prefix_uses_keys_as_is",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_store_refinements::test_secondary_prefix_missing_composed_key_falls_through",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--secondary-store-key-prefix': No such file or directory\n  \nassert 1 == 0",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_store_refinements::test_secondary_prefix_without_separator_fails_setup",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_store_refinements::test_secondary_prefix_without_separator_fails_setup_in_watch",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_store_refinements::test_secondary_prefix_monitoring_uses_composed_keys",
+        "kind": "behavioral",
+        "message": "AssertionError: watch mode exited early rc=1 stderr=\"cfgpipe: error: cannot read schema file '--secondary-store-key-prefix': No such file or directory\\n\"\nassert not True",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_store_refinements::test_example_resilient_secondary_reads",
+        "kind": "behavioral",
+        "message": "AssertionError: watch mode exited early rc=1 stderr=\"cfgpipe: error: cannot read schema file '--secondary-store-key-prefix': No such file or directory\\n\"\nassert not True",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_store_refinements::test_resilient_reads_recovery_with_same_value_emits_nothing",
+        "kind": "behavioral",
+        "message": "AssertionError: watch mode exited early rc=1 stderr=\"cfgpipe: error: cannot read schema file '--secondary-store-key-prefix': No such file or directory\\n\"\nassert not True",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_store_refinements::test_resilient_reads_without_prefix",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_store_refinements::test_resilient_reads_parse_failure_still_skipped",
+        "kind": "behavioral",
+        "message": "AssertionError: watch mode exited early rc=1 stderr=\"cfgpipe: error: cannot read schema file '--secondary-store-key-prefix': No such file or directory\\n\"\nassert not True",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_watch_mode::test_example_watch_seed_events",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_mode::test_watch_without_monitorable_sources_exits_normally",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_mode::test_watch_with_store_flag_but_no_store_params_exits_normally",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_mode::test_seed_event_value_formatting",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_mode::test_seed_events_reflect_arg_source",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_mode::test_watch_stdout_is_one_json_object_per_line",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_mode::test_watch_unresolved_parameter_is_fatal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_mode::test_example_primary_runtime_version_enforcement",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_mode::test_primary_watch_request_contract",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_mode::test_primary_watch_key_is_url_encoded",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_mode::test_primary_duplicate_update_is_discarded",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_mode::test_primary_newer_version_same_value_emits_nothing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_mode::test_primary_runtime_event_formatting",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_mode::test_primary_watch_connector_failure_is_fatal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_mode::test_primary_watch_malformed_shape_is_fatal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_mode::test_primary_runtime_events_follow_config_line",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_mode::test_example_secondary_store_seeding",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_mode::test_secondary_missing_key_falls_through",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_mode::test_secondary_overrides_primary_and_lower",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_mode::test_secondary_missing_falls_through_to_primary",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_mode::test_arg_overrides_secondary",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_mode::test_secondary_parse_failure_is_fatal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_mode::test_secondary_not_configured_is_fatal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_mode::test_duplicate_secondary_key_is_schema_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_mode::test_same_key_in_primary_and_secondary_namespaces_ok",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_mode::test_secondary_key_is_url_encoded",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_mode::test_poll_interval_ignored_without_watch",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_mode::test_watch_zero_poll_interval_fails_before_resolution",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_mode::test_watch_secondary_without_declared_keys_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_mode::test_watch_secondary_referenced_but_not_configured_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_mode::test_example_secondary_polling",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_mode::test_secondary_poll_parse_failure_is_skipped",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_mode::test_secondary_poll_same_representation_emits_nothing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/test_store_refinements.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 306,
+    "existing_tests": 306,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 27,
+    "new_passed": 5,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_store_refinements::test_example_primary_prefix_seed",
+      "test_store_refinements::test_example_primary_prefix_watch",
+      "test_store_refinements::test_example_resilient_secondary_reads",
+      "test_store_refinements::test_example_secondary_prefix_multiple_keys",
+      "test_store_refinements::test_primary_prefix_composition[-/port-port]",
+      "test_store_refinements::test_primary_prefix_composition[-port-port]",
+      "test_store_refinements::test_primary_prefix_composition[/-/port-port]",
+      "test_store_refinements::test_primary_prefix_composition[///-port-port]",
+      "test_store_refinements::test_primary_prefix_composition[//staging//-//port-staging/port]",
+      "test_store_refinements::test_primary_prefix_composition[/a/b/-/c/d-a/b/c/d]",
+      "test_store_refinements::test_primary_prefix_composition[/staging/-port-staging/port]",
+      "test_store_refinements::test_primary_prefix_composition[a/b-c/d-a/b/c/d]",
+      "test_store_refinements::test_primary_prefix_composition[staging-port-staging/port]",
+      "test_store_refinements::test_primary_prefix_composition[staging/-/port-staging/port]",
+      "test_store_refinements::test_primary_prefix_missing_key_falls_through",
+      "test_store_refinements::test_primary_prefix_watch_nested_group_path",
+      "test_store_refinements::test_primary_prefix_watch_version_and_unknown_keys",
+      "test_store_refinements::test_primary_without_prefix_flag_uses_key_as_is",
+      "test_store_refinements::test_resilient_reads_parse_failure_still_skipped",
+      "test_store_refinements::test_resilient_reads_recovery_with_same_value_emits_nothing",
+      "test_store_refinements::test_resilient_reads_without_prefix",
+      "test_store_refinements::test_secondary_empty_prefix_uses_keys_as_is",
+      "test_store_refinements::test_secondary_prefix_missing_composed_key_falls_through",
+      "test_store_refinements::test_secondary_prefix_monitoring_uses_composed_keys",
+      "test_store_refinements::test_secondary_prefix_seed[ / -myapp / ttl]",
+      "test_store_refinements::test_secondary_prefix_seed[-myappttl]",
+      "test_store_refinements::test_secondary_prefix_seed[.-myapp.ttl]",
+      "test_store_refinements::test_secondary_prefix_seed[:-myapp:ttl]",
+      "test_store_refinements::test_secondary_prefix_seed[::-myapp::ttl]",
+      "test_store_refinements::test_secondary_prefix_without_separator_fails_setup",
+      "test_store_refinements::test_secondary_prefix_without_separator_fails_setup_in_watch",
+      "test_store_refinements::test_secondary_without_prefix_uses_keys_as_is"
+    ],
+    "new_tests": 32,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

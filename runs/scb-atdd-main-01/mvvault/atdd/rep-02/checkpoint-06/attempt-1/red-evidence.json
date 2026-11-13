@@ -1,0 +1,1764 @@
+{
+  "agent_explanation": "I wrote the acceptance tests, but I couldn't run any of the server-based ones. The sandbox here blocks binding a local port, and every viewer test, old and new, starts a `serve` process on a localhost port. Each one stopped with `PermissionError: [Errno 1] Operation not permitted` at `s.bind((\"127.0.0.1\", 0))` in the shared `free_port()` helper. That is why the full run shows 134 failed, 74 passed and 69 errors: none of those failures say anything about the code. If you want them to run here, setting `sandbox.network.allowLocalBinding: true` in your settings turns local binding on. Changing that is your call.\n\nWhat I could check: the new file loads cleanly and pytest finds all 52 tests in it. I didn't touch any production code, dependency files or earlier tests.\n\n## New file: `tests/acceptance/test_annotations.py`\n\nThey only use the public interface: they start `python mvault.py serve`, send JSON requests to `/catalog/<name>/<category>/<id>`, and read `catalog.json` and `catalog.bak` directly. Every request has a 10-second timeout and nothing depends on the clock. They cover:\n\n- **Create:** the redirect goes to the detail page with `?timecode=<int>`; the stored `id`, `timecode` (an integer), `title` and `body` (`null` when left out) are right; other entries are untouched; `catalog.bak` holds the catalog from before the change; it also works in other categories; annotations keep creation order and get unique ids.\n- **Timecode parsing:** the four values from the spec plus leading zeros and out-of-range parts like `0:99`. Bad formats (`abc`, `1:2:3:4`, `-5`, `1.5`, empty, `1::2`, `:30`, `1:30:`, `+5`, \u2026) must get a 400 and leave the catalog file byte-for-byte unchanged.\n- **Errors:** a missing `title`, `timecode` or `id` gets a 400 that names the field; bad JSON on POST, PATCH or DELETE gets a 400; an unknown id, or an id belonging to another entry, gets a 404 on PATCH and DELETE; no error page contains a traceback.\n- **Update and delete:** changing only the title or only the body leaves the other field alone; delete removes only the target and a second delete gets a 404; ids stay unique when you delete and then create; the backup is written each time.\n- **Detail page:** annotations are shown in stored order and HTML in them is escaped. With a media file present, `?timecode=4321` must show up in the page. I'm guessing that's how a seek would be visible, since the spec doesn't say how.\n- **v2 auto-migration:** the catalog becomes version 3 with the same rules as the `migrate` command; every entry gets one shared `removed` timestamp; `catalog.bak` matches the original file exactly.\n- **v1 auto-migration:** you POST to `entries/<id>`, and the redirect goes to `episodes/<id>`. Epoch keys and `source_id` are converted. Afterwards, `GET entries/...` must return a 404 or redirect somewhere outside `entries`. Later PATCH and DELETE on `episodes` work and leave the migration timestamp alone.\n- **Invalid writes on a legacy vault:** they must not migrate it, and no `catalog.bak` is created.\n\n## Expected results against the current code\n\nI worked these out by reading the code, not by running the tests:\n\n- **Should fail for the right reason (50 of 52):** the current server has no PATCH or DELETE handler, so it answers 501, and it returns 404 for any POST not sent to `/`. All create, update, delete, error-handling and migration tests should fail on that. `test_detail_page_accepts_timecode_query` should fail because the page ignores the query string.\n- **Probably already pass (2):**\n  - `test_create_on_missing_entry_does_not_crash`: the spec doesn't cover a missing entry, so this only checks for a 404 or redirect with no crash, and today's 404 meets that.\n  - The `[POST]` case of `test_malformed_json`: it would fail anyway, because today's server answers that POST with a 404, not a 400.",
+  "production_sha256": "e29df8b0430c97e4d14afee2ff5afab21dea05e897694888fa91950f17c502f8",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 52 (51 failed for a behavioral reason, 1 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 225 (225 passed).\n- test_annotations::test_create_annotation_v3 \u2014 failed (behavioral): AssertionError: (404, '<!DOCTYPE html>\n- test_annotations::test_create_annotation_with_body \u2014 failed (behavioral): AssertionError: (404, '<!DOCTYPE html>\n- test_annotations::test_create_annotation_other_category \u2014 failed (behavioral): AssertionError: (404, '<!DOCTYPE html>\n- test_annotations::test_timecode_parsing[90-90] \u2014 failed (behavioral): AssertionError: (404, '<!DOCTYPE html>\n- test_annotations::test_timecode_parsing[1:30-90] \u2014 failed (behavioral): AssertionError: (404, '<!DOCTYPE html>\n- test_annotations::test_timecode_parsing[1:01:30-3690] \u2014 failed (behavioral): AssertionError: (404, '<!DOCTYPE html>\n- test_annotations::test_timecode_parsing[90:00-5400] \u2014 failed (behavioral): AssertionError: (404, '<!DOCTYPE html>\n- test_annotations::test_timecode_parsing[0-0] \u2014 failed (behavioral): AssertionError: (404, '<!DOCTYPE html>\n- test_annotations::test_timecode_parsing[007-7] \u2014 failed (behavioral): AssertionError: (404, '<!DOCTYPE html>\n- test_annotations::test_timecode_parsing[00:01:05-65] \u2014 failed (behavioral): AssertionError: (404, '<!DOCTYPE html>\n- test_annotations::test_timecode_parsing[01:00-60] \u2014 failed (behavioral): AssertionError: (404, '<!DOCTYPE html>\n- test_annotations::test_timecode_parsing[0:99-99] \u2014 failed (behavioral): AssertionError: (404, '<!DOCTYPE html>\n- test_annotations::test_timecode_parsing[2:75:80-11780] \u2014 failed (behavioral): AssertionError: (404, '<!DOCTYPE html>\n- test_annotations::test_invalid_timecode[abc] \u2014 failed (behavioral): AssertionError: (404, '<!DOCTYPE html>\n- test_annotations::test_invalid_timecode[1:2:3:4] \u2014 failed (behavioral): AssertionError: (404, '<!DOCTYPE html>\n- test_annotations::test_invalid_timecode[-5] \u2014 failed (behavioral): AssertionError: (404, '<!DOCTYPE html>\n- test_annotations::test_invalid_timecode[1.5] \u2014 failed (behavioral): AssertionError: (404, '<!DOCTYPE html>\n- test_annotations::test_invalid_timecode[] \u2014 failed (behavioral): AssertionError: (404, '<!DOCTYPE html>\n- test_annotations::test_invalid_timecode[1::2] \u2014 failed (behavioral): AssertionError: (404, '<!DOCTYPE html>\n- test_annotations::test_invalid_timecode[:30] \u2014 failed (behavioral): AssertionError: (404, '<!DOCTYPE html>\n- test_annotations::test_invalid_timecode[1:30:] \u2014 failed (behavioral): AssertionError: (404, '<!DOCTYPE html>\n- test_annotations::test_invalid_timecode[1:-3] \u2014 failed (behavioral): AssertionError: (404, '<!DOCTYPE html>\n- test_annotations::test_invalid_timecode[ ] \u2014 failed (behavioral): AssertionError: (404, '<!DOCTYPE html>\n- test_annotations::test_invalid_timecode[1h30] \u2014 failed (behavioral): AssertionError: (404, '<!DOCTYPE html>\n- test_annotations::test_invalid_timecode[+5] \u2014 failed (behavioral): AssertionError: (404, '<!DOCTYPE html>\n- test_annotations::test_create_missing_field[title] \u2014 failed (behavioral): AssertionError: (404, '<!DOCTYPE html>\n- test_annotations::test_create_missing_field[timecode] \u2014 failed (behavioral): AssertionError: (404, '<!DOCTYPE html>\n- test_annotations::test_malformed_json[POST] \u2014 failed (behavioral): AssertionError: (404, '<!DOCTYPE html>\n- test_annotations::test_malformed_json[PATCH] \u2014 failed (behavioral): AssertionError: (501, '<!DOCTYPE HTML>\n- test_annotations::test_malformed_json[DELETE] \u2014 failed (behavioral): AssertionError: (501, '<!DOCTYPE HTML>\n- test_annotations::test_multiple_annotations_creation_order_unique_ids \u2014 failed (behavioral): AssertionError: assert 404 in (301, 302, 303, 307, 308)\n- test_annotations::test_detail_page_renders_annotations \u2014 failed (behavioral): assert 'Firstnote Alpha' in '<!DOCTYPE html>\\n<html><head><meta charset=\"utf-8\"><title>v / episodes / Alpha Ep</title>\\n<style>body{font-family:sa...\"chart-data\n- test_annotations::test_detail_page_escapes_annotation_text \u2014 failed (behavioral): assert '<b>bold&co</b>' in '<!DOCTYPE html>\\n<html><head><meta charset=\"utf-8\"><title>v / episodes / Alpha Ep</title>\\n<style>body{font-family:sa...\"chart-data\"\n- test_annotations::test_detail_page_accepts_timecode_query \u2014 failed (behavioral): assert '4321' in '<!DOCTYPE html>\\n<html><head><meta charset=\"utf-8\"><title>v / episodes / Alpha Ep</title>\\n<style>body{font-family:sa...\"chart-data\">{\"views\":\n- test_annotations::test_create_on_missing_entry_does_not_crash \u2014 passed\n- test_annotations::test_patch_title_only \u2014 failed (behavioral): ValueError: not enough values to unpack (expected 2, got 0)\n- test_annotations::test_patch_body_only \u2014 failed (behavioral): ValueError: not enough values to unpack (expected 2, got 0)\n- ... 15 more",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 69.05620504193939,
+    "exit_code": 1,
+    "finished_tests": 277,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_annotations::test_create_annotation_v3",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, '<!DOCTYPE html>\n  <html><head><meta charset=\"utf-8\"><title>Error</title>\n  <style>body{font-family:sans-serif;mar...ground:#ffd}.dl{color:#080;font-weight:bold}.nodl{color:#a00}.msg{color:#a00}</style></head>\n  <body>\n  <p class=\"msg\">')\nassert 404 in (301, 302, 303, 307, 308)",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_create_annotation_with_body",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, '<!DOCTYPE html>\n  <html><head><meta charset=\"utf-8\"><title>Error</title>\n  <style>body{font-family:sans-serif;mar...ground:#ffd}.dl{color:#080;font-weight:bold}.nodl{color:#a00}.msg{color:#a00}</style></head>\n  <body>\n  <p class=\"msg\">')\nassert 404 in (301, 302, 303, 307, 308)",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_create_annotation_other_category",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, '<!DOCTYPE html>\n  <html><head><meta charset=\"utf-8\"><title>Error</title>\n  <style>body{font-family:sans-serif;mar...ground:#ffd}.dl{color:#080;font-weight:bold}.nodl{color:#a00}.msg{color:#a00}</style></head>\n  <body>\n  <p class=\"msg\">')\nassert 404 in (301, 302, 303, 307, 308)",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_timecode_parsing[90-90]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, '<!DOCTYPE html>\n  <html><head><meta charset=\"utf-8\"><title>Error</title>\n  <style>body{font-family:sans-serif;mar...ground:#ffd}.dl{color:#080;font-weight:bold}.nodl{color:#a00}.msg{color:#a00}</style></head>\n  <body>\n  <p class=\"msg\">')\nassert 404 in (301, 302, 303, 307, 308)",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_timecode_parsing[1:30-90]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, '<!DOCTYPE html>\n  <html><head><meta charset=\"utf-8\"><title>Error</title>\n  <style>body{font-family:sans-serif;mar...ground:#ffd}.dl{color:#080;font-weight:bold}.nodl{color:#a00}.msg{color:#a00}</style></head>\n  <body>\n  <p class=\"msg\">')\nassert 404 in (301, 302, 303, 307, 308)",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_timecode_parsing[1:01:30-3690]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, '<!DOCTYPE html>\n  <html><head><meta charset=\"utf-8\"><title>Error</title>\n  <style>body{font-family:sans-serif;mar...ground:#ffd}.dl{color:#080;font-weight:bold}.nodl{color:#a00}.msg{color:#a00}</style></head>\n  <body>\n  <p class=\"msg\">')\nassert 404 in (301, 302, 303, 307, 308)",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_timecode_parsing[90:00-5400]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, '<!DOCTYPE html>\n  <html><head><meta charset=\"utf-8\"><title>Error</title>\n  <style>body{font-family:sans-serif;mar...ground:#ffd}.dl{color:#080;font-weight:bold}.nodl{color:#a00}.msg{color:#a00}</style></head>\n  <body>\n  <p class=\"msg\">')\nassert 404 in (301, 302, 303, 307, 308)",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_timecode_parsing[0-0]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, '<!DOCTYPE html>\n  <html><head><meta charset=\"utf-8\"><title>Error</title>\n  <style>body{font-family:sans-serif;mar...ground:#ffd}.dl{color:#080;font-weight:bold}.nodl{color:#a00}.msg{color:#a00}</style></head>\n  <body>\n  <p class=\"msg\">')\nassert 404 in (301, 302, 303, 307, 308)",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_timecode_parsing[007-7]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, '<!DOCTYPE html>\n  <html><head><meta charset=\"utf-8\"><title>Error</title>\n  <style>body{font-family:sans-serif;mar...ground:#ffd}.dl{color:#080;font-weight:bold}.nodl{color:#a00}.msg{color:#a00}</style></head>\n  <body>\n  <p class=\"msg\">')\nassert 404 in (301, 302, 303, 307, 308)",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_timecode_parsing[00:01:05-65]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, '<!DOCTYPE html>\n  <html><head><meta charset=\"utf-8\"><title>Error</title>\n  <style>body{font-family:sans-serif;mar...ground:#ffd}.dl{color:#080;font-weight:bold}.nodl{color:#a00}.msg{color:#a00}</style></head>\n  <body>\n  <p class=\"msg\">')\nassert 404 in (301, 302, 303, 307, 308)",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_timecode_parsing[01:00-60]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, '<!DOCTYPE html>\n  <html><head><meta charset=\"utf-8\"><title>Error</title>\n  <style>body{font-family:sans-serif;mar...ground:#ffd}.dl{color:#080;font-weight:bold}.nodl{color:#a00}.msg{color:#a00}</style></head>\n  <body>\n  <p class=\"msg\">')\nassert 404 in (301, 302, 303, 307, 308)",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_timecode_parsing[0:99-99]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, '<!DOCTYPE html>\n  <html><head><meta charset=\"utf-8\"><title>Error</title>\n  <style>body{font-family:sans-serif;mar...ground:#ffd}.dl{color:#080;font-weight:bold}.nodl{color:#a00}.msg{color:#a00}</style></head>\n  <body>\n  <p class=\"msg\">')\nassert 404 in (301, 302, 303, 307, 308)",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_timecode_parsing[2:75:80-11780]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, '<!DOCTYPE html>\n  <html><head><meta charset=\"utf-8\"><title>Error</title>\n  <style>body{font-family:sans-serif;mar...ground:#ffd}.dl{color:#080;font-weight:bold}.nodl{color:#a00}.msg{color:#a00}</style></head>\n  <body>\n  <p class=\"msg\">')\nassert 404 in (301, 302, 303, 307, 308)",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_invalid_timecode[abc]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, '<!DOCTYPE html>\n  <html><head><meta charset=\"utf-8\"><title>Error</title>\n  <style>body{font-family:sans-serif;mar...ground:#ffd}.dl{color:#080;font-weight:bold}.nodl{color:#a00}.msg{color:#a00}</style></head>\n  <body>\n  <p class=\"msg\">')\nassert 404 == 400\n +  where 404 = <test",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_invalid_timecode[1:2:3:4]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, '<!DOCTYPE html>\n  <html><head><meta charset=\"utf-8\"><title>Error</title>\n  <style>body{font-family:sans-serif;mar...ground:#ffd}.dl{color:#080;font-weight:bold}.nodl{color:#a00}.msg{color:#a00}</style></head>\n  <body>\n  <p class=\"msg\">')\nassert 404 == 400\n +  where 404 = <test",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_invalid_timecode[-5]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, '<!DOCTYPE html>\n  <html><head><meta charset=\"utf-8\"><title>Error</title>\n  <style>body{font-family:sans-serif;mar...ground:#ffd}.dl{color:#080;font-weight:bold}.nodl{color:#a00}.msg{color:#a00}</style></head>\n  <body>\n  <p class=\"msg\">')\nassert 404 == 400\n +  where 404 = <test",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_invalid_timecode[1.5]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, '<!DOCTYPE html>\n  <html><head><meta charset=\"utf-8\"><title>Error</title>\n  <style>body{font-family:sans-serif;mar...ground:#ffd}.dl{color:#080;font-weight:bold}.nodl{color:#a00}.msg{color:#a00}</style></head>\n  <body>\n  <p class=\"msg\">')\nassert 404 == 400\n +  where 404 = <test",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_invalid_timecode[]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, '<!DOCTYPE html>\n  <html><head><meta charset=\"utf-8\"><title>Error</title>\n  <style>body{font-family:sans-serif;mar...ground:#ffd}.dl{color:#080;font-weight:bold}.nodl{color:#a00}.msg{color:#a00}</style></head>\n  <body>\n  <p class=\"msg\">')\nassert 404 == 400\n +  where 404 = <test",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_invalid_timecode[1::2]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, '<!DOCTYPE html>\n  <html><head><meta charset=\"utf-8\"><title>Error</title>\n  <style>body{font-family:sans-serif;mar...ground:#ffd}.dl{color:#080;font-weight:bold}.nodl{color:#a00}.msg{color:#a00}</style></head>\n  <body>\n  <p class=\"msg\">')\nassert 404 == 400\n +  where 404 = <test",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_invalid_timecode[:30]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, '<!DOCTYPE html>\n  <html><head><meta charset=\"utf-8\"><title>Error</title>\n  <style>body{font-family:sans-serif;mar...ground:#ffd}.dl{color:#080;font-weight:bold}.nodl{color:#a00}.msg{color:#a00}</style></head>\n  <body>\n  <p class=\"msg\">')\nassert 404 == 400\n +  where 404 = <test",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_invalid_timecode[1:30:]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, '<!DOCTYPE html>\n  <html><head><meta charset=\"utf-8\"><title>Error</title>\n  <style>body{font-family:sans-serif;mar...ground:#ffd}.dl{color:#080;font-weight:bold}.nodl{color:#a00}.msg{color:#a00}</style></head>\n  <body>\n  <p class=\"msg\">')\nassert 404 == 400\n +  where 404 = <test",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_invalid_timecode[1:-3]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, '<!DOCTYPE html>\n  <html><head><meta charset=\"utf-8\"><title>Error</title>\n  <style>body{font-family:sans-serif;mar...ground:#ffd}.dl{color:#080;font-weight:bold}.nodl{color:#a00}.msg{color:#a00}</style></head>\n  <body>\n  <p class=\"msg\">')\nassert 404 == 400\n +  where 404 = <test",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_invalid_timecode[ ]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, '<!DOCTYPE html>\n  <html><head><meta charset=\"utf-8\"><title>Error</title>\n  <style>body{font-family:sans-serif;mar...ground:#ffd}.dl{color:#080;font-weight:bold}.nodl{color:#a00}.msg{color:#a00}</style></head>\n  <body>\n  <p class=\"msg\">')\nassert 404 == 400\n +  where 404 = <test",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_invalid_timecode[1h30]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, '<!DOCTYPE html>\n  <html><head><meta charset=\"utf-8\"><title>Error</title>\n  <style>body{font-family:sans-serif;mar...ground:#ffd}.dl{color:#080;font-weight:bold}.nodl{color:#a00}.msg{color:#a00}</style></head>\n  <body>\n  <p class=\"msg\">')\nassert 404 == 400\n +  where 404 = <test",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_invalid_timecode[+5]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, '<!DOCTYPE html>\n  <html><head><meta charset=\"utf-8\"><title>Error</title>\n  <style>body{font-family:sans-serif;mar...ground:#ffd}.dl{color:#080;font-weight:bold}.nodl{color:#a00}.msg{color:#a00}</style></head>\n  <body>\n  <p class=\"msg\">')\nassert 404 == 400\n +  where 404 = <test",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_create_missing_field[title]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, '<!DOCTYPE html>\n  <html><head><meta charset=\"utf-8\"><title>Error</title>\n  <style>body{font-family:sans-serif;mar...ground:#ffd}.dl{color:#080;font-weight:bold}.nodl{color:#a00}.msg{color:#a00}</style></head>\n  <body>\n  <p class=\"msg\">')\nassert 404 == 400\n +  where 404 = <test",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_create_missing_field[timecode]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, '<!DOCTYPE html>\n  <html><head><meta charset=\"utf-8\"><title>Error</title>\n  <style>body{font-family:sans-serif;mar...ground:#ffd}.dl{color:#080;font-weight:bold}.nodl{color:#a00}.msg{color:#a00}</style></head>\n  <body>\n  <p class=\"msg\">')\nassert 404 == 400\n +  where 404 = <test",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_malformed_json[POST]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, '<!DOCTYPE html>\n  <html><head><meta charset=\"utf-8\"><title>Error</title>\n  <style>body{font-family:sans-serif;mar...ground:#ffd}.dl{color:#080;font-weight:bold}.nodl{color:#a00}.msg{color:#a00}</style></head>\n  <body>\n  <p class=\"msg\">')\nassert 404 == 400\n +  where 404 = <test",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_malformed_json[PATCH]",
+        "kind": "behavioral",
+        "message": "AssertionError: (501, '<!DOCTYPE HTML>\n  <html lang=\"en\">\n      <head>\n          <meta charset=\"utf-8\">\n          <title>Error response</t...de: 501</p>\n          <p>Message: Unsupported method (\\'PATCH\\').</p>\n          <p>Error code explanation: 501 - Server')\nassert 501 == 400\n +  where 501 = <te",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_malformed_json[DELETE]",
+        "kind": "behavioral",
+        "message": "AssertionError: (501, '<!DOCTYPE HTML>\n  <html lang=\"en\">\n      <head>\n          <meta charset=\"utf-8\">\n          <title>Error response</t...de: 501</p>\n          <p>Message: Unsupported method (\\'DELETE\\').</p>\n          <p>Error code explanation: 501 - Serve')\nassert 501 == 400\n +  where 501 = <te",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_multiple_annotations_creation_order_unique_ids",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 404 in (301, 302, 303, 307, 308)\n +  where 404 = <test_annotations.Resp object at 0x1091e1df0>.status\n +    where <test_annotations.Resp object at 0x1091e1df0> = create(<test_serve.Server object at 0x1091f50d0>, title='Late', timecode='5:00')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_detail_page_renders_annotations",
+        "kind": "behavioral",
+        "message": "assert 'Firstnote Alpha' in '<!DOCTYPE html>\\n<html><head><meta charset=\"utf-8\"><title>v / episodes / Alpha Ep</title>\\n<style>body{font-family:sa...\"chart-data\">{\"views\": [[\"2024-01-01T00:00:00\", 1]], \"likes\": [[\"2024-01-01T00:00:00\", 0]]}</script>\\n</body></html>\\n'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_detail_page_escapes_annotation_text",
+        "kind": "behavioral",
+        "message": "assert '<b>bold&co</b>' in '<!DOCTYPE html>\\n<html><head><meta charset=\"utf-8\"><title>v / episodes / Alpha Ep</title>\\n<style>body{font-family:sa...\"chart-data\">{\"views\": [[\"2024-01-01T00:00:00\", 1]], \"likes\": [[\"2024-01-01T00:00:00\", 0]]}</script>\\n</body></html>\\n'\n +  where '<!DOCTYPE html>\\n<htm",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_detail_page_accepts_timecode_query",
+        "kind": "behavioral",
+        "message": "assert '4321' in '<!DOCTYPE html>\\n<html><head><meta charset=\"utf-8\"><title>v / episodes / Alpha Ep</title>\\n<style>body{font-family:sa...\"chart-data\">{\"views\": [[\"2024-01-01T00:00:00\", 1]], \"likes\": [[\"2024-01-01T00:00:00\", 0]]}</script>\\n</body></html>\\n'\n +  where '<!DOCTYPE html>\\n<html><head><m",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_create_on_missing_entry_does_not_crash",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_annotations::test_patch_title_only",
+        "kind": "behavioral",
+        "message": "ValueError: not enough values to unpack (expected 2, got 0)",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_patch_body_only",
+        "kind": "behavioral",
+        "message": "ValueError: not enough values to unpack (expected 2, got 0)",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_patch_title_and_body",
+        "kind": "behavioral",
+        "message": "ValueError: not enough values to unpack (expected 2, got 0)",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_patch_missing_id",
+        "kind": "behavioral",
+        "message": "AssertionError: (501, '<!DOCTYPE HTML>\n  <html lang=\"en\">\n      <head>\n          <meta charset=\"utf-8\">\n          <title>Error response</t...de: 501</p>\n          <p>Message: Unsupported method (\\'PATCH\\').</p>\n          <p>Error code explanation: 501 - Server')\nassert 501 == 400\n +  where 501 = <te",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_patch_unknown_id",
+        "kind": "behavioral",
+        "message": "AssertionError: (501, '<!DOCTYPE HTML>\n  <html lang=\"en\">\n      <head>\n          <meta charset=\"utf-8\">\n          <title>Error response</t...de: 501</p>\n          <p>Message: Unsupported method (\\'PATCH\\').</p>\n          <p>Error code explanation: 501 - Server')\nassert 501 == 404\n +  where 501 = <te",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_patch_id_from_other_entry_is_404",
+        "kind": "behavioral",
+        "message": "ValueError: not enough values to unpack (expected 2, got 0)",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_delete_annotation",
+        "kind": "behavioral",
+        "message": "ValueError: not enough values to unpack (expected 2, got 0)",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_delete_missing_id",
+        "kind": "behavioral",
+        "message": "AssertionError: (501, '<!DOCTYPE HTML>\n  <html lang=\"en\">\n      <head>\n          <meta charset=\"utf-8\">\n          <title>Error response</t...de: 501</p>\n          <p>Message: Unsupported method (\\'DELETE\\').</p>\n          <p>Error code explanation: 501 - Serve')\nassert 501 == 400\n +  where 501 = <te",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_delete_unknown_id",
+        "kind": "behavioral",
+        "message": "AssertionError: (501, '<!DOCTYPE HTML>\n  <html lang=\"en\">\n      <head>\n          <meta charset=\"utf-8\">\n          <title>Error response</t...de: 501</p>\n          <p>Message: Unsupported method (\\'DELETE\\').</p>\n          <p>Error code explanation: 501 - Serve')\nassert 501 == 404\n +  where 501 = <te",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_delete_twice_second_is_404",
+        "kind": "behavioral",
+        "message": "ValueError: not enough values to unpack (expected 2, got 0)",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_ids_unique_after_delete_and_create",
+        "kind": "behavioral",
+        "message": "ValueError: not enough values to unpack (expected 2, got 0)",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_v2_auto_migrates_on_create",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, '<!DOCTYPE html>\n  <html><head><meta charset=\"utf-8\"><title>Error</title>\n  <style>body{font-family:sans-serif;mar...ground:#ffd}.dl{color:#080;font-weight:bold}.nodl{color:#a00}.msg{color:#a00}</style></head>\n  <body>\n  <p class=\"msg\">')\nassert 404 in (301, 302, 303, 307, 308)",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_v1_auto_migrates_on_create",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, '<!DOCTYPE html>\n  <html><head><meta charset=\"utf-8\"><title>Error</title>\n  <style>body{font-family:sans-serif;mar...ground:#ffd}.dl{color:#080;font-weight:bold}.nodl{color:#a00}.msg{color:#a00}</style></head>\n  <body>\n  <p class=\"msg\">')\nassert 404 in (301, 302, 303, 307, 308)",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_v1_entries_route_retired_after_auto_migration",
+        "kind": "behavioral",
+        "message": "assert 404 in (301, 302, 303, 307, 308)\n +  where 404 = <test_annotations.Resp object at 0x1092924e0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_v1_patch_and_delete_after_auto_migration",
+        "kind": "behavioral",
+        "message": "KeyError: 'episodes'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_invalid_create_on_legacy_vault_does_not_migrate",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, '<!DOCTYPE html>\n  <html><head><meta charset=\"utf-8\"><title>Error</title>\n  <style>body{font-family:sans-serif;mar...ground:#ffd}.dl{color:#080;font-weight:bold}.nodl{color:#a00}.msg{color:#a00}</style></head>\n  <body>\n  <p class=\"msg\">')\nassert 404 == 400\n +  where 404 = <test",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_annotations::test_v2_patch_unknown_id_on_pristine_vault",
+        "kind": "behavioral",
+        "message": "AssertionError: 501\nassert 501 == 404\n +  where 501 = <test_annotations.Resp object at 0x108ff41d0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_init::test_help_lists_subcommands",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_init::test_no_subcommand_prints_usage_to_stderr",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_init::test_init_creates_exact_empty_catalog",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_init::test_init_does_not_contact_source",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_init::test_init_existing_vault_directory_fails_without_modification",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_init::test_init_existing_plain_directory_fails_and_keeps_contents",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_detail_metadata[v3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_detail_metadata[v2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_detail_metadata[v1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_detail_source_link[v3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_detail_source_link[v2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_detail_source_link[v1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_detail_back_link[v3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_detail_back_link[v2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_detail_back_link[v1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_detail_removed_entry_accessible",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_cross_category_duplicate_id_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_cross_category_same_id_resolves_per_category",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_missing_entry[v1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_missing_entry[v2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_missing_entry[v3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_detail_invalid_category",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_missing_vault_on_detail_and_static[/catalog/nope/episodes/dx]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_missing_vault_on_detail_and_static[/vault/nope/media/dx.mp4]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_missing_vault_on_detail_and_static[/vault/nope/preview/dx]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_v3_chart_views_and_likes",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_v2_chart_views_and_likes",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_v1_chart_iso_timestamps_numeric_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_chart_deterministic",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_single_point_history_still_renders_metadata",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_detail_references_downloaded_media[v3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_detail_references_downloaded_media[v2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_detail_references_downloaded_media[v1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_detail_without_media_keeps_metadata_and_chart",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_media_static_serves_file[dx.mp4-video/]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_media_static_serves_file[pre-cx.webm-video/]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_media_static_serves_file[song.mp3-audio/]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_preview_static_serves_image[dx.jpg-image/jpeg]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_preview_static_serves_image[prev-dx.png-image/png]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_preview_lookup_picks_matching_id",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_missing_media_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_missing_media_dir_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_missing_preview_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_static_path_traversal_blocked[/vault/v/media/..%2Fcatalog.json]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_static_path_traversal_blocked[/vault/v/media/%2e%2e%2fcatalog.json]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_static_path_traversal_blocked[/vault/v/media/..%2F..%2Fsecret.txt]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_static_path_traversal_blocked[/vault/v/media/../catalog.json]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_static_path_traversal_blocked[/vault/v/media/..%5Ccatalog.json]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_static_path_traversal_blocked[/vault/v/preview/..%2Fcatalog.json]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_static_path_traversal_blocked[/vault/v/preview/..%2F..%2Fsecret]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_detail::test_static_path_traversal_blocked[/vault/v/preview/%2e%2e]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_digest::test_digest_v3_classification_and_grouping",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_digest::test_digest_v3_groups_by_type_within_category",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_digest::test_digest_trailing_line_has_source_url",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_digest::test_digest_is_deterministic",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_digest::test_digest_no_notable_changes",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_digest::test_digest_empty_vault",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_digest::test_digest_is_read_only[v1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_digest::test_digest_is_read_only[v2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_digest::test_digest_is_read_only[v3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_digest::test_digest_v1_numeric_history_order_and_entries_group",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_digest::test_digest_v2_categories_without_removals",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_digest::test_digest_missing_vault",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_digest::test_digest_unsupported_version",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_digest::test_help_lists_digest",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_download::test_sync_downloads_media_and_previews",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_download::test_media_extension_derived_from_content_type",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_download::test_format_override_changes_url_and_extension",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_download::test_existing_media_not_downloaded_again",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_download::test_category_limits_select_first_candidates_in_catalog_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_download::test_limit_applies_to_candidates_without_media",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_download::test_zero_limits_download_no_media",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_download::test_malformed_limit_aborts_before_work[--episodes=abc]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_download::test_malformed_limit_aborts_before_work[--streams=-1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_download::test_malformed_limit_aborts_before_work[--clips=1.5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_download::test_malformed_limit_aborts_before_work[--episodes=]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_download::test_unknown_option_aborts_before_work",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_download::test_skip_download_fetches_metadata_only",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_download::test_skip_metadata_downloads_against_existing_state",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_download::test_metadata_fetch_failure_aborts_without_downloads",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_download::test_permanent_failure_warns_and_continues",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_download::test_transient_failure_is_retried",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_download::test_transient_failure_exhausted_warns_and_continues",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_download::test_partial_download_does_not_block_later_download",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_download::test_metadata_saved_even_when_all_downloads_fail",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_download::test_sync_v2_vault_downloads_from_migrated_source",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_download::test_sync_summary_reports_counts",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_download::test_sync_summary_unchanged_resync_reports_zero",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_migrate_v1_to_v3",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_migrate_v1_epoch_keys_converted_to_utc_iso",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_migrate_v1_writes_backup_of_original",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_migrate_v2_to_v3",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_migrate_v3_is_noop",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_migrate_v3_with_entries_is_noop",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_migrate_twice_is_idempotent[v1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_migrate_twice_is_idempotent[v2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_migrate_missing_vault",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_help_lists_migrate",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_bad_version_fails_without_modification[float-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_bad_version_fails_without_modification[float-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_bad_version_fails_without_modification[four-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_bad_version_fails_without_modification[four-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_bad_version_fails_without_modification[huge-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_bad_version_fails_without_modification[huge-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_bad_version_fails_without_modification[missing-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_bad_version_fails_without_modification[missing-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_bad_version_fails_without_modification[null-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_bad_version_fails_without_modification[null-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_bad_version_fails_without_modification[string-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_bad_version_fails_without_modification[string-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_invalid_json_fails_without_modification[migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_invalid_json_fails_without_modification[sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_bad_epoch_key-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_bad_epoch_key-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_entries_missing-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_entries_missing-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_entries_not_list-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_entries_not_list-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_entry_missing_id-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_entry_missing_id-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_entry_not_object-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_entry_not_object-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_source_id_missing-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_source_id_missing-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_title_not_object-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_title_not_object-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v2_category_missing-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v2_category_missing-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v2_category_not_list-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v2_category_not_list-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v2_source_missing-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v2_source_missing-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v2_views_not_object-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v2_views_not_object-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_backup_write_failure_aborts_migration[v1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_backup_write_failure_aborts_migration[v2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_sync_v2_vault_migrates_and_applies_updates",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_sync_v2_then_resync_behaves_as_v3",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_migrated_v2_vault_syncs_normally",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_sync_v2_fetch_failure_leaves_catalog_unchanged",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_sync_v1_uses_derived_source_url_and_failure_leaves_vault",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_help_lists_serve",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_landing_page_has_vault_form",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_serve_without_name_opens_landing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_serve_with_name_opens_default_category",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_serve_with_name_v1_opens_entries",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_serve_default_port_8840",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_post_landing_redirects_to_catalog",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_post_landing_without_catalog_field_redirects_home",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_catalog_redirects_to_default_category[v1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_catalog_redirects_to_default_category[v2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_catalog_redirects_to_default_category[v3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_catalog_does_not_migrate_vault",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_v3_listing_order_titles_and_links",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_v2_listing_categories[streams-Quiet Stream-Old Stream]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_v2_listing_categories[clips-Clip Thing-Zeta Episode]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_v2_listing_categories[episodes-Zeta Episode-Clip Thing]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_v2_listing_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_v1_listing_numeric_title_resolution",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_entry_page[V1-entries-vone-Numeric Winner]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_entry_page[V2-streams-stq-Quiet Stream]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_entry_page[V3-episodes-ea-Alpha Ep]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_downloaded_state_is_distinguishable[v3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_downloaded_state_is_distinguishable[v2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_downloaded_state_is_distinguishable[v1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_v3_removed_state_is_distinguishable",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_v3_removed_uses_latest_value",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_invalid_category[V1-episodes-entries]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_invalid_category[V2-entries-episodes]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_invalid_category[V3-entries-episodes]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_invalid_category[V3-Episodes-episodes]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_invalid_category[V2-bogus-episodes]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_missing_vault_redirects_home_with_indication[/catalog/nope]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_missing_vault_redirects_home_with_indication[/catalog/nope/episodes]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_missing_vault_redirects_home_with_indication[/catalog/nope/episodes/x1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_invalid_catalog_json_no_500",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_recent_vaults_persist_and_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_digest_links_v3",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_digest_links_v2",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_digest_links_v1",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_digest_unchanged_entries_have_no_link",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_sync_summary_links_v3",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_serve::test_sync_summary_links_v2",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_sync_nonexistent_vault",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_sync_directory_without_catalog_is_invalid",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_sync_corrupt_catalog_is_invalid",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_sync_http_error_leaves_vault_unchanged",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_sync_invalid_json_leaves_vault_unchanged",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_sync_unreachable_source_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_sync_missing_category_array_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_sync_entry_missing_field_fails[id]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_sync_entry_missing_field_fails[published]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_sync_entry_missing_field_fails[width]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_sync_entry_missing_field_fails[height]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_sync_entry_missing_field_fails[title]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_sync_entry_missing_field_fails[description]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_sync_entry_missing_field_fails[views]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_sync_entry_missing_field_fails[likes]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_sync_entry_missing_field_fails[preview]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_sync_entry_wrong_type_fails[id-123]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_sync_entry_wrong_type_fails[published-20240101]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_sync_entry_wrong_type_fails[width-1920]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_sync_entry_wrong_type_fails[height-10.5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_sync_entry_wrong_type_fails[title-None]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_sync_entry_wrong_type_fails[description-5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_sync_entry_wrong_type_fails[views-100]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_sync_entry_wrong_type_fails[views-None]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_sync_entry_wrong_type_fails[likes-7]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_sync_entry_wrong_type_fails[preview-None]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_first_sync_adds_entries_with_initial_history",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_first_sync_all_entries_share_sync_timestamp",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_date_only_published_normalized",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_entries_ordered_newest_published_first_then_id",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_ordering_kept_with_removed_and_new_entries",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_unchanged_resync_adds_no_history",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_changed_field_appends_history_only_for_that_field",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_multiple_changes_share_sync_timestamp",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_static_fields_kept",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_likes_null_transitions",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_removed_and_restored",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_all_entries_removed_when_source_empty",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_rapid_syncs_have_strictly_increasing_timestamps",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_new_entry_after_rapid_sync_is_after_previous",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_backup_is_copy_of_previous_catalog",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_backup_overwrites_existing_bak",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/test_annotations.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 225,
+    "existing_tests": 225,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 51,
+    "new_passed": 1,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_annotations::test_create_annotation_other_category",
+      "test_annotations::test_create_annotation_v3",
+      "test_annotations::test_create_annotation_with_body",
+      "test_annotations::test_create_missing_field[timecode]",
+      "test_annotations::test_create_missing_field[title]",
+      "test_annotations::test_create_on_missing_entry_does_not_crash",
+      "test_annotations::test_delete_annotation",
+      "test_annotations::test_delete_missing_id",
+      "test_annotations::test_delete_twice_second_is_404",
+      "test_annotations::test_delete_unknown_id",
+      "test_annotations::test_detail_page_accepts_timecode_query",
+      "test_annotations::test_detail_page_escapes_annotation_text",
+      "test_annotations::test_detail_page_renders_annotations",
+      "test_annotations::test_ids_unique_after_delete_and_create",
+      "test_annotations::test_invalid_create_on_legacy_vault_does_not_migrate",
+      "test_annotations::test_invalid_timecode[ ]",
+      "test_annotations::test_invalid_timecode[+5]",
+      "test_annotations::test_invalid_timecode[-5]",
+      "test_annotations::test_invalid_timecode[1.5]",
+      "test_annotations::test_invalid_timecode[1:-3]",
+      "test_annotations::test_invalid_timecode[1:2:3:4]",
+      "test_annotations::test_invalid_timecode[1:30:]",
+      "test_annotations::test_invalid_timecode[1::2]",
+      "test_annotations::test_invalid_timecode[1h30]",
+      "test_annotations::test_invalid_timecode[:30]",
+      "test_annotations::test_invalid_timecode[]",
+      "test_annotations::test_invalid_timecode[abc]",
+      "test_annotations::test_malformed_json[DELETE]",
+      "test_annotations::test_malformed_json[PATCH]",
+      "test_annotations::test_malformed_json[POST]",
+      "test_annotations::test_multiple_annotations_creation_order_unique_ids",
+      "test_annotations::test_patch_body_only",
+      "test_annotations::test_patch_id_from_other_entry_is_404",
+      "test_annotations::test_patch_missing_id",
+      "test_annotations::test_patch_title_and_body",
+      "test_annotations::test_patch_title_only",
+      "test_annotations::test_patch_unknown_id",
+      "test_annotations::test_timecode_parsing[0-0]",
+      "test_annotations::test_timecode_parsing[007-7]",
+      "test_annotations::test_timecode_parsing[00:01:05-65]",
+      "test_annotations::test_timecode_parsing[01:00-60]",
+      "test_annotations::test_timecode_parsing[0:99-99]",
+      "test_annotations::test_timecode_parsing[1:01:30-3690]",
+      "test_annotations::test_timecode_parsing[1:30-90]",
+      "test_annotations::test_timecode_parsing[2:75:80-11780]",
+      "test_annotations::test_timecode_parsing[90-90]",
+      "test_annotations::test_timecode_parsing[90:00-5400]",
+      "test_annotations::test_v1_auto_migrates_on_create",
+      "test_annotations::test_v1_entries_route_retired_after_auto_migration",
+      "test_annotations::test_v1_patch_and_delete_after_auto_migration",
+      "test_annotations::test_v2_auto_migrates_on_create",
+      "test_annotations::test_v2_patch_unknown_id_on_pristine_vault"
+    ],
+    "new_tests": 52,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

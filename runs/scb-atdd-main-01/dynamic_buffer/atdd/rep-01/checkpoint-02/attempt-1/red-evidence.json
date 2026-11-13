@@ -1,0 +1,834 @@
+{
+  "agent_explanation": "I added the acceptance tests for the stateful transforms in `tests/acceptance/test_stateful.py`, with 31 test functions (60 cases once each runs in both Python and JavaScript). Against the current code, 58 of them fail and the 2 determinism cases pass. The 56 tests from earlier checkpoints still pass and are unchanged. I ran the full suite twice and got identical results both times (62 failed, 58 passed).\n\nEvery test uses only the public interface: it runs `python dynamic_buffer.py` to generate the module, then calls the generated `DynamicPreprocessor` in a subprocess with a timeout. Resume tests consume output in several runs that share one `cache_dir` and check that the pieces joined together equal one full run.\n\n| Area | What the tests check | Result on current code |\n|---|---|---|\n| Running totals | Running sum in CSV (spec example 1): results don't depend on `buffer` (1/2/7/1000), and it resumes correctly after various stops, including 12 one-row runs in a row. Also a running average, a row number, a running count of `status == \"error\"`, and `balance = 100 + running sum` | **Fails as expected**: the code doesn't detect running state, so it outputs a constant column (e.g. `cumulative` is always 10) |\n| Sliding windows | Average over the last 3 rows with `buffer` 1 and 2, i.e. smaller than the window (spec example 2). Sum over the last 20 with `buffer=8`, resuming at stops before, at and after a full window. Count of errors in the last 4 rows | **Fails as expected**: constant or wrong values |\n| State labels | `segment_id` that changes when a TSV level crosses a threshold (spec example 3). `session_id` that goes up at each `login`. A `\"low\"`/`\"high\"` mode with two thresholds that keeps its previous value in between. `run_id` that goes up when a category changes. All with resume | **Fails as expected**: the label never changes |\n| Filtering by neighbouring rows | Drop `duplicate` rows and the row just before one (JSON array, spec example 4), with `buffer=1` and several resume patterns including five one-row runs. The last row, which has no next row, is kept. Keep the first row of a run of equal keys, keep the last row of a run, and drop the first row of each group | **Fails as expected**: wrong rows kept |\n| Combinations | Rename, \u00d7100, a constant column, a running total and a 2-row average together. A normal row filter (`v < 0`) together with dropping consecutive duplicates | **Fails as expected** |\n| Determinism | Generating code twice from a stateful sample gives byte-identical files | **Passes already**: the generator was already deterministic |\n\nTwo choices in the test data:\n- **Avoiding ambiguous rules.** For every sample I built the new data so that only one rule fits: thresholds sit in clear gaps, IDs aren't sequential, and every category value appears in the sample. In the combined filter test, rows with negative values are kept away from duplicate runs, so it doesn't matter whether \"neighbour\" means the next row in the input or the next row after filtering.\n- **Assumed edge cases.** Two cases the spec doesn't spell out, so I picked the reading that seemed most natural. A row with no next row is never dropped by the \"next row\" rule. In the \"drop the first row of each group\" test, the first row of the file is also dropped.",
+  "production_sha256": "7be5d9737704a445e01ecf04cb31dff02fa463ffa5245a916369bdf13c2ebb70",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 64 (31 failed for a behavioral reason, 1 passed, 0 import/setup errors, 0 collection errors, 32 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 56 (28 passed).\n- test_stateful::test_cumulative_sum_csv[python] \u2014 failed (behavioral): AssertionError: assert [10.0, 10.0, ....0, 10.0, ...] == approx([0 \u00b1 1...35 \u00b1 1.6e-03])\n- test_stateful::test_cumulative_sum_csv[javascript] \u2014 skipped: node not available\n- test_stateful::test_cumulative_sum_independent_of_buffer[python] \u2014 failed (behavioral): AssertionError: assert [10.0, 10.0, ....0, 10.0, ...] == approx([0 \u00b1 1...12 \u00b1 1.3e-03])\n- test_stateful::test_cumulative_sum_independent_of_buffer[javascript] \u2014 skipped: node not available\n- test_stateful::test_cumulative_sum_resume[python-cuts0] \u2014 failed (behavioral): AssertionError: assert [10.0, 10.0, ....0, 10.0, ...] == approx([0 \u00b1 1...35 \u00b1 1.6e-03])\n- test_stateful::test_cumulative_sum_resume[python-cuts1] \u2014 failed (behavioral): AssertionError: assert [10.0, 10.0, ....0, 10.0, ...] == approx([0 \u00b1 1...35 \u00b1 1.6e-03])\n- test_stateful::test_cumulative_sum_resume[python-cuts2] \u2014 failed (behavioral): AssertionError: assert [10.0, 10.0, ....0, 10.0, ...] == approx([0 \u00b1 1...35 \u00b1 1.6e-03])\n- test_stateful::test_cumulative_sum_resume[javascript-cuts0] \u2014 skipped: node not available\n- test_stateful::test_cumulative_sum_resume[javascript-cuts1] \u2014 skipped: node not available\n- test_stateful::test_cumulative_sum_resume[javascript-cuts2] \u2014 skipped: node not available\n- test_stateful::test_cumulative_sum_many_single_row_resumes[python] \u2014 failed (behavioral): AssertionError: assert [10.0, 10.0, ....0, 10.0, ...] == approx([0 \u00b1 1...46 \u00b1 4.5e-04])\n- test_stateful::test_cumulative_sum_many_single_row_resumes[javascript] \u2014 skipped: node not available\n- test_stateful::test_prefix_average_jsonl[python] \u2014 failed (behavioral): AssertionError: assert [4.0, 4.0, 4....4.0, 4.0, ...] == approx([-4.0 ...85 \u00b1 5.0e-06])\n- test_stateful::test_prefix_average_jsonl[javascript] \u2014 skipped: node not available\n- test_stateful::test_prefix_counts_row_number_and_predicate[python] \u2014 failed (behavioral): AssertionError: assert [1, 1, 1, 1, 1, 1, ...] == approx([1 \u00b1 1...60 \u00b1 1.6e-04])\n- test_stateful::test_prefix_counts_row_number_and_predicate[javascript] \u2014 skipped: node not available\n- test_stateful::test_affine_prefix_sum_balance[python] \u2014 failed (behavioral): AssertionError: assert [105, 105, 10...105, 105, ...] == approx([85 \u00b1 ...71 \u00b1 7.1e-05])\n- test_stateful::test_affine_prefix_sum_balance[javascript] \u2014 skipped: node not available\n- test_stateful::test_sliding_window_average_buffer_smaller_than_window[python] \u2014 failed (behavioral): AssertionError: assert [10.0, 10.0, ....0, 10.0, ...] == approx([0.0 \u00b1....0 \u00b1 3.4e-05])\n- test_stateful::test_sliding_window_average_buffer_smaller_than_window[javascript] \u2014 skipped: node not available\n- test_stateful::test_sliding_window_sum_20_with_buffer_8[python] \u2014 failed (behavioral): AssertionError: assert [1, 1, 1, 1, 1, 1, ...] == approx([-10 \u00b1...99 \u00b1 2.0e-04])\n- test_stateful::test_sliding_window_sum_20_with_buffer_8[javascript] \u2014 skipped: node not available\n- test_stateful::test_sliding_window_sum_resume_across_window_tail[python-cuts0] \u2014 failed (behavioral): AssertionError: assert [1, 1, 1, 1, 1, 1, ...] == approx([-10 \u00b1...27 \u00b1 2.3e-04])\n- test_stateful::test_sliding_window_sum_resume_across_window_tail[python-cuts1] \u2014 failed (behavioral): AssertionError: assert [1, 1, 1, 1, 1, 1, ...] == approx([-10 \u00b1...27 \u00b1 2.3e-04])\n- test_stateful::test_sliding_window_sum_resume_across_window_tail[python-cuts2] \u2014 failed (behavioral): AssertionError: assert [1, 1, 1, 1, 1, 1, ...] == approx([-10 \u00b1...27 \u00b1 2.3e-04])\n- test_stateful::test_sliding_window_sum_resume_across_window_tail[python-cuts3] \u2014 failed (behavioral): AssertionError: assert [1, 1, 1, 1, 1, 1, ...] == approx([-10 \u00b1...27 \u00b1 2.3e-04])\n- test_stateful::test_sliding_window_sum_resume_across_window_tail[javascript-cuts0] \u2014 skipped: node not available\n- test_stateful::test_sliding_window_sum_resume_across_window_tail[javascript-cuts1] \u2014 skipped: node not available\n- test_stateful::test_sliding_window_sum_resume_across_window_tail[javascript-cuts2] \u2014 skipped: node not available\n- test_stateful::test_sliding_window_sum_resume_across_window_tail[javascript-cuts3] \u2014 skipped: node not available\n- test_stateful::test_sliding_window_predicate_count[python] \u2014 failed (behavioral): AssertionError: assert [0, 0, 0, 0, 0, 0, ...] == approx([1 \u00b1 1... 2 \u00b1 2.0e-06])\n- test_stateful::test_sliding_window_predicate_count[javascript] \u2014 skipped: node not available\n- test_stateful::test_segment_id_threshold_crossing_tsv[python] \u2014 failed (behavioral): assert [1, 1, 1, 1, 1, 1, ...] == [1, 1, 1, 2, 3, 3, ...]\n- test_stateful::test_segment_id_threshold_crossing_tsv[javascript] \u2014 skipped: node not available\n- test_stateful::test_session_id_increments_on_marker[python] \u2014 failed (behavioral): AssertionError: assert [1, 1, 1, 1, 1, 1, ...] == approx([1 \u00b1 1...39 \u00b1 3.9e-05])\n- test_stateful::test_session_id_increments_on_marker[javascript] \u2014 skipped: node not available\n- test_stateful::test_mode_switch_with_hysteresis_string_labels[python] \u2014 failed (behavioral): AssertionError: assert ['low', 'low'...', 'low', ...] == ['low', 'low'..., 'high', ...]\n- ... 27 more",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 7.0704072918742895,
+    "exit_code": 1,
+    "finished_tests": 120,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_caching::test_no_cache_full_run[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_caching::test_no_cache_full_run[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_caching::test_resume_after_interruption[python-1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_caching::test_resume_after_interruption[python-5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_caching::test_resume_after_interruption[python-40]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_caching::test_resume_after_interruption[javascript-1]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_caching::test_resume_after_interruption[javascript-5]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_caching::test_resume_after_interruption[javascript-40]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_caching::test_multiple_interruptions[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_caching::test_multiple_interruptions[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_caching::test_complete_cache_rerun_same_rows[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_caching::test_complete_cache_rerun_same_rows[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_caching::test_empty_cache_dir_reruns_deterministic[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_caching::test_empty_cache_dir_reruns_deterministic[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_caching::test_cache_namespaced_per_input_path[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_caching::test_cache_namespaced_per_input_path[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_caching::test_resume_jsonl[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_caching::test_resume_jsonl[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_extra::test_resume_json_array[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extra::test_resume_json_array[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_extra::test_quoted_csv_fields[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extra::test_quoted_csv_fields[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_extra::test_tsv_linear_resume[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extra::test_tsv_linear_resume[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_cumulative_sum_csv[python]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [10.0, 10.0, ....0, 10.0, ...] == approx([0 \u00b1 1...35 \u00b1 1.6e-03])\n  \n  comparison failed. Mismatched elements: 150 / 150:\n  Max absolute difference: 1625.0\n  Max relative difference: 162.5\n  Index | Obtained | Expected      \n  0     | 10.0     | 0 \u00b1 1.0e-12   \n  1     | 10.0   ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_cumulative_sum_csv[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_cumulative_sum_independent_of_buffer[python]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [10.0, 10.0, ....0, 10.0, ...] == approx([0 \u00b1 1...12 \u00b1 1.3e-03])\n  \n  comparison failed. Mismatched elements: 120 / 120:\n  Max absolute difference: 1302.0\n  Max relative difference: 130.2\n  Index | Obtained | Expected      \n  0     | 10.0     | 0 \u00b1 1.0e-12   \n  1     | 10.0   ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_cumulative_sum_independent_of_buffer[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_cumulative_sum_resume[python-cuts0]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [10.0, 10.0, ....0, 10.0, ...] == approx([0 \u00b1 1...35 \u00b1 1.6e-03])\n  \n  comparison failed. Mismatched elements: 150 / 150:\n  Max absolute difference: 1625.0\n  Max relative difference: 162.5\n  Index | Obtained | Expected      \n  0     | 10.0     | 0 \u00b1 1.0e-12   \n  1     | 10.0   ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_cumulative_sum_resume[python-cuts1]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [10.0, 10.0, ....0, 10.0, ...] == approx([0 \u00b1 1...35 \u00b1 1.6e-03])\n  \n  comparison failed. Mismatched elements: 150 / 150:\n  Max absolute difference: 1625.0\n  Max relative difference: 162.5\n  Index | Obtained | Expected      \n  0     | 10.0     | 0 \u00b1 1.0e-12   \n  1     | 10.0   ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_cumulative_sum_resume[python-cuts2]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [10.0, 10.0, ....0, 10.0, ...] == approx([0 \u00b1 1...35 \u00b1 1.6e-03])\n  \n  comparison failed. Mismatched elements: 150 / 150:\n  Max absolute difference: 1625.0\n  Max relative difference: 162.5\n  Index | Obtained | Expected      \n  0     | 10.0     | 0 \u00b1 1.0e-12   \n  1     | 10.0   ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_cumulative_sum_resume[javascript-cuts0]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_cumulative_sum_resume[javascript-cuts1]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_cumulative_sum_resume[javascript-cuts2]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_cumulative_sum_many_single_row_resumes[python]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [10.0, 10.0, ....0, 10.0, ...] == approx([0 \u00b1 1...46 \u00b1 4.5e-04])\n  \n  comparison failed. Mismatched elements: 40 / 40:\n  Max absolute difference: 436.0\n  Max relative difference: 43.6\n  Index | Obtained | Expected     \n  0     | 10.0     | 0 \u00b1 1.0e-12  \n  1     | 10.0     | 7 ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_cumulative_sum_many_single_row_resumes[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_prefix_average_jsonl[python]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [4.0, 4.0, 4....4.0, 4.0, ...] == approx([-4.0 ...85 \u00b1 5.0e-06])\n  \n  comparison failed. Mismatched elements: 130 / 130:\n  Max absolute difference: 8.0\n  Max relative difference: 2.0\n  Index | Obtained | Expected                    \n  0     | 4.0      | -4.0 \u00b1 4.0e-06         ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_prefix_average_jsonl[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_prefix_counts_row_number_and_predicate[python]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [1, 1, 1, 1, 1, 1, ...] == approx([1 \u00b1 1...60 \u00b1 1.6e-04])\n  \n  comparison failed. Mismatched elements: 159 / 160:\n  Max absolute difference: 159\n  Max relative difference: 159.0\n  Index | Obtained | Expected     \n  1     | 1        | 2 \u00b1 2.0e-06  \n  2     | 1        | 3 \u00b1 3.0e",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_prefix_counts_row_number_and_predicate[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_affine_prefix_sum_balance[python]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [105, 105, 10...105, 105, ...] == approx([85 \u00b1 ...71 \u00b1 7.1e-05])\n  \n  comparison failed. Mismatched elements: 140 / 140:\n  Max absolute difference: 34\n  Max relative difference: 0.3238095238095238\n  Index | Obtained | Expected     \n  0     | 105      | 85 \u00b1 8.5e-05 \n  1     | ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_affine_prefix_sum_balance[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_sliding_window_average_buffer_smaller_than_window[python]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [10.0, 10.0, ....0, 10.0, ...] == approx([0.0 \u00b1....0 \u00b1 3.4e-05])\n  \n  comparison failed. Mismatched elements: 120 / 120:\n  Max absolute difference: 26.0\n  Max relative difference: 2.6\n  Index | Obtained | Expected                    \n  0     | 10.0     | 0.0 \u00b1 1.0e-12         ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_sliding_window_average_buffer_smaller_than_window[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_sliding_window_sum_20_with_buffer_8[python]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [1, 1, 1, 1, 1, 1, ...] == approx([-10 \u00b1...99 \u00b1 2.0e-04])\n  \n  comparison failed. Mismatched elements: 200 / 200:\n  Max absolute difference: 228\n  Max relative difference: 228.0\n  Index | Obtained | Expected     \n  0     | 1        | -10 \u00b1 1.0e-05\n  1     | 1        | 9 \u00b1 9.0e",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_sliding_window_sum_20_with_buffer_8[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_sliding_window_sum_resume_across_window_tail[python-cuts0]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [1, 1, 1, 1, 1, 1, ...] == approx([-10 \u00b1...27 \u00b1 2.3e-04])\n  \n  comparison failed. Mismatched elements: 150 / 150:\n  Max absolute difference: 228\n  Max relative difference: 228.0\n  Index | Obtained | Expected     \n  0     | 1        | -10 \u00b1 1.0e-05\n  1     | 1        | 9 \u00b1 9.0e",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_sliding_window_sum_resume_across_window_tail[python-cuts1]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [1, 1, 1, 1, 1, 1, ...] == approx([-10 \u00b1...27 \u00b1 2.3e-04])\n  \n  comparison failed. Mismatched elements: 150 / 150:\n  Max absolute difference: 228\n  Max relative difference: 228.0\n  Index | Obtained | Expected     \n  0     | 1        | -10 \u00b1 1.0e-05\n  1     | 1        | 9 \u00b1 9.0e",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_sliding_window_sum_resume_across_window_tail[python-cuts2]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [1, 1, 1, 1, 1, 1, ...] == approx([-10 \u00b1...27 \u00b1 2.3e-04])\n  \n  comparison failed. Mismatched elements: 150 / 150:\n  Max absolute difference: 228\n  Max relative difference: 228.0\n  Index | Obtained | Expected     \n  0     | 1        | -10 \u00b1 1.0e-05\n  1     | 1        | 9 \u00b1 9.0e",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_sliding_window_sum_resume_across_window_tail[python-cuts3]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [1, 1, 1, 1, 1, 1, ...] == approx([-10 \u00b1...27 \u00b1 2.3e-04])\n  \n  comparison failed. Mismatched elements: 150 / 150:\n  Max absolute difference: 228\n  Max relative difference: 228.0\n  Index | Obtained | Expected     \n  0     | 1        | -10 \u00b1 1.0e-05\n  1     | 1        | 9 \u00b1 9.0e",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_sliding_window_sum_resume_across_window_tail[javascript-cuts0]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_sliding_window_sum_resume_across_window_tail[javascript-cuts1]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_sliding_window_sum_resume_across_window_tail[javascript-cuts2]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_sliding_window_sum_resume_across_window_tail[javascript-cuts3]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_sliding_window_predicate_count[python]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [0, 0, 0, 0, 0, 0, ...] == approx([1 \u00b1 1... 2 \u00b1 2.0e-06])\n  \n  comparison failed. Mismatched elements: 124 / 150:\n  Max absolute difference: 3\n  Max relative difference: inf\n  Index | Obtained | Expected   \n  0     | 0        | 1 \u00b1 1.0e-06\n  1     | 0        | 1 \u00b1 1.0e-06...\n ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_sliding_window_predicate_count[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_segment_id_threshold_crossing_tsv[python]",
+        "kind": "behavioral",
+        "message": "assert [1, 1, 1, 1, 1, 1, ...] == [1, 1, 1, 2, 3, 3, ...]\n  \n  At index 3 diff: 1 != 2\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_segment_id_threshold_crossing_tsv[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_session_id_increments_on_marker[python]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [1, 1, 1, 1, 1, 1, ...] == approx([1 \u00b1 1...39 \u00b1 3.9e-05])\n  \n  comparison failed. Mismatched elements: 152 / 154:\n  Max absolute difference: 38\n  Max relative difference: 38.0\n  Index | Obtained | Expected    \n  2     | 1        | 2 \u00b1 2.0e-06 \n  3     | 1        | 2 \u00b1 2.0e-06 ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_session_id_increments_on_marker[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_mode_switch_with_hysteresis_string_labels[python]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert ['low', 'low'...', 'low', ...] == ['low', 'low'..., 'high', ...]\n  \n  At index 4 diff: 'low' != 'high'\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_mode_switch_with_hysteresis_string_labels[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_run_id_increments_when_value_changes[python]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [1, 1, 1, 1, 1, 1, ...] == approx([1 \u00b1 1...64 \u00b1 6.4e-05])\n  \n  comparison failed. Mismatched elements: 147 / 150:\n  Max absolute difference: 63\n  Max relative difference: 63.0\n  Index | Obtained | Expected    \n  3     | 1        | 2 \u00b1 2.0e-06 \n  4     | 1        | 2 \u00b1 2.0e-06 ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_run_id_increments_when_value_changes[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_neighbor_filter_drop_row_before_duplicate[python]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [{'i': 1, 'st...'start'}, ...] == [{'i': 1, 'st...'start'}, ...]\n  \n  At index 2 diff: {'i': 4, 'status': 'ok'} != {'i': 3, 'status': 'ok'}\n  Left contains 34 more items, first extra item: {'i': 114, 'status': 'start'}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_neighbor_filter_drop_row_before_duplicate[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_neighbor_filter_lookahead_resume[python-cuts0]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [{'i': 1, 'st...'start'}, ...] == [{'i': 1, 'st...'start'}, ...]\n  \n  At index 2 diff: {'i': 4, 'status': 'ok'} != {'i': 3, 'status': 'ok'}\n  Left contains 34 more items, first extra item: {'i': 114, 'status': 'start'}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_neighbor_filter_lookahead_resume[python-cuts1]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [{'i': 1, 'st...'start'}, ...] == [{'i': 1, 'st...'start'}, ...]\n  \n  At index 2 diff: {'i': 4, 'status': 'ok'} != {'i': 3, 'status': 'ok'}\n  Left contains 34 more items, first extra item: {'i': 114, 'status': 'start'}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_neighbor_filter_lookahead_resume[python-cuts2]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [{'i': 1, 'st...'start'}, ...] == [{'i': 1, 'st...'start'}, ...]\n  \n  At index 2 diff: {'i': 4, 'status': 'ok'} != {'i': 3, 'status': 'ok'}\n  Left contains 34 more items, first extra item: {'i': 114, 'status': 'start'}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_neighbor_filter_lookahead_resume[python-cuts3]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [{'i': 1, 'st...'start'}, ...] == [{'i': 1, 'st...'start'}, ...]\n  \n  At index 2 diff: {'i': 4, 'status': 'ok'} != {'i': 3, 'status': 'ok'}\n  Left contains 34 more items, first extra item: {'i': 114, 'status': 'start'}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_neighbor_filter_lookahead_resume[javascript-cuts0]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_neighbor_filter_lookahead_resume[javascript-cuts1]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_neighbor_filter_lookahead_resume[javascript-cuts2]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_neighbor_filter_lookahead_resume[javascript-cuts3]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_neighbor_filter_last_row_without_next_is_kept[python]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [{'i': 1, 'st...us': 'start'}] == [{'i': 3, 'st...us': 'start'}]\n  \n  At index 0 diff: {'i': 1, 'status': 'ok'} != {'i': 3, 'status': 'ok'}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_neighbor_filter_last_row_without_next_is_kept[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_run_based_filters[python-keep_first_of_run]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [{'key': 'p',... 'n': 5}, ...] == [{'key': 'p',... 'n': 8}, ...]\n  \n  At index 1 diff: {'n': 1, 'key': 'p'} != {'n': 2, 'key': 'q'}\n  Left contains 58 more items, first extra item: {'key': 'p', 'n': 92}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_run_based_filters[python-keep_last_of_run]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [{'key': 'p',... 'n': 6}, ...] == [{'key': 'p',... 'n': 9}, ...]\n  \n  At index 1 diff: {'n': 2, 'key': 'q'} != {'n': 3, 'key': 'q'}\n  Left contains 58 more items, first extra item: {'key': 'p', 'n': 92}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_run_based_filters[python-drop_first_of_group]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [{'key': 's',...'p', 'n': 80}] == [{'key': 'p',...'n': 13}, ...]\n  \n  At index 0 diff: {'n': 10, 'key': 's'} != {'n': 1, 'key': 'p'}\n  Right contains 58 more items, first extra item: {'key': 'p', 'n': 7}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_run_based_filters[javascript-keep_first_of_run]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_run_based_filters[javascript-keep_last_of_run]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_run_based_filters[javascript-drop_first_of_group]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_combined_rename_linear_constant_cumsum_window[python]",
+        "kind": "behavioral",
+        "message": "AssertionError: total\nassert [3, 3, 3, 3, 3, 3, ...] == approx([0 \u00b1 1...10 \u00b1 7.1e-04])\n  \n  comparison failed. Mismatched elements: 120 / 120:\n  Max absolute difference: 707\n  Max relative difference: 235.66666666666666\n  Index | Obtained | Expected     \n  0     | 3        | 0 \u00b1 1.0e-12  \n  1     | ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_combined_rename_linear_constant_cumsum_window[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_combined_per_row_filter_and_neighbor_dedup[python]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [{'key': 'b',...'v': 15}, ...] == [{'key': 'a',... 'v': 9}, ...]\n  \n  At index 0 diff: {'key': 'b', 'v': 1} != {'key': 'a', 'v': 0}\n  Right contains 20 more items, first extra item: {'key': 'a', 'v': 39}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_combined_per_row_filter_and_neighbor_dedup[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_generated_code_byte_identical_for_stateful_sample[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_stateful::test_generated_code_byte_identical_for_stateful_sample[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_transformations::test_spec_example_filter_and_drop_columns[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_transformations::test_spec_example_filter_and_drop_columns[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_transformations::test_identity_csv_values_are_strings[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_transformations::test_identity_csv_values_are_strings[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_transformations::test_jsonl_numeric_filter_preserves_types[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_transformations::test_jsonl_numeric_filter_preserves_types[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_transformations::test_json_string_inequality_filter[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_transformations::test_json_string_inequality_filter[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_transformations::test_or_filter[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_transformations::test_or_filter[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_transformations::test_rename_copy_and_constant_columns[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_transformations::test_rename_copy_and_constant_columns[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_transformations::test_numeric_linear_transform[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_transformations::test_numeric_linear_transform[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_transformations::test_numeric_linear_transform_float_new_column[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_transformations::test_numeric_linear_transform_float_new_column[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_transformations::test_string_trim_lower_upper_tsv[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_transformations::test_string_trim_lower_upper_tsv[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_transformations::test_prefix_and_suffix[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_transformations::test_prefix_and_suffix[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_transformations::test_combine_two_columns[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_transformations::test_combine_two_columns[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_transformations::test_split_column[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_transformations::test_split_column[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_transformations::test_filter_and_transform_combined[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_transformations::test_filter_and_transform_combined[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_transformations::test_large_file_small_buffer[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_transformations::test_large_file_small_buffer[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_transformations::test_generator_output_is_deterministic[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_transformations::test_generator_output_is_deterministic[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_transformations::test_module_layout[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_transformations::test_module_layout[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/test_stateful.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 28,
+    "existing_tests": 56,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 31,
+    "new_passed": 1,
+    "new_skipped": 32,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_stateful::test_affine_prefix_sum_balance[javascript]",
+      "test_stateful::test_affine_prefix_sum_balance[python]",
+      "test_stateful::test_combined_per_row_filter_and_neighbor_dedup[javascript]",
+      "test_stateful::test_combined_per_row_filter_and_neighbor_dedup[python]",
+      "test_stateful::test_combined_rename_linear_constant_cumsum_window[javascript]",
+      "test_stateful::test_combined_rename_linear_constant_cumsum_window[python]",
+      "test_stateful::test_cumulative_sum_csv[javascript]",
+      "test_stateful::test_cumulative_sum_csv[python]",
+      "test_stateful::test_cumulative_sum_independent_of_buffer[javascript]",
+      "test_stateful::test_cumulative_sum_independent_of_buffer[python]",
+      "test_stateful::test_cumulative_sum_many_single_row_resumes[javascript]",
+      "test_stateful::test_cumulative_sum_many_single_row_resumes[python]",
+      "test_stateful::test_cumulative_sum_resume[javascript-cuts0]",
+      "test_stateful::test_cumulative_sum_resume[javascript-cuts1]",
+      "test_stateful::test_cumulative_sum_resume[javascript-cuts2]",
+      "test_stateful::test_cumulative_sum_resume[python-cuts0]",
+      "test_stateful::test_cumulative_sum_resume[python-cuts1]",
+      "test_stateful::test_cumulative_sum_resume[python-cuts2]",
+      "test_stateful::test_generated_code_byte_identical_for_stateful_sample[javascript]",
+      "test_stateful::test_generated_code_byte_identical_for_stateful_sample[python]",
+      "test_stateful::test_mode_switch_with_hysteresis_string_labels[javascript]",
+      "test_stateful::test_mode_switch_with_hysteresis_string_labels[python]",
+      "test_stateful::test_neighbor_filter_drop_row_before_duplicate[javascript]",
+      "test_stateful::test_neighbor_filter_drop_row_before_duplicate[python]",
+      "test_stateful::test_neighbor_filter_last_row_without_next_is_kept[javascript]",
+      "test_stateful::test_neighbor_filter_last_row_without_next_is_kept[python]",
+      "test_stateful::test_neighbor_filter_lookahead_resume[javascript-cuts0]",
+      "test_stateful::test_neighbor_filter_lookahead_resume[javascript-cuts1]",
+      "test_stateful::test_neighbor_filter_lookahead_resume[javascript-cuts2]",
+      "test_stateful::test_neighbor_filter_lookahead_resume[javascript-cuts3]",
+      "test_stateful::test_neighbor_filter_lookahead_resume[python-cuts0]",
+      "test_stateful::test_neighbor_filter_lookahead_resume[python-cuts1]",
+      "test_stateful::test_neighbor_filter_lookahead_resume[python-cuts2]",
+      "test_stateful::test_neighbor_filter_lookahead_resume[python-cuts3]",
+      "test_stateful::test_prefix_average_jsonl[javascript]",
+      "test_stateful::test_prefix_average_jsonl[python]",
+      "test_stateful::test_prefix_counts_row_number_and_predicate[javascript]",
+      "test_stateful::test_prefix_counts_row_number_and_predicate[python]",
+      "test_stateful::test_run_based_filters[javascript-drop_first_of_group]",
+      "test_stateful::test_run_based_filters[javascript-keep_first_of_run]",
+      "test_stateful::test_run_based_filters[javascript-keep_last_of_run]",
+      "test_stateful::test_run_based_filters[python-drop_first_of_group]",
+      "test_stateful::test_run_based_filters[python-keep_first_of_run]",
+      "test_stateful::test_run_based_filters[python-keep_last_of_run]",
+      "test_stateful::test_run_id_increments_when_value_changes[javascript]",
+      "test_stateful::test_run_id_increments_when_value_changes[python]",
+      "test_stateful::test_segment_id_threshold_crossing_tsv[javascript]",
+      "test_stateful::test_segment_id_threshold_crossing_tsv[python]",
+      "test_stateful::test_session_id_increments_on_marker[javascript]",
+      "test_stateful::test_session_id_increments_on_marker[python]",
+      "test_stateful::test_sliding_window_average_buffer_smaller_than_window[javascript]",
+      "test_stateful::test_sliding_window_average_buffer_smaller_than_window[python]",
+      "test_stateful::test_sliding_window_predicate_count[javascript]",
+      "test_stateful::test_sliding_window_predicate_count[python]",
+      "test_stateful::test_sliding_window_sum_20_with_buffer_8[javascript]",
+      "test_stateful::test_sliding_window_sum_20_with_buffer_8[python]",
+      "test_stateful::test_sliding_window_sum_resume_across_window_tail[javascript-cuts0]",
+      "test_stateful::test_sliding_window_sum_resume_across_window_tail[javascript-cuts1]",
+      "test_stateful::test_sliding_window_sum_resume_across_window_tail[javascript-cuts2]",
+      "test_stateful::test_sliding_window_sum_resume_across_window_tail[javascript-cuts3]",
+      "test_stateful::test_sliding_window_sum_resume_across_window_tail[python-cuts0]",
+      "test_stateful::test_sliding_window_sum_resume_across_window_tail[python-cuts1]",
+      "test_stateful::test_sliding_window_sum_resume_across_window_tail[python-cuts2]",
+      "test_stateful::test_sliding_window_sum_resume_across_window_tail[python-cuts3]"
+    ],
+    "new_tests": 64,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

@@ -1,0 +1,791 @@
+{
+  "agent_explanation": "I've written the acceptance tests for partitioned output in `tests/acceptance/test_partitioned_output.py` (27 tests) and haven't touched any production code. Running the full suite against the current, unchanged code gives **24 failed, 95 passed** in about 12 seconds. All 92 tests from earlier checkpoints still pass.\n\n**The 24 failing tests** all fail for the expected reason: the program doesn't recognise the new flags yet (`unrecognized arguments: --partition-by`, `--max-rows-per-file`, `--max-bytes-per-file`). They cover:\n- **Splitting by row count:** files are globally sorted across parts, including with `--desc`; no empty file at the end when the row count divides evenly; names are zero-padded (`part-00000.csv` \u2026 `part-00011.csv`); every file has a header and LF line endings, and nulls use `--csv-null-literal`.\n- **Splitting by byte size:** each file is filled as far as the limit allows, using exact byte contents; files stay under the limit when it doesn't divide evenly; a single row bigger than the limit gets a file of its own; sizes are counted in UTF-8 bytes.\n- **Both limits together:** one test where the row limit is hit first, one where the byte limit is.\n- **Partitioning by column values:**\n  - one column and two nested columns (`country=US/dt=2024-01-01/`);\n  - sorting within each partition, including `--desc` and a two-column key;\n  - percent-encoding of space, `/`, `%`, `=` and `\u00e9` as `%C3%A9`;\n  - `_null` for missing values;\n  - folder names use the converted value (`007` \u2192 `n=7`, timestamps normalised to UTC with `:` encoded as `%3A`);\n  - splitting by rows or bytes inside each partition;\n  - JSONL input.\n- **Output folder:** an existing empty folder can be used, and no temporary folders are left beside the output after success.\n- **Large input:** 75,000 rows with a 16 MB memory limit, partitioned and split, checking that sort order is stable and the spill directory ends up empty.\n\n**The 3 new tests that already pass:**\n- `test_no_partition_flags_still_writes_single_file`: this behaviour already works today.\n- `test_partitioning_to_stdout_is_error`: it only checks for a non-zero exit and some stderr output. The current code rejects the unknown flag, so this passes without the real check existing.\n- `test_failure_leaves_no_partial_output`: it passes for the same reason, because the program exits before writing anything. Neither of these last two will really test the behaviour until the flags exist.\n\nWhere the spec was ambiguous, the tests assume:\n- percent-encoding uses uppercase hex;\n- partition columns stay in each file's header and rows;\n- if a run fails, the output folder either doesn't exist or is empty.\n\nI left out cases the spec doesn't define, such as empty input or an output folder that already has files in it.",
+  "production_sha256": "c9b54b1a7b7c13cd6072c2ff1e987a9fc284900350ed95d1bd34d2f3340b01aa",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 27 (24 failed for a behavioral reason, 3 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 92 (92 passed).\n- test_partitioned_output::test_max_rows_sharding_globally_sorted \u2014 failed (behavioral): AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n- test_partitioned_output::test_max_rows_exact_multiple_has_no_empty_trailing_file \u2014 failed (behavioral): AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n- test_partitioned_output::test_max_rows_desc_order_across_files \u2014 failed (behavioral): AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n- test_partitioned_output::test_file_names_zero_padded_beyond_ten \u2014 failed (behavioral): AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n- test_partitioned_output::test_sharding_null_literal_and_lf_line_endings \u2014 failed (behavioral): AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n- test_partitioned_output::test_max_bytes_greedy_cutting \u2014 failed (behavioral): AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n- test_partitioned_output::test_max_bytes_limit_not_exceeded_when_not_divisible \u2014 failed (behavioral): AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n- test_partitioned_output::test_max_bytes_oversized_row_gets_own_file \u2014 failed (behavioral): AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n- test_partitioned_output::test_max_bytes_counts_utf8_bytes \u2014 failed (behavioral): AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n- test_partitioned_output::test_rows_and_bytes_rows_limit_hits_first \u2014 failed (behavioral): AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n- test_partitioned_output::test_rows_and_bytes_bytes_limit_hits_first \u2014 failed (behavioral): AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n- test_partitioned_output::test_partition_by_single_column \u2014 failed (behavioral): AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n- test_partitioned_output::test_partition_by_two_columns_nested \u2014 failed (behavioral): AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n- test_partitioned_output::test_partition_sorted_within_partition_desc \u2014 failed (behavioral): AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n- test_partitioned_output::test_partition_by_composite_key_sort_within_partition \u2014 failed (behavioral): AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n- test_partitioned_output::test_partition_values_percent_encoded \u2014 failed (behavioral): AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n- test_partitioned_output::test_null_partition_value_uses_null_segment \u2014 failed (behavioral): AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n- test_partitioned_output::test_partition_values_use_cast_types \u2014 failed (behavioral): AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n- test_partitioned_output::test_partition_with_max_rows_per_partition \u2014 failed (behavioral): AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n- test_partitioned_output::test_partition_with_max_bytes_per_partition \u2014 failed (behavioral): AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n- test_partitioned_output::test_partition_with_jsonl_input \u2014 failed (behavioral): AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n- test_partitioned_output::test_partitioning_to_stdout_is_error \u2014 passed\n- test_partitioned_output::test_existing_empty_output_directory_is_used \u2014 failed (behavioral): AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n- test_partitioned_output::test_no_temp_artifacts_left_beside_output_after_success \u2014 failed (behavioral): AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n- test_partitioned_output::test_failure_leaves_no_partial_output \u2014 passed\n- test_partitioned_output::test_no_partition_flags_still_writes_single_file \u2014 passed\n- test_partitioned_output::test_large_partitioned_sharded_with_small_memory_limit \u2014 failed (behavioral): AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 12.470988374901935,
+    "exit_code": 1,
+    "finished_tests": 119,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_merge_files::test_merge_to_file_sorted_by_int_key",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_output_to_stdout",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_output_uses_lf_line_endings_and_header_first",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_inferred_columns_sorted_lexicographically",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_missing_columns_use_custom_null_literal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_fields_with_commas_and_quotes_roundtrip",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_header_only_input_produces_header",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_desc_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_composite_key_ascending",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_composite_key_desc_applies_to_all_keys",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_stable_sort_for_equal_keys_ascending",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_stable_sort_for_equal_keys_descending",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_nulls_first_in_ascending",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_nulls_last_in_descending",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_nulls_first_with_schema_and_missing_column",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_string_key_sorted_lexicographically",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_float_key_sorted_numerically",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_strict_conflicting_types_fall_back_to_string",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_strict_is_default_inference",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_strict_int_vs_float_conflict_is_string",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_loose_numeric_across_files",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_loose_ignores_empty_strings",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_loose_falls_back_to_string_when_value_unparseable",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_inferred_timestamp_sorted_and_normalized",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_inferred_date_sorted",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_schema_controls_column_order_and_drops_extras",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_schema_missing_column_uses_null_literal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_schema_int_key_sorts_numerically",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_schema_string_key_sorts_lexicographically",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_schema_timestamp_normalized_to_utc",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_schema_timestamp_key_sorts_by_instant",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_schema_composite_desc_ts_id",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_schema_date_stays_iso",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_schema_bool_accepts_1_0_and_words",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_key_missing_from_schema_is_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_key_missing_from_inferred_schema_is_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_on_type_error_coerce_null_is_default",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_on_type_error_coerce_null_with_null_literal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_on_type_error_keep_string",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_on_type_error_fail",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_on_type_error_fail_valid_data_succeeds",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_bad_date_coerced_to_null",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_bad_timestamp_fail",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_custom_quotechar_input",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_custom_escapechar_input",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_large_input_small_memory_limit_sorted_and_stable",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_temp_dir_cleaned_up_after_failure",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge_files::test_temp_dir_cleaned_up_after_success",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_jsonl_merged_with_csv_union_columns_sorted",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_jsonl_blank_and_whitespace_lines_ignored",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_ndjson_extension_detected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_jsonl_null_and_missing_use_null_literal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_jsonl_keys_are_case_sensitive",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_jsonl_integer_numbers_sort_numerically",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_jsonl_float_numbers_sort_numerically",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_jsonl_nested_object_is_error_6",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_jsonl_array_value_is_error_6",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_jsonl_gz_auto_detected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_jsonl_with_schema_casts_and_fills",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_jsonl_bool_values_cast_to_bool",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_jsonl_cast_failure_fail_policy",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_jsonl_cast_failure_coerce_and_keep",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_tsv_basic_merge_with_csv",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_tsv_has_no_quoting",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_tsv_empty_cell_is_null",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_tsv_forced_input_format_on_other_extension",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_tsv_gz_forced_format_and_compression_desc",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_tsv_extra_tab_in_row_is_error_5",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_csv_gz_auto_detected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_forced_csv_format_on_unknown_extension",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_forced_jsonl_format_on_unknown_extension",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_unknown_extension_not_parquet_is_error_2",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_forced_gzip_on_plain_file_is_error_5",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_compression_none_reads_plain_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_parquet_detected_by_magic_bytes_on_ambiguous_extension",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_parquet_basic_typed_values",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_parquet_multiple_row_groups_low_memory",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_parquet_nested_schema_is_error_6",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_parquet_timestamp_column_sorted_with_csv",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_mixed_csv_jsonl_parquet_composite_key",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_stable_sort_across_mixed_sources",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_no_deduplication_across_sources",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_key_missing_from_schema_is_error_3",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_schema_with_parquet_extra_columns_ignored",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_schema_strategy_union_int_and_float_becomes_float",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_schema_strategy_consensus_majority_type_wins",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_schema_strategy_authoritative_prefers_typed_source",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_failed_run_leaves_existing_output_untouched",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_output_file_written_for_mixed_inputs",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parquet_reader_unit::test_snappy_literal_and_overlapping_copy",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parquet_reader_unit::test_rle_hybrid_run_and_bitpacked",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parquet_reader_unit::test_dictionary_encoded_column",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_partitioned_output::test_max_rows_sharding_globally_sorted",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_MB]\n                      ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_partitioned_output::test_max_rows_exact_multiple_has_no_empty_trailing_file",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_MB]\n                      ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_partitioned_output::test_max_rows_desc_order_across_files",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_MB]\n                      ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_partitioned_output::test_file_names_zero_padded_beyond_ten",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_MB]\n                      ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_partitioned_output::test_sharding_null_literal_and_lf_line_endings",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_MB]\n                      ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_partitioned_output::test_max_bytes_greedy_cutting",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_MB]\n                      ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_partitioned_output::test_max_bytes_limit_not_exceeded_when_not_divisible",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_MB]\n                      ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_partitioned_output::test_max_bytes_oversized_row_gets_own_file",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_MB]\n                      ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_partitioned_output::test_max_bytes_counts_utf8_bytes",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_MB]\n                      ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_partitioned_output::test_rows_and_bytes_rows_limit_hits_first",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_MB]\n                      ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_partitioned_output::test_rows_and_bytes_bytes_limit_hits_first",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_MB]\n                      ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_partitioned_output::test_partition_by_single_column",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_MB]\n                      ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_partitioned_output::test_partition_by_two_columns_nested",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_MB]\n                      ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_partitioned_output::test_partition_sorted_within_partition_desc",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_MB]\n                      ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_partitioned_output::test_partition_by_composite_key_sort_within_partition",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_MB]\n                      ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_partitioned_output::test_partition_values_percent_encoded",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_MB]\n                      ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_partitioned_output::test_null_partition_value_uses_null_segment",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_MB]\n                      ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_partitioned_output::test_partition_values_use_cast_types",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_MB]\n                      ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_partitioned_output::test_partition_with_max_rows_per_partition",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_MB]\n                      ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_partitioned_output::test_partition_with_max_bytes_per_partition",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_MB]\n                      ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_partitioned_output::test_partition_with_jsonl_input",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_MB]\n                      ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_partitioned_output::test_partitioning_to_stdout_is_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_partitioned_output::test_existing_empty_output_directory_is_used",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_MB]\n                      ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_partitioned_output::test_no_temp_artifacts_left_beside_output_after_success",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_MB]\n                      ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_partitioned_output::test_failure_leaves_no_partial_output",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_partitioned_output::test_no_partition_flags_still_writes_single_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_partitioned_output::test_large_partitioned_sharded_with_small_memory_limit",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_MB]\n                      ",
+        "outcome": "failed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/test_partitioned_output.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 92,
+    "existing_tests": 92,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 24,
+    "new_passed": 3,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_partitioned_output::test_existing_empty_output_directory_is_used",
+      "test_partitioned_output::test_failure_leaves_no_partial_output",
+      "test_partitioned_output::test_file_names_zero_padded_beyond_ten",
+      "test_partitioned_output::test_large_partitioned_sharded_with_small_memory_limit",
+      "test_partitioned_output::test_max_bytes_counts_utf8_bytes",
+      "test_partitioned_output::test_max_bytes_greedy_cutting",
+      "test_partitioned_output::test_max_bytes_limit_not_exceeded_when_not_divisible",
+      "test_partitioned_output::test_max_bytes_oversized_row_gets_own_file",
+      "test_partitioned_output::test_max_rows_desc_order_across_files",
+      "test_partitioned_output::test_max_rows_exact_multiple_has_no_empty_trailing_file",
+      "test_partitioned_output::test_max_rows_sharding_globally_sorted",
+      "test_partitioned_output::test_no_partition_flags_still_writes_single_file",
+      "test_partitioned_output::test_no_temp_artifacts_left_beside_output_after_success",
+      "test_partitioned_output::test_null_partition_value_uses_null_segment",
+      "test_partitioned_output::test_partition_by_composite_key_sort_within_partition",
+      "test_partitioned_output::test_partition_by_single_column",
+      "test_partitioned_output::test_partition_by_two_columns_nested",
+      "test_partitioned_output::test_partition_sorted_within_partition_desc",
+      "test_partitioned_output::test_partition_values_percent_encoded",
+      "test_partitioned_output::test_partition_values_use_cast_types",
+      "test_partitioned_output::test_partition_with_jsonl_input",
+      "test_partitioned_output::test_partition_with_max_bytes_per_partition",
+      "test_partitioned_output::test_partition_with_max_rows_per_partition",
+      "test_partitioned_output::test_partitioning_to_stdout_is_error",
+      "test_partitioned_output::test_rows_and_bytes_bytes_limit_hits_first",
+      "test_partitioned_output::test_rows_and_bytes_rows_limit_hits_first",
+      "test_partitioned_output::test_sharding_null_literal_and_lf_line_endings"
+    ],
+    "new_tests": 27,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

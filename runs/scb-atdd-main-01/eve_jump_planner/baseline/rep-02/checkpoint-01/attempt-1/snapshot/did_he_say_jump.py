@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+"""Jump Freighter route planner."""
+import argparse
+import bz2
+import csv
+import heapq
+import math
+import os
+import sys
+from collections import deque
+
+LY_M = 9460730472580800.0
+POCHVEN_REGION = 10000070
+ZARZAKH_ID = 30100000
+MAX_FATIGUE = 300.0
+MAX_COOLDOWN = 30.0
+EPS = 1e-9
+
+
+def fail(msg):
+    print(f"ERROR: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def open_csv(sde, name):
+    for cand in (name + ".bz2", name):
+        p = os.path.join(sde, cand)
+        if os.path.exists(p):
+            if p.endswith(".bz2"):
+                return bz2.open(p, "rt", encoding="utf-8", newline="")
+            return open(p, "r", encoding="utf-8", newline="")
+    fail(f"missing SDE file {name}")
+
+
+def round_sec(sec):
+    return math.floor(sec * 10 + 0.5) / 10
+
+
+def load(sde):
+    systems = {}
+    with open_csv(sde, "mapSolarSystems.csv") as f:
+        for r in csv.DictReader(f):
+            try:
+                sid = int(r["solarSystemID"])
+                sec = float(r["security"])
+                systems[sid] = {
+                    "name": r["solarSystemName"],
+                    "region": int(r["regionID"]),
+                    "pos": (float(r["x"]) / LY_M, float(r["y"]) / LY_M,
+                            float(r["z"]) / LY_M),
+                    "sec": sec,
+                }
+            except (ValueError, KeyError):
+                continue
+    stations = {}
+    sys_stations = {}
+    with open_csv(sde, "staStations.csv") as f:
+        for r in csv.DictReader(f):
+            try:
+                sid = int(r["solarSystemID"])
+            except (ValueError, KeyError):
+                continue
+            name = r["stationName"]
+            stations[name] = sid
+            sys_stations.setdefault(sid, []).append(name)
+    return systems, stations, sys_stations
+
+
+def is_valid_dest(sysinfo, sid):
+    if sid == ZARZAKH_ID or sysinfo["name"] == "Zarzakh":
+        return False
+    if sysinfo["region"] == POCHVEN_REGION:
+        return False
+    if sysinfo["region"] >= 11000000:  # wormhole space
+        return False
+    if round_sec(sysinfo["sec"]) >= 0.5:
+        return False
+    return True
+
+
+def dist(a, b):
+    return math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2)
+
+
+def apply_jump(tf, tc, d, reduction):
+    eff = d * (1.0 - reduction / 100.0)
+    if tf <= 0 and tc <= 0:
+        ntf = 10.0 * (1.0 + eff)
+        ntc = 1.0 + eff
+    else:
+        ntf = max(tf, 10.0) * (1.0 + eff)
+        ntc = tf / 10.0
+    ntf = min(max(ntf, 0.0), MAX_FATIGUE)
+    ntc = min(max(ntc, 0.0), MAX_COOLDOWN)
+    return ntf, ntc
+
+
+def ceil_minutes(m):
+    v = math.ceil(m - EPS) if m > 0 else 0
+    return max(v, 0)
+
+
+def fmt_hm(m):
+    v = ceil_minutes(m)
+    return f"{v // 60:02d}:{v % 60:02d}"
+
+
+def plan(systems, start_sys, end_sys, nodes, rng):
+    """Return best path as list of system ids."""
+    if start_sys == end_sys:
+        return [start_sys]
+    pos = {s: systems[s]["pos"] for s in nodes | {start_sys}}
+    grid = {}
+    for t in nodes:
+        p = pos[t]
+        key = (math.floor(p[0] / rng), math.floor(p[1] / rng), math.floor(p[2] / rng))
+        grid.setdefault(key, []).append(t)
+    neigh_cache = {}
+
+    def neighbors(s):
+        if s not in neigh_cache:
+            p = pos[s]
+            cx, cy, cz = (math.floor(p[0] / rng), math.floor(p[1] / rng),
+                          math.floor(p[2] / rng))
+            cands = []
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    for dz in (-1, 0, 1):
+                        cands.extend(grid.get((cx + dx, cy + dy, cz + dz), ()))
+            out = []
+            for t in cands:
+                if t == s:
+                    continue
+                d = dist(p, pos[t])
+                if d <= rng:
+                    out.append((t, d))
+            neigh_cache[s] = out
+        return neigh_cache[s]
+
+    # BFS from start
+    ds = {start_sys: 0}
+    q = deque([start_sys])
+    while q:
+        s = q.popleft()
+        if s == end_sys:
+            break
+        for t, _ in neighbors(s):
+            if t not in ds:
+                ds[t] = ds[s] + 1
+                q.append(t)
+    if end_sys not in ds:
+        return None
+    K = ds[end_sys]
+    # BFS from end (symmetric graph), limited to depth K
+    de = {end_sys: 0}
+    q = deque([end_sys])
+    while q:
+        s = q.popleft()
+        if de[s] >= K:
+            continue
+        for t, _ in neighbors(s) if s in nodes else []:
+            if t not in de:
+                de[t] = de[s] + 1
+                q.append(t)
+    # Start may not be a node (e.g. highsec); its neighbors computed from pos.
+    # Layered DAG: node at layer i must have ds==i and de==K-i.
+    # labels: per node list of (wait, tf, tc, ly, names, path)
+    labels = {start_sys: [(0.0, 0.0, 0.0, 0.0, (), (start_sys,))]}
+    layer = [start_sys]
+    for i in range(K):
+        nxt = {}
+        for s in layer:
+            for t, d in neighbors(s):
+                if ds.get(t) != i + 1 or de.get(t) != K - i - 1:
+                    continue
+                for (w, tf, tc, ly, names, path) in labels[s]:
+                    # wait for cooldown before jumping
+                    w2 = w + tc
+                    tf_pre = max(tf - tc, 0.0)
+                    ntf, ntc = apply_jump(tf_pre, 0.0, d, REDUCTION[0])
+                    lab = (w2, ntf, ntc, ly + d, names + (systems[t]["name"],),
+                           path + (t,))
+                    nxt.setdefault(t, []).append(lab)
+        layer = list(nxt.keys())
+        for t in layer:
+            labels[t] = prune(nxt[t])
+    best = min(labels[end_sys], key=lambda l: (ceil_minutes(l[0]), l[3], l[4]))
+    return list(best[5])
+
+
+def prune(labs):
+    labs.sort(key=lambda l: (ceil_minutes(l[0]), l[3], l[4], l[0], l[1], l[2]))
+    kept = []
+    for l in labs:
+        dominated = False
+        for k in kept:
+            if (k[0] <= l[0] + EPS and k[1] <= l[1] + EPS and k[2] <= l[2] + EPS
+                    and k[3] <= l[3] + EPS):
+                dominated = True
+                break
+        if not dominated:
+            kept.append(l)
+    return kept
+
+
+REDUCTION = [90]
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--start", required=True)
+    ap.add_argument("--end", required=True)
+    ap.add_argument("--sde", required=True)
+    ap.add_argument("--range", type=int, default=10)
+    ap.add_argument("--fuel", type=int, default=10000)
+    ap.add_argument("--reduction", type=int, default=90)
+    args = ap.parse_args()
+
+    if not 5 <= args.range <= 10:
+        fail("--range must be in [5,10]")
+    if not 1 <= args.fuel <= 10000:
+        fail("--fuel must be in [1,10000]")
+    if not 0 <= args.reduction <= 100:
+        fail("--reduction must be in [0,100]")
+    if not os.path.isdir(args.sde):
+        fail("SDE directory not found")
+    REDUCTION[0] = args.reduction
+
+    systems, stations, sys_stations = load(args.sde)
+    if args.start not in stations:
+        fail(f"start station '{args.start}' not found")
+    if args.end not in stations:
+        fail(f"end station '{args.end}' not found")
+    start_sys = stations[args.start]
+    end_sys = stations[args.end]
+    if start_sys not in systems or end_sys not in systems:
+        fail("station system not found")
+    if not is_valid_dest(systems[end_sys], end_sys):
+        fail(f"end station '{args.end}' is not in a valid jump destination system")
+
+    nodes = {s for s in sys_stations if s in systems and is_valid_dest(systems[s], s)}
+    path = plan(systems, start_sys, end_sys, nodes, float(args.range))
+    if path is None:
+        fail("no route found")
+
+    out = [f"START: {args.start}"]
+    tf = tc = 0.0
+    wait = 0.0
+    total_ly = 0.0
+    total_iso = 0
+    for i in range(1, len(path)):
+        a, b = path[i - 1], path[i]
+        d = dist(systems[a]["pos"], systems[b]["pos"])
+        if tc > 0:
+            wait += tc
+            tf = max(tf - tc, 0.0)
+            tc = 0.0
+        tf, tc = apply_jump(tf, tc, d, args.reduction)
+        total_ly += d
+        iso_k = math.ceil(d * args.fuel / 1000.0 - EPS)
+        total_iso += iso_k
+        if b == end_sys:
+            station = args.end
+        else:
+            station = sorted(sys_stations[b])[0]
+        out.append("UNDOCK")
+        out.append(f"JUMP {d:.2f} LY: {systems[b]['name']} ({iso_k:,}K isotopes)")
+        out.append(f"DOCK: {station}")
+    out.append("SUMMARY:")
+    out.append(f"  End Cooldown: {fmt_hm(tc)}")
+    out.append(f"  End Fatigue: {fmt_hm(tf)}")
+    out.append(f"  Isotopes Used: {total_iso:,}K")
+    out.append(f"  Time Waiting: {fmt_hm(wait)}")
+    out.append(f"  Total LY: {total_ly:.2f}")
+    print("\n".join(out))
+
+
+if __name__ == "__main__":
+    main()

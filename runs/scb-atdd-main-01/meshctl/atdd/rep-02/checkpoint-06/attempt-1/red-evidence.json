@@ -1,0 +1,2073 @@
+{
+  "agent_explanation": "I wrote the acceptance tests for this checkpoint in `tests/acceptance/test_migration.py`. I ran the full suite twice against the unchanged code and got the same result both times: **39 failed, 289 passed**. All 39 failures are new tests, and each fails because the feature isn't built yet. Every test from earlier checkpoints still passes.\n\n**Changes to earlier tests.** Several old tests used runtime versions that the catalog now rejects (`1.2.3`, `2.0.0`, `1.0.0`, `3.4.5`, `0.0.0`, `10.20.30`). I changed them to listed versions (`3.1.1` / `4.0.0`) in `test_meshctl.py` and `test_update_lifecycle.py`. One of those, `test_update_partial_keeps_omitted_fields`, now goes from `3.1.1` to `4.0.0`, so it starts a FullStop migration. Its assertions on how the fields merge still hold.\n\n**New tests that fail as expected (39):**\n- **Catalog:**\n  - Unlisted versions (`1.0.0`, `0.0.0`, `99.0.0`) are rejected on create and update.\n  - `3.1.0` is rejected with the exact \"is skipped\" message.\n  - `3.0.0` is accepted with the exact deprecation warning and exit code 0, on create and on first assignment through update.\n- **Strategies:** `LiveMigration` and `RollingPatch` are accepted, and the strategy can be changed when no migration is active. Today the code accepts only `FullStop`.\n- **Downgrades:** the exact downgrade message is returned for all three strategies, nothing is saved, and no warning is shown when the target is the deprecated `3.0.0`.\n- **FullStop migration:** an upgrade adds the `Migration` condition and sets `status.migration` to `{sourceRuntime, stage: \"Migrate\", targetRuntime}` with `stable` false. One `mesh migrate` completes it, and a second one fails with \"no active migration\".\n- **`mesh migrate` errors:** a missing mesh gives `not_found`; a mesh with no migration, or no runtime, gives the exact `status.migration` message.\n- **RollingPatch:**\n  - `3.1.1` to `4.0.0` is rejected.\n  - `3.0.0` to `3.1.1` breaks both rules and must report at least two different `spec.runtime` errors.\n  - Those errors are collected together with unrelated errors.\n- **LiveMigration:**\n  - Adding `spec.regions` during a version change gives the exact \"multi-region\" error.\n  - The migration has several stages: the first `mesh migrate` doesn't finish it, each step moves to a different stage, and it must complete within 20 steps.\n  - Rolling back to the source version clears the migration, including after a stage has advanced.\n- **Updates during a migration:**\n  - Changing the runtime is rejected with the exact message, including a FullStop rollback attempt.\n  - Changing the strategy is rejected with the exact message, and both errors are reported when both change.\n  - Changes to other fields are allowed, and resubmitting the same runtime and strategy is accepted.\n- **Stability:** `stable` is false during a migration (in update, describe and list output) and true after it completes.\n\n**New tests that already pass (12):** these cover behaviour the current code already has, and they guard against regressions:\n- supported versions are accepted with no warnings;\n- no warnings appear when there are errors;\n- a mesh with no runtime skips the catalog;\n- first assignment doesn't start a migration;\n- `FullStop` is accepted and is the default;\n- invalid strategy values are rejected on create and update.\n\n**Assumptions to check in the implementation phase:**\n- **Version lists:** the \"unknown\" versions are chosen to avoid any the \"...\" in the catalog table might cover. The tests rely only on `3.0.0`, `3.1.0`, `3.1.1` and `4.0.0`.\n- **Warning placement:** warnings are expected as a top-level `warnings` key in the success output. When there are none, the key may be missing or an empty list.\n- **Regions shape:** the spec doesn't define `spec.regions`, so the tests use a list of `{name: ...}` entries. They check only that the multi-region error is present, so other errors about regions won't break them.",
+  "production_sha256": "0de98521e9a65c3a2f6327596f42906814a7c946b8a49aaeae0dea17e9a10461",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 53 (39 failed for a behavioral reason, 14 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 275 (275 passed).\n- test_meshctl::test_valid_runtime[3.1.1] \u2014 passed\n- test_meshctl::test_valid_runtime[4.0.0] \u2014 passed\n- test_migration::test_catalog_supported_accepted_without_warnings[3.1.1] \u2014 passed\n- test_migration::test_catalog_supported_accepted_without_warnings[4.0.0] \u2014 passed\n- test_migration::test_catalog_unknown_version_rejected_on_create[1.0.0] \u2014 failed (behavioral): assert 0 != 0\n- test_migration::test_catalog_unknown_version_rejected_on_create[0.0.0] \u2014 failed (behavioral): assert 0 != 0\n- test_migration::test_catalog_unknown_version_rejected_on_create[99.0.0] \u2014 failed (behavioral): assert 0 != 0\n- test_migration::test_catalog_skipped_rejected_on_create \u2014 failed (behavioral): assert 0 != 0\n- test_migration::test_catalog_deprecated_accepted_with_warning_on_create \u2014 failed (behavioral): KeyError: 'warnings'\n- test_migration::test_deprecated_no_warning_when_errors \u2014 passed\n- test_migration::test_no_runtime_skips_catalog \u2014 passed\n- test_migration::test_catalog_unknown_version_rejected_on_update \u2014 failed (behavioral): AssertionError: {'metadata': {'name': 'unku'}, 'spec': {'access': {'authentication': {'digestAlgorithm': 'SHA-256', 'enabled': True}, ...ype': 'PrechecksPassed'\n- test_migration::test_catalog_skipped_rejected_on_update \u2014 failed (behavioral): assert 0 != 0\n- test_migration::test_first_assignment_on_update_no_migration \u2014 passed\n- test_migration::test_first_assignment_deprecated_on_update_warns \u2014 failed (behavioral): KeyError: 'warnings'\n- test_migration::test_strategy_values_accepted[FullStop] \u2014 passed\n- test_migration::test_strategy_values_accepted[LiveMigration] \u2014 failed (behavioral): AssertionError: {'errors': [{'field': 'spec.migration.strategy', 'message': 'spec.migration.strategy must be \"FullStop\"', 'type': 'invalid'}]}\n- test_migration::test_strategy_values_accepted[RollingPatch] \u2014 failed (behavioral): AssertionError: {'errors': [{'field': 'spec.migration.strategy', 'message': 'spec.migration.strategy must be \"FullStop\"', 'type': 'invalid'}]}\n- test_migration::test_strategy_default_full_stop \u2014 passed\n- test_migration::test_strategy_invalid[Rolling] \u2014 passed\n- test_migration::test_strategy_invalid[livemigration] \u2014 passed\n- test_migration::test_strategy_invalid[Live] \u2014 passed\n- test_migration::test_strategy_invalid[BlueGreen] \u2014 passed\n- test_migration::test_strategy_invalid_on_update \u2014 passed\n- test_migration::test_strategy_change_without_migration_allowed \u2014 failed (behavioral): AssertionError: {'errors': [{'field': 'spec.migration.strategy', 'message': 'spec.migration.strategy must be \"FullStop\"', 'type': 'invalid'}]}\n- test_migration::test_downgrade_forbidden[FullStop] \u2014 failed (behavioral): assert 0 != 0\n- test_migration::test_downgrade_forbidden[LiveMigration] \u2014 failed (behavioral): AssertionError: {'errors': [{'field': 'spec.migration.strategy', 'message': 'spec.migration.strategy must be \"FullStop\"', 'type': 'invalid'}]}\n- test_migration::test_downgrade_forbidden[RollingPatch] \u2014 failed (behavioral): AssertionError: {'errors': [{'field': 'spec.migration.strategy', 'message': 'spec.migration.strategy must be \"FullStop\"', 'type': 'invalid'}]}\n- test_migration::test_downgrade_to_deprecated_forbidden_no_warning \u2014 failed (behavioral): AssertionError: {'metadata': {'name': 'downd'}, 'spec': {'access': {'authentication': {'digestAlgorithm': 'SHA-256', 'enabled': True},...ype': 'PrechecksPassed'\n- test_migration::test_full_stop_upgrade_starts_migration \u2014 failed (behavioral): KeyError: 'Migration'\n- test_migration::test_full_stop_from_deprecated_upgrade \u2014 failed (behavioral): KeyError: 'Migration'\n- test_migration::test_full_stop_migrate_completes \u2014 failed (behavioral): AssertionError: {\n- test_migration::test_migrate_twice_errors_after_completion \u2014 failed (behavioral): AssertionError: {'errors': [{'field': '', 'message': 'usage: meshctl.py mesh <create -f PATH|update -f PATH|list|describe NAME|delete NAME>', 'type': 'invalid'}\n- test_migration::test_migrate_missing_mesh \u2014 failed (behavioral): AssertionError: {'errors': [{'field': '', 'message': 'usage: meshctl.py mesh <create -f PATH|update -f PATH|list|describe NAME|delete NAME>', 'type': 'invalid'}\n- test_migration::test_migrate_no_active_migration \u2014 failed (behavioral): AssertionError: {'errors': [{'field': '', 'message': 'usage: meshctl.py mesh <create -f PATH|update -f PATH|list|describe NAME|delete NAME>', 'type': 'invalid'}\n- test_migration::test_migrate_no_runtime \u2014 failed (behavioral): AssertionError: {'errors': [{'field': '', 'message': 'usage: meshctl.py mesh <create -f PATH|update -f PATH|list|describe NAME|delete NAME>', 'type': 'invalid'}\n- test_migration::test_rolling_patch_minor_change_rejected \u2014 failed (behavioral): AssertionError: {'errors': [{'field': 'spec.migration.strategy', 'message': 'spec.migration.strategy must be \"FullStop\"', 'type': 'invalid'}]}\n- ... 16 more",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 24.589602666907012,
+    "exit_code": 1,
+    "finished_tests": 328,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_meshctl::test_create_minimal_applies_defaults",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_create_without_spec_key_applies_defaults",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_create_full_spec_preserved",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_memory_request_defaults_to_limit",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_cpu_request_defaults_to_limit",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_request_equal_to_limit_ok",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_valid_memory_quantities[0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_valid_memory_quantities[1048576]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_valid_memory_quantities[1Ki]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_valid_memory_quantities[100Mi]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_valid_memory_quantities[3Gi]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_valid_memory_quantities[1Ti]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_valid_names[ab]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_valid_names[a1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_valid_names[my-mesh-01]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_valid_names[0abc]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_valid_names[a--b]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_valid_runtime[3.1.1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_valid_runtime[4.0.0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_name_required[spec: {}\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_name_required[metadata: {}\\nspec: {}\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_name_required[metadata:\\n  name:\\nspec: {}\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_name_required[metadata:\\n  name: ''\\nspec: {}\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_name_invalid[a]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_name_invalid[-ab]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_name_invalid[ab-]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_name_invalid[Abc]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_name_invalid[my_mesh]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_name_invalid[my.mesh]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_name_invalid[has space]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_name_invalid[UPPER]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_instances_invalid[-1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_instances_invalid[1.5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_instances_invalid['3']",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_instances_invalid[abc]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_instances_invalid[true]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_runtime_invalid[1.2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_runtime_invalid[1.2.3.4]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_runtime_invalid[a.b.c]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_runtime_invalid[1.-2.3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_runtime_invalid[v1.2.3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_runtime_invalid[1..3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_runtime_invalid[]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_memory_limit_required",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_cpu_limit_required",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_memory_limit_invalid[1GB]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_memory_limit_invalid[1G]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_memory_limit_invalid[-1Gi]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_memory_limit_invalid[1.5Gi]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_memory_limit_invalid[abc]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_memory_limit_invalid[1Pi]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_memory_limit_invalid[1gi]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_memory_limit_invalid[Mi]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_memory_request_invalid",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_cpu_limit_invalid[1.5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_cpu_limit_invalid[-1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_cpu_limit_invalid[100M]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_cpu_limit_invalid[abc]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_cpu_limit_invalid[m]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_cpu_limit_invalid[1 m]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_cpu_request_invalid",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_memory_request_exceeds_limit",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_memory_request_exceeds_limit_plain_bytes",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_cpu_request_exceeds_limit",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_migration_strategy_invalid",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_autoscaling_forbidden_top",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_autoscaling_forbidden_nested",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_multiple_errors_reported",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_invalid_create_not_persisted",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_parse_error_bad_yaml",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_parse_error_missing_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_parse_error_not_mapping",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_duplicate_create",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_describe_returns_full_resource",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_describe_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_list_empty",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_list_sorted",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_delete",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_delete_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_meshctl::test_recreate_after_delete",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migration::test_catalog_supported_accepted_without_warnings[3.1.1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migration::test_catalog_supported_accepted_without_warnings[4.0.0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migration::test_catalog_unknown_version_rejected_on_create[1.0.0]",
+        "kind": "behavioral",
+        "message": "assert 0 != 0\n +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-zthubcs4/venv/bin/pyth...,\\n      \"starting\": 0,\\n      \"stopped\": 0\\n    },\\n    \"stable\": true,\\n    \"state\": \"Running\"\\n  }\\n}\\n', stderr='').returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migration::test_catalog_unknown_version_rejected_on_create[0.0.0]",
+        "kind": "behavioral",
+        "message": "assert 0 != 0\n +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-zthubcs4/venv/bin/pyth...,\\n      \"starting\": 0,\\n      \"stopped\": 0\\n    },\\n    \"stable\": true,\\n    \"state\": \"Running\"\\n  }\\n}\\n', stderr='').returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migration::test_catalog_unknown_version_rejected_on_create[99.0.0]",
+        "kind": "behavioral",
+        "message": "assert 0 != 0\n +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-zthubcs4/venv/bin/pyth...,\\n      \"starting\": 0,\\n      \"stopped\": 0\\n    },\\n    \"stable\": true,\\n    \"state\": \"Running\"\\n  }\\n}\\n', stderr='').returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migration::test_catalog_skipped_rejected_on_create",
+        "kind": "behavioral",
+        "message": "assert 0 != 0\n +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-zthubcs4/venv/bin/pyth...,\\n      \"starting\": 0,\\n      \"stopped\": 0\\n    },\\n    \"stable\": true,\\n    \"state\": \"Running\"\\n  }\\n}\\n', stderr='').returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migration::test_catalog_deprecated_accepted_with_warning_on_create",
+        "kind": "behavioral",
+        "message": "KeyError: 'warnings'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migration::test_deprecated_no_warning_when_errors",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migration::test_no_runtime_skips_catalog",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migration::test_catalog_unknown_version_rejected_on_update",
+        "kind": "behavioral",
+        "message": "AssertionError: {'metadata': {'name': 'unku'}, 'spec': {'access': {'authentication': {'digestAlgorithm': 'SHA-256', 'enabled': True}, ...ype': 'PrechecksPassed'}], 'instances': {'ready': 1, 'starting': 0, 'stopped': 0}, 'stable': True, 'state': 'Running'}}\nassert (True and 'errors' in {'metadata': {",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migration::test_catalog_skipped_rejected_on_update",
+        "kind": "behavioral",
+        "message": "assert 0 != 0\n +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-zthubcs4/venv/bin/pyth...,\\n      \"starting\": 0,\\n      \"stopped\": 0\\n    },\\n    \"stable\": true,\\n    \"state\": \"Running\"\\n  }\\n}\\n', stderr='').returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migration::test_first_assignment_on_update_no_migration",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migration::test_first_assignment_deprecated_on_update_warns",
+        "kind": "behavioral",
+        "message": "KeyError: 'warnings'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migration::test_strategy_values_accepted[FullStop]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migration::test_strategy_values_accepted[LiveMigration]",
+        "kind": "behavioral",
+        "message": "AssertionError: {'errors': [{'field': 'spec.migration.strategy', 'message': 'spec.migration.strategy must be \"FullStop\"', 'type': 'invalid'}]}\nassert (True and 'errors' not in {'errors': [{'field': 'spec.migration.strategy', 'message': 'spec.migration.strategy must be \"FullStop\"', 'type': 'invalid'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migration::test_strategy_values_accepted[RollingPatch]",
+        "kind": "behavioral",
+        "message": "AssertionError: {'errors': [{'field': 'spec.migration.strategy', 'message': 'spec.migration.strategy must be \"FullStop\"', 'type': 'invalid'}]}\nassert (True and 'errors' not in {'errors': [{'field': 'spec.migration.strategy', 'message': 'spec.migration.strategy must be \"FullStop\"', 'type': 'invalid'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migration::test_strategy_default_full_stop",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migration::test_strategy_invalid[Rolling]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migration::test_strategy_invalid[livemigration]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migration::test_strategy_invalid[Live]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migration::test_strategy_invalid[BlueGreen]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migration::test_strategy_invalid_on_update",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migration::test_strategy_change_without_migration_allowed",
+        "kind": "behavioral",
+        "message": "AssertionError: {'errors': [{'field': 'spec.migration.strategy', 'message': 'spec.migration.strategy must be \"FullStop\"', 'type': 'invalid'}]}\nassert (True and 'errors' not in {'errors': [{'field': 'spec.migration.strategy', 'message': 'spec.migration.strategy must be \"FullStop\"', 'type': 'invalid'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migration::test_downgrade_forbidden[FullStop]",
+        "kind": "behavioral",
+        "message": "assert 0 != 0\n +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-zthubcs4/venv/bin/pyth...,\\n      \"starting\": 0,\\n      \"stopped\": 0\\n    },\\n    \"stable\": true,\\n    \"state\": \"Running\"\\n  }\\n}\\n', stderr='').returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migration::test_downgrade_forbidden[LiveMigration]",
+        "kind": "behavioral",
+        "message": "AssertionError: {'errors': [{'field': 'spec.migration.strategy', 'message': 'spec.migration.strategy must be \"FullStop\"', 'type': 'invalid'}]}\nassert (True and 'errors' not in {'errors': [{'field': 'spec.migration.strategy', 'message': 'spec.migration.strategy must be \"FullStop\"', 'type': 'invalid'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migration::test_downgrade_forbidden[RollingPatch]",
+        "kind": "behavioral",
+        "message": "AssertionError: {'errors': [{'field': 'spec.migration.strategy', 'message': 'spec.migration.strategy must be \"FullStop\"', 'type': 'invalid'}]}\nassert (True and 'errors' not in {'errors': [{'field': 'spec.migration.strategy', 'message': 'spec.migration.strategy must be \"FullStop\"', 'type': 'invalid'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migration::test_downgrade_to_deprecated_forbidden_no_warning",
+        "kind": "behavioral",
+        "message": "AssertionError: {'metadata': {'name': 'downd'}, 'spec': {'access': {'authentication': {'digestAlgorithm': 'SHA-256', 'enabled': True},...ype': 'PrechecksPassed'}], 'instances': {'ready': 1, 'starting': 0, 'stopped': 0}, 'stable': True, 'state': 'Running'}}\nassert (True and 'errors' in {'metadata': {",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migration::test_full_stop_upgrade_starts_migration",
+        "kind": "behavioral",
+        "message": "KeyError: 'Migration'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migration::test_full_stop_from_deprecated_upgrade",
+        "kind": "behavioral",
+        "message": "KeyError: 'Migration'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migration::test_full_stop_migrate_completes",
+        "kind": "behavioral",
+        "message": "AssertionError: {\n    \"errors\": [\n      {\n        \"field\": \"\",\n        \"message\": \"usage: meshctl.py mesh <create -f PATH|update -f PATH|list|describe NAME|delete NAME>\",\n        \"type\": \"invalid\"\n      }\n    ]\n  }\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzp",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migration::test_migrate_twice_errors_after_completion",
+        "kind": "behavioral",
+        "message": "AssertionError: {'errors': [{'field': '', 'message': 'usage: meshctl.py mesh <create -f PATH|update -f PATH|list|describe NAME|delete NAME>', 'type': 'invalid'}]}\nassert (True and 'errors' not in {'errors': [{'field': '', 'message': 'usage: meshctl.py mesh <create -f PATH|update -f PATH|list|describ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migration::test_migrate_missing_mesh",
+        "kind": "behavioral",
+        "message": "AssertionError: {'errors': [{'field': '', 'message': 'usage: meshctl.py mesh <create -f PATH|update -f PATH|list|describe NAME|delete NAME>', 'type': 'invalid'}]}\nassert False\n +  where False = has_error({'errors': [{'field': '', 'message': 'usage: meshctl.py mesh <create -f PATH|update -f PATH|list",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migration::test_migrate_no_active_migration",
+        "kind": "behavioral",
+        "message": "AssertionError: {'errors': [{'field': '', 'message': 'usage: meshctl.py mesh <create -f PATH|update -f PATH|list|describe NAME|delete NAME>', 'type': 'invalid'}]}\nassert \"no active migration for mesh 'idle'\" in []\n +  where [] = messages({'errors': [{'field': '', 'message': 'usage: meshctl.py mesh <",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migration::test_migrate_no_runtime",
+        "kind": "behavioral",
+        "message": "AssertionError: {'errors': [{'field': '', 'message': 'usage: meshctl.py mesh <create -f PATH|update -f PATH|list|describe NAME|delete NAME>', 'type': 'invalid'}]}\nassert \"no active migration for mesh 'nort-m'\" in []\n +  where [] = messages({'errors': [{'field': '', 'message': 'usage: meshctl.py mesh",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migration::test_rolling_patch_minor_change_rejected",
+        "kind": "behavioral",
+        "message": "AssertionError: {'errors': [{'field': 'spec.migration.strategy', 'message': 'spec.migration.strategy must be \"FullStop\"', 'type': 'invalid'}]}\nassert (True and 'errors' not in {'errors': [{'field': 'spec.migration.strategy', 'message': 'spec.migration.strategy must be \"FullStop\"', 'type': 'invalid'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migration::test_rolling_patch_both_rules_fail_reports_both",
+        "kind": "behavioral",
+        "message": "AssertionError: {'errors': [{'field': 'spec.migration.strategy', 'message': 'spec.migration.strategy must be \"FullStop\"', 'type': 'invalid'}]}\nassert (True and 'errors' not in {'errors': [{'field': 'spec.migration.strategy', 'message': 'spec.migration.strategy must be \"FullStop\"', 'type': 'invalid'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migration::test_rolling_patch_errors_accumulate_with_other_errors",
+        "kind": "behavioral",
+        "message": "AssertionError: {'errors': [{'field': 'spec.migration.strategy', 'message': 'spec.migration.strategy must be \"FullStop\"', 'type': 'invalid'}]}\nassert (True and 'errors' not in {'errors': [{'field': 'spec.migration.strategy', 'message': 'spec.migration.strategy must be \"FullStop\"', 'type': 'invalid'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migration::test_live_migration_rejected_with_regions_on_version_change",
+        "kind": "behavioral",
+        "message": "AssertionError: {'errors': [{'field': 'spec.migration.strategy', 'message': 'spec.migration.strategy must be \"FullStop\"', 'type': 'invalid'}]}\nassert (True and 'errors' not in {'errors': [{'field': 'spec.migration.strategy', 'message': 'spec.migration.strategy must be \"FullStop\"', 'type': 'invalid'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migration::test_live_migration_upgrade_multi_stage",
+        "kind": "behavioral",
+        "message": "AssertionError: {'errors': [{'field': 'spec.migration.strategy', 'message': 'spec.migration.strategy must be \"FullStop\"', 'type': 'invalid'}]}\nassert (True and 'errors' not in {'errors': [{'field': 'spec.migration.strategy', 'message': 'spec.migration.strategy must be \"FullStop\"', 'type': 'invalid'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migration::test_live_migration_rollback",
+        "kind": "behavioral",
+        "message": "AssertionError: {'errors': [{'field': 'spec.migration.strategy', 'message': 'spec.migration.strategy must be \"FullStop\"', 'type': 'invalid'}]}\nassert (True and 'errors' not in {'errors': [{'field': 'spec.migration.strategy', 'message': 'spec.migration.strategy must be \"FullStop\"', 'type': 'invalid'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migration::test_live_migration_rollback_after_stage_advance",
+        "kind": "behavioral",
+        "message": "AssertionError: {'errors': [{'field': 'spec.migration.strategy', 'message': 'spec.migration.strategy must be \"FullStop\"', 'type': 'invalid'}]}\nassert (True and 'errors' not in {'errors': [{'field': 'spec.migration.strategy', 'message': 'spec.migration.strategy must be \"FullStop\"', 'type': 'invalid'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migration::test_runtime_change_rejected_during_migration[FullStop]",
+        "kind": "behavioral",
+        "message": "AssertionError: {'metadata': {'name': 'act'}, 'spec': {'access': {'authentication': {'digestAlgorithm': 'SHA-256', 'enabled': True}, '...ype': 'PrechecksPassed'}], 'instances': {'ready': 1, 'starting': 0, 'stopped': 0}, 'stable': True, 'state': 'Running'}}\nassert (True and 'errors' in {'metadata': {",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migration::test_full_stop_rollback_rejected_during_migration",
+        "kind": "behavioral",
+        "message": "AssertionError: {'metadata': {'name': 'fsrb'}, 'spec': {'access': {'authentication': {'digestAlgorithm': 'SHA-256', 'enabled': True}, ...ype': 'PrechecksPassed'}], 'instances': {'ready': 1, 'starting': 0, 'stopped': 0}, 'stable': True, 'state': 'Running'}}\nassert (True and 'errors' in {'metadata': {",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migration::test_live_migration_runtime_change_to_other_rejected",
+        "kind": "behavioral",
+        "message": "AssertionError: {'errors': [{'field': 'spec.migration.strategy', 'message': 'spec.migration.strategy must be \"FullStop\"', 'type': 'invalid'}]}\nassert (True and 'errors' not in {'errors': [{'field': 'spec.migration.strategy', 'message': 'spec.migration.strategy must be \"FullStop\"', 'type': 'invalid'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migration::test_strategy_change_rejected_during_migration[FullStop-LiveMigration]",
+        "kind": "behavioral",
+        "message": "AssertionError: {'errors': [{'field': 'spec.migration.strategy', 'message': 'spec.migration.strategy must be \"FullStop\"', 'type': 'invalid'}]}\nassert 'cannot change migration strategy while a migration is in progress' in ['spec.migration.strategy must be \"FullStop\"']\n +  where ['spec.migration.strat",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migration::test_strategy_change_rejected_during_migration[LiveMigration-FullStop]",
+        "kind": "behavioral",
+        "message": "AssertionError: {'errors': [{'field': 'spec.migration.strategy', 'message': 'spec.migration.strategy must be \"FullStop\"', 'type': 'invalid'}]}\nassert (True and 'errors' not in {'errors': [{'field': 'spec.migration.strategy', 'message': 'spec.migration.strategy must be \"FullStop\"', 'type': 'invalid'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migration::test_strategy_change_rejected_during_migration[FullStop-RollingPatch]",
+        "kind": "behavioral",
+        "message": "AssertionError: {'errors': [{'field': 'spec.migration.strategy', 'message': 'spec.migration.strategy must be \"FullStop\"', 'type': 'invalid'}]}\nassert 'cannot change migration strategy while a migration is in progress' in ['spec.migration.strategy must be \"FullStop\"']\n +  where ['spec.migration.strat",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migration::test_runtime_and_strategy_change_both_reported",
+        "kind": "behavioral",
+        "message": "AssertionError: {'errors': [{'field': 'spec.migration.strategy', 'message': 'spec.migration.strategy must be \"FullStop\"', 'type': 'invalid'}]}\nassert 'cannot change runtime version while a migration is in progress' in []\n +  where [] = messages({'errors': [{'field': 'spec.migration.strategy', 'messa",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migration::test_other_fields_update_allowed_during_migration",
+        "kind": "behavioral",
+        "message": "KeyError: 'Migration'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migration::test_same_runtime_and_strategy_resubmitted_during_migration",
+        "kind": "behavioral",
+        "message": "KeyError: 'Migration'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migration::test_stable_false_during_migration_true_after",
+        "kind": "behavioral",
+        "message": "assert True is False",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_oneshot::test_task_create_inline_initializing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_task_create_bundle_ref",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_task_create_exit_code_zero",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_task_describe_matches_create",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_task_missing_mesh",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_task_mesh_ref_required",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_task_both_inline_and_bundle",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_task_neither_inline_nor_bundle",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_task_empty_inline_invalid",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_task_empty_bundle_ref_invalid",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_invalid_name[Bad-task]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_invalid_name[Bad-snapshot]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_invalid_name[Bad-recovery]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_invalid_name[-x-task]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_invalid_name[-x-snapshot]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_invalid_name[-x-recovery]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_invalid_name[a_b-task]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_invalid_name[a_b-snapshot]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_invalid_name[a_b-recovery]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_not_found_operations[task]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_not_found_operations[snapshot]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_not_found_operations[recovery]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_task_run_inline_succeeds",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_task_run_bundle_succeeds",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_task_run_fail_line",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_task_fail_index_reflects_line_position",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_task_first_fail_line_reported",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_task_run_twice_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_task_run_after_failed_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_list_sorted[task]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_list_sorted[snapshot]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_list_empty",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_kinds_are_separate",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_task_delete",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_snapshot_create_defaults",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_snapshot_create_full_spec",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_snapshot_missing_mesh",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_snapshot_mesh_ref_required",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_resource_validation[snapshot-  resources:\\n    memory:\\n      limit: lots\\n-spec.resources.memory.limit-invalid]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_resource_validation[snapshot-  resources:\\n    memory:\\n      limit: 1Gi\\n      request: 2Gi\\n-spec.resources.memory.request-invalid]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_resource_validation[snapshot-  resources:\\n    cpu:\\n      limit: abc\\n-spec.resources.cpu.limit-invalid]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_resource_validation[snapshot-  resources:\\n    cpu:\\n      request: 500m\\n-spec.resources.cpu.limit-required]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_resource_validation[recovery-  resources:\\n    memory:\\n      limit: lots\\n-spec.resources.memory.limit-invalid]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_resource_validation[recovery-  resources:\\n    memory:\\n      limit: 1Gi\\n      request: 2Gi\\n-spec.resources.memory.request-invalid]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_resource_validation[recovery-  resources:\\n    cpu:\\n      limit: abc\\n-spec.resources.cpu.limit-invalid]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_resource_validation[recovery-  resources:\\n    cpu:\\n      request: 500m\\n-spec.resources.cpu.limit-required]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_snapshot_run_succeeds_with_storage_ref",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_snapshot_run_twice_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_recovery_create",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_recovery_missing_mesh",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_recovery_missing_snapshot",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_recovery_snapshot_ref_required",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_recovery_snapshot_mesh_mismatch",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_recovery_run_succeeds",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_recovery_run_twice_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_task_update_change_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_task_update_mesh_ref_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_snapshot_update_add_omitted_field_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_snapshot_update_change_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_recovery_update_add_scope_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_update_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_snapshot_delete_blocked_by_recoveries",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_oneshot::test_snapshot_delete_allowed_after_recovery_removed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_defaults_when_access_omitted",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_defaults_shown_by_describe",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_empty_access_gets_defaults",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_digest_algorithm_valid[SHA-256]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_digest_algorithm_valid[SHA-384]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_digest_algorithm_valid[SHA-512]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_digest_algorithm_invalid[MD5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_digest_algorithm_invalid[sha-256]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_digest_algorithm_invalid[SHA-1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_digest_algorithm_invalid['']",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_credential_ref_stored_as_given",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_auth_disabled_output_only_enabled",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_auth_disabled_forbids_digest",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_auth_disabled_forbids_credential_ref",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_auth_disabled_both_forbidden_sorted",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_failed_create_not_stored",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_permissions_enabled_roles_output",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_permissions_disabled_roles_not_output",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_permissions_enabled_missing_roles",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_permissions_enabled_empty_roles",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_role_missing_name",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_role_empty_name",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_role_missing_permissions",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_role_empty_permissions",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_duplicate_role_names",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_multiple_role_errors_sorted",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_encryption_secret",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_encryption_service",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_encryption_client_mode_with_secret[Authenticate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_encryption_client_mode_with_secret[Validate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_encryption_client_mode_with_secret[None]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_encryption_client_mode_with_service",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_encryption_explicit_none",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_encryption_invalid_source",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_encryption_invalid_client_mode",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_encryption_secret_requires_cert_ref",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_encryption_service_requires_cert_service_ref",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_encryption_secret_forbids_cert_service_ref",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_encryption_service_forbids_cert_ref",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_encryption_none_forbids_refs",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_encryption_default_source_forbids_cert_ref",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_encryption_client_mode_requires_source[Authenticate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_encryption_client_mode_requires_source[Validate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_encryption_client_mode_with_explicit_none_source[Authenticate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_encryption_client_mode_with_explicit_none_source[Validate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_full_access_section",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_security::test_errors_across_sections_sorted",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_update_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_update_partial_keeps_omitted_fields",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_update_nested_merge_field_by_field",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_update_leaf_replaces_value",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_update_invalid_rejected_and_not_persisted",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_update_parse_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_create_status_fields",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_describe_after_create_has_same_status",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_scale_up",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_scale_down",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_stop",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_stop_state_in_list",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_stop_kept_across_unrelated_update",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_resume_with_explicit_count",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_resume_with_null_uses_desired",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_storage_defaults",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_storage_size_valid[0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_storage_size_valid[512Mi]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_storage_size_valid[10Gi]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_storage_size_valid[1Ti]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_storage_size_valid[2048Ki]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_storage_size_invalid[-1Gi]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_storage_size_invalid[1GB]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_storage_size_invalid[abc]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_storage_size_invalid[1.5Gi]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_storage_size_invalid[Gi]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_storage_ephemeral_output_only_ephemeral",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_storage_ephemeral_keeps_size_when_toggled_off",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_storage_size_immutable",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_storage_size_immutable_even_when_ephemeral",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_storage_size_immutable_with_other_changes_not_persisted",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_storage_same_size_update_allowed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_storage_classname_update_keeps_size_and_replication",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_storage_classname_update_keeps_default_replication",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_replication_default_is_valid[1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_replication_default_is_valid[2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_replication_default_is_valid[5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_replication_explicit_kept",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_replication_equal_instances_ok",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_replication_below_one_invalid[0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_replication_below_one_invalid[-1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_replication_exceeds_instances_on_create",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_replication_exceeds_after_merge_on_update",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_replication_update_raise_over_instances",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_update_lifecycle::test_update_accumulates_errors",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_create_applies_defaults",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_create_exit_code_zero",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_create_explicit_fields_preserved",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_create_template_ref_only",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_create_status_ready",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_describe_matches_create",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_missing_parent_mesh",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_missing_parent_mesh_exit_code",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_mesh_ref_required",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_invalid_name[Bad]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_invalid_name[-x]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_invalid_name[x-]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_invalid_name[a_b]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_invalid_name[a]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_name_required",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_invalid_update_policy[Retain]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_invalid_update_policy[delete]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_invalid_update_policy[always]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_template_exclusivity",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_multiple_errors_reported",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_parse_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_duplicate_metadata_name",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_duplicate_mesh_vault_pair",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_duplicate_pair_via_default_vault_name",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_same_vault_name_different_mesh_allowed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_list_empty",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_list_sorted",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_vaults_not_in_mesh_list",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_describe_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_delete",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_delete_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_delete_frees_pair",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_update_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_update_policy_and_template",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_update_mesh_ref_immutable",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_update_vault_name_immutable",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_update_invalid_policy_not_persisted",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_update_template_exclusivity",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_update_missing_parent_mesh",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_mesh_delete_blocked_by_vaults",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_mesh_delete_allowed_after_vaults_removed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_vault::test_mesh_delete_unaffected_by_other_mesh_vaults",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/test_meshctl.py",
+      "tests/acceptance/test_migration.py",
+      "tests/acceptance/test_update_lifecycle.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 275,
+    "existing_tests": 275,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 39,
+    "new_passed": 14,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_meshctl::test_valid_runtime[3.1.1]",
+      "test_meshctl::test_valid_runtime[4.0.0]",
+      "test_migration::test_catalog_deprecated_accepted_with_warning_on_create",
+      "test_migration::test_catalog_skipped_rejected_on_create",
+      "test_migration::test_catalog_skipped_rejected_on_update",
+      "test_migration::test_catalog_supported_accepted_without_warnings[3.1.1]",
+      "test_migration::test_catalog_supported_accepted_without_warnings[4.0.0]",
+      "test_migration::test_catalog_unknown_version_rejected_on_create[0.0.0]",
+      "test_migration::test_catalog_unknown_version_rejected_on_create[1.0.0]",
+      "test_migration::test_catalog_unknown_version_rejected_on_create[99.0.0]",
+      "test_migration::test_catalog_unknown_version_rejected_on_update",
+      "test_migration::test_deprecated_no_warning_when_errors",
+      "test_migration::test_downgrade_forbidden[FullStop]",
+      "test_migration::test_downgrade_forbidden[LiveMigration]",
+      "test_migration::test_downgrade_forbidden[RollingPatch]",
+      "test_migration::test_downgrade_to_deprecated_forbidden_no_warning",
+      "test_migration::test_first_assignment_deprecated_on_update_warns",
+      "test_migration::test_first_assignment_on_update_no_migration",
+      "test_migration::test_full_stop_from_deprecated_upgrade",
+      "test_migration::test_full_stop_migrate_completes",
+      "test_migration::test_full_stop_rollback_rejected_during_migration",
+      "test_migration::test_full_stop_upgrade_starts_migration",
+      "test_migration::test_live_migration_rejected_with_regions_on_version_change",
+      "test_migration::test_live_migration_rollback",
+      "test_migration::test_live_migration_rollback_after_stage_advance",
+      "test_migration::test_live_migration_runtime_change_to_other_rejected",
+      "test_migration::test_live_migration_upgrade_multi_stage",
+      "test_migration::test_migrate_missing_mesh",
+      "test_migration::test_migrate_no_active_migration",
+      "test_migration::test_migrate_no_runtime",
+      "test_migration::test_migrate_twice_errors_after_completion",
+      "test_migration::test_no_runtime_skips_catalog",
+      "test_migration::test_other_fields_update_allowed_during_migration",
+      "test_migration::test_rolling_patch_both_rules_fail_reports_both",
+      "test_migration::test_rolling_patch_errors_accumulate_with_other_errors",
+      "test_migration::test_rolling_patch_minor_change_rejected",
+      "test_migration::test_runtime_and_strategy_change_both_reported",
+      "test_migration::test_runtime_change_rejected_during_migration[FullStop]",
+      "test_migration::test_same_runtime_and_strategy_resubmitted_during_migration",
+      "test_migration::test_stable_false_during_migration_true_after",
+      "test_migration::test_strategy_change_rejected_during_migration[FullStop-LiveMigration]",
+      "test_migration::test_strategy_change_rejected_during_migration[FullStop-RollingPatch]",
+      "test_migration::test_strategy_change_rejected_during_migration[LiveMigration-FullStop]",
+      "test_migration::test_strategy_change_without_migration_allowed",
+      "test_migration::test_strategy_default_full_stop",
+      "test_migration::test_strategy_invalid[BlueGreen]",
+      "test_migration::test_strategy_invalid[Live]",
+      "test_migration::test_strategy_invalid[Rolling]",
+      "test_migration::test_strategy_invalid[livemigration]",
+      "test_migration::test_strategy_invalid_on_update",
+      "test_migration::test_strategy_values_accepted[FullStop]",
+      "test_migration::test_strategy_values_accepted[LiveMigration]",
+      "test_migration::test_strategy_values_accepted[RollingPatch]"
+    ],
+    "new_tests": 53,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

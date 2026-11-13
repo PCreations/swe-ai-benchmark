@@ -1,0 +1,2011 @@
+//! Generated streaming preprocessor (do not edit by hand).
+#![allow(dead_code)]
+#![allow(unused_variables)]
+#![allow(unused_imports)]
+
+const SPEC_JSON: &str = r#####"__SPEC_JSON__"#####;
+const SPEC_HASH: &str = "__SPEC_HASH__";
+
+mod rt {
+    use crate::api::{Row, Value};
+    use std::collections::{BTreeMap, VecDeque};
+    use std::fs;
+    use std::fs::File;
+    use std::io;
+    use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+    use std::path::{Component, Path, PathBuf};
+    use std::time::UNIX_EPOCH;
+
+    // -----------------------------------------------------------------------
+    // numbers / values
+    // -----------------------------------------------------------------------
+    #[derive(Clone, Copy, Debug)]
+    pub struct Num {
+        is_int: bool,
+        i: i64,
+        d: f64,
+    }
+
+    impl Num {
+        fn f(&self) -> f64 {
+            if self.is_int {
+                self.i as f64
+            } else {
+                self.d
+            }
+        }
+    }
+
+    fn ni(i: i64) -> Num {
+        Num { is_int: true, i, d: 0.0 }
+    }
+    fn nd(d: f64) -> Num {
+        Num { is_int: false, i: 0, d }
+    }
+    fn nadd(a: Num, b: Num) -> Num {
+        if a.is_int && b.is_int {
+            ni(a.i.wrapping_add(b.i))
+        } else {
+            nd(a.f() + b.f())
+        }
+    }
+    fn nmul(a: Num, b: Num) -> Num {
+        if a.is_int && b.is_int {
+            ni(a.i.wrapping_mul(b.i))
+        } else {
+            nd(a.f() * b.f())
+        }
+    }
+    fn ndiv(a: Num, b: Num) -> Num {
+        nd(a.f() / b.f())
+    }
+    fn ncmp(a: Num, b: Num) -> i32 {
+        if a.is_int && b.is_int {
+            if a.i < b.i {
+                -1
+            } else if a.i > b.i {
+                1
+            } else {
+                0
+            }
+        } else {
+            let x = a.f();
+            let y = b.f();
+            if x < y {
+                -1
+            } else if x > y {
+                1
+            } else {
+                0
+            }
+        }
+    }
+    fn neq(a: Num, b: Num) -> bool {
+        if a.is_int && b.is_int {
+            a.i == b.i
+        } else {
+            a.f() == b.f()
+        }
+    }
+
+    pub fn py_repr(d: f64) -> String {
+        if d.is_nan() {
+            return "nan".to_string();
+        }
+        if d.is_infinite() {
+            return if d > 0.0 { "inf".to_string() } else { "-inf".to_string() };
+        }
+        if d == 0.0 {
+            return if d.is_sign_negative() { "-0.0".to_string() } else { "0.0".to_string() };
+        }
+        let s = format!("{:e}", d);
+        let (neg, body) = match s.strip_prefix('-') {
+            Some(r) => (true, r.to_string()),
+            None => (false, s.clone()),
+        };
+        let epos = match body.find('e') {
+            Some(p) => p,
+            None => return s,
+        };
+        let mant = &body[..epos];
+        let ex: i32 = body[epos + 1..].parse().unwrap_or(0);
+        let mut digits: String = mant.chars().filter(|c| *c != '.').collect();
+        while digits.len() > 1 && digits.ends_with('0') {
+            digits.pop();
+        }
+        let decpt = ex + 1;
+        let r = if decpt <= -4 || decpt > 16 {
+            let mut r = digits[..1].to_string();
+            if digits.len() > 1 {
+                r.push('.');
+                r.push_str(&digits[1..]);
+            }
+            let ax = if ex < 0 { -ex } else { ex };
+            r.push_str(&format!("e{}{:02}", if ex < 0 { '-' } else { '+' }, ax));
+            r
+        } else if decpt <= 0 {
+            format!("0.{}{}", "0".repeat((-decpt) as usize), digits)
+        } else if decpt as usize >= digits.len() {
+            format!("{}{}.0", digits, "0".repeat(decpt as usize - digits.len()))
+        } else {
+            format!("{}.{}", &digits[..decpt as usize], &digits[decpt as usize..])
+        };
+        if neg {
+            format!("-{}", r)
+        } else {
+            r
+        }
+    }
+
+    fn is_num(v: &Value) -> bool {
+        matches!(v, Value::Int(_) | Value::Float(_))
+    }
+    fn as_num(v: &Value) -> Num {
+        match v {
+            Value::Int(i) => ni(*i),
+            Value::Float(d) => nd(*d),
+            _ => ni(0),
+        }
+    }
+
+    fn is_space_cp(c: u32) -> bool {
+        (0x09..=0x0D).contains(&c)
+            || (0x1C..=0x20).contains(&c)
+            || c == 0x85
+            || c == 0xA0
+            || c == 0x1680
+            || (0x2000..=0x200A).contains(&c)
+            || c == 0x2028
+            || c == 0x2029
+            || c == 0x202F
+            || c == 0x205F
+            || c == 0x3000
+    }
+
+    fn py_strip(s: &str) -> &str {
+        s.trim_matches(|c: char| is_space_cp(c as u32))
+    }
+
+    fn str_ops(s: String, ops: &J) -> String {
+        let mut s = s;
+        for op in ops.arr() {
+            match op.s() {
+                "strip" => s = py_strip(&s).to_string(),
+                "lower" => s = s.to_lowercase(),
+                "upper" => s = s.to_uppercase(),
+                _ => {}
+            }
+        }
+        s
+    }
+
+    fn match_int(s: &str) -> bool {
+        let b = s.as_bytes();
+        let mut i = 0;
+        if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
+            i += 1;
+        }
+        let st = i;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+        i > st && i == b.len()
+    }
+
+    fn match_num(s: &str) -> bool {
+        let b = s.as_bytes();
+        let n = b.len();
+        let dig = |k: usize| k < n && b[k].is_ascii_digit();
+        let mut i = 0;
+        if i < n && (b[i] == b'+' || b[i] == b'-') {
+            i += 1;
+        }
+        if dig(i) {
+            while dig(i) {
+                i += 1;
+            }
+            if i < n && b[i] == b'.' {
+                i += 1;
+                while dig(i) {
+                    i += 1;
+                }
+            }
+        } else if i < n && b[i] == b'.' && dig(i + 1) {
+            i += 1;
+            while dig(i) {
+                i += 1;
+            }
+        } else {
+            return false;
+        }
+        if i < n && (b[i] == b'e' || b[i] == b'E') {
+            let mut j = i + 1;
+            if j < n && (b[j] == b'+' || b[j] == b'-') {
+                j += 1;
+            }
+            if !dig(j) {
+                return false;
+            }
+            while dig(j) {
+                j += 1;
+            }
+            i = j;
+        }
+        i == n
+    }
+
+    fn to_num(v: &Value) -> Option<Num> {
+        match v {
+            Value::Int(i) => Some(ni(*i)),
+            Value::Float(d) => Some(nd(*d)),
+            Value::Str(s) => {
+                let t = py_strip(s);
+                if !match_num(t) {
+                    return None;
+                }
+                if match_int(t) {
+                    if let Ok(x) = t.parse::<i64>() {
+                        return Some(ni(x));
+                    }
+                }
+                t.parse::<f64>().ok().map(nd)
+            }
+            _ => None,
+        }
+    }
+
+    fn to_str(v: &Value) -> String {
+        match v {
+            Value::Null => String::new(),
+            Value::Bool(b) => {
+                if *b {
+                    "true".to_string()
+                } else {
+                    "false".to_string()
+                }
+            }
+            Value::Int(i) => i.to_string(),
+            Value::Float(d) => py_repr(*d),
+            Value::Str(s) => s.clone(),
+        }
+    }
+
+    fn same(a: &Value, b: &Value) -> bool {
+        match (a, b) {
+            (Value::Bool(x), Value::Bool(y)) => x == y,
+            (Value::Bool(_), _) | (_, Value::Bool(_)) => false,
+            (Value::Null, Value::Null) => true,
+            (Value::Null, _) | (_, Value::Null) => false,
+            (Value::Str(x), Value::Str(y)) => x == y,
+            (Value::Str(_), _) | (_, Value::Str(_)) => false,
+            _ => neq(as_num(a), as_num(b)),
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // JSON tree
+    // -----------------------------------------------------------------------
+    #[derive(Clone, Debug)]
+    pub enum J {
+        Null,
+        Bool(bool),
+        Int(i64),
+        Dbl(f64),
+        Str(String),
+        Arr(Vec<J>),
+        Obj(Vec<(String, J)>),
+    }
+
+    static JNULL: J = J::Null;
+    static JEMPTY: [J; 0] = [];
+
+    impl J {
+        fn find(&self, k: &str) -> Option<&J> {
+            if let J::Obj(o) = self {
+                for (kk, v) in o.iter() {
+                    if kk == k {
+                        return Some(v);
+                    }
+                }
+            }
+            None
+        }
+        fn get(&self, k: &str) -> &J {
+            match self.find(k) {
+                Some(v) => v,
+                None => &JNULL,
+            }
+        }
+        fn s(&self) -> &str {
+            match self {
+                J::Str(s) => s.as_str(),
+                _ => "",
+            }
+        }
+        fn b(&self) -> bool {
+            matches!(self, J::Bool(true))
+        }
+        fn ll(&self) -> i64 {
+            match self {
+                J::Int(i) => *i,
+                J::Dbl(d) => *d as i64,
+                _ => 0,
+            }
+        }
+        fn arr(&self) -> &[J] {
+            match self {
+                J::Arr(a) => a.as_slice(),
+                _ => &JEMPTY[..],
+            }
+        }
+    }
+
+    fn write_str(s: &str, o: &mut String) {
+        o.push('"');
+        for c in s.chars() {
+            match c {
+                '"' => o.push_str("\\\""),
+                '\\' => o.push_str("\\\\"),
+                '\n' => o.push_str("\\n"),
+                '\r' => o.push_str("\\r"),
+                '\t' => o.push_str("\\t"),
+                c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+                c => o.push(c),
+            }
+        }
+        o.push('"');
+    }
+
+    fn write_json(j: &J, o: &mut String) {
+        match j {
+            J::Null => o.push_str("null"),
+            J::Bool(b) => o.push_str(if *b { "true" } else { "false" }),
+            J::Int(i) => o.push_str(&i.to_string()),
+            J::Dbl(d) => o.push_str(&py_repr(*d)),
+            J::Str(s) => write_str(s, o),
+            J::Arr(a) => {
+                o.push('[');
+                for (x, v) in a.iter().enumerate() {
+                    if x > 0 {
+                        o.push(',');
+                    }
+                    write_json(v, o);
+                }
+                o.push(']');
+            }
+            J::Obj(m) => {
+                o.push('{');
+                for (x, (k, v)) in m.iter().enumerate() {
+                    if x > 0 {
+                        o.push(',');
+                    }
+                    write_str(k, o);
+                    o.push(':');
+                    write_json(v, o);
+                }
+                o.push('}');
+            }
+        }
+    }
+
+    struct JP<'a> {
+        s: &'a [u8],
+        p: usize,
+    }
+
+    impl<'a> JP<'a> {
+        fn ws(&mut self) {
+            while self.p < self.s.len() && matches!(self.s[self.p], b' ' | b'\t' | b'\n' | b'\r') {
+                self.p += 1;
+            }
+        }
+        fn lit(&mut self, w: &str) -> bool {
+            let w = w.as_bytes();
+            if self.s.len() >= self.p + w.len() && &self.s[self.p..self.p + w.len()] == w {
+                self.p += w.len();
+                true
+            } else {
+                false
+            }
+        }
+        fn hex4(&mut self) -> Result<u32, ()> {
+            if self.p + 4 > self.s.len() {
+                return Err(());
+            }
+            let mut v: u32 = 0;
+            for _ in 0..4 {
+                let c = self.s[self.p];
+                self.p += 1;
+                let d = match c {
+                    b'0'..=b'9' => (c - b'0') as u32,
+                    b'a'..=b'f' => (c - b'a' + 10) as u32,
+                    b'A'..=b'F' => (c - b'A' + 10) as u32,
+                    _ => return Err(()),
+                };
+                v = (v << 4) | d;
+            }
+            Ok(v)
+        }
+        fn string(&mut self) -> Result<String, ()> {
+            if self.p >= self.s.len() || self.s[self.p] != b'"' {
+                return Err(());
+            }
+            self.p += 1;
+            let mut o: Vec<u8> = Vec::new();
+            loop {
+                if self.p >= self.s.len() {
+                    return Err(());
+                }
+                let c = self.s[self.p];
+                self.p += 1;
+                if c == b'"' {
+                    break;
+                }
+                if c != b'\\' {
+                    o.push(c);
+                    continue;
+                }
+                if self.p >= self.s.len() {
+                    return Err(());
+                }
+                let e = self.s[self.p];
+                self.p += 1;
+                match e {
+                    b'"' => o.push(b'"'),
+                    b'\\' => o.push(b'\\'),
+                    b'/' => o.push(b'/'),
+                    b'b' => o.push(8),
+                    b'f' => o.push(12),
+                    b'n' => o.push(b'\n'),
+                    b'r' => o.push(b'\r'),
+                    b't' => o.push(b'\t'),
+                    b'u' => {
+                        let mut cp = self.hex4()?;
+                        if (0xD800..=0xDBFF).contains(&cp)
+                            && self.p + 6 <= self.s.len()
+                            && self.s[self.p] == b'\\'
+                            && self.s[self.p + 1] == b'u'
+                        {
+                            let save = self.p;
+                            self.p += 2;
+                            let lo = self.hex4()?;
+                            if (0xDC00..=0xDFFF).contains(&lo) {
+                                cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                            } else {
+                                self.p = save;
+                            }
+                        }
+                        let ch = std::char::from_u32(cp).unwrap_or('\u{FFFD}');
+                        let mut tmp = [0u8; 4];
+                        o.extend_from_slice(ch.encode_utf8(&mut tmp).as_bytes());
+                    }
+                    _ => return Err(()),
+                }
+            }
+            Ok(String::from_utf8_lossy(&o).into_owned())
+        }
+        fn value(&mut self) -> Result<J, ()> {
+            self.ws();
+            if self.p >= self.s.len() {
+                return Err(());
+            }
+            let c = self.s[self.p];
+            if c == b'{' {
+                self.p += 1;
+                let mut obj: Vec<(String, J)> = Vec::new();
+                self.ws();
+                if self.p < self.s.len() && self.s[self.p] == b'}' {
+                    self.p += 1;
+                    return Ok(J::Obj(obj));
+                }
+                loop {
+                    self.ws();
+                    let key = self.string()?;
+                    self.ws();
+                    if self.p >= self.s.len() || self.s[self.p] != b':' {
+                        return Err(());
+                    }
+                    self.p += 1;
+                    let v = self.value()?;
+                    let mut replaced = false;
+                    for kv in obj.iter_mut() {
+                        if kv.0 == key {
+                            kv.1 = v.clone();
+                            replaced = true;
+                            break;
+                        }
+                    }
+                    if !replaced {
+                        obj.push((key, v));
+                    }
+                    self.ws();
+                    if self.p < self.s.len() && self.s[self.p] == b',' {
+                        self.p += 1;
+                        continue;
+                    }
+                    if self.p < self.s.len() && self.s[self.p] == b'}' {
+                        self.p += 1;
+                        break;
+                    }
+                    return Err(());
+                }
+                return Ok(J::Obj(obj));
+            }
+            if c == b'[' {
+                self.p += 1;
+                let mut arr: Vec<J> = Vec::new();
+                self.ws();
+                if self.p < self.s.len() && self.s[self.p] == b']' {
+                    self.p += 1;
+                    return Ok(J::Arr(arr));
+                }
+                loop {
+                    arr.push(self.value()?);
+                    self.ws();
+                    if self.p < self.s.len() && self.s[self.p] == b',' {
+                        self.p += 1;
+                        continue;
+                    }
+                    if self.p < self.s.len() && self.s[self.p] == b']' {
+                        self.p += 1;
+                        break;
+                    }
+                    return Err(());
+                }
+                return Ok(J::Arr(arr));
+            }
+            if c == b'"' {
+                return Ok(J::Str(self.string()?));
+            }
+            if self.lit("true") {
+                return Ok(J::Bool(true));
+            }
+            if self.lit("false") {
+                return Ok(J::Bool(false));
+            }
+            if self.lit("null") {
+                return Ok(J::Null);
+            }
+            if self.lit("NaN") {
+                return Ok(J::Dbl(f64::NAN));
+            }
+            if self.lit("Infinity") {
+                return Ok(J::Dbl(f64::INFINITY));
+            }
+            if self.lit("-Infinity") {
+                return Ok(J::Dbl(f64::NEG_INFINITY));
+            }
+            let st = self.p;
+            let mut flt = false;
+            if self.p < self.s.len() && self.s[self.p] == b'-' {
+                self.p += 1;
+            }
+            while self.p < self.s.len() {
+                let d = self.s[self.p];
+                if d.is_ascii_digit() {
+                    self.p += 1;
+                    continue;
+                }
+                if d == b'.' || d == b'e' || d == b'E' || d == b'+' || d == b'-' {
+                    flt = true;
+                    self.p += 1;
+                    continue;
+                }
+                break;
+            }
+            if self.p == st {
+                return Err(());
+            }
+            let num = String::from_utf8_lossy(&self.s[st..self.p]).into_owned();
+            if !flt {
+                if let Ok(x) = num.parse::<i64>() {
+                    return Ok(J::Int(x));
+                }
+            }
+            match num.parse::<f64>() {
+                Ok(d) => Ok(J::Dbl(d)),
+                Err(_) => Err(()),
+            }
+        }
+    }
+
+    pub fn parse_json(s: &str) -> Result<J, ()> {
+        let mut jp = JP { s: s.as_bytes(), p: 0 };
+        let v = jp.value()?;
+        jp.ws();
+        if jp.p != jp.s.len() {
+            return Err(());
+        }
+        Ok(v)
+    }
+
+    fn j2v(j: &J) -> Value {
+        match j {
+            J::Null => Value::Null,
+            J::Bool(b) => Value::Bool(*b),
+            J::Int(i) => Value::Int(*i),
+            J::Dbl(d) => Value::Float(*d),
+            J::Str(s) => Value::Str(s.clone()),
+            other => {
+                let mut o = String::new();
+                write_json(other, &mut o);
+                Value::Str(o)
+            }
+        }
+    }
+    fn v2j(v: &Value) -> J {
+        match v {
+            Value::Null => J::Null,
+            Value::Bool(b) => J::Bool(*b),
+            Value::Int(i) => J::Int(*i),
+            Value::Float(d) => J::Dbl(*d),
+            Value::Str(s) => J::Str(s.clone()),
+        }
+    }
+    fn j2num(j: &J) -> Num {
+        match j {
+            J::Int(i) => ni(*i),
+            J::Dbl(d) => nd(*d),
+            _ => nd(0.0),
+        }
+    }
+    fn num2j(n: Num) -> J {
+        if n.is_int {
+            J::Int(n.i)
+        } else {
+            J::Dbl(n.d)
+        }
+    }
+    fn row2j(r: &Row) -> J {
+        J::Obj(r.iter().map(|(k, v)| (k.clone(), v2j(v))).collect())
+    }
+    fn j2row(j: &J) -> Row {
+        let mut r = Row::new();
+        if let J::Obj(o) = j {
+            for (k, v) in o.iter() {
+                r.insert(k.clone(), j2v(v));
+            }
+        }
+        r
+    }
+
+    // -----------------------------------------------------------------------
+    // spec interpretation
+    // -----------------------------------------------------------------------
+    fn rget(row: &Row, k: &str) -> Value {
+        match row.get(k) {
+            Some(v) => v.clone(),
+            None => Value::Null,
+        }
+    }
+
+    fn atom(a: &J, delim: bool, row: &Row) -> bool {
+        let v = rget(row, a.get("col").s());
+        let cmp = a.get("cmp").s();
+        if a.get("num").b() {
+            let x = if delim {
+                to_num(&v)
+            } else if is_num(&v) {
+                Some(as_num(&v))
+            } else {
+                None
+            };
+            let x = match x {
+                Some(x) => x,
+                None => return false,
+            };
+            let c = j2num(a.get("value"));
+            return match cmp {
+                "<" => ncmp(x, c) < 0,
+                "<=" => ncmp(x, c) <= 0,
+                ">" => ncmp(x, c) > 0,
+                ">=" => ncmp(x, c) >= 0,
+                "==" => neq(x, c),
+                "!=" => !neq(x, c),
+                _ => false,
+            };
+        }
+        let eq = same(&v, &j2v(a.get("value")));
+        if cmp == "==" {
+            eq
+        } else {
+            !eq
+        }
+    }
+
+    struct Ctx<'a> {
+        r: [Option<&'a Row>; 3],
+    }
+
+    fn ev(a: &J, delim: bool, ctx: &Ctx) -> bool {
+        let at = a.get("at").ll();
+        let idx = (1 + at).clamp(0, 2) as usize;
+        let other: Option<&Row> = ctx.r[idx];
+        if a.get("op").s() == "samecol" {
+            let col = a.get("col").s();
+            let eq = match (other, ctx.r[1]) {
+                (Some(o), Some(me)) => same(&rget(me, col), &rget(o, col)),
+                _ => false,
+            };
+            return if a.get("cmp").s() == "==" { eq } else { !eq };
+        }
+        let empty = Row::new();
+        match other {
+            Some(o) => atom(a, delim, o),
+            None => atom(a, delim, &empty),
+        }
+    }
+
+    fn pred(p: &J, delim: bool, ctx: &Ctx) -> bool {
+        match p.get("op").s() {
+            "true" => true,
+            "false" => false,
+            "atom" | "samecol" => ev(p, delim, ctx),
+            "and" => p.get("args").arr().iter().all(|q| pred(q, delim, ctx)),
+            "or" => p.get("args").arr().iter().any(|q| pred(q, delim, ctx)),
+            "not" => !pred(p.get("arg"), delim, ctx),
+            _ => true,
+        }
+    }
+
+    fn fmt_num(y: Num, int_out: bool, as_str: bool) -> Value {
+        let v = if int_out && (y.is_int || (y.d - y.d.round()).abs() < 1e-9) {
+            if y.is_int {
+                Value::Int(y.i)
+            } else {
+                Value::Int(y.d.round() as i64)
+            }
+        } else {
+            Value::Float(y.f())
+        };
+        if as_str {
+            Value::Str(to_str(&v))
+        } else {
+            v
+        }
+    }
+
+    fn col_value(t: &J, row: &Row) -> Value {
+        match t.get("kind").s() {
+            "copy" => rget(row, t.get("src").s()),
+            "const" => j2v(t.get("value")),
+            "str" => {
+                let v = rget(row, t.get("src").s());
+                let prefix = t.get("prefix").s();
+                let suffix = t.get("suffix").s();
+                if prefix.is_empty() && suffix.is_empty() && !matches!(v, Value::Str(_)) {
+                    return v;
+                }
+                let mid = str_ops(to_str(&v), t.get("ops"));
+                Value::Str(format!("{}{}{}", prefix, mid, suffix))
+            }
+            "linear" => {
+                let as_str = t.get("as_str").b();
+                match to_num(&rget(row, t.get("src").s())) {
+                    None => {
+                        if as_str {
+                            Value::Str(String::new())
+                        } else {
+                            Value::Null
+                        }
+                    }
+                    Some(x) => {
+                        let y = nadd(nmul(j2num(t.get("a")), x), j2num(t.get("b")));
+                        fmt_num(y, t.get("int_out").b(), as_str)
+                    }
+                }
+            }
+            "split" => {
+                let s = to_str(&rget(row, t.get("src").s()));
+                let sep = t.get("sep").s();
+                let parts: Vec<&str> = if sep.is_empty() {
+                    vec![s.as_str()]
+                } else {
+                    s.split(sep).collect()
+                };
+                let mut i = t.get("index").ll();
+                if i < 0 {
+                    i += parts.len() as i64;
+                }
+                if i >= 0 && (i as usize) < parts.len() {
+                    Value::Str(str_ops(parts[i as usize].to_string(), t.get("ops")))
+                } else {
+                    Value::Str(String::new())
+                }
+            }
+            "concat" => {
+                let sep = t.get("sep").s();
+                let pieces: Vec<String> = t
+                    .get("srcs")
+                    .arr()
+                    .iter()
+                    .map(|c| to_str(&rget(row, c.s())))
+                    .collect();
+                Value::Str(pieces.join(sep))
+            }
+            _ => Value::Null,
+        }
+    }
+
+    fn is_stateful(t: &J) -> bool {
+        let k = t.get("kind").s();
+        k == "agg" || k == "fsm"
+    }
+
+    #[derive(Clone, Debug)]
+    pub struct ColState {
+        s: Num,
+        n: i64,
+        win: VecDeque<Num>,
+        pv: Value,
+        has: bool,
+        cur: Value,
+    }
+
+    fn init_state(t: &J) -> ColState {
+        let cur = if t.get("kind").s() == "fsm" {
+            j2v(t.get("init"))
+        } else {
+            Value::Null
+        };
+        ColState { s: ni(0), n: 0, win: VecDeque::new(), pv: Value::Null, has: false, cur }
+    }
+
+    fn cs2j(cs: &ColState) -> J {
+        J::Obj(vec![
+            ("s".to_string(), num2j(cs.s)),
+            ("n".to_string(), J::Int(cs.n)),
+            ("win".to_string(), J::Arr(cs.win.iter().map(|x| num2j(*x)).collect())),
+            ("pv".to_string(), v2j(&cs.pv)),
+            ("has".to_string(), J::Bool(cs.has)),
+            ("cur".to_string(), v2j(&cs.cur)),
+        ])
+    }
+
+    fn j2cs(j: &J) -> ColState {
+        ColState {
+            s: j2num(j.get("s")),
+            n: j.get("n").ll(),
+            win: j.get("win").arr().iter().map(j2num).collect(),
+            pv: j2v(j.get("pv")),
+            has: j.get("has").b(),
+            cur: j2v(j.get("cur")),
+        }
+    }
+
+    fn src_val(src: &J, delim: bool, row: &Row, cs: &mut ColState) -> Num {
+        let k = src.get("k").s();
+        if k == "col" {
+            return match to_num(&rget(row, src.get("col").s())) {
+                Some(x) => x,
+                None => ni(0),
+            };
+        }
+        if k == "one" {
+            return ni(1);
+        }
+        if k == "pred" {
+            return ni(if atom(src.get("pred"), delim, row) { 1 } else { 0 });
+        }
+        let r: i64;
+        if k == "change" {
+            let v = rget(row, src.get("col").s());
+            r = if !cs.has || !same(&v, &cs.pv) { 1 } else { 0 };
+            cs.pv = v;
+        } else {
+            let ctx = Ctx { r: [None, Some(row), None] };
+            let v = pred(src.get("pred"), delim, &ctx);
+            let (pv_is_bool, pvb) = match cs.pv {
+                Value::Bool(b) => (true, b),
+                _ => (false, false),
+            };
+            if k == "pchange" {
+                r = if !cs.has || !pv_is_bool || v != pvb { 1 } else { 0 };
+            } else {
+                r = if v && !(cs.has && pvb) { 1 } else { 0 };
+            }
+            cs.pv = Value::Bool(v);
+        }
+        cs.has = true;
+        ni(r)
+    }
+
+    fn step(t: &J, delim: bool, row: &Row, cs: &mut ColState) -> Value {
+        if t.get("kind").s() == "fsm" {
+            let ctx = Ctx { r: [None, Some(row), None] };
+            for rule in t.get("rules").arr() {
+                let ra = rule.arr();
+                if ra.len() >= 2 && pred(&ra[0], delim, &ctx) {
+                    cs.cur = j2v(&ra[1]);
+                    break;
+                }
+            }
+            return cs.cur.clone();
+        }
+        let x = src_val(t.get("source"), delim, row, cs);
+        let w = t.get("window").ll();
+        let is_sum = t.get("agg").s() == "sum";
+        let y = if w == 0 {
+            cs.s = nadd(cs.s, x);
+            cs.n += 1;
+            if is_sum {
+                cs.s
+            } else {
+                ndiv(cs.s, ni(cs.n))
+            }
+        } else {
+            cs.win.push_back(x);
+            while cs.win.len() as i64 > w {
+                cs.win.pop_front();
+            }
+            let mut s = ni(0);
+            for v in cs.win.iter() {
+                s = nadd(s, *v);
+            }
+            if is_sum {
+                s
+            } else {
+                ndiv(s, ni(cs.win.len() as i64))
+            }
+        };
+        let z = nadd(nmul(j2num(t.get("a")), y), j2num(t.get("b")));
+        fmt_num(z, t.get("int_out").b(), t.get("as_str").b())
+    }
+
+    fn decide(
+        spec: &J,
+        delim: bool,
+        cols: &mut BTreeMap<String, ColState>,
+        prev: Option<&Row>,
+        row: &Row,
+        next: Option<&Row>,
+    ) -> Option<Row> {
+        let ctx = Ctx { r: [prev, Some(row), next] };
+        let keep = pred(spec.get("filter"), delim, &ctx);
+        let mut vals: BTreeMap<String, Value> = BTreeMap::new();
+        for c in spec.get("columns").arr() {
+            let ca = c.arr();
+            if ca.len() < 2 {
+                continue;
+            }
+            let name = ca[0].s();
+            let t = &ca[1];
+            if is_stateful(t) && (t.get("scope").s() == "all" || keep) {
+                let cs = cols.entry(name.to_string()).or_insert_with(|| init_state(t));
+                let v = step(t, delim, row, cs);
+                vals.insert(name.to_string(), v);
+            }
+        }
+        if !keep {
+            return None;
+        }
+        let mut out = Row::new();
+        for c in spec.get("columns").arr() {
+            let ca = c.arr();
+            if ca.len() < 2 {
+                continue;
+            }
+            let name = ca[0].s();
+            let v = if ca[1].get("kind").s() == "win" {
+                Value::Null
+            } else {
+                match vals.remove(name) {
+                    Some(v) => v,
+                    None => col_value(&ca[1], row),
+                }
+            };
+            out.insert(name.to_string(), v);
+        }
+        Some(out)
+    }
+
+    // -----------------------------------------------------------------------
+    // window columns (partitioned, segmented, centered frames)
+    // -----------------------------------------------------------------------
+    #[derive(Clone, Debug)]
+    pub struct WEnt {
+        seq: i64,
+        x: Value,
+    }
+
+    #[derive(Clone, Debug)]
+    pub struct PState {
+        seg: i64,
+        n: i64,
+        base: i64,
+        nxt: i64,
+        dc: i64,
+        ds: Num,
+        last: Option<Row>,
+        buf: VecDeque<WEnt>,
+    }
+
+    impl PState {
+        fn new() -> PState {
+            PState { seg: 0, n: 0, base: 0, nxt: 0, dc: 0, ds: ni(0), last: None, buf: VecDeque::new() }
+        }
+    }
+
+    #[derive(Clone, Debug)]
+    pub struct QEnt {
+        row: Option<Row>,
+        miss: i64,
+    }
+
+    type WinState = BTreeMap<String, BTreeMap<String, PState>>;
+
+    fn win_cols(spec: &J) -> Vec<(String, &J)> {
+        let mut v: Vec<(String, &J)> = Vec::new();
+        for c in spec.get("columns").arr() {
+            let ca = c.arr();
+            if ca.len() >= 2 && ca[1].get("kind").s() == "win" {
+                v.push((ca[0].s().to_string(), &ca[1]));
+            }
+        }
+        v
+    }
+
+    fn wnum_val(n: Num) -> Value {
+        if n.is_int {
+            Value::Int(n.i)
+        } else {
+            Value::Float(n.d)
+        }
+    }
+
+    fn vtag(v: &Value) -> String {
+        match v {
+            Value::Null => "n".to_string(),
+            Value::Bool(b) => {
+                if *b {
+                    "b1".to_string()
+                } else {
+                    "b0".to_string()
+                }
+            }
+            Value::Int(i) => format!("f{}", py_repr(*i as f64)),
+            Value::Float(d) => format!("f{}", py_repr(*d)),
+            Value::Str(s) => format!("s{}", s),
+        }
+    }
+
+    fn vcmp(a: &Value, b: &Value) -> i32 {
+        if is_num(a) && is_num(b) {
+            return ncmp(as_num(a), as_num(b));
+        }
+        let x = to_str(a);
+        let y = to_str(b);
+        if x < y {
+            -1
+        } else if x > y {
+            1
+        } else {
+            0
+        }
+    }
+
+    fn wx(t: &J, row: &Row) -> Value {
+        let c: &str = match t.get("src") {
+            J::Str(s) => s.as_str(),
+            _ => return Value::Int(0),
+        };
+        let v = rget(row, c);
+        if t.get("num").b() {
+            match to_num(&v) {
+                Some(x) => wnum_val(x),
+                None => Value::Int(0),
+            }
+        } else {
+            Value::Str(to_str(&v))
+        }
+    }
+
+    fn reset_hit(t: &J, delim: bool, row: &Row, last: &Row) -> bool {
+        for r in t.get("reset").arr() {
+            let kind = r.get("t").s();
+            if kind == "pred" {
+                let ctx = Ctx { r: [None, Some(row), None] };
+                if pred(r.get("p"), delim, &ctx) {
+                    return true;
+                }
+            } else if kind == "change" {
+                for c in r.get("cols").arr() {
+                    if !same(&rget(row, c.s()), &rget(last, c.s())) {
+                        return true;
+                    }
+                }
+            } else if kind == "gap" {
+                let a = to_num(&rget(row, r.get("col").s()));
+                let b = to_num(&rget(last, r.get("col").s()));
+                if let (Some(a), Some(b)) = (a, b) {
+                    let mut d = if a.is_int && b.is_int { ni(a.i.wrapping_sub(b.i)) } else { nd(a.f() - b.f()) };
+                    if r.get("abs").b() {
+                        d = if d.is_int { ni(d.i.wrapping_abs()) } else { nd(d.d.abs()) };
+                    }
+                    let c = ncmp(d, j2num(r.get("value")));
+                    let ge = r.get("cmp").s() == ">=";
+                    if (ge && c >= 0) || (!ge && c > 0) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    fn ps2j(ps: &PState) -> J {
+        let last = match &ps.last {
+            Some(r) => row2j(r),
+            None => J::Null,
+        };
+        let buf: Vec<J> = ps.buf.iter().map(|e| J::Arr(vec![J::Int(e.seq), v2j(&e.x)])).collect();
+        J::Obj(vec![
+            ("seg".to_string(), J::Int(ps.seg)),
+            ("n".to_string(), J::Int(ps.n)),
+            ("base".to_string(), J::Int(ps.base)),
+            ("nxt".to_string(), J::Int(ps.nxt)),
+            ("dc".to_string(), J::Int(ps.dc)),
+            ("ds".to_string(), num2j(ps.ds)),
+            ("last".to_string(), last),
+            ("buf".to_string(), J::Arr(buf)),
+        ])
+    }
+
+    fn j2ps(j: &J) -> PState {
+        let mut ps = PState::new();
+        ps.seg = j.get("seg").ll();
+        ps.n = j.get("n").ll();
+        ps.base = j.get("base").ll();
+        ps.nxt = j.get("nxt").ll();
+        ps.dc = j.get("dc").ll();
+        ps.ds = match j.get("ds") {
+            J::Int(i) => ni(*i),
+            J::Dbl(d) => nd(*d),
+            _ => ni(0),
+        };
+        ps.last = match j.get("last") {
+            J::Obj(_) => Some(j2row(j.get("last"))),
+            _ => None,
+        };
+        for e in j.get("buf").arr() {
+            let a = e.arr();
+            if a.len() >= 2 {
+                ps.buf.push_back(WEnt { seq: a[0].ll(), x: j2v(&a[1]) });
+            }
+        }
+        ps
+    }
+
+    fn wset(q: &mut VecDeque<QEnt>, q0: i64, name: &str, sq: i64, val: Value) {
+        if sq < q0 {
+            return;
+        }
+        if let Some(e) = q.get_mut((sq - q0) as usize) {
+            if let Some(r) = e.row.as_mut() {
+                r.insert(name.to_string(), val);
+                e.miss -= 1;
+            }
+        }
+    }
+
+    fn wresolve(name: &str, t: &J, ps: &PState, p: i64, q: &mut VecDeque<QEnt>, q0: i64) {
+        let f = t.get("fn").s();
+        let n = ps.n;
+        let base = ps.base;
+        let l = t.get("L").ll();
+        let r = t.get("R").ll();
+        let y: Num;
+        if f == "segid" {
+            y = ni(ps.seg);
+        } else {
+            let lo = if l < 0 { 0 } else { std::cmp::max(0, p - l) };
+            let hi = if r < 0 { n - 1 } else { std::cmp::min(n - 1, p + r) };
+            if f == "count" {
+                y = ni(hi - lo + 1);
+            } else {
+                let mut vals: Vec<Value> = Vec::new();
+                let mut k = std::cmp::max(lo, base);
+                while k <= hi {
+                    vals.push(ps.buf[(k - base) as usize].x.clone());
+                    k += 1;
+                }
+                if f == "sum" || f == "mean" {
+                    let mut s = ni(0);
+                    for v in vals.iter() {
+                        s = nadd(s, as_num(v));
+                    }
+                    let mut c = vals.len() as i64;
+                    if lo < base {
+                        s = nadd(ps.ds, s);
+                        c += ps.dc;
+                    }
+                    y = if f == "sum" { s } else { ndiv(s, ni(c)) };
+                } else if f == "median" {
+                    vals.sort_by(|a, b| vcmp(a, b).cmp(&0));
+                    let m = &vals[(vals.len() - 1) / 2];
+                    y = if is_num(m) { as_num(m) } else { ni(0) };
+                } else {
+                    let xi = ps.buf[(p - base) as usize].x.clone();
+                    let desc = t.get("desc").b();
+                    let mut bigger: Vec<Value> = Vec::new();
+                    for v in vals.into_iter() {
+                        let c = vcmp(&v, &xi);
+                        if (desc && c > 0) || (!desc && c < 0) {
+                            bigger.push(v);
+                        }
+                    }
+                    let mut cnt = bigger.len() as i64;
+                    if f == "dense" {
+                        bigger.sort_by(|a, b| vcmp(a, b).cmp(&0));
+                        cnt = 0;
+                        for k2 in 0..bigger.len() {
+                            if k2 == 0 || vcmp(&bigger[k2 - 1], &bigger[k2]) != 0 {
+                                cnt += 1;
+                            }
+                        }
+                    }
+                    y = ni(1 + cnt);
+                }
+            }
+        }
+        let z = nadd(y, j2num(t.get("b")));
+        let sq = ps.buf[(p - base) as usize].seq;
+        wset(q, q0, name, sq, fmt_num(z, t.get("int_out").b(), t.get("as_str").b()));
+    }
+
+    fn wadvance(name: &str, t: &J, ps: &mut PState, q: &mut VecDeque<QEnt>, q0: i64, fin: bool) {
+        let f = t.get("fn").s();
+        let r = t.get("R").ll();
+        let l = t.get("L").ll();
+        while ps.nxt < ps.n {
+            let p = ps.nxt;
+            if !fin && f != "segid" && (r < 0 || p + r > ps.n - 1) {
+                break;
+            }
+            wresolve(name, t, &*ps, p, q, q0);
+            ps.nxt = p + 1;
+        }
+        let keep_from = if l >= 0 {
+            std::cmp::max(0, ps.nxt - l)
+        } else if f == "sum" || f == "mean" || f == "count" || f == "segid" {
+            ps.nxt
+        } else {
+            0
+        };
+        while ps.base < keep_from {
+            let e = match ps.buf.pop_front() {
+                Some(e) => e,
+                None => break,
+            };
+            ps.base += 1;
+            if l < 0 {
+                if f == "sum" || f == "mean" {
+                    ps.ds = nadd(ps.ds, as_num(&e.x));
+                }
+                ps.dc += 1;
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn wfeed(
+        name: &str,
+        t: &J,
+        delim: bool,
+        ws: &mut BTreeMap<String, PState>,
+        q: &mut VecDeque<QEnt>,
+        q0: i64,
+        row: &Row,
+        sq: i64,
+    ) {
+        let parts: Vec<String> = t.get("part").arr().iter().map(|c| vtag(&rget(row, c.s()))).collect();
+        let key = parts.join("\u{1f}");
+        let ps = ws.entry(key).or_insert_with(PState::new);
+        let hit = match &ps.last {
+            None => true,
+            Some(last) => reset_hit(t, delim, row, last),
+        };
+        if hit {
+            if ps.last.is_some() {
+                wadvance(name, t, ps, q, q0, true);
+            }
+            ps.seg += 1;
+            ps.n = 0;
+            ps.base = 0;
+            ps.nxt = 0;
+            ps.dc = 0;
+            ps.ds = ni(0);
+            ps.buf.clear();
+        }
+        ps.buf.push_back(WEnt { seq: sq, x: wx(t, row) });
+        ps.n += 1;
+        let mut last = Row::new();
+        for c in t.get("need").arr() {
+            last.insert(c.s().to_string(), rget(row, c.s()));
+        }
+        ps.last = Some(last);
+        wadvance(name, t, ps, q, q0, false);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_row(
+        spec: &J,
+        delim: bool,
+        win: &mut WinState,
+        q: &mut VecDeque<QEnt>,
+        q0: i64,
+        seq: &mut i64,
+        o: Option<Row>,
+        row: &Row,
+    ) {
+        let keep = o.is_some();
+        let sq = *seq;
+        *seq += 1;
+        let wc = win_cols(spec);
+        let mut feeds: Vec<(String, &J)> = Vec::new();
+        for e in wc.into_iter() {
+            if e.1.get("scope").s() == "all" || keep {
+                feeds.push(e);
+            }
+        }
+        let miss = if keep { feeds.len() as i64 } else { 0 };
+        q.push_back(QEnt { row: o, miss });
+        for e in feeds.iter() {
+            let t: &J = e.1;
+            let ws = win.entry(e.0.clone()).or_insert_with(BTreeMap::new);
+            wfeed(&e.0, t, delim, ws, q, q0, row, sq);
+        }
+    }
+
+    fn finish_windows(spec: &J, win: &mut WinState, q: &mut VecDeque<QEnt>, q0: i64) {
+        for e in win_cols(spec).into_iter() {
+            let t: &J = e.1;
+            if let Some(ws) = win.get_mut(&e.0) {
+                for (_, ps) in ws.iter_mut() {
+                    wadvance(&e.0, t, ps, q, q0, true);
+                }
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // input
+    // -----------------------------------------------------------------------
+    fn parse_delim(line: &[u8], sep: u8) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let n = line.len();
+        let mut i = 0usize;
+        loop {
+            if i < n && line[i] == b'"' {
+                i += 1;
+                let mut buf: Vec<u8> = Vec::new();
+                while i < n {
+                    let ch = line[i];
+                    if ch == b'"' {
+                        if i + 1 < n && line[i + 1] == b'"' {
+                            buf.push(b'"');
+                            i += 2;
+                            continue;
+                        }
+                        i += 1;
+                        break;
+                    }
+                    buf.push(ch);
+                    i += 1;
+                }
+                while i < n && line[i] != sep {
+                    buf.push(line[i]);
+                    i += 1;
+                }
+                out.push(String::from_utf8_lossy(&buf).into_owned());
+            } else {
+                let mut j = i;
+                while j < n && line[j] != sep {
+                    j += 1;
+                }
+                out.push(String::from_utf8_lossy(&line[i..j]).into_owned());
+                i = j;
+            }
+            if i >= n {
+                break;
+            }
+            i += 1;
+            if i == n {
+                out.push(String::new());
+                break;
+            }
+        }
+        out
+    }
+
+    fn rstrip_crlf(b: &[u8]) -> &[u8] {
+        let mut e = b.len();
+        while e > 0 && (b[e - 1] == b'\r' || b[e - 1] == b'\n') {
+            e -= 1;
+        }
+        &b[..e]
+    }
+
+    struct Reader {
+        r: BufReader<File>,
+        pos: u64,
+    }
+
+    impl Reader {
+        fn readline(&mut self, buf: &mut Vec<u8>) -> bool {
+            buf.clear();
+            match self.r.read_until(b'\n', buf) {
+                Ok(n) if n > 0 => {
+                    self.pos += n as u64;
+                    true
+                }
+                _ => false,
+            }
+        }
+        fn getc(&mut self) -> Option<u8> {
+            let b = {
+                let buf = match self.r.fill_buf() {
+                    Ok(b) => b,
+                    Err(_) => return None,
+                };
+                if buf.is_empty() {
+                    return None;
+                }
+                buf[0]
+            };
+            self.r.consume(1);
+            self.pos += 1;
+            Some(b)
+        }
+        fn seek(&mut self, off: u64) -> io::Result<()> {
+            self.r.seek(SeekFrom::Start(off))?;
+            self.pos = off;
+            Ok(())
+        }
+    }
+
+    struct Record {
+        row: Row,
+        end: u64,
+    }
+
+    fn hash_hex(s: &str) -> String {
+        let mut h1: u64 = 1469598103934665603;
+        let mut h2: u64 = 0x9E3779B97F4A7C15;
+        for &c in s.as_bytes() {
+            h1 ^= c as u64;
+            h1 = h1.wrapping_mul(1099511628211);
+            h2 ^= c as u64;
+            h2 = h2.wrapping_mul(0x100000001B3);
+            h2 ^= h2 >> 29;
+        }
+        format!("{:016x}{:016x}", h1, h2)
+    }
+
+    fn normalize(p: &Path) -> PathBuf {
+        let mut out = PathBuf::new();
+        for c in p.components() {
+            match c {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    out.pop();
+                }
+                other => out.push(other.as_os_str()),
+            }
+        }
+        out
+    }
+
+    // -----------------------------------------------------------------------
+    // engine
+    // -----------------------------------------------------------------------
+    pub struct Engine {
+        spec: J,
+        delim: bool,
+        fmt: String,
+        sep: u8,
+        buffer: usize,
+        cache_dir: Option<String>,
+        opened: bool,
+        finished: bool,
+        exhausted: bool,
+        header: Vec<String>,
+        reader: Option<Reader>,
+        queue: VecDeque<Record>,
+        depth: i64,
+        in_str: bool,
+        esc: bool,
+        collecting: bool,
+        piece: Vec<u8>,
+        state_path: Option<PathBuf>,
+        abspath: String,
+        fp_size: i64,
+        fp_mtime: i64,
+        offset: u64,
+        out_count: i64,
+        done: bool,
+        prev: Option<Row>,
+        pend: Option<Row>,
+        stateful_names: Vec<String>,
+        cols: BTreeMap<String, ColState>,
+        seq: i64,
+        q0: i64,
+        q: VecDeque<QEnt>,
+        win: WinState,
+    }
+
+    impl Engine {
+        pub fn new(buffer: usize, cache_dir: Option<String>) -> Engine {
+            let spec = parse_json(crate::SPEC_JSON).unwrap_or(J::Null);
+            let fmt = spec.get("format").s().to_string();
+            let delim = fmt == "csv" || fmt == "tsv";
+            let sep = if fmt == "tsv" { b'\t' } else { b',' };
+            let mut stateful_names = Vec::new();
+            for c in spec.get("columns").arr() {
+                let ca = c.arr();
+                if ca.len() >= 2 && is_stateful(&ca[1]) {
+                    stateful_names.push(ca[0].s().to_string());
+                }
+            }
+            Engine {
+                spec,
+                delim,
+                fmt,
+                sep,
+                buffer: if buffer == 0 { 1 } else { buffer },
+                cache_dir,
+                opened: false,
+                finished: false,
+                exhausted: false,
+                header: Vec::new(),
+                reader: None,
+                queue: VecDeque::new(),
+                depth: 0,
+                in_str: false,
+                esc: false,
+                collecting: false,
+                piece: Vec::new(),
+                state_path: None,
+                abspath: String::new(),
+                fp_size: 0,
+                fp_mtime: 0,
+                offset: 0,
+                out_count: 0,
+                done: false,
+                prev: None,
+                pend: None,
+                stateful_names,
+                cols: BTreeMap::new(),
+                seq: 0,
+                q0: 0,
+                q: VecDeque::new(),
+                win: BTreeMap::new(),
+            }
+        }
+
+        fn reset_state(&mut self, data_start: u64) {
+            self.offset = data_start;
+            self.out_count = 0;
+            self.done = false;
+            self.prev = None;
+            self.pend = None;
+            self.cols.clear();
+            for c in self.spec.get("columns").arr() {
+                let ca = c.arr();
+                if ca.len() >= 2 && is_stateful(&ca[1]) {
+                    self.cols.insert(ca[0].s().to_string(), init_state(&ca[1]));
+                }
+            }
+            self.seq = 0;
+            self.q0 = 0;
+            self.q.clear();
+            self.win.clear();
+            for e in win_cols(&self.spec).into_iter() {
+                self.win.insert(e.0, BTreeMap::new());
+            }
+        }
+
+        fn state_json(&self) -> J {
+            let opt_row = |r: &Option<Row>| match r {
+                Some(r) => row2j(r),
+                None => J::Null,
+            };
+            J::Obj(vec![
+                ("path".to_string(), J::Str(self.abspath.clone())),
+                (
+                    "fp".to_string(),
+                    J::Obj(vec![
+                        ("size".to_string(), J::Int(self.fp_size)),
+                        ("mtime".to_string(), J::Int(self.fp_mtime)),
+                    ]),
+                ),
+                ("spec".to_string(), J::Str(crate::SPEC_HASH.to_string())),
+                ("offset".to_string(), J::Int(self.offset as i64)),
+                ("out".to_string(), J::Int(self.out_count)),
+                ("done".to_string(), J::Bool(self.done)),
+                ("prev".to_string(), opt_row(&self.prev)),
+                ("pend".to_string(), opt_row(&self.pend)),
+                (
+                    "cols".to_string(),
+                    J::Obj(self.cols.iter().map(|(k, v)| (k.clone(), cs2j(v))).collect()),
+                ),
+                ("seq".to_string(), J::Int(self.seq)),
+                ("q0".to_string(), J::Int(self.q0)),
+                (
+                    "q".to_string(),
+                    J::Arr(
+                        self.q
+                            .iter()
+                            .map(|e| J::Arr(vec![opt_row(&e.row), J::Int(e.miss)]))
+                            .collect(),
+                    ),
+                ),
+                (
+                    "win".to_string(),
+                    J::Obj(
+                        self.win
+                            .iter()
+                            .map(|(k, parts)| {
+                                (k.clone(), J::Obj(parts.iter().map(|(pk, ps)| (pk.clone(), ps2j(ps))).collect()))
+                            })
+                            .collect(),
+                    ),
+                ),
+            ])
+        }
+
+        fn save(&self) {
+            let path = match &self.state_path {
+                Some(p) => p,
+                None => return,
+            };
+            let mut o = String::new();
+            write_json(&self.state_json(), &mut o);
+            let tmp = path.with_extension("json.tmp");
+            if fs::write(&tmp, o.as_bytes()).is_ok() {
+                let _ = fs::rename(&tmp, path);
+            }
+        }
+
+        fn load_resume(&mut self) -> bool {
+            let path = match &self.state_path {
+                Some(p) => p.clone(),
+                None => return false,
+            };
+            let data = match fs::read(&path) {
+                Ok(d) => d,
+                Err(_) => return false,
+            };
+            let text = String::from_utf8_lossy(&data).into_owned();
+            let j = match parse_json(&text) {
+                Ok(j) => j,
+                Err(_) => return false,
+            };
+            if j.get("path").s() != self.abspath || j.get("spec").s() != crate::SPEC_HASH {
+                return false;
+            }
+            let fp = j.get("fp");
+            if fp.get("size").ll() != self.fp_size || fp.get("mtime").ll() != self.fp_mtime {
+                return false;
+            }
+            if j.get("done").b() {
+                return false;
+            }
+            let mut cols: BTreeMap<String, ColState> = BTreeMap::new();
+            for name in self.stateful_names.iter() {
+                match j.get("cols").find(name) {
+                    Some(c) => {
+                        cols.insert(name.clone(), j2cs(c));
+                    }
+                    None => return false,
+                }
+            }
+            let mut q: VecDeque<QEnt> = VecDeque::new();
+            for e in j.get("q").arr() {
+                let a = e.arr();
+                if a.len() < 2 {
+                    return false;
+                }
+                let row = match &a[0] {
+                    J::Obj(_) => Some(j2row(&a[0])),
+                    _ => None,
+                };
+                q.push_back(QEnt { row, miss: a[1].ll() });
+            }
+            let mut win: WinState = BTreeMap::new();
+            for e in win_cols(&self.spec).into_iter() {
+                let wj = match j.get("win").find(&e.0) {
+                    Some(w) => w,
+                    None => return false,
+                };
+                let mut parts: BTreeMap<String, PState> = BTreeMap::new();
+                if let J::Obj(o) = wj {
+                    for (pk, pv) in o.iter() {
+                        parts.insert(pk.clone(), j2ps(pv));
+                    }
+                }
+                win.insert(e.0, parts);
+            }
+            self.seq = j.get("seq").ll();
+            self.q0 = j.get("q0").ll();
+            self.q = q;
+            self.win = win;
+            self.offset = j.get("offset").ll() as u64;
+            self.out_count = j.get("out").ll();
+            self.done = false;
+            self.prev = match j.get("prev") {
+                J::Obj(_) => Some(j2row(j.get("prev"))),
+                _ => None,
+            };
+            self.pend = match j.get("pend") {
+                J::Obj(_) => Some(j2row(j.get("pend"))),
+                _ => None,
+            };
+            self.cols = cols;
+            true
+        }
+
+        pub fn open(&mut self, path: &Path) -> io::Result<()> {
+            self.opened = false;
+            self.finished = false;
+            self.exhausted = false;
+            self.queue.clear();
+            self.depth = 0;
+            self.in_str = false;
+            self.esc = false;
+            self.collecting = false;
+            self.piece.clear();
+            self.reader = None;
+            self.state_path = None;
+
+            let abs = if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                std::env::current_dir()?.join(path)
+            };
+            let ap = normalize(&abs);
+            self.abspath = ap.to_string_lossy().into_owned();
+            let meta = fs::metadata(&ap)?;
+            self.fp_size = meta.len() as i64;
+            self.fp_mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos() as i64)
+                .unwrap_or(0);
+            let file = File::open(&ap)?;
+            let mut reader = Reader { r: BufReader::with_capacity(65536, file), pos: 0 };
+            let mut data_start: u64 = 0;
+            self.header.clear();
+            if self.delim {
+                let mut first: Vec<u8> = Vec::new();
+                reader.readline(&mut first);
+                data_start = first.len() as u64;
+                let mut body: &[u8] = &first;
+                if body.starts_with(&[0xEF, 0xBB, 0xBF]) {
+                    body = &body[3..];
+                }
+                self.header = parse_delim(rstrip_crlf(body), self.sep);
+            }
+            self.reset_state(data_start);
+            let cache_dir = self.cache_dir.clone();
+            if let Some(cd) = cache_dir {
+                fs::create_dir_all(&cd)?;
+                let key = hash_hex(&format!("{}\u{0}{}", crate::SPEC_HASH, self.abspath));
+                let d = Path::new(&cd).join(key);
+                fs::create_dir_all(&d)?;
+                self.state_path = Some(d.join("state.json"));
+                if !self.load_resume() {
+                    self.reset_state(data_start);
+                }
+                self.save();
+            }
+            self.depth = if self.offset == 0 { 0 } else { 1 };
+            reader.seek(self.offset)?;
+            self.reader = Some(reader);
+            self.opened = true;
+            Ok(())
+        }
+
+        fn read_record(&mut self) -> Option<Record> {
+            let reader = match self.reader.as_mut() {
+                Some(r) => r,
+                None => return None,
+            };
+            let mut line: Vec<u8> = Vec::new();
+            if self.delim {
+                while reader.readline(&mut line) {
+                    let text = rstrip_crlf(&line);
+                    let s = String::from_utf8_lossy(text).into_owned();
+                    if py_strip(&s).is_empty() {
+                        continue;
+                    }
+                    let vals = parse_delim(text, self.sep);
+                    let mut row = Row::new();
+                    for (i, h) in self.header.iter().enumerate() {
+                        let v = if i < vals.len() { vals[i].clone() } else { String::new() };
+                        row.insert(h.clone(), Value::Str(v));
+                    }
+                    return Some(Record { row, end: reader.pos });
+                }
+                return None;
+            }
+            if self.fmt == "jsonl" {
+                while reader.readline(&mut line) {
+                    let s = String::from_utf8_lossy(&line).into_owned();
+                    let t = py_strip(&s);
+                    let t = t.strip_prefix('\u{feff}').unwrap_or(t);
+                    if t.is_empty() {
+                        continue;
+                    }
+                    if let Ok(j) = parse_json(t) {
+                        if let J::Obj(_) = j {
+                            return Some(Record { row: j2row(&j), end: reader.pos });
+                        }
+                    }
+                }
+                return None;
+            }
+            loop {
+                let c = match reader.getc() {
+                    Some(c) => c,
+                    None => return None,
+                };
+                if self.collecting {
+                    self.piece.push(c);
+                }
+                if self.in_str {
+                    if self.esc {
+                        self.esc = false;
+                    } else if c == b'\\' {
+                        self.esc = true;
+                    } else if c == b'"' {
+                        self.in_str = false;
+                    }
+                    continue;
+                }
+                if c == b'"' {
+                    self.in_str = true;
+                } else if c == b'{' || c == b'[' {
+                    if c == b'{' && self.depth == 1 {
+                        self.collecting = true;
+                        self.piece.clear();
+                        self.piece.push(b'{');
+                    }
+                    self.depth += 1;
+                } else if c == b'}' || c == b']' {
+                    self.depth -= 1;
+                    if c == b'}' && self.depth == 1 && self.collecting {
+                        self.collecting = false;
+                        let text = String::from_utf8_lossy(&self.piece).into_owned();
+                        self.piece.clear();
+                        if let Ok(j) = parse_json(&text) {
+                            if let J::Obj(_) = j {
+                                return Some(Record { row: j2row(&j), end: reader.pos });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        fn fill(&mut self) {
+            while self.queue.len() < self.buffer {
+                match self.read_record() {
+                    Some(rec) => self.queue.push_back(rec),
+                    None => {
+                        self.exhausted = true;
+                        return;
+                    }
+                }
+            }
+        }
+
+        fn pop_ready(&mut self) -> Option<Row> {
+            loop {
+                let ready = match self.q.front() {
+                    Some(e) => e.miss == 0,
+                    None => false,
+                };
+                if !ready {
+                    return None;
+                }
+                let e = match self.q.pop_front() {
+                    Some(e) => e,
+                    None => return None,
+                };
+                self.q0 += 1;
+                if let Some(row) = e.row {
+                    self.out_count += 1;
+                    self.save();
+                    return Some(row);
+                }
+            }
+        }
+
+        pub fn next_row(&mut self) -> Option<Row> {
+            if !self.opened || self.finished {
+                return None;
+            }
+            loop {
+                if let Some(r) = self.pop_ready() {
+                    return Some(r);
+                }
+                if self.queue.is_empty() && !self.exhausted {
+                    self.fill();
+                }
+                if let Some(rec) = self.queue.pop_front() {
+                    if let Some(pend) = self.pend.take() {
+                        let o = decide(
+                            &self.spec,
+                            self.delim,
+                            &mut self.cols,
+                            self.prev.as_ref(),
+                            &pend,
+                            Some(&rec.row),
+                        );
+                        push_row(&self.spec, self.delim, &mut self.win, &mut self.q, self.q0, &mut self.seq, o, &pend);
+                        self.prev = Some(pend);
+                    }
+                    self.pend = Some(rec.row);
+                    self.offset = rec.end;
+                    continue;
+                }
+                if let Some(pend) = self.pend.take() {
+                    let o = decide(&self.spec, self.delim, &mut self.cols, self.prev.as_ref(), &pend, None);
+                    push_row(&self.spec, self.delim, &mut self.win, &mut self.q, self.q0, &mut self.seq, o, &pend);
+                    self.prev = Some(pend);
+                }
+                finish_windows(&self.spec, &mut self.win, &mut self.q, self.q0);
+                if let Some(r) = self.pop_ready() {
+                    return Some(r);
+                }
+                self.done = true;
+                self.save();
+                self.finished = true;
+                self.reader = None;
+                return None;
+            }
+        }
+    }
+}
+
+pub mod api {
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum Value {
+        Null,
+        Bool(bool),
+        Int(i64),
+        Float(f64),
+        Str(String),
+    }
+
+    pub type Row = std::collections::BTreeMap<String, Value>;
+
+    pub struct DynamicPreprocessor {
+        inner: crate::rt::Engine,
+    }
+
+    impl DynamicPreprocessor {
+        pub fn new(buffer: usize, cache_dir: Option<&str>) -> DynamicPreprocessor {
+            DynamicPreprocessor {
+                inner: crate::rt::Engine::new(buffer, cache_dir.map(|s| s.to_string())),
+            }
+        }
+
+        // Open a data file (same format/schema as the sample input).
+        // Resets internal stream/state to the start of this file (or to the
+        // cached resume point when a cache_dir is configured).
+        pub fn open<P: AsRef<std::path::Path>>(&mut self, path: P) -> std::io::Result<()> {
+            self.inner.open(path.as_ref())
+        }
+    }
+
+    impl Iterator for DynamicPreprocessor {
+        type Item = Row;
+
+        fn next(&mut self) -> Option<Row> {
+            self.inner.next_row()
+        }
+    }
+}

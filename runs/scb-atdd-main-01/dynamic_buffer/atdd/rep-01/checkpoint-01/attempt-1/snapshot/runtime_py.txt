@@ -1,0 +1,352 @@
+"""Generated streaming preprocessor (do not edit by hand)."""
+import hashlib
+import json
+import os
+import re
+
+SPEC = json.loads(__SPEC_LITERAL__)
+SPEC_HASH = __HASH_LITERAL__
+
+_NUM_RE = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$")
+_INT_RE = re.compile(r"^[+-]?\d+$")
+
+
+def _is_num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _to_num(v):
+    if _is_num(v):
+        return v
+    if isinstance(v, str):
+        s = v.strip()
+        if _NUM_RE.match(s):
+            return int(s) if _INT_RE.match(s) else float(s)
+    return None
+
+
+def _to_str(v):
+    if v is None:
+        return ""
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    return str(v)
+
+
+def _same(a, b):
+    if isinstance(a, bool) or isinstance(b, bool):
+        return type(a) is type(b) and a == b
+    if a is None or b is None:
+        return a is None and b is None
+    if _is_num(a) and _is_num(b):
+        return a == b
+    return type(a) is type(b) and a == b
+
+
+def _str_ops(s, ops):
+    for op in ops:
+        if op == "strip":
+            s = s.strip()
+        elif op == "lower":
+            s = s.lower()
+        elif op == "upper":
+            s = s.upper()
+    return s
+
+
+def _atom(a, row):
+    v = row.get(a["col"])
+    cmp = a["cmp"]
+    if a["num"]:
+        if SPEC["format"] in ("csv", "tsv"):
+            x = _to_num(v)
+        else:
+            x = v if _is_num(v) else None
+        if x is None:
+            return False
+        c = a["value"]
+        if cmp == "<":
+            return x < c
+        if cmp == "<=":
+            return x <= c
+        if cmp == ">":
+            return x > c
+        if cmp == ">=":
+            return x >= c
+        if cmp == "==":
+            return x == c
+        if cmp == "!=":
+            return x != c
+        return False
+    eq = _same(v, a["value"])
+    return eq if cmp == "==" else not eq
+
+
+def _pred(p, row):
+    op = p["op"]
+    if op == "true":
+        return True
+    if op == "false":
+        return False
+    if op == "atom":
+        return _atom(p, row)
+    if op == "and":
+        return all(_pred(q, row) for q in p["args"])
+    if op == "or":
+        return any(_pred(q, row) for q in p["args"])
+    if op == "not":
+        return not _pred(p["arg"], row)
+    return True
+
+
+def _fmt_num(y, int_out, as_str):
+    if int_out and abs(y - round(y)) < 1e-9:
+        y = int(round(y))
+    elif not isinstance(y, float):
+        y = float(y)
+    return str(y) if as_str else y
+
+
+def _col(t, row):
+    k = t["kind"]
+    if k == "copy":
+        return row.get(t["src"])
+    if k == "const":
+        return t["value"]
+    if k == "str":
+        v = row.get(t["src"])
+        if not t["prefix"] and not t["suffix"] and not isinstance(v, str):
+            return v
+        return t["prefix"] + _str_ops(_to_str(v), t["ops"]) + t["suffix"]
+    if k == "linear":
+        x = _to_num(row.get(t["src"]))
+        if x is None:
+            return None if not t["as_str"] else ""
+        return _fmt_num(t["a"] * x + t["b"], t["int_out"], t["as_str"])
+    if k == "split":
+        parts = _to_str(row.get(t["src"])).split(t["sep"])
+        i = t["index"]
+        if i < 0:
+            i += len(parts)
+        if 0 <= i < len(parts):
+            return _str_ops(parts[i], t["ops"])
+        return ""
+    if k == "concat":
+        return t["sep"].join(_to_str(row.get(s)) for s in t["srcs"])
+    return None
+
+
+def _transform(row):
+    return {name: _col(t, row) for name, t in SPEC["columns"]}
+
+
+def _parse_delim(line, sep):
+    out = []
+    i, n = 0, len(line)
+    while True:
+        if i < n and line[i] == '"':
+            i += 1
+            buf = []
+            while i < n:
+                ch = line[i]
+                if ch == '"':
+                    if i + 1 < n and line[i + 1] == '"':
+                        buf.append('"')
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                buf.append(ch)
+                i += 1
+            while i < n and line[i] != sep:
+                buf.append(line[i])
+                i += 1
+            out.append("".join(buf))
+        else:
+            j = line.find(sep, i)
+            if j < 0:
+                j = n
+            out.append(line[i:j])
+            i = j
+        if i >= n:
+            break
+        i += 1  # skip separator
+        if i == n:
+            out.append("")
+            break
+    return out
+
+
+def _decode_line(raw):
+    return raw.decode("utf-8").rstrip("\r\n")
+
+
+def _iter_lines(f, start):
+    f.seek(start)
+    pos = start
+    while True:
+        line = f.readline()
+        if not line:
+            return
+        pos += len(line)
+        yield line, pos
+
+
+def _iter_delim(f, start, header, sep):
+    for raw, end in _iter_lines(f, start):
+        text = _decode_line(raw)
+        if not text.strip():
+            continue
+        vals = _parse_delim(text, sep)
+        row = {}
+        for idx, name in enumerate(header):
+            row[name] = vals[idx] if idx < len(vals) else ""
+        yield row, end
+
+
+def _iter_jsonl(f, start):
+    for raw, end in _iter_lines(f, start):
+        text = raw.decode("utf-8").strip()
+        if text.startswith("\ufeff"):
+            text = text[1:]
+        if not text:
+            continue
+        yield json.loads(text), end
+
+
+def _iter_json(f, start):
+    f.seek(start)
+    pos = start
+    depth = 0 if start == 0 else 1
+    in_str = False
+    esc = False
+    pieces = None
+    while True:
+        chunk = f.read(65536)
+        if not chunk:
+            return
+        seg = 0
+        for i, b in enumerate(chunk):
+            if in_str:
+                if esc:
+                    esc = False
+                elif b == 0x5C:
+                    esc = True
+                elif b == 0x22:
+                    in_str = False
+                continue
+            if b == 0x22:
+                in_str = True
+            elif b == 0x7B or b == 0x5B:
+                if b == 0x7B and depth == 1:
+                    pieces = []
+                    seg = i
+                depth += 1
+            elif b == 0x7D or b == 0x5D:
+                depth -= 1
+                if b == 0x7D and depth == 1 and pieces is not None:
+                    pieces.append(chunk[seg:i + 1])
+                    obj = json.loads(b"".join(pieces).decode("utf-8"))
+                    pieces = None
+                    if isinstance(obj, dict):
+                        yield obj, pos + i + 1
+        if pieces is not None:
+            pieces.append(chunk[seg:])
+        pos += len(chunk)
+
+
+class DynamicPreprocessor:
+    def __init__(self, buffer, cache_dir=None):
+        try:
+            buffer = int(buffer)
+        except (TypeError, ValueError):
+            buffer = 1024
+        self.buffer = max(1, buffer)
+        self.cache_dir = None if cache_dir is None else str(cache_dir)
+
+    def __call__(self, path):
+        return self._run(str(path))
+
+    def process(self, path):
+        return self._run(str(path))
+
+    # -- cache helpers -------------------------------------------------
+    def _state_path(self, abspath):
+        key = hashlib.sha256((SPEC_HASH + "\0" + abspath).encode("utf-8")).hexdigest()[:40]
+        d = os.path.join(self.cache_dir, key)
+        os.makedirs(d, exist_ok=True)
+        return os.path.join(d, "state.json")
+
+    @staticmethod
+    def _save(state_path, state):
+        tmp = state_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(state, fh, sort_keys=True)
+        os.replace(tmp, state_path)
+
+    def _run(self, path):
+        abspath = os.path.abspath(path)
+        st = os.stat(abspath)
+        fp = {"size": st.st_size, "mtime": st.st_mtime_ns}
+        state_path = None
+        resume = None
+        if self.cache_dir is not None:
+            os.makedirs(self.cache_dir, exist_ok=True)
+            state_path = self._state_path(abspath)
+            try:
+                with open(state_path, "r", encoding="utf-8") as fh:
+                    old = json.load(fh)
+                if (old.get("fp") == fp and old.get("spec") == SPEC_HASH
+                        and old.get("path") == abspath and not old.get("done")):
+                    resume = old
+            except (OSError, ValueError):
+                resume = None
+        fmt = SPEC["format"]
+        with open(abspath, "rb") as f:
+            header = None
+            data_start = 0
+            if fmt in ("csv", "tsv"):
+                first = f.readline()
+                data_start = len(first)
+                text = first.decode("utf-8-sig").rstrip("\r\n")
+                header = _parse_delim(text, "," if fmt == "csv" else "\t")
+            elif fmt == "jsonl":
+                data_start = 0
+            offset = resume["offset"] if resume else data_start
+            out_count = resume["out"] if resume else 0
+            state = {"path": abspath, "fp": fp, "spec": SPEC_HASH,
+                     "offset": offset, "out": out_count, "done": False}
+            if state_path is not None:
+                self._save(state_path, state)
+            if fmt in ("csv", "tsv"):
+                records = _iter_delim(f, offset, header, "," if fmt == "csv" else "\t")
+            elif fmt == "jsonl":
+                records = _iter_jsonl(f, offset)
+            else:
+                records = _iter_json(f, offset)
+            pred = SPEC["filter"]
+            batch = []
+            exhausted = False
+            while not exhausted:
+                batch.clear()
+                for rec in records:
+                    batch.append(rec)
+                    if len(batch) >= self.buffer:
+                        break
+                else:
+                    exhausted = True
+                for row, end in batch:
+                    if not _pred(pred, row):
+                        continue
+                    out = _transform(row)
+                    if state_path is not None:
+                        state["offset"] = end
+                        state["out"] += 1
+                        self._save(state_path, state)
+                    yield out
+            if state_path is not None:
+                state["done"] = True
+                self._save(state_path, state)
+
+
+__all__ = ["DynamicPreprocessor"]

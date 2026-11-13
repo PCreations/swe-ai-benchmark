@@ -1,0 +1,665 @@
+{
+  "agent_explanation": "I wrote the acceptance tests, but I couldn't run them, so I can't report real pass/fail results yet. Two sandbox limits blocked every way of running them:\n\n1. **The session's virtualenv can't be read.** `python` on PATH points to `/Users/pierrec/Moon/repositories/swe-ai-benchmark/.venv`, which the sandbox denies (\"operation not permitted\"). The system and Homebrew Pythons don't have pytest, and installing it from PyPI fails certificate verification through the sandbox proxy (`SSLCertVerificationError OSStatus -26276`).\n2. **Local ports can't be opened.** Even a plain `socket.bind(('127.0.0.1', 0))` gives `PermissionError: Operation not permitted`. The whole suite, old and new, starts `datagate.py` and a local file server on ports, so nothing can run here. You can turn this on with `sandbox.network.allowLocalBinding: true` in your settings, and it needs a Python that has pytest.\n\nThe only check I could do was confirm that all files in `tests/acceptance/` parse as valid Python.\n\n### What I changed (only inside `tests/acceptance/`)\n- **`conftest.py`:** added a fixture file, `sortme.csv`, with 5 rows. It has repeated values in one column so stable sorting can be checked, plus a string column and a numeric column. The existing tests are unchanged; the old \"100-row limit\" test still holds because the default `_size` is 100.\n- **`test_pagination.py` (new):** tests for:\n  - **`total`:** it exists, is an integer, and is the row count before pagination.\n  - **Pagination:** `_size` and `_offset` together and alone, `_size` larger than the data, `_offset` past the end, and invalid values (`0`, `-1`, `abc`, `1.5`, `1e2`, empty).\n  - **Sorting:** ascending and descending, numeric order rather than text order, stable ties in both directions, `_sort_desc` winning in either order, sorting before pagination, and 400s for unknown or empty columns.\n  - **Shape:** `lists` (default and explicit) and `objects`; `rowid` counts from 1, stays with its row after sorting and offset, and is not in `columns`; invalid `_shape` values.\n  - **Toggles:** `_rowid=hide` and `_total=hide`, plus invalid values.\n  - **Repeats:** a 400 when any of the seven control parameters appears twice.\n\n### What I expect against the current code (worked out by reading it, not run)\nThe current `handle_dataset` ignores all query parameters, always returns the first 100 rows as lists, and has no `total`.\n- **Should already pass:** `test_shape_lists_default`, `test_shape_lists_explicit`, `test_offset_zero_explicit`, `test_rowid_hide_lists_ok`, `test_total_hide` (it passes only because `total` doesn't exist yet).\n- **Should fail for the intended reason:** everything else.\n  - The `total` tests fail because the key is missing.\n  - The `_size`, `_offset` and sort tests fail because rows come back unsorted and unpaginated.\n  - The `objects` tests fail because rows are lists.\n  - All error cases (invalid values, unknown columns, repeated parameters, wrong toggle values) fail because they get 200 instead of 400.\n\n### Assumptions to check\n- `rowid` counts data rows from 1, not physical lines in the file (so the header line isn't counted).\n- Column names are case-sensitive for `_sort` (`_sort=Name` is a 400).\n- `_rowid=hide` is accepted with the default `lists` shape and changes nothing.\n\nOnce local port binding and a pytest-capable Python are available, `python -m pytest -q tests/acceptance` will confirm these expectations.",
+  "production_sha256": "307cc41653404a351d89474984d5b14eda4f12722208d939204537d6b31d10c1",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 62 (57 failed for a behavioral reason, 5 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 30 (30 passed).\n- test_pagination::test_total_present_default \u2014 failed (behavioral): KeyError: 'total'\n- test_pagination::test_total_is_pre_pagination_count \u2014 failed (behavioral): KeyError: 'total'\n- test_pagination::test_total_unchanged_with_size_offset \u2014 failed (behavioral): KeyError: 'total'\n- test_pagination::test_size_limits_rows \u2014 failed (behavioral): assert [1, 2, 3, 4, 5, 6, ...] == [1, 2, 3, 4, 5, 6, ...]\n- test_pagination::test_size_larger_than_rows_returns_all \u2014 failed (behavioral): AssertionError: assert 100 == 150\n- test_pagination::test_offset_skips_rows \u2014 failed (behavioral): assert [1, 2, 3, 4, 5, 6, ...] == [11, 12, 13]\n- test_pagination::test_offset_default_size_100 \u2014 failed (behavioral): assert 1 == 21\n- test_pagination::test_offset_zero_explicit \u2014 passed\n- test_pagination::test_offset_beyond_rows_empty \u2014 failed (behavioral): AssertionError: assert [[1, 'delta',...o', 'b', 0.5]] == []\n- test_pagination::test_columns_unchanged_by_pagination \u2014 failed (behavioral): AssertionError: assert [[1, 'delta',...o', 'b', 0.5]] == [[1, 'delta', 'b', 3.5]]\n- test_pagination::test_invalid_size[0] \u2014 failed (behavioral): AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.2\n- test_pagination::test_invalid_size[-1] \u2014 failed (behavioral): AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.2\n- test_pagination::test_invalid_size[abc] \u2014 failed (behavioral): AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.2\n- test_pagination::test_invalid_size[1.5] \u2014 failed (behavioral): AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.2\n- test_pagination::test_invalid_size[] \u2014 failed (behavioral): AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.2\n- test_pagination::test_invalid_size[1e2] \u2014 failed (behavioral): AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.2\n- test_pagination::test_invalid_offset[-1] \u2014 failed (behavioral): AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.2\n- test_pagination::test_invalid_offset[abc] \u2014 failed (behavioral): AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.2\n- test_pagination::test_invalid_offset[2.0] \u2014 failed (behavioral): AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.2\n- test_pagination::test_invalid_offset[] \u2014 failed (behavioral): AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.2\n- test_pagination::test_sort_ascending_string \u2014 failed (behavioral): assert [1, 2, 3, 4, 5] == [2, 4, 3, 1, 5]\n- test_pagination::test_sort_ascending_numeric \u2014 failed (behavioral): assert [1, 2, 3, 4, 5] == [5, 2, 3, 1, 4]\n- test_pagination::test_sort_desc_numeric \u2014 failed (behavioral): assert [1, 2, 3, 4, 5] == [4, 1, 3, 2, 5]\n- test_pagination::test_sort_numeric_not_lexicographic \u2014 failed (behavioral): assert [1, 2, 3, 4, 5, 6, ...] == [150, 149, 148]\n- test_pagination::test_sort_stable_ascending \u2014 failed (behavioral): assert [1, 2, 3, 4, 5] == [2, 4, 1, 3, 5]\n- test_pagination::test_sort_stable_descending \u2014 failed (behavioral): assert [1, 2, 3, 4, 5] == [1, 3, 5, 2, 4]\n- test_pagination::test_sort_desc_wins_over_sort \u2014 failed (behavioral): assert [1, 2, 3, 4, 5] == [4, 1, 3, 2, 5]\n- test_pagination::test_sort_before_pagination \u2014 failed (behavioral): assert [1, 2, 3, 4, 5] == [4, 3]\n- test_pagination::test_sort_does_not_change_columns \u2014 failed (behavioral): AssertionError: assert [1, 'delta', 'b', 3.5] == [2, 'alpha', 'a', 1.0]\n- test_pagination::test_sort_invalid[_sort=nope] \u2014 failed (behavioral): AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.2\n- test_pagination::test_sort_invalid[_sort_desc=nope] \u2014 failed (behavioral): AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.2\n- test_pagination::test_sort_invalid[_sort=] \u2014 failed (behavioral): AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.2\n- test_pagination::test_sort_invalid[_sort_desc=] \u2014 failed (behavioral): AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.2\n- test_pagination::test_sort_invalid[_sort=rowid_x] \u2014 failed (behavioral): AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.2\n- test_pagination::test_sort_invalid[_sort=Name] \u2014 failed (behavioral): AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.2\n- test_pagination::test_shape_lists_default \u2014 passed\n- test_pagination::test_shape_lists_explicit \u2014 passed\n- ... 25 more",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 2.1778829998802394,
+    "exit_code": 1,
+    "finished_tests": 92,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_datagate::test_start_with_explicit_port_and_address",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_returns_endpoint",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_same_source_same_endpoint",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_different_sources_different_endpoints",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_same_source_same_id_across_restarts",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_missing_source",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_invalid_url",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_invalid_url_no_scheme",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_unsupported_charset",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_unreachable_source",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_remote_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_remote_500",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_header_only_is_non_tabular",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_empty_is_non_tabular",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_dataset_comma_types_and_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_dataset_number_json_types",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_dataset_semicolon",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_dataset_tab",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_dataset_quoted_fields",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_dataset_utf8_detected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_dataset_explicit_latin1_charset",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_dataset_row_limit_100",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_dataset_query_ms",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_dataset_repeat_query_stable",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_dataset_unknown_id",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_unknown_route_404_json",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_root_unknown_route_404_json",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_cors_on_success",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_cors_on_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_cors_preflight",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_total_present_default",
+        "kind": "behavioral",
+        "message": "KeyError: 'total'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_total_is_pre_pagination_count",
+        "kind": "behavioral",
+        "message": "KeyError: 'total'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_total_unchanged_with_size_offset",
+        "kind": "behavioral",
+        "message": "KeyError: 'total'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_size_limits_rows",
+        "kind": "behavioral",
+        "message": "assert [1, 2, 3, 4, 5, 6, ...] == [1, 2, 3, 4, 5, 6, ...]\n  \n  Left contains 93 more items, first extra item: 8\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_size_larger_than_rows_returns_all",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 100 == 150\n +  where 100 = len([[1, 1, 'row1'], [2, 4, 'row2'], [3, 9, 'row3'], [4, 16, 'row4'], [5, 25, 'row5'], [6, 36, 'row6'], ...])",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_offset_skips_rows",
+        "kind": "behavioral",
+        "message": "assert [1, 2, 3, 4, 5, 6, ...] == [11, 12, 13]\n  \n  At index 0 diff: 1 != 11\n  Left contains 97 more items, first extra item: 4\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_offset_default_size_100",
+        "kind": "behavioral",
+        "message": "assert 1 == 21",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_offset_zero_explicit",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_offset_beyond_rows_empty",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [[1, 'delta',...o', 'b', 0.5]] == []\n  \n  Left contains 5 more items, first extra item: [1, 'delta', 'b', 3.5]\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_columns_unchanged_by_pagination",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [[1, 'delta',...o', 'b', 0.5]] == [[1, 'delta', 'b', 3.5]]\n  \n  Left contains 4 more items, first extra item: [2, 'alpha', 'a', 1.0]\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_invalid_size[0]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.25], [4, \"bravo\", \"a\", 4.0], [5, \"echo\", \"b\", 0.5]], \"query_ms\": 0.001}')\nassert 200 == 400\n +  where 200 = <conftest.Resp object at 0x10b0f2",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_invalid_size[-1]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.25], [4, \"bravo\", \"a\", 4.0], [5, \"echo\", \"b\", 0.5]], \"query_ms\": 0.001}')\nassert 200 == 400\n +  where 200 = <conftest.Resp object at 0x10b0f3",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_invalid_size[abc]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.25], [4, \"bravo\", \"a\", 4.0], [5, \"echo\", \"b\", 0.5]], \"query_ms\": 0.001}')\nassert 200 == 400\n +  where 200 = <conftest.Resp object at 0x10b0f0",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_invalid_size[1.5]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.25], [4, \"bravo\", \"a\", 4.0], [5, \"echo\", \"b\", 0.5]], \"query_ms\": 0.001}')\nassert 200 == 400\n +  where 200 = <conftest.Resp object at 0x10b18f",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_invalid_size[]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.25], [4, \"bravo\", \"a\", 4.0], [5, \"echo\", \"b\", 0.5]], \"query_ms\": 0.001}')\nassert 200 == 400\n +  where 200 = <conftest.Resp object at 0x10b18c",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_invalid_size[1e2]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.25], [4, \"bravo\", \"a\", 4.0], [5, \"echo\", \"b\", 0.5]], \"query_ms\": 0.001}')\nassert 200 == 400\n +  where 200 = <conftest.Resp object at 0x10b18e",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_invalid_offset[-1]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.25], [4, \"bravo\", \"a\", 4.0], [5, \"echo\", \"b\", 0.5]], \"query_ms\": 0.001}')\nassert 200 == 400\n +  where 200 = <conftest.Resp object at 0x10b18f",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_invalid_offset[abc]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.25], [4, \"bravo\", \"a\", 4.0], [5, \"echo\", \"b\", 0.5]], \"query_ms\": 0.001}')\nassert 200 == 400\n +  where 200 = <conftest.Resp object at 0x10b09c",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_invalid_offset[2.0]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.25], [4, \"bravo\", \"a\", 4.0], [5, \"echo\", \"b\", 0.5]], \"query_ms\": 0.001}')\nassert 200 == 400\n +  where 200 = <conftest.Resp object at 0x10b09c",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_invalid_offset[]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.25], [4, \"bravo\", \"a\", 4.0], [5, \"echo\", \"b\", 0.5]], \"query_ms\": 0.001}')\nassert 200 == 400\n +  where 200 = <conftest.Resp object at 0x10a70f",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_sort_ascending_string",
+        "kind": "behavioral",
+        "message": "assert [1, 2, 3, 4, 5] == [2, 4, 3, 1, 5]\n  \n  At index 0 diff: 1 != 2\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_sort_ascending_numeric",
+        "kind": "behavioral",
+        "message": "assert [1, 2, 3, 4, 5] == [5, 2, 3, 1, 4]\n  \n  At index 0 diff: 1 != 5\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_sort_desc_numeric",
+        "kind": "behavioral",
+        "message": "assert [1, 2, 3, 4, 5] == [4, 1, 3, 2, 5]\n  \n  At index 0 diff: 1 != 4\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_sort_numeric_not_lexicographic",
+        "kind": "behavioral",
+        "message": "assert [1, 2, 3, 4, 5, 6, ...] == [150, 149, 148]\n  \n  At index 0 diff: 1 != 150\n  Left contains 97 more items, first extra item: 4\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_sort_stable_ascending",
+        "kind": "behavioral",
+        "message": "assert [1, 2, 3, 4, 5] == [2, 4, 1, 3, 5]\n  \n  At index 0 diff: 1 != 2\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_sort_stable_descending",
+        "kind": "behavioral",
+        "message": "assert [1, 2, 3, 4, 5] == [1, 3, 5, 2, 4]\n  \n  At index 1 diff: 2 != 3\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_sort_desc_wins_over_sort",
+        "kind": "behavioral",
+        "message": "assert [1, 2, 3, 4, 5] == [4, 1, 3, 2, 5]\n  \n  At index 0 diff: 1 != 4\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_sort_before_pagination",
+        "kind": "behavioral",
+        "message": "assert [1, 2, 3, 4, 5] == [4, 3]\n  \n  At index 0 diff: 1 != 4\n  Left contains 3 more items, first extra item: 3\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_sort_does_not_change_columns",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [1, 'delta', 'b', 3.5] == [2, 'alpha', 'a', 1.0]\n  \n  At index 0 diff: 1 != 2\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_sort_invalid[_sort=nope]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.25], [4, \"bravo\", \"a\", 4.0], [5, \"echo\", \"b\", 0.5]], \"query_ms\": 0.001}')\nassert 200 == 400\n +  where 200 = <conftest.Resp object at 0x10b10c",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_sort_invalid[_sort_desc=nope]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.25], [4, \"bravo\", \"a\", 4.0], [5, \"echo\", \"b\", 0.5]], \"query_ms\": 0.001}')\nassert 200 == 400\n +  where 200 = <conftest.Resp object at 0x10b1f6",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_sort_invalid[_sort=]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.25], [4, \"bravo\", \"a\", 4.0], [5, \"echo\", \"b\", 0.5]], \"query_ms\": 0.001}')\nassert 200 == 400\n +  where 200 = <conftest.Resp object at 0x10b1f5",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_sort_invalid[_sort_desc=]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.25], [4, \"bravo\", \"a\", 4.0], [5, \"echo\", \"b\", 0.5]], \"query_ms\": 0.001}')\nassert 200 == 400\n +  where 200 = <conftest.Resp object at 0x10b1f5",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_sort_invalid[_sort=rowid_x]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.25], [4, \"bravo\", \"a\", 4.0], [5, \"echo\", \"b\", 0.5]], \"query_ms\": 0.001}')\nassert 200 == 400\n +  where 200 = <conftest.Resp object at 0x10b10e",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_sort_invalid[_sort=Name]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.25], [4, \"bravo\", \"a\", 4.0], [5, \"echo\", \"b\", 0.5]], \"query_ms\": 0.001}')\nassert 200 == 400\n +  where 200 = <conftest.Resp object at 0x10b0f1",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_shape_lists_default",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_shape_lists_explicit",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_shape_objects",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [1, 'delta', 'b', 3.5] == {'grp': 'b', ...owid': 1, ...}\n  \n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_shape_objects_rowid_follows_sort",
+        "kind": "behavioral",
+        "message": "TypeError: list indices must be integers or slices, not str",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_shape_objects_rowid_with_offset",
+        "kind": "behavioral",
+        "message": "TypeError: list indices must be integers or slices, not str",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_shape_invalid[]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.25], [4, \"bravo\", \"a\", 4.0], [5, \"echo\", \"b\", 0.5]], \"query_ms\": 0.001}')\nassert 200 == 400\n +  where 200 = <conftest.Resp object at 0x10b09f",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_shape_invalid[array]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.25], [4, \"bravo\", \"a\", 4.0], [5, \"echo\", \"b\", 0.5]], \"query_ms\": 0.001}')\nassert 200 == 400\n +  where 200 = <conftest.Resp object at 0x10b1f5",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_shape_invalid[Objects]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.25], [4, \"bravo\", \"a\", 4.0], [5, \"echo\", \"b\", 0.5]], \"query_ms\": 0.001}')\nassert 200 == 400\n +  where 200 = <conftest.Resp object at 0x10b1f7",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_shape_invalid[dict]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.25], [4, \"bravo\", \"a\", 4.0], [5, \"echo\", \"b\", 0.5]], \"query_ms\": 0.001}')\nassert 200 == 400\n +  where 200 = <conftest.Resp object at 0x10b1d9",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_rowid_hide_objects",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [1, 'delta', 'b', 3.5] == {'grp': 'b', ... 'score': 3.5}\n  \n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_rowid_hide_lists_ok",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_total_hide",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination::test_total_hide_with_objects",
+        "kind": "behavioral",
+        "message": "TypeError: list indices must be integers or slices, not str",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_toggle_invalid[_rowid=show]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.25], [4, \"bravo\", \"a\", 4.0], [5, \"echo\", \"b\", 0.5]], \"query_ms\": 0.001}')\nassert 200 == 400\n +  where 200 = <conftest.Resp object at 0x10b1d9",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_toggle_invalid[_rowid=]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.25], [4, \"bravo\", \"a\", 4.0], [5, \"echo\", \"b\", 0.5]], \"query_ms\": 0.001}')\nassert 200 == 400\n +  where 200 = <conftest.Resp object at 0x10b1da",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_toggle_invalid[_rowid=HIDE]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.25], [4, \"bravo\", \"a\", 4.0], [5, \"echo\", \"b\", 0.5]], \"query_ms\": 0.001}')\nassert 200 == 400\n +  where 200 = <conftest.Resp object at 0x10b1d9",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_toggle_invalid[_total=show]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.25], [4, \"bravo\", \"a\", 4.0], [5, \"echo\", \"b\", 0.5]], \"query_ms\": 0.001}')\nassert 200 == 400\n +  where 200 = <conftest.Resp object at 0x10b1f6",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_toggle_invalid[_total=]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.25], [4, \"bravo\", \"a\", 4.0], [5, \"echo\", \"b\", 0.5]], \"query_ms\": 0.001}')\nassert 200 == 400\n +  where 200 = <conftest.Resp object at 0x10b1f4",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_toggle_invalid[_total=1]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.25], [4, \"bravo\", \"a\", 4.0], [5, \"echo\", \"b\", 0.5]], \"query_ms\": 0.001}')\nassert 200 == 400\n +  where 200 = <conftest.Resp object at 0x10b09c",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_repeated_control_param[_size=2&_size=2]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.25], [4, \"bravo\", \"a\", 4.0], [5, \"echo\", \"b\", 0.5]], \"query_ms\": 0.001}')\nassert 200 == 400\n +  where 200 = <conftest.Resp object at 0x10b18e",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_repeated_control_param[_offset=0&_offset=1]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.25], [4, \"bravo\", \"a\", 4.0], [5, \"echo\", \"b\", 0.5]], \"query_ms\": 0.001}')\nassert 200 == 400\n +  where 200 = <conftest.Resp object at 0x10b0f0",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_repeated_control_param[_shape=lists&_shape=lists]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.25], [4, \"bravo\", \"a\", 4.0], [5, \"echo\", \"b\", 0.5]], \"query_ms\": 0.001}')\nassert 200 == 400\n +  where 200 = <conftest.Resp object at 0x10a6eb",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_repeated_control_param[_sort=name&_sort=name]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.25], [4, \"bravo\", \"a\", 4.0], [5, \"echo\", \"b\", 0.5]], \"query_ms\": 0.001}')\nassert 200 == 400\n +  where 200 = <conftest.Resp object at 0x10b20d",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_repeated_control_param[_sort_desc=id&_sort_desc=name]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.25], [4, \"bravo\", \"a\", 4.0], [5, \"echo\", \"b\", 0.5]], \"query_ms\": 0.001}')\nassert 200 == 400\n +  where 200 = <conftest.Resp object at 0x10b20f",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_repeated_control_param[_rowid=hide&_rowid=hide]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.25], [4, \"bravo\", \"a\", 4.0], [5, \"echo\", \"b\", 0.5]], \"query_ms\": 0.001}')\nassert 200 == 400\n +  where 200 = <conftest.Resp object at 0x10b20c",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_repeated_control_param[_total=hide&_total=hide]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"columns\": [\"id\", \"name\", \"grp\", \"score\"], \"rows\": [[1, \"delta\", \"b\", 3.5], [2, \"alpha\", \"a\", 1.0], [3, \"charlie\", \"b\", 2.25], [4, \"bravo\", \"a\", 4.0], [5, \"echo\", \"b\", 0.5]], \"query_ms\": 0.001}')\nassert 200 == 400\n +  where 200 = <conftest.Resp object at 0x10b20d",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_pagination::test_error_response_is_json",
+        "kind": "behavioral",
+        "message": "assert 200 == 400\n +  where 200 = <conftest.Resp object at 0x10b10ea50>.status",
+        "outcome": "failed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/conftest.py",
+      "tests/acceptance/test_pagination.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 30,
+    "existing_tests": 30,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 57,
+    "new_passed": 5,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_pagination::test_columns_unchanged_by_pagination",
+      "test_pagination::test_error_response_is_json",
+      "test_pagination::test_invalid_offset[-1]",
+      "test_pagination::test_invalid_offset[2.0]",
+      "test_pagination::test_invalid_offset[]",
+      "test_pagination::test_invalid_offset[abc]",
+      "test_pagination::test_invalid_size[-1]",
+      "test_pagination::test_invalid_size[0]",
+      "test_pagination::test_invalid_size[1.5]",
+      "test_pagination::test_invalid_size[1e2]",
+      "test_pagination::test_invalid_size[]",
+      "test_pagination::test_invalid_size[abc]",
+      "test_pagination::test_offset_beyond_rows_empty",
+      "test_pagination::test_offset_default_size_100",
+      "test_pagination::test_offset_skips_rows",
+      "test_pagination::test_offset_zero_explicit",
+      "test_pagination::test_repeated_control_param[_offset=0&_offset=1]",
+      "test_pagination::test_repeated_control_param[_rowid=hide&_rowid=hide]",
+      "test_pagination::test_repeated_control_param[_shape=lists&_shape=lists]",
+      "test_pagination::test_repeated_control_param[_size=2&_size=2]",
+      "test_pagination::test_repeated_control_param[_sort=name&_sort=name]",
+      "test_pagination::test_repeated_control_param[_sort_desc=id&_sort_desc=name]",
+      "test_pagination::test_repeated_control_param[_total=hide&_total=hide]",
+      "test_pagination::test_rowid_hide_lists_ok",
+      "test_pagination::test_rowid_hide_objects",
+      "test_pagination::test_shape_invalid[Objects]",
+      "test_pagination::test_shape_invalid[]",
+      "test_pagination::test_shape_invalid[array]",
+      "test_pagination::test_shape_invalid[dict]",
+      "test_pagination::test_shape_lists_default",
+      "test_pagination::test_shape_lists_explicit",
+      "test_pagination::test_shape_objects",
+      "test_pagination::test_shape_objects_rowid_follows_sort",
+      "test_pagination::test_shape_objects_rowid_with_offset",
+      "test_pagination::test_size_larger_than_rows_returns_all",
+      "test_pagination::test_size_limits_rows",
+      "test_pagination::test_sort_ascending_numeric",
+      "test_pagination::test_sort_ascending_string",
+      "test_pagination::test_sort_before_pagination",
+      "test_pagination::test_sort_desc_numeric",
+      "test_pagination::test_sort_desc_wins_over_sort",
+      "test_pagination::test_sort_does_not_change_columns",
+      "test_pagination::test_sort_invalid[_sort=Name]",
+      "test_pagination::test_sort_invalid[_sort=]",
+      "test_pagination::test_sort_invalid[_sort=nope]",
+      "test_pagination::test_sort_invalid[_sort=rowid_x]",
+      "test_pagination::test_sort_invalid[_sort_desc=]",
+      "test_pagination::test_sort_invalid[_sort_desc=nope]",
+      "test_pagination::test_sort_numeric_not_lexicographic",
+      "test_pagination::test_sort_stable_ascending",
+      "test_pagination::test_sort_stable_descending",
+      "test_pagination::test_toggle_invalid[_rowid=HIDE]",
+      "test_pagination::test_toggle_invalid[_rowid=]",
+      "test_pagination::test_toggle_invalid[_rowid=show]",
+      "test_pagination::test_toggle_invalid[_total=1]",
+      "test_pagination::test_toggle_invalid[_total=]",
+      "test_pagination::test_toggle_invalid[_total=show]",
+      "test_pagination::test_total_hide",
+      "test_pagination::test_total_hide_with_objects",
+      "test_pagination::test_total_is_pre_pagination_count",
+      "test_pagination::test_total_present_default",
+      "test_pagination::test_total_unchanged_with_size_offset"
+    ],
+    "new_tests": 62,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

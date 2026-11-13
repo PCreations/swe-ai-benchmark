@@ -1,0 +1,2031 @@
+{
+  "agent_explanation": "I've written the acceptance tests for this checkpoint and updated the earlier ones where the spec changes their output. Against the current code: 130 passed, 111 failed, 70 errored.\n\nThe 70 errors, plus `test_network_error_is_fatal`, aren't about cfgpipe. The sandbox here doesn't allow binding local ports (`PermissionError: Operation not permitted`), so no test that uses the in-process fake HTTP stores can start. That covers all primary-store, secondary-store and watch-runtime tests, old and new, so none of them has been run here. To run them, allow local binding with `sandbox.network.allowLocalBinding: true` in your settings. The real test harness should run them without this problem.\n\n**Changes to earlier tests** (only where integers and booleans now come out as JSON numbers and `true`/`false` instead of strings):\n- In `conftest.py` and `test_groups_types.py`, I removed the check that every resolved value is a string.\n- In the four existing test files, expected values now use `9090` instead of `\"9090\"` and `True` instead of `\"true\"`. Ports stay strings, as the spec says; change-event expectations are unchanged.\n\nThese updated tests now fail on the current code for the right reason (it still prints `\"9090\"` and `\"true\"`).\n\n**New tests in `tests/acceptance/test_extended_types.py`:**\n- **The spec's examples:** the resolved output in 4.1, the duration normalisation in 4.2, and each parse failure in 4.5.\n- **duration:** normalisation cases such as `60m`\u2192`1h`, `0h0m0s`\u2192`0s` and `30s1m`\u2192`1m30s`. Rejected inputs include an empty string, a bare number, `5x`, `1h-2m`, `1h2`, `1.5s`, `-5s` and `5ms`. Values from arg, file and the primary store are also covered.\n- **pattern:** kept exactly as written (including spaces and an empty pattern). Invalid patterns fail, and the error names the parameter and the pattern.\n- **map:** splitting on the first colon, empty input gives `{}`, values stay strings, and a pair with no colon fails.\n- **list:** order kept, empty input gives `[]`, no trimming, empty segments and duplicates kept.\n- **redacted:** shows a non-empty masked value from every source, accepts any input including an empty string, and the secret never appears on stdout or in error messages.\n- **Existing types:** I check the literal JSON text. Integers are plain digits (including a 30-digit one), floats have exactly six decimals with no scientific notation (`1e20` \u2192 `100000000000000000000.000000`), booleans are `true`/`false`, ports are strings.\n- **Watch mode:** seed and runtime change events use the string forms (sorted `key:value` for maps, normalised durations, masked values for redacted, with `previous` `\"\"` at seed). An update that doesn't change the string form (e.g. `90s` \u2192 `1m30s`) emits no event. An invalid runtime value is skipped.\n\n**Results for the new tests:** all of them fail as expected, either because the type isn't recognised yet or because values are still printed as strings, except the 11 below, which already pass:\n- `test_port_is_json_string` and `test_string_is_json_string`: this behaviour hasn't changed.\n- `test_similar_unknown_types_still_rejected` (5 cases): types like `regex` and `secret` should still be rejected.\n- `test_map_missing_colon_fatal` (3 cases) and `test_new_types_recognized[duration]` pass only because the program doesn't know the new types yet and fails anyway. They will start testing the real rules once the types exist.\n\n`test_redacted_not_revealed_in_error_output` fails for now for the same reason: `redacted` is rejected as an unknown type before the error it's meant to test.\n\nI couldn't run the suite twice to check that results are the same both times, because the port restriction stops a large share of tests from running. The tests use fixed inputs and ports picked by the operating system, and every subprocess and read has a timeout.",
+  "production_sha256": "b2e1df827cbd47d8629d60f026cc829f9e3b07ef1f7c5a43429aa89b1d7d889a",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 110 (99 failed for a behavioral reason, 11 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 201 (170 passed).\n- test_core_resolution::test_boolean_valid[true-True] \u2014 failed (behavioral): AssertionError: assert {'b': 'true'} == {'b': True}\n- test_core_resolution::test_boolean_valid[false-False] \u2014 failed (behavioral): AssertionError: assert {'b': 'false'} == {'b': False}\n- test_core_resolution::test_boolean_valid[TRUE-True] \u2014 failed (behavioral): AssertionError: assert {'b': 'true'} == {'b': True}\n- test_core_resolution::test_boolean_valid[False-False] \u2014 failed (behavioral): AssertionError: assert {'b': 'false'} == {'b': False}\n- test_core_resolution::test_boolean_valid[True-True] \u2014 failed (behavioral): AssertionError: assert {'b': 'true'} == {'b': True}\n- test_core_resolution::test_boolean_valid[FALSE-False] \u2014 failed (behavioral): AssertionError: assert {'b': 'false'} == {'b': False}\n- test_core_resolution::test_boolean_valid[1-True] \u2014 failed (behavioral): AssertionError: assert {'b': 'true'} == {'b': True}\n- test_core_resolution::test_boolean_valid[0-False] \u2014 failed (behavioral): AssertionError: assert {'b': 'false'} == {'b': False}\n- test_extended_types::test_example_new_types_resolved_output \u2014 failed (behavioral): AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'server.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\n- test_extended_types::test_duration_normalized[5s-5s] \u2014 failed (behavioral): AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n- test_extended_types::test_duration_normalized[90s-1m30s] \u2014 failed (behavioral): AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n- test_extended_types::test_duration_normalized[1h90m-2h30m] \u2014 failed (behavioral): AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n- test_extended_types::test_duration_normalized[3661s-1h1m1s] \u2014 failed (behavioral): AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n- test_extended_types::test_duration_normalized[0s-0s] \u2014 failed (behavioral): AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n- test_extended_types::test_duration_normalized[2h0m30s-2h30s] \u2014 failed (behavioral): AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n- test_extended_types::test_duration_normalized[2h-2h] \u2014 failed (behavioral): AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n- test_extended_types::test_duration_normalized[1m30s-1m30s] \u2014 failed (behavioral): AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n- test_extended_types::test_duration_normalized[2h1m30s-2h1m30s] \u2014 failed (behavioral): AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n- test_extended_types::test_duration_normalized[60m-1h] \u2014 failed (behavioral): AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n- test_extended_types::test_duration_normalized[120s-2m] \u2014 failed (behavioral): AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n- test_extended_types::test_duration_normalized[3600s-1h] \u2014 failed (behavioral): AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n- test_extended_types::test_duration_normalized[0h0m0s-0s] \u2014 failed (behavioral): AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n- test_extended_types::test_duration_normalized[0m-0s] \u2014 failed (behavioral): AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n- test_extended_types::test_duration_normalized[30s1m-1m30s] \u2014 failed (behavioral): AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n- test_extended_types::test_duration_normalized[1m1m-2m] \u2014 failed (behavioral): AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n- test_extended_types::test_duration_invalid_fatal[] \u2014 failed (behavioral): assert 'default' in \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n- test_extended_types::test_duration_invalid_fatal[5] \u2014 failed (behavioral): assert 'default' in \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n- test_extended_types::test_duration_invalid_fatal[5x] \u2014 failed (behavioral): assert 'default' in \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n- test_extended_types::test_duration_invalid_fatal[1h-2m] \u2014 failed (behavioral): assert 'default' in \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n- test_extended_types::test_duration_invalid_fatal[1h2] \u2014 failed (behavioral): assert 'default' in \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n- test_extended_types::test_duration_invalid_fatal[h] \u2014 failed (behavioral): assert 'default' in \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n- test_extended_types::test_duration_invalid_fatal[s] \u2014 failed (behavioral): assert 'default' in \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n- test_extended_types::test_duration_invalid_fatal[1d] \u2014 failed (behavioral): assert 'default' in \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n- test_extended_types::test_duration_invalid_fatal[1.5s] \u2014 failed (behavioral): assert 'default' in \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n- test_extended_types::test_duration_invalid_fatal[-5s] \u2014 failed (behavioral): assert 'default' in \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n- test_extended_types::test_duration_invalid_fatal[5ms] \u2014 failed (behavioral): assert 'default' in \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n- test_extended_types::test_duration_invalid_fatal[abc] \u2014 failed (behavioral): assert 'default' in \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n- ... 73 more",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 61.39413912501186,
+    "exit_code": 1,
+    "finished_tests": 311,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_core_resolution::test_example_defaults_and_env_override",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'host': 'loc...ose': 'false'} == {'host': 'loc...rbose': False}\n  \n  Omitting 1 identical items, use -vv to show\n  Differing items:\n  {'port': '9090'} != {'port': 9090}\n  {'verbose': 'false'} != {'verbose': False}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_core_resolution::test_example_highest_priority_source_wins",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_example_unresolved_parameters_all_named",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_example_parse_failure_halts",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_file_overrides_env_and_default",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_env_overrides_default",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_arg_overrides_everything",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_default_only",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_unset_env_falls_back_to_default",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_missing_file_is_absent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_directory_file_is_absent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_whitespace_only_file_is_absent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_file_content_is_trimmed",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'port': '8080'} == {'port': 8080}\n  \n  Differing items:\n  {'port': '8080'} != {'port': 8080}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_core_resolution::test_file_only_string",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_file_whitespace_only_unresolved_without_other_source",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_multiple_params_resolved_independently",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_empty_schema_object",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_arg_double_dash",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'port': '8080'} == {'port': 8080}\n  \n  Differing items:\n  {'port': '8080'} != {'port': 8080}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_core_resolution::test_arg_single_dash",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'port': '8081'} == {'port': 8081}\n  \n  Differing items:\n  {'port': '8081'} != {'port': 8081}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_core_resolution::test_arg_last_wins",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'port': '3'} == {'port': 3}\n  \n  Differing items:\n  {'port': '3'} != {'port': 3}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_core_resolution::test_arg_last_wins_mixed_order",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'port': '1'} == {'port': 1}\n  \n  Differing items:\n  {'port': '1'} != {'port': 1}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_core_resolution::test_arg_unrelated_args_ignored",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_arg_value_with_equals",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_arg_name_differs_from_param_name",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'listen_port': '99'} == {'listen_port': 99}\n  \n  Differing items:\n  {'listen_port': '99'} != {'listen_port': 99}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_core_resolution::test_schema_path_not_used_as_arg",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_valid[42-42]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'i': '42'} == {'i': 42}\n  \n  Differing items:\n  {'i': '42'} != {'i': 42}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_valid[-7--7]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'i': '-7'} == {'i': -7}\n  \n  Differing items:\n  {'i': '-7'} != {'i': -7}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_valid[0-0]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'i': '0'} == {'i': 0}\n  \n  Differing items:\n  {'i': '0'} != {'i': 0}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_valid[1000000-1000000]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'i': '1000000'} == {'i': 1000000}\n  \n  Differing items:\n  {'i': '1000000'} != {'i': 1000000}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_large_no_scientific",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'i': '123456789012'} == {'i': 123456789012}\n  \n  Differing items:\n  {'i': '123456789012'} != {'i': 123456789012}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_invalid[abc]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_invalid[1.5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_invalid[12abc]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_invalid[1e3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_invalid[0x10]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_float_valid[1.25-1.25]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_float_valid[0.5-0.5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_float_valid[-3.75--3.75]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_float_valid[2-2.0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_float_valid[10.0-10.0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_float_invalid[abc]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_float_invalid[1.2.3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_float_invalid[one]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_boolean_valid[true-True]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'b': 'true'} == {'b': True}\n  \n  Differing items:\n  {'b': 'true'} != {'b': True}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_core_resolution::test_boolean_valid[false-False]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'b': 'false'} == {'b': False}\n  \n  Differing items:\n  {'b': 'false'} != {'b': False}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_core_resolution::test_boolean_valid[TRUE-True]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'b': 'true'} == {'b': True}\n  \n  Differing items:\n  {'b': 'true'} != {'b': True}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_core_resolution::test_boolean_valid[False-False]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'b': 'false'} == {'b': False}\n  \n  Differing items:\n  {'b': 'false'} != {'b': False}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_core_resolution::test_boolean_valid[True-True]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'b': 'true'} == {'b': True}\n  \n  Differing items:\n  {'b': 'true'} != {'b': True}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_core_resolution::test_boolean_valid[FALSE-False]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'b': 'false'} == {'b': False}\n  \n  Differing items:\n  {'b': 'false'} != {'b': False}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_core_resolution::test_boolean_valid[1-True]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'b': 'true'} == {'b': True}\n  \n  Differing items:\n  {'b': 'true'} != {'b': True}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_core_resolution::test_boolean_valid[0-False]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'b': 'false'} == {'b': False}\n  \n  Differing items:\n  {'b': 'false'} != {'b': False}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_core_resolution::test_boolean_invalid[maybe]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_boolean_invalid[2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_boolean_invalid[truthy]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_string_as_is",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_string_from_env_preserved",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_boolean_from_env",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'b': 'true'} == {'b': True}\n  \n  Differing items:\n  {'b': 'true'} != {'b': True}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_core_resolution::test_parse_failure_in_arg_reports_source",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_parse_failure_in_file_reports_source",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_parse_failure_in_env_with_valid_default_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_parse_failure_halts_before_unresolved_report",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_unresolved_single",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_missing_schema_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_invalid_json_schema",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_schema_root_not_object",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_no_schema_argument",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_non_string_source_field_fails[default]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_non_string_source_field_fails[env]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_non_string_source_field_fails[file]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_non_string_source_field_fails[arg]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_non_string_source_field_halts_before_resolution",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_missing_type_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_parameter_declaration_not_object_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_example_new_types_resolved_output",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'server.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a418770>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_duration_normalized[5s-5s]",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a41b890>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_duration_normalized[90s-1m30s]",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a483050>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_duration_normalized[1h90m-2h30m]",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a4824b0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_duration_normalized[3661s-1h1m1s]",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a482ae0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_duration_normalized[0s-0s]",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a3e6810>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_duration_normalized[2h0m30s-2h30s]",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a3e6540>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_duration_normalized[2h-2h]",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a3e5340>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_duration_normalized[1m30s-1m30s]",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a3e57f0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_duration_normalized[2h1m30s-2h1m30s]",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a3e6a80>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_duration_normalized[60m-1h]",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a3e5e20>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_duration_normalized[120s-2m]",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a481b50>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_duration_normalized[3600s-1h]",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a481b20>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_duration_normalized[0h0m0s-0s]",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a418650>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_duration_normalized[0m-0s]",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a41a360>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_duration_normalized[30s1m-1m30s]",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a3b86b0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_duration_normalized[1m1m-2m]",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a3e0c80>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_duration_invalid_fatal[]",
+        "kind": "behavioral",
+        "message": "assert 'default' in \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n +  where \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\" = <c",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_duration_invalid_fatal[5]",
+        "kind": "behavioral",
+        "message": "assert 'default' in \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n +  where \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\" = <c",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_duration_invalid_fatal[5x]",
+        "kind": "behavioral",
+        "message": "assert 'default' in \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n +  where \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\" = <c",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_duration_invalid_fatal[1h-2m]",
+        "kind": "behavioral",
+        "message": "assert 'default' in \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n +  where \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\" = <c",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_duration_invalid_fatal[1h2]",
+        "kind": "behavioral",
+        "message": "assert 'default' in \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n +  where \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\" = <c",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_duration_invalid_fatal[h]",
+        "kind": "behavioral",
+        "message": "assert 'default' in \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n +  where \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\" = <c",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_duration_invalid_fatal[s]",
+        "kind": "behavioral",
+        "message": "assert 'default' in \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n +  where \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\" = <c",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_duration_invalid_fatal[1d]",
+        "kind": "behavioral",
+        "message": "assert 'default' in \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n +  where \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\" = <c",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_duration_invalid_fatal[1.5s]",
+        "kind": "behavioral",
+        "message": "assert 'default' in \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n +  where \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\" = <c",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_duration_invalid_fatal[-5s]",
+        "kind": "behavioral",
+        "message": "assert 'default' in \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n +  where \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\" = <c",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_duration_invalid_fatal[5ms]",
+        "kind": "behavioral",
+        "message": "assert 'default' in \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n +  where \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\" = <c",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_duration_invalid_fatal[abc]",
+        "kind": "behavioral",
+        "message": "assert 'default' in \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n +  where \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\" = <c",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_duration_invalid_fatal[1h 2m]",
+        "kind": "behavioral",
+        "message": "assert 'default' in \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n +  where \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\" = <c",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_duration_invalid_fatal[5S]",
+        "kind": "behavioral",
+        "message": "assert 'default' in \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n +  where \"cfgpipe: error: schema: parameter 'cfg.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\" = <c",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_example_duration_env_parse_failure",
+        "kind": "behavioral",
+        "message": "assert 'env' in \"cfgpipe: error: schema: parameter 'server.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\n +  where \"cfgpipe: error: schema: parameter 'server.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\" = ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_duration_from_arg_and_file",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'a': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a3df980>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_duration_from_primary_store",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 't': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a3e6420>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_pattern_preserved_exactly[^https://.*\\\\.example\\\\.com$]",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'pattern' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a4a1010>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_pattern_preserved_exactly[^a+b*$]",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'pattern' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a419370>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_pattern_preserved_exactly[(foo|bar)]",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'pattern' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a3b8140>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_pattern_preserved_exactly[[0-9]{3}-[0-9]{4}]",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'pattern' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a3e1c40>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_pattern_preserved_exactly[ spaced  pattern ]",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'pattern' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a5f7e30>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_pattern_preserved_exactly[]",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'pattern' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a5f6d80>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_pattern_preserved_exactly[abc]",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'pattern' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a5f56d0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_pattern_preserved_exactly[\\\\d+]",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'pattern' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a5f6570>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_pattern_invalid_fatal[[unclosed]",
+        "kind": "behavioral",
+        "message": "assert '[unclosed' in \"cfgpipe: error: schema: parameter 'filter': unknown type 'pattern' (expected one of string, integer, float, boolean, port)\\n\"\n +  where \"cfgpipe: error: schema: parameter 'filter': unknown type 'pattern' (expected one of string, integer, float, boolean, port)\\n\" = <conftest.Re",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_pattern_invalid_fatal[(abc]",
+        "kind": "behavioral",
+        "message": "assert '(abc' in \"cfgpipe: error: schema: parameter 'filter': unknown type 'pattern' (expected one of string, integer, float, boolean, port)\\n\"\n +  where \"cfgpipe: error: schema: parameter 'filter': unknown type 'pattern' (expected one of string, integer, float, boolean, port)\\n\" = <conftest.Result ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_pattern_invalid_fatal[*abc]",
+        "kind": "behavioral",
+        "message": "assert '*abc' in \"cfgpipe: error: schema: parameter 'filter': unknown type 'pattern' (expected one of string, integer, float, boolean, port)\\n\"\n +  where \"cfgpipe: error: schema: parameter 'filter': unknown type 'pattern' (expected one of string, integer, float, boolean, port)\\n\" = <conftest.Result ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_pattern_invalid_fatal[abc)]",
+        "kind": "behavioral",
+        "message": "assert 'abc)' in \"cfgpipe: error: schema: parameter 'filter': unknown type 'pattern' (expected one of string, integer, float, boolean, port)\\n\"\n +  where \"cfgpipe: error: schema: parameter 'filter': unknown type 'pattern' (expected one of string, integer, float, boolean, port)\\n\" = <conftest.Result ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_pattern_invalid_fatal[a**]",
+        "kind": "behavioral",
+        "message": "assert 'a**' in \"cfgpipe: error: schema: parameter 'filter': unknown type 'pattern' (expected one of string, integer, float, boolean, port)\\n\"\n +  where \"cfgpipe: error: schema: parameter 'filter': unknown type 'pattern' (expected one of string, integer, float, boolean, port)\\n\" = <conftest.Result o",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_example_pattern_default_parse_failure",
+        "kind": "behavioral",
+        "message": "assert '[unclosed' in \"cfgpipe: error: schema: parameter 'filter': unknown type 'pattern' (expected one of string, integer, float, boolean, port)\\n\"\n +  where \"cfgpipe: error: schema: parameter 'filter': unknown type 'pattern' (expected one of string, integer, float, boolean, port)\\n\" = <conftest.Re",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_pattern_invalid_higher_priority_fails_despite_valid_default",
+        "kind": "behavioral",
+        "message": "assert 'arg' in \"cfgpipe: error: schema: parameter 'g.re': unknown type 'pattern' (expected one of string, integer, float, boolean, port)\\n\"\n +  where \"cfgpipe: error: schema: parameter 'g.re': unknown type 'pattern' (expected one of string, integer, float, boolean, port)\\n\" = <conftest.Result objec",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_map_basic",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'map' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a3e10a0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_map_splits_on_first_colon",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'map' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a483680>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_map_empty_input_is_empty_object",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'map' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a3e5940>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_map_values_are_strings",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'map' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a5facf0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_map_single_pair",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'map' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a5fb8c0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_map_missing_colon_fatal[badentry]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_map_missing_colon_fatal[a:1,b]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_map_missing_colon_fatal[x]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_example_map_env_parse_failure",
+        "kind": "behavioral",
+        "message": "assert 'env' in \"cfgpipe: error: schema: parameter 'tags': unknown type 'map' (expected one of string, integer, float, boolean, port)\\n\"\n +  where \"cfgpipe: error: schema: parameter 'tags': unknown type 'map' (expected one of string, integer, float, boolean, port)\\n\" = <conftest.Result object at 0x1",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_map_nested_in_group",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'meta.labels': unknown type 'map' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a5fc770>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_list_basic_preserves_order",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'list' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a5fe000>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_list_empty_input_is_empty_array",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'list' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a5f8170>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_list_single_element",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'list' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a5f84d0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_list_no_trimming",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'list' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a3de780>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_list_keeps_empty_segments_and_duplicates",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'list' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a39f3e0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_list_elements_are_strings",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'v': unknown type 'list' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a5f4500>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_list_from_env_overrides_default",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'features': unknown type 'list' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a5f78c0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_redacted_masks_value",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'db.password': unknown type 'redacted' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a5f5580>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_redacted_empty_input_accepted_and_masked",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'k': unknown type 'redacted' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a5ff1d0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_redacted_accepts_any_input",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'k': unknown type 'redacted' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a5fc860>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_redacted_from_primary_store_not_revealed",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'pw': unknown type 'redacted' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a6e4770>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_redacted_not_revealed_in_error_output",
+        "kind": "behavioral",
+        "message": "assert 'missing' in \"cfgpipe: error: schema: parameter 'pw': unknown type 'redacted' (expected one of string, integer, float, boolean, port)\\n\"\n +  where \"cfgpipe: error: schema: parameter 'pw': unknown type 'redacted' (expected one of string, integer, float, boolean, port)\\n\" = <conftest.Result obj",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_integer_is_json_number_plain_decimal",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'a': '7', 'b...901234567890'} == {'a': ('INT',...01234567890')}\n  \n  Differing items:\n  {'b': '-42'} != {'b': ('INT', '-42')}\n  {'a': '7'} != {'a': ('INT', '7')}\n  {'c': '123456789012345678901234567890'} != {'c': ('INT', '123456789012345678901234567890')}\n  Use -v to get more",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_float_is_json_number_six_decimals[1.25-1.250000]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'v': '1.25'} == {'v': ('FLOAT', '1.250000')}\n  \n  Differing items:\n  {'v': '1.25'} != {'v': ('FLOAT', '1.250000')}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_float_is_json_number_six_decimals[0.5-0.500000]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'v': '0.5'} == {'v': ('FLOAT', '0.500000')}\n  \n  Differing items:\n  {'v': '0.5'} != {'v': ('FLOAT', '0.500000')}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_float_is_json_number_six_decimals[-3.75--3.750000]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'v': '-3.75'} == {'v': ('FLOAT', '-3.750000')}\n  \n  Differing items:\n  {'v': '-3.75'} != {'v': ('FLOAT', '-3.750000')}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_float_is_json_number_six_decimals[2-2.000000]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'v': '2.0'} == {'v': ('FLOAT', '2.000000')}\n  \n  Differing items:\n  {'v': '2.0'} != {'v': ('FLOAT', '2.000000')}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_float_is_json_number_six_decimals[0-0.000000]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'v': '0.0'} == {'v': ('FLOAT', '0.000000')}\n  \n  Differing items:\n  {'v': '0.0'} != {'v': ('FLOAT', '0.000000')}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_float_is_json_number_six_decimals[1e20-100000000000000000000.000000]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'v': '1e+20'} == {'v': ('FLOAT...0000.000000')}\n  \n  Differing items:\n  {'v': '1e+20'} != {'v': ('FLOAT', '100000000000000000000.000000')}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_float_is_json_number_six_decimals[1.5e-3-0.001500]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'v': '0.0015'} == {'v': ('FLOAT', '0.001500')}\n  \n  Differing items:\n  {'v': '0.0015'} != {'v': ('FLOAT', '0.001500')}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_boolean_is_json_literal",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'f': 'false', 't': 'true'} == {'f': False, 't': True}\n  \n  Differing items:\n  {'f': 'false'} != {'f': False}\n  {'t': 'true'} != {'t': True}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_port_is_json_string",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_string_is_json_string",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_mixed_types_in_groups",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'svc.inner.timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a6e4740>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_new_types_recognized[duration]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_new_types_recognized[pattern]",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'g.p': unknown type 'pattern' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a76fbf0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_new_types_recognized[map]",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'g.p': unknown type 'map' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a76ccb0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_new_types_recognized[list]",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'g.p': unknown type 'list' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a76f3e0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_new_types_recognized[redacted]",
+        "kind": "behavioral",
+        "message": "AssertionError: rc=1 stderr=\"cfgpipe: error: schema: parameter 'g.p': unknown type 'redacted' (expected one of string, integer, float, boolean, port)\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a6e5730>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_similar_unknown_types_still_rejected[Duration]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_similar_unknown_types_still_rejected[regex]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_similar_unknown_types_still_rejected[dict]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_similar_unknown_types_still_rejected[array]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_similar_unknown_types_still_rejected[secret]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extended_types::test_watch_seed_events_new_types",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: schema: parameter 'timeout': unknown type 'duration' (expected one of string, integer, float, boolean, port)\n  \nassert 1 == 0",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_watch_seed_config_line_float_six_decimals",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'f': '2.0'} == {'f': ('FLOAT', '2.000000')}\n  \n  Differing items:\n  {'f': '2.0'} != {'f': ('FLOAT', '2.000000')}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_watch_seed_empty_map_and_list",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: schema: parameter 'm': unknown type 'map' (expected one of string, integer, float, boolean, port)\n  \nassert 1 == 0",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_example_list_change_event",
+        "kind": "behavioral",
+        "message": "AssertionError: stdout closed (rc=1); stderr=\"cfgpipe: error: schema: parameter 'features': unknown type 'list' (expected one of string, integer, float, boolean, port)\\n\"",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_map_change_event_uses_sorted_form",
+        "kind": "behavioral",
+        "message": "AssertionError: stdout closed (rc=1); stderr=\"cfgpipe: error: schema: parameter 'labels': unknown type 'map' (expected one of string, integer, float, boolean, port)\\n\"",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_duration_change_event_normalized",
+        "kind": "behavioral",
+        "message": "AssertionError: stdout closed (rc=1); stderr=\"cfgpipe: error: schema: parameter 't': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_runtime_invalid_new_type_value_skipped",
+        "kind": "behavioral",
+        "message": "AssertionError: stdout closed (rc=1); stderr=\"cfgpipe: error: schema: parameter 't': unknown type 'duration' (expected one of string, integer, float, boolean, port)\\n\"",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_redacted_runtime_events_masked",
+        "kind": "behavioral",
+        "message": "AssertionError: stdout closed (rc=1); stderr=\"cfgpipe: error: schema: parameter 'db.password': unknown type 'redacted' (expected one of string, integer, float, boolean, port)\\n\"",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_extended_types::test_secondary_poll_list_change",
+        "kind": "behavioral",
+        "message": "AssertionError: stdout closed (rc=1); stderr=\"cfgpipe: error: schema: parameter 'features': unknown type 'list' (expected one of string, integer, float, boolean, port)\\n\"",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_groups_types::test_example_nested_groups",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'db': {'conn...ort': '8080'}} == {'db': {'conn...'port': 8080}}\n  \n  Differing items:\n  {'db': {'connection': {'host': 'proddb.internal', 'port': '5432'}}} != {'db': {'connection': {'host': 'proddb.internal', 'port': 5432}}}\n  {'server': {'host': 'localhost', 'port': '8080'}}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_groups_types::test_example_custom_type_validation_failure",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_example_group_carries_source_annotation",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_example_duplicate_primary_store_across_groups",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_example_unrecognized_type_in_nested_group",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_mixed_top_level_params_and_groups",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_deep_nesting",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'a': {'b': {...': 'true'}}}}} == {'a': {'b': {...'e': True}}}}}\n  \n  Differing items:\n  {'a': {'b': {'c': {'d': {'e': 'true'}}}}} != {'a': {'b': {'c': {'d': {'e': True}}}}}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_groups_types::test_same_leaf_name_in_different_groups",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'port': '3',...{'port': '2'}} == {'port': 3, '...: {'port': 2}}\n  \n  Differing items:\n  {'y': {'port': '2'}} != {'y': {'port': 2}}\n  {'port': '3'} != {'port': 3}\n  {'x': {'port': '1'}} != {'x': {'port': 1}}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_groups_types::test_nested_all_sources",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_nested_typed_values_normalized",
+        "kind": "behavioral",
+        "message": "AssertionError: assert '7' == 7",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_groups_types::test_group_named_like_annotation_with_object_value",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_unresolved_nested_reports_full_path",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_unresolved_multiple_nested_all_named",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_parse_failure_nested_reports_full_path_and_source",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_missing_store_config_nested_reports_full_path",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_duplicate_primary_store_different_depths",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_distinct_primary_store_keys_across_groups_ok",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'a': {'t': '...': {'t': '2'}} == {'a': {'t': 1}, 'b': {'t': 2}}\n  \n  Differing items:\n  {'b': {'t': '2'}} != {'b': {'t': 2}}\n  {'a': {'t': '1'}} != {'a': {'t': 1}}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_groups_types::test_root_must_be_non_empty_object[[]]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_root_must_be_non_empty_object[[\"a\"]]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_root_must_be_non_empty_object[42]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_root_must_be_non_empty_object[\"str\"]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_root_must_be_non_empty_object[null]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_root_must_be_non_empty_object[true]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_root_must_be_non_empty_object[{}]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_group_with_non_object_annotation_fails[default]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_group_with_non_object_annotation_fails[env]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_group_with_non_object_annotation_fails[file]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_group_with_non_object_annotation_fails[arg]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_group_with_non_object_annotation_fails[primary-store]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_nested_group_with_annotation_reports_full_path",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_group_entry_not_object_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_nested_entry_non_object_values_fail[5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_nested_entry_non_object_values_fail[str]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_nested_entry_non_object_values_fail[None]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_nested_entry_non_object_values_fail[True]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_nested_entry_non_object_values_fail[value4]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_group_with_string_type_and_children_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_unknown_types_fail[url]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_unknown_types_fail[Port]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_unknown_types_fail[int]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_unknown_types_fail[PORT]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_unknown_types_fail[]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_unknown_type_halts_before_resolution",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_group_annotation_halts_before_resolution",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_schema_error_takes_precedence_over_parse_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_port_valid[0-0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_port_valid[1-1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_port_valid[80-80]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_port_valid[8080-8080]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_port_valid[65535-65535]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_port_valid[080-80]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_port_valid[00000-0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_port_valid[0443-443]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_port_invalid[65536]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_port_invalid[99999]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_port_invalid[-1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_port_invalid[abc]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_port_invalid[80.0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_port_invalid[0x50]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_port_invalid[1e3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_port_invalid[8o8]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_port_invalid[100000000000]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_port_top_level",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_port_priority_env_overrides_default",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_port_from_arg",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_port_from_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_port_from_primary_store",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_port_invalid_higher_priority_fails_despite_valid_default",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_port_absent_higher_source_falls_back",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_types::test_port_unresolved",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_example_primary_store_overrides_default",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'host': 'loc...port': '9090'} == {'host': 'loc... 'port': 9090}\n  \n  Omitting 1 identical items, use -vv to show\n  Differing items:\n  {'port': '9090'} != {'port': 9090}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_primary_store::test_example_missing_key_falls_through",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'retries': '3'} == {'retries': 3}\n  \n  Differing items:\n  {'retries': '3'} != {'retries': 3}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_primary_store::test_example_missing_store_configuration_fatal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_flag_optional_without_annotations",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_flag_accepted_without_annotations",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_flag_with_arg_candidates_after_schema",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'name': 'svc...port': '1111'} == {'name': 'svc', 'port': 1111}\n  \n  Omitting 1 identical items, use -vv to show\n  Differing items:\n  {'port': '1111'} != {'port': 1111}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_primary_store::test_missing_store_config_names_param_among_others",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_missing_store_config_fails_even_with_other_sources",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_missing_store_config_fails_before_resolution",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_primary_store_overrides_env_and_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_arg_overrides_primary_store",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_missing_key_falls_through_to_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_missing_key_falls_through_to_env",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_primary_store_only_source",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_missing_key_no_other_source_unresolved",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_unannotated_param_not_looked_up",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_multiple_store_params",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'debug': 'tr...port': '8500'} == {'debug': Tru... 'port': 8500}\n  \n  Omitting 1 identical items, use -vv to show\n  Differing items:\n  {'port': '8500'} != {'port': 8500}\n  {'debug': 'true'} != {'debug': True}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_primary_store::test_store_value_parsed_integer_normalized",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'n': '42'} == {'n': 42}\n  \n  Differing items:\n  {'n': '42'} != {'n': 42}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_primary_store::test_store_value_parsed_float",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_store_value_parse_failure_fatal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_store_boolean_parse_failure_with_valid_default_fatal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_version_ignored",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_empty_string_value_present",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_request_path_and_key_encoding",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_unicode_key",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_server_error_is_fatal_not_fallthrough",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_other_non_200_status_is_fatal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_malformed_json_body_is_fatal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_200_missing_value_is_fatal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_200_non_string_value_is_fatal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_200_body_not_object_is_fatal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_network_error_is_fatal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_duplicate_store_key_names_both_params",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_duplicate_store_key_fails_before_resolution",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_distinct_store_keys_ok",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_secondary::test_example_watch_seed_events",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'server': {'...ose': 'false'} == {'server': {'...rbose': False}\n  \n  Differing items:\n  {'server': {'host': 'prod.example.com', 'port': '8080'}} != {'server': {'host': 'prod.example.com', 'port': 8080}}\n  {'verbose': 'false'} != {'verbose': False}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_watch_secondary::test_watch_without_monitorable_sources_exits",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'a': 'x', 'g': {'n': '5'}} == {'a': 'x', 'g': {'n': 5}}\n  \n  Omitting 1 identical items, use -vv to show\n  Differing items:\n  {'g': {'n': '5'}} != {'g': {'n': 5}}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_watch_secondary::test_watch_seed_event_type_formatting",
+        "kind": "behavioral",
+        "message": "AssertionError: assert ('7' == 7)",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_watch_secondary::test_watch_config_line_matches_non_watch_output",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_secondary::test_watch_seed_resolution_error_fatal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_secondary::test_example_primary_runtime_version_enforcement",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_secondary::test_primary_watch_request_shape",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_secondary::test_primary_runtime_stale_versus_seed_version_discarded",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_secondary::test_primary_runtime_duplicate_discarded",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_secondary::test_primary_runtime_value_normalized_for_type",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_secondary::test_primary_runtime_events_after_config_line",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'server': {'...ose': 'false'} == {'server': {'...rbose': False}\n  \n  Differing items:\n  {'server': {'host': 'prod', 'port': '8080'}} != {'server': {'host': 'prod', 'port': 8080}}\n  {'verbose': 'false'} != {'verbose': False}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_watch_secondary::test_primary_watch_server_error_fatal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_secondary::test_primary_watch_malformed_response_fatal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_secondary::test_example_secondary_seeding",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'server': {'...ort': '9090'}} == {'server': {'...'port': 9090}}\n  \n  Differing items:\n  {'server': {'host': '10.0.0.5', 'port': '9090'}} != {'server': {'host': '10.0.0.5', 'port': 9090}}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_watch_secondary::test_secondary_missing_key_falls_through",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'server': {'...ort': '8080'}} == {'server': {'...'port': 8080}}\n  \n  Differing items:\n  {'server': {'host': '10.0.0.5', 'port': '8080'}} != {'server': {'host': '10.0.0.5', 'port': 8080}}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_watch_secondary::test_secondary_overrides_primary_env_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_secondary::test_secondary_missing_falls_through_to_primary",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_secondary::test_arg_overrides_secondary",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_secondary::test_secondary_value_parsed_for_type",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_secondary::test_secondary_parse_failure_fatal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_secondary::test_secondary_key_url_encoded",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_secondary::test_secondary_duplicate_keys_schema_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_secondary::test_same_key_in_primary_and_secondary_allowed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_secondary::test_poll_interval_ignored_without_watch",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'server': {'...ort': '9090'}} == {'server': {'...'port': 9090}}\n  \n  Differing items:\n  {'server': {'host': 'localhost', 'port': '9090'}} != {'server': {'host': 'localhost', 'port': 9090}}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_watch_secondary::test_watch_nonpositive_poll_interval_fails[0s]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_secondary::test_watch_nonpositive_poll_interval_fails[-1s]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_secondary::test_watch_secondary_without_declared_keys_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_secondary::test_watch_secondary_referenced_but_not_configured_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_secondary::test_example_secondary_polling",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'server': {'...ort': '9090'}} == {'server': {'...'port': 9090}}\n  \n  Differing items:\n  {'server': {'host': '10.0.0.5', 'port': '9090'}} != {'server': {'host': '10.0.0.5', 'port': 9090}}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_watch_secondary::test_secondary_polling_parse_failure_skipped",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_secondary::test_secondary_polling_normalized_value_no_change",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/conftest.py",
+      "tests/acceptance/test_core_resolution.py",
+      "tests/acceptance/test_extended_types.py",
+      "tests/acceptance/test_groups_types.py",
+      "tests/acceptance/test_primary_store.py",
+      "tests/acceptance/test_watch_secondary.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 170,
+    "existing_tests": 201,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 99,
+    "new_passed": 11,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_core_resolution::test_boolean_valid[0-False]",
+      "test_core_resolution::test_boolean_valid[1-True]",
+      "test_core_resolution::test_boolean_valid[FALSE-False]",
+      "test_core_resolution::test_boolean_valid[False-False]",
+      "test_core_resolution::test_boolean_valid[TRUE-True]",
+      "test_core_resolution::test_boolean_valid[True-True]",
+      "test_core_resolution::test_boolean_valid[false-False]",
+      "test_core_resolution::test_boolean_valid[true-True]",
+      "test_extended_types::test_boolean_is_json_literal",
+      "test_extended_types::test_duration_change_event_normalized",
+      "test_extended_types::test_duration_from_arg_and_file",
+      "test_extended_types::test_duration_from_primary_store",
+      "test_extended_types::test_duration_invalid_fatal[-5s]",
+      "test_extended_types::test_duration_invalid_fatal[1.5s]",
+      "test_extended_types::test_duration_invalid_fatal[1d]",
+      "test_extended_types::test_duration_invalid_fatal[1h 2m]",
+      "test_extended_types::test_duration_invalid_fatal[1h-2m]",
+      "test_extended_types::test_duration_invalid_fatal[1h2]",
+      "test_extended_types::test_duration_invalid_fatal[5S]",
+      "test_extended_types::test_duration_invalid_fatal[5]",
+      "test_extended_types::test_duration_invalid_fatal[5ms]",
+      "test_extended_types::test_duration_invalid_fatal[5x]",
+      "test_extended_types::test_duration_invalid_fatal[]",
+      "test_extended_types::test_duration_invalid_fatal[abc]",
+      "test_extended_types::test_duration_invalid_fatal[h]",
+      "test_extended_types::test_duration_invalid_fatal[s]",
+      "test_extended_types::test_duration_normalized[0h0m0s-0s]",
+      "test_extended_types::test_duration_normalized[0m-0s]",
+      "test_extended_types::test_duration_normalized[0s-0s]",
+      "test_extended_types::test_duration_normalized[120s-2m]",
+      "test_extended_types::test_duration_normalized[1h90m-2h30m]",
+      "test_extended_types::test_duration_normalized[1m1m-2m]",
+      "test_extended_types::test_duration_normalized[1m30s-1m30s]",
+      "test_extended_types::test_duration_normalized[2h-2h]",
+      "test_extended_types::test_duration_normalized[2h0m30s-2h30s]",
+      "test_extended_types::test_duration_normalized[2h1m30s-2h1m30s]",
+      "test_extended_types::test_duration_normalized[30s1m-1m30s]",
+      "test_extended_types::test_duration_normalized[3600s-1h]",
+      "test_extended_types::test_duration_normalized[3661s-1h1m1s]",
+      "test_extended_types::test_duration_normalized[5s-5s]",
+      "test_extended_types::test_duration_normalized[60m-1h]",
+      "test_extended_types::test_duration_normalized[90s-1m30s]",
+      "test_extended_types::test_example_duration_env_parse_failure",
+      "test_extended_types::test_example_list_change_event",
+      "test_extended_types::test_example_map_env_parse_failure",
+      "test_extended_types::test_example_new_types_resolved_output",
+      "test_extended_types::test_example_pattern_default_parse_failure",
+      "test_extended_types::test_float_is_json_number_six_decimals[-3.75--3.750000]",
+      "test_extended_types::test_float_is_json_number_six_decimals[0-0.000000]",
+      "test_extended_types::test_float_is_json_number_six_decimals[0.5-0.500000]",
+      "test_extended_types::test_float_is_json_number_six_decimals[1.25-1.250000]",
+      "test_extended_types::test_float_is_json_number_six_decimals[1.5e-3-0.001500]",
+      "test_extended_types::test_float_is_json_number_six_decimals[1e20-100000000000000000000.000000]",
+      "test_extended_types::test_float_is_json_number_six_decimals[2-2.000000]",
+      "test_extended_types::test_integer_is_json_number_plain_decimal",
+      "test_extended_types::test_list_basic_preserves_order",
+      "test_extended_types::test_list_elements_are_strings",
+      "test_extended_types::test_list_empty_input_is_empty_array",
+      "test_extended_types::test_list_from_env_overrides_default",
+      "test_extended_types::test_list_keeps_empty_segments_and_duplicates",
+      "test_extended_types::test_list_no_trimming",
+      "test_extended_types::test_list_single_element",
+      "test_extended_types::test_map_basic",
+      "test_extended_types::test_map_change_event_uses_sorted_form",
+      "test_extended_types::test_map_empty_input_is_empty_object",
+      "test_extended_types::test_map_missing_colon_fatal[a:1,b]",
+      "test_extended_types::test_map_missing_colon_fatal[badentry]",
+      "test_extended_types::test_map_missing_colon_fatal[x]",
+      "test_extended_types::test_map_nested_in_group",
+      "test_extended_types::test_map_single_pair",
+      "test_extended_types::test_map_splits_on_first_colon",
+      "test_extended_types::test_map_values_are_strings",
+      "test_extended_types::test_mixed_types_in_groups",
+      "test_extended_types::test_new_types_recognized[duration]",
+      "test_extended_types::test_new_types_recognized[list]",
+      "test_extended_types::test_new_types_recognized[map]",
+      "test_extended_types::test_new_types_recognized[pattern]",
+      "test_extended_types::test_new_types_recognized[redacted]",
+      "test_extended_types::test_pattern_invalid_fatal[(abc]",
+      "test_extended_types::test_pattern_invalid_fatal[*abc]",
+      "test_extended_types::test_pattern_invalid_fatal[[unclosed]",
+      "test_extended_types::test_pattern_invalid_fatal[a**]",
+      "test_extended_types::test_pattern_invalid_fatal[abc)]",
+      "test_extended_types::test_pattern_invalid_higher_priority_fails_despite_valid_default",
+      "test_extended_types::test_pattern_preserved_exactly[ spaced  pattern ]",
+      "test_extended_types::test_pattern_preserved_exactly[(foo|bar)]",
+      "test_extended_types::test_pattern_preserved_exactly[[0-9]{3}-[0-9]{4}]",
+      "test_extended_types::test_pattern_preserved_exactly[\\\\d+]",
+      "test_extended_types::test_pattern_preserved_exactly[]",
+      "test_extended_types::test_pattern_preserved_exactly[^a+b*$]",
+      "test_extended_types::test_pattern_preserved_exactly[^https://.*\\\\.example\\\\.com$]",
+      "test_extended_types::test_pattern_preserved_exactly[abc]",
+      "test_extended_types::test_port_is_json_string",
+      "test_extended_types::test_redacted_accepts_any_input",
+      "test_extended_types::test_redacted_empty_input_accepted_and_masked",
+      "test_extended_types::test_redacted_from_primary_store_not_revealed",
+      "test_extended_types::test_redacted_masks_value",
+      "test_extended_types::test_redacted_not_revealed_in_error_output",
+      "test_extended_types::test_redacted_runtime_events_masked",
+      "test_extended_types::test_runtime_invalid_new_type_value_skipped",
+      "test_extended_types::test_secondary_poll_list_change",
+      "test_extended_types::test_similar_unknown_types_still_rejected[Duration]",
+      "test_extended_types::test_similar_unknown_types_still_rejected[array]",
+      "test_extended_types::test_similar_unknown_types_still_rejected[dict]",
+      "test_extended_types::test_similar_unknown_types_still_rejected[regex]",
+      "test_extended_types::test_similar_unknown_types_still_rejected[secret]",
+      "test_extended_types::test_string_is_json_string",
+      "test_extended_types::test_watch_seed_config_line_float_six_decimals",
+      "test_extended_types::test_watch_seed_empty_map_and_list",
+      "test_extended_types::test_watch_seed_events_new_types"
+    ],
+    "new_tests": 110,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

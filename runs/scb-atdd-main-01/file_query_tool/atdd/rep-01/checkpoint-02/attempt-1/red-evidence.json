@@ -1,0 +1,705 @@
+{
+  "agent_explanation": "I've written the acceptance tests for multi-format and compressed input in `tests/acceptance/test_file_formats.py`, with fixture files in `tests/acceptance/data_formats/`. Against the current, unchanged code, 55 of the new tests fail and 3 pass. The 36 tests from earlier checkpoints still pass, and two full runs gave identical results (55 failed, 39 passed).\n\n**How the Parquet fixtures were made.** The sandbox couldn't install `pyarrow`: pip got an SSL certificate error through the proxy, even with pip's bundled CA file. So `tests/acceptance/make_fixtures.py` includes a small Parquet writer with no dependencies. All fixtures are built by that script and saved as files, so the tests only need pytest. I checked the Parquet files with a separate decoder I wrote, but not with pyarrow or any other real Parquet reader. If the implementation's reader rejects them, check this writer first.\n\n**What the tests cover:**\n- **Spec examples:** the `GROUP BY` query over `users.csv` plus `users.parquet`, `DISTINCT car LIMIT 1` returning Chevy, and the column-oriented `data.json` example with NULLs.\n- **CSV and Parquet together:** rows from both files are combined (count is 17), whole-number filtering and ordering work, Parquet nulls print as NULL, and a nested `shop.orders.parquet` joins with the mixed `users` table.\n- **Every format:** the same three rows in csv.gz, csv.bz2, tsv, tsv.gz, tsv.bz2, json (column-oriented, plain, .gz and .bz2), json as a list of records, jsonl (plain, .gz and .bz2), parquet, and a nested `sub/t_nested.tsv.gz`. Each one checks `SELECT *`, filtering and sums on whole numbers, and NULL grouping. One value, `Rome, IT`, checks that a comma inside a TSV cell stays intact. Also covered: a join between two formats, and `--out` from a compressed file.\n- **Same name, several files:** `items` split across six formats and compressions combines all eight rows.\n- **Column mismatch:** four cases that must exit with an error: a different column name, an extra column, a csv vs csv.gz mismatch, and a tsv vs tsv.bz2 mismatch.\n\n**Results against the current code:**\n- **Failing as expected (55):** every format and compression test, both combined-`items` tests, the `data.json` example, all the Parquet tests and three of the mismatch cases. The code only reads `.csv`, so it reports \"unknown table\" or finds only the CSV rows. In the three mismatch cases, the CSV loads on its own and the query succeeds.\n- **Already passing (3):**\n  - Both CSV-plus-Parquet spec examples, because the CSV half alone already gives the expected output. Other tests, such as the count of 17 and the Parquet null and filter tests, do require the Parquet rows.\n  - The tsv vs tsv.bz2 mismatch test, but only because `people` isn't found at all, so it doesn't prove anything yet.\n\n**Where I went beyond the spec:**\n- `.json` files may also be a list of records, not just the column-oriented object shown in the spec.\n- `DISTINCT \u2026 LIMIT 1` returning Chevy assumes the CSV rows come before the Parquet rows.\n- The mismatch tests only check for a non-zero exit when that table is queried, not the error message or when the check happens. I left out a test requiring other tables to keep working when one table has mismatched columns, since the spec doesn't say.\n\nI didn't change any production code or `requirements.txt`.",
+  "production_sha256": "b8db457ad4e9943170f375b5f2264cbb3676042991c239a0f7244b3a499d155f",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 58 (55 failed for a behavioral reason, 3 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 36 (36 passed).\n- test_file_formats::test_spec_group_by_over_csv_and_parquet \u2014 passed\n- test_file_formats::test_spec_distinct_limit_one \u2014 passed\n- test_file_formats::test_spec_json_column_oriented \u2014 failed (behavioral): AssertionError: exit 1\n- test_file_formats::test_csv_and_parquet_rows_are_combined \u2014 failed (behavioral): AssertionError: assert [['8']] == [['17']]\n- test_file_formats::test_parquet_rows_filter_and_order_numerically \u2014 failed (behavioral): AssertionError: assert [] == [['45', 'Cris...', 'Willard']]\n- test_file_formats::test_parquet_null_prints_null \u2014 failed (behavioral): AssertionError: assert [] == [['Irita', 'NULL']]\n- test_file_formats::test_parquet_null_is_null_in_group_by \u2014 failed (behavioral): AssertionError: assert [] == [['Maxon', '1...amsung', '1']]\n- test_file_formats::test_nested_parquet_join_with_mixed_table \u2014 failed (behavioral): AssertionError: exit 1\n- test_file_formats::test_each_format_select_star[t_csv_gz] \u2014 failed (behavioral): AssertionError: exit 1\n- test_file_formats::test_each_format_select_star[t_csv_bz2] \u2014 failed (behavioral): AssertionError: exit 1\n- test_file_formats::test_each_format_select_star[t_tsv] \u2014 failed (behavioral): AssertionError: exit 1\n- test_file_formats::test_each_format_select_star[t_tsv_gz] \u2014 failed (behavioral): AssertionError: exit 1\n- test_file_formats::test_each_format_select_star[t_tsv_bz2] \u2014 failed (behavioral): AssertionError: exit 1\n- test_file_formats::test_each_format_select_star[t_json] \u2014 failed (behavioral): AssertionError: exit 1\n- test_file_formats::test_each_format_select_star[t_json_gz] \u2014 failed (behavioral): AssertionError: exit 1\n- test_file_formats::test_each_format_select_star[t_json_bz2] \u2014 failed (behavioral): AssertionError: exit 1\n- test_file_formats::test_each_format_select_star[t_json_records] \u2014 failed (behavioral): AssertionError: exit 1\n- test_file_formats::test_each_format_select_star[t_jsonl] \u2014 failed (behavioral): AssertionError: exit 1\n- test_file_formats::test_each_format_select_star[t_jsonl_gz] \u2014 failed (behavioral): AssertionError: exit 1\n- test_file_formats::test_each_format_select_star[t_jsonl_bz2] \u2014 failed (behavioral): AssertionError: exit 1\n- test_file_formats::test_each_format_select_star[t_parquet] \u2014 failed (behavioral): AssertionError: exit 1\n- test_file_formats::test_each_format_select_star[sub.t_nested] \u2014 failed (behavioral): AssertionError: exit 1\n- test_file_formats::test_each_format_numeric_where_and_aggregate[t_csv_gz] \u2014 failed (behavioral): AssertionError: exit 1\n- test_file_formats::test_each_format_numeric_where_and_aggregate[t_csv_bz2] \u2014 failed (behavioral): AssertionError: exit 1\n- test_file_formats::test_each_format_numeric_where_and_aggregate[t_tsv] \u2014 failed (behavioral): AssertionError: exit 1\n- test_file_formats::test_each_format_numeric_where_and_aggregate[t_tsv_gz] \u2014 failed (behavioral): AssertionError: exit 1\n- test_file_formats::test_each_format_numeric_where_and_aggregate[t_tsv_bz2] \u2014 failed (behavioral): AssertionError: exit 1\n- test_file_formats::test_each_format_numeric_where_and_aggregate[t_json] \u2014 failed (behavioral): AssertionError: exit 1\n- test_file_formats::test_each_format_numeric_where_and_aggregate[t_json_gz] \u2014 failed (behavioral): AssertionError: exit 1\n- test_file_formats::test_each_format_numeric_where_and_aggregate[t_json_bz2] \u2014 failed (behavioral): AssertionError: exit 1\n- test_file_formats::test_each_format_numeric_where_and_aggregate[t_json_records] \u2014 failed (behavioral): AssertionError: exit 1\n- test_file_formats::test_each_format_numeric_where_and_aggregate[t_jsonl] \u2014 failed (behavioral): AssertionError: exit 1\n- test_file_formats::test_each_format_numeric_where_and_aggregate[t_jsonl_gz] \u2014 failed (behavioral): AssertionError: exit 1\n- test_file_formats::test_each_format_numeric_where_and_aggregate[t_jsonl_bz2] \u2014 failed (behavioral): AssertionError: exit 1\n- test_file_formats::test_each_format_numeric_where_and_aggregate[t_parquet] \u2014 failed (behavioral): AssertionError: exit 1\n- test_file_formats::test_each_format_numeric_where_and_aggregate[sub.t_nested] \u2014 failed (behavioral): AssertionError: exit 1\n- test_file_formats::test_each_format_empty_or_null_cell_is_null[t_csv_gz] \u2014 failed (behavioral): AssertionError: exit 1\n- ... 21 more",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 4.763781500048935,
+    "exit_code": 1,
+    "finished_tests": 94,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_extra_behavior::test_ambiguous_unqualified_column_in_join_is_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extra_behavior::test_aggregate_in_where_is_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extra_behavior::test_unaggregated_column_without_group_by_is_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extra_behavior::test_empty_cells_group_as_null",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extra_behavior::test_order_by_position_and_semicolon",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extra_behavior::test_offset_without_limit",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_extra_behavior::test_invalid_sql_is_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_file_formats::test_spec_group_by_over_csv_and_parquet",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_file_formats::test_spec_distinct_limit_one",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_file_formats::test_spec_json_column_oriented",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: data\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth..._formats/json_example', '--sql', 'SELECT * FROM data'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_csv_and_parquet_rows_are_combined",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [['8']] == [['17']]\n  \n  At index 0 diff: ['8'] != ['17']\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_parquet_rows_filter_and_order_numerically",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [] == [['45', 'Cris...', 'Willard']]\n  \n  Right contains 3 more items, first extra item: ['45', 'Cristabel']\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_parquet_null_prints_null",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [] == [['Irita', 'NULL']]\n  \n  Right contains one more item: ['Irita', 'NULL']\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_parquet_null_is_null_in_group_by",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [] == [['Maxon', '1...amsung', '1']]\n  \n  Right contains 4 more items, first extra item: ['Maxon', '1']\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_nested_parquet_join_with_mixed_table",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: shop.orders\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth....id GROUP BY u.first_name ORDER BY total DESC'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_select_star[t_csv_gz]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_csv_gz\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth...h', '--sql', 'SELECT * FROM t_csv_gz ORDER BY id'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_select_star[t_csv_bz2]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_csv_bz2\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth..., '--sql', 'SELECT * FROM t_csv_bz2 ORDER BY id'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_select_star[t_tsv]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_tsv\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth...ts/each', '--sql', 'SELECT * FROM t_tsv ORDER BY id'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_select_star[t_tsv_gz]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_tsv_gz\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth...h', '--sql', 'SELECT * FROM t_tsv_gz ORDER BY id'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_select_star[t_tsv_bz2]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_tsv_bz2\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth..., '--sql', 'SELECT * FROM t_tsv_bz2 ORDER BY id'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_select_star[t_json]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_json\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth.../each', '--sql', 'SELECT * FROM t_json ORDER BY id'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_select_star[t_json_gz]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_json_gz\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth..., '--sql', 'SELECT * FROM t_json_gz ORDER BY id'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_select_star[t_json_bz2]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_json_bz2\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth...'--sql', 'SELECT * FROM t_json_bz2 ORDER BY id'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_select_star[t_json_records]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_json_records\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth... 'SELECT * FROM t_json_records ORDER BY id'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_select_star[t_jsonl]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_jsonl\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth...ach', '--sql', 'SELECT * FROM t_jsonl ORDER BY id'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_select_star[t_jsonl_gz]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_jsonl_gz\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth...'--sql', 'SELECT * FROM t_jsonl_gz ORDER BY id'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_select_star[t_jsonl_bz2]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_jsonl_bz2\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth...-sql', 'SELECT * FROM t_jsonl_bz2 ORDER BY id'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_select_star[t_parquet]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_parquet\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth..., '--sql', 'SELECT * FROM t_parquet ORDER BY id'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_select_star[sub.t_nested]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: sub.t_nested\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth...ql', 'SELECT * FROM sub.t_nested ORDER BY id'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_numeric_where_and_aggregate[t_csv_gz]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_csv_gz\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth...) AS n, SUM(id) AS s FROM t_csv_gz WHERE id >= 2'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_numeric_where_and_aggregate[t_csv_bz2]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_csv_bz2\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth...AS n, SUM(id) AS s FROM t_csv_bz2 WHERE id >= 2'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_numeric_where_and_aggregate[t_tsv]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_tsv\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth...OUNT(*) AS n, SUM(id) AS s FROM t_tsv WHERE id >= 2'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_numeric_where_and_aggregate[t_tsv_gz]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_tsv_gz\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth...) AS n, SUM(id) AS s FROM t_tsv_gz WHERE id >= 2'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_numeric_where_and_aggregate[t_tsv_bz2]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_tsv_bz2\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth...AS n, SUM(id) AS s FROM t_tsv_bz2 WHERE id >= 2'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_numeric_where_and_aggregate[t_json]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_json\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth...NT(*) AS n, SUM(id) AS s FROM t_json WHERE id >= 2'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_numeric_where_and_aggregate[t_json_gz]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_json_gz\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth...AS n, SUM(id) AS s FROM t_json_gz WHERE id >= 2'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_numeric_where_and_aggregate[t_json_bz2]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_json_bz2\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth... n, SUM(id) AS s FROM t_json_bz2 WHERE id >= 2'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_numeric_where_and_aggregate[t_json_records]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_json_records\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth...id) AS s FROM t_json_records WHERE id >= 2'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_numeric_where_and_aggregate[t_jsonl]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_jsonl\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth...(*) AS n, SUM(id) AS s FROM t_jsonl WHERE id >= 2'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_numeric_where_and_aggregate[t_jsonl_gz]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_jsonl_gz\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth... n, SUM(id) AS s FROM t_jsonl_gz WHERE id >= 2'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_numeric_where_and_aggregate[t_jsonl_bz2]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_jsonl_bz2\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth..., SUM(id) AS s FROM t_jsonl_bz2 WHERE id >= 2'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_numeric_where_and_aggregate[t_parquet]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_parquet\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth...AS n, SUM(id) AS s FROM t_parquet WHERE id >= 2'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_numeric_where_and_aggregate[sub.t_nested]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: sub.t_nested\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth...SUM(id) AS s FROM sub.t_nested WHERE id >= 2'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_empty_or_null_cell_is_null[t_csv_gz]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_csv_gz\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth...) AS n FROM t_csv_gz GROUP BY city ORDER BY city'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_empty_or_null_cell_is_null[t_csv_bz2]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_csv_bz2\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth...AS n FROM t_csv_bz2 GROUP BY city ORDER BY city'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_empty_or_null_cell_is_null[t_tsv]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_tsv\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth...OUNT(*) AS n FROM t_tsv GROUP BY city ORDER BY city'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_empty_or_null_cell_is_null[t_tsv_gz]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_tsv_gz\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth...) AS n FROM t_tsv_gz GROUP BY city ORDER BY city'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_empty_or_null_cell_is_null[t_tsv_bz2]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_tsv_bz2\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth...AS n FROM t_tsv_bz2 GROUP BY city ORDER BY city'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_empty_or_null_cell_is_null[t_json]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_json\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth...NT(*) AS n FROM t_json GROUP BY city ORDER BY city'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_empty_or_null_cell_is_null[t_json_gz]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_json_gz\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth...AS n FROM t_json_gz GROUP BY city ORDER BY city'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_empty_or_null_cell_is_null[t_json_bz2]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_json_bz2\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth... n FROM t_json_bz2 GROUP BY city ORDER BY city'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_empty_or_null_cell_is_null[t_json_records]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_json_records\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth...t_json_records GROUP BY city ORDER BY city'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_empty_or_null_cell_is_null[t_jsonl]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_jsonl\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth...(*) AS n FROM t_jsonl GROUP BY city ORDER BY city'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_empty_or_null_cell_is_null[t_jsonl_gz]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_jsonl_gz\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth... n FROM t_jsonl_gz GROUP BY city ORDER BY city'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_empty_or_null_cell_is_null[t_jsonl_bz2]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_jsonl_bz2\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth... FROM t_jsonl_bz2 GROUP BY city ORDER BY city'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_empty_or_null_cell_is_null[t_parquet]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_parquet\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth...AS n FROM t_parquet GROUP BY city ORDER BY city'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_each_format_empty_or_null_cell_is_null[sub.t_nested]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: sub.t_nested\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth...ROM sub.t_nested GROUP BY city ORDER BY city'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_join_across_formats",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: unknown table: t_parquet\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth... b ON a.id = b.id WHERE a.id <> 2 ORDER BY a.id'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_out_csv_from_compressed_source",
+        "kind": "behavioral",
+        "message": "AssertionError: Error: unknown table: t_tsv_gz\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth...c/pytest-0/test_out_csv_from_compressed_s0/o.csv'], returncode=1, stdout='', stderr='Error: unknown t",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_union_all_formats_and_compressions_same_table",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [['2', '3']] == [['8', '255']]\n  \n  At index 0 diff: ['2', '3'] != ['8', '255']\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_union_rows_from_every_file_visible",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [['a', '1'], ['b', '2']] == [['a', '1'], ...', '32'], ...]\n  \n  Right contains 6 more items, first extra item: ['c', '4']\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_same_name_different_columns_is_error[mismatch_name]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected failure, got stdout:\n  | id  | name |\n  |-----|------|\n  | 1   | x    |\n  \nassert 0 != 0\n +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth..., '--sql', 'SELECT * FROM people'], returncode=0, s",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_same_name_different_columns_is_error[mismatch_extra]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected failure, got stdout:\n  | id  | name |\n  |-----|------|\n  | 1   | x    |\n  \nassert 0 != 0\n +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth..., '--sql', 'SELECT * FROM people'], returncode=0, s",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_same_name_different_columns_is_error[mismatch_gz]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected failure, got stdout:\n  | id  | name |\n  |-----|------|\n  | 1   | x    |\n  \nassert 0 != 0\n +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-vwd11de2/venv/bin/pyth..., '--sql', 'SELECT * FROM people'], returncode=0, s",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_file_formats::test_same_name_different_columns_is_error[mismatch_tsv]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_distinct_with_like_from_sql_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_group_by_count_with_quoted_alias",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_inner_join_nested_table_group_sum",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_join_order_by_alias_desc",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_out_file_written_as_csv",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_out_file_created_in_new_location",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_no_out_creates_no_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_group_by_missing_non_aggregated_column_is_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_select_column_order_follows_select_list",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_leading_whitespace_and_lowercase_keywords",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_integer_comparison_is_numeric",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_order_by_numeric_column",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_order_by_multiple_items",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_not_or_parentheses",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_not_equal_and_ge_operators",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_like_prefix_pattern",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_limit_offset",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_limit_zero_gives_header_only",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_count_star_without_group_by",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_min_max_count_aggregates",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_having_with_aggregate",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_left_join_unmatched_prints_null",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_right_join_unmatched_prints_null",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_full_join_row_count",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_inner_join_row_count",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_nested_table_with_dot_in_filename",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_non_csv_files_are_not_tables",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_unknown_table_is_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_multiline_sql_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/data_formats/each/sub/t_nested.tsv.gz",
+      "tests/acceptance/data_formats/each/t_csv_bz2.csv.bz2",
+      "tests/acceptance/data_formats/each/t_csv_gz.csv.gz",
+      "tests/acceptance/data_formats/each/t_json.json",
+      "tests/acceptance/data_formats/each/t_json_bz2.json.bz2",
+      "tests/acceptance/data_formats/each/t_json_gz.json.gz",
+      "tests/acceptance/data_formats/each/t_json_records.json",
+      "tests/acceptance/data_formats/each/t_jsonl.jsonl",
+      "tests/acceptance/data_formats/each/t_jsonl_bz2.jsonl.bz2",
+      "tests/acceptance/data_formats/each/t_jsonl_gz.jsonl.gz",
+      "tests/acceptance/data_formats/each/t_parquet.parquet",
+      "tests/acceptance/data_formats/each/t_tsv.tsv",
+      "tests/acceptance/data_formats/each/t_tsv_bz2.tsv.bz2",
+      "tests/acceptance/data_formats/each/t_tsv_gz.tsv.gz",
+      "tests/acceptance/data_formats/json_example/data.json",
+      "tests/acceptance/data_formats/mismatch_extra/people.csv",
+      "tests/acceptance/data_formats/mismatch_extra/people.parquet",
+      "tests/acceptance/data_formats/mismatch_gz/people.csv",
+      "tests/acceptance/data_formats/mismatch_gz/people.csv.gz",
+      "tests/acceptance/data_formats/mismatch_name/people.csv",
+      "tests/acceptance/data_formats/mismatch_name/people.jsonl",
+      "tests/acceptance/data_formats/mismatch_tsv/people.tsv",
+      "tests/acceptance/data_formats/mismatch_tsv/people.tsv.bz2",
+      "tests/acceptance/data_formats/mixed/shop/orders.parquet",
+      "tests/acceptance/data_formats/mixed/users.csv",
+      "tests/acceptance/data_formats/mixed/users.parquet",
+      "tests/acceptance/data_formats/union/items.csv",
+      "tests/acceptance/data_formats/union/items.csv.gz",
+      "tests/acceptance/data_formats/union/items.json.gz",
+      "tests/acceptance/data_formats/union/items.jsonl",
+      "tests/acceptance/data_formats/union/items.parquet",
+      "tests/acceptance/data_formats/union/items.tsv.bz2",
+      "tests/acceptance/make_fixtures.py",
+      "tests/acceptance/test_file_formats.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 36,
+    "existing_tests": 36,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 55,
+    "new_passed": 3,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_file_formats::test_csv_and_parquet_rows_are_combined",
+      "test_file_formats::test_each_format_empty_or_null_cell_is_null[sub.t_nested]",
+      "test_file_formats::test_each_format_empty_or_null_cell_is_null[t_csv_bz2]",
+      "test_file_formats::test_each_format_empty_or_null_cell_is_null[t_csv_gz]",
+      "test_file_formats::test_each_format_empty_or_null_cell_is_null[t_json]",
+      "test_file_formats::test_each_format_empty_or_null_cell_is_null[t_json_bz2]",
+      "test_file_formats::test_each_format_empty_or_null_cell_is_null[t_json_gz]",
+      "test_file_formats::test_each_format_empty_or_null_cell_is_null[t_json_records]",
+      "test_file_formats::test_each_format_empty_or_null_cell_is_null[t_jsonl]",
+      "test_file_formats::test_each_format_empty_or_null_cell_is_null[t_jsonl_bz2]",
+      "test_file_formats::test_each_format_empty_or_null_cell_is_null[t_jsonl_gz]",
+      "test_file_formats::test_each_format_empty_or_null_cell_is_null[t_parquet]",
+      "test_file_formats::test_each_format_empty_or_null_cell_is_null[t_tsv]",
+      "test_file_formats::test_each_format_empty_or_null_cell_is_null[t_tsv_bz2]",
+      "test_file_formats::test_each_format_empty_or_null_cell_is_null[t_tsv_gz]",
+      "test_file_formats::test_each_format_numeric_where_and_aggregate[sub.t_nested]",
+      "test_file_formats::test_each_format_numeric_where_and_aggregate[t_csv_bz2]",
+      "test_file_formats::test_each_format_numeric_where_and_aggregate[t_csv_gz]",
+      "test_file_formats::test_each_format_numeric_where_and_aggregate[t_json]",
+      "test_file_formats::test_each_format_numeric_where_and_aggregate[t_json_bz2]",
+      "test_file_formats::test_each_format_numeric_where_and_aggregate[t_json_gz]",
+      "test_file_formats::test_each_format_numeric_where_and_aggregate[t_json_records]",
+      "test_file_formats::test_each_format_numeric_where_and_aggregate[t_jsonl]",
+      "test_file_formats::test_each_format_numeric_where_and_aggregate[t_jsonl_bz2]",
+      "test_file_formats::test_each_format_numeric_where_and_aggregate[t_jsonl_gz]",
+      "test_file_formats::test_each_format_numeric_where_and_aggregate[t_parquet]",
+      "test_file_formats::test_each_format_numeric_where_and_aggregate[t_tsv]",
+      "test_file_formats::test_each_format_numeric_where_and_aggregate[t_tsv_bz2]",
+      "test_file_formats::test_each_format_numeric_where_and_aggregate[t_tsv_gz]",
+      "test_file_formats::test_each_format_select_star[sub.t_nested]",
+      "test_file_formats::test_each_format_select_star[t_csv_bz2]",
+      "test_file_formats::test_each_format_select_star[t_csv_gz]",
+      "test_file_formats::test_each_format_select_star[t_json]",
+      "test_file_formats::test_each_format_select_star[t_json_bz2]",
+      "test_file_formats::test_each_format_select_star[t_json_gz]",
+      "test_file_formats::test_each_format_select_star[t_json_records]",
+      "test_file_formats::test_each_format_select_star[t_jsonl]",
+      "test_file_formats::test_each_format_select_star[t_jsonl_bz2]",
+      "test_file_formats::test_each_format_select_star[t_jsonl_gz]",
+      "test_file_formats::test_each_format_select_star[t_parquet]",
+      "test_file_formats::test_each_format_select_star[t_tsv]",
+      "test_file_formats::test_each_format_select_star[t_tsv_bz2]",
+      "test_file_formats::test_each_format_select_star[t_tsv_gz]",
+      "test_file_formats::test_join_across_formats",
+      "test_file_formats::test_nested_parquet_join_with_mixed_table",
+      "test_file_formats::test_out_csv_from_compressed_source",
+      "test_file_formats::test_parquet_null_is_null_in_group_by",
+      "test_file_formats::test_parquet_null_prints_null",
+      "test_file_formats::test_parquet_rows_filter_and_order_numerically",
+      "test_file_formats::test_same_name_different_columns_is_error[mismatch_extra]",
+      "test_file_formats::test_same_name_different_columns_is_error[mismatch_gz]",
+      "test_file_formats::test_same_name_different_columns_is_error[mismatch_name]",
+      "test_file_formats::test_same_name_different_columns_is_error[mismatch_tsv]",
+      "test_file_formats::test_spec_distinct_limit_one",
+      "test_file_formats::test_spec_group_by_over_csv_and_parquet",
+      "test_file_formats::test_spec_json_column_oriented",
+      "test_file_formats::test_union_all_formats_and_compressions_same_table",
+      "test_file_formats::test_union_rows_from_every_file_visible"
+    ],
+    "new_tests": 58,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

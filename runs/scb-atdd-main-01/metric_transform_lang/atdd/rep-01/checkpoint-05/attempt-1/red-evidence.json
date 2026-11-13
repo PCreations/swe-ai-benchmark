@@ -1,0 +1,2041 @@
+{
+  "agent_explanation": "I've written the Part 5 acceptance tests and updated the existing ones. Against the current, unchanged code, `python -m pytest -q tests/acceptance` gives **265 failed, 56 passed**. That is expected, because the current code doesn't handle any of the Part 5 features yet.\n\n### Change to existing tests\nThe spec now says every DSL must start with `mtl_version`. I added a `versioned()` helper in `conftest.py` that puts `mtl_version 1.5` at the top of a DSL if it isn't already there. Every place the old tests write a DSL now goes through it (`run_mtl`, plus the run helpers in `test_errors.py`, `test_ingest_join.py` and `test_multi_input.py`). No assertions changed.\n\nBecause the current parser rejects the header line with exit 1, 214 old tests now fail. Once the header is supported they should pass again, as they did before.\n\n### New file: `tests/acceptance/test_version_resume_meta.py` (61 tests)\nAll input files are created inside each test's temp folder with fixed mtimes, so the tests don't depend on the clock.\n\n- **Version gating:**\n  - Header allowed after comments, and when the DSL comes from stdin.\n  - Missing header is rejected; malformed or misplaced headers are rejected.\n  - Major version 2.x or higher \u2192 exit 6 with `artifact_error`.\n  - A higher minor version (1.9) is accepted when only known constructs are used.\n  - Feature gates: schemas need 1.2, `count(col)` needs 1.3, `lag` needs 1.2, `join` needs 1.4. Using one under a lower version \u2192 exit 1.\n- **Resume errors (exit 6):**\n  - `--resume` without `--state-dir`.\n  - State file missing or malformed.\n  - DSL, ingest config, or config presence changed since the last run. The state file must not change.\n- **State file:**\n  - Named `<Pipeline>.state.json`, with every required field.\n  - SHA-256 of the DSL and config content (null when no config).\n  - `run_id` is a UUID v4; timestamps end in `Z`.\n  - Files sorted by path, with exact `mtime_epoch_ms` and `size_bytes`, status `done`.\n  - The state folder is created if missing.\n  - A fresh run replaces the state; a failed run leaves it unchanged.\n  - No temp files are left behind.\n  - Watermarks are checked only if present.\n- **Resume behaviour:**\n  - With no changes, output is byte-identical, both to a file and to stdout.\n  - After adding a file, modifying one, or several rounds of changes, the output must be byte-identical to a fresh full run over the current files.\n  - The state fingerprint is updated after a change.\n  - Params are respected on resume.\n  - All three `--checkpoint-granularity` values are accepted.\n  - `xxhash64`: the scheme is recorded, a same-size content change is detected, and hashing of `.gz` files ignores the compression.\n- **Metadata:**\n  - Exact key order at the top level and in nested objects.\n  - Per-file counts (`rows_read`, `rows_valid`, `rows_bad`), params, tz, timestamp format.\n  - Pipeline section: aggregates and post-agg calcs sorted, window, group_by, and join details.\n  - `udfs` is `[]`, and `bad_record_counts` has all six error classes.\n  - Output section: shape, row count, ordering.\n  - No metadata file without `--meta-out`.\n  - Metadata is the same across fresh runs and between a resume and a fresh run, apart from the `run` block.\n\n### Where the spec was ambiguous\n- **Missing header:** the spec lists it under both exit 1 and exit 6, so the tests accept either (same for malformed headers).\n- **Resume output:** I read \"output reflects new results\" as \"same output as a fresh full run on the current files\", and the tests assert that.\n- **UDFs:** the current code has no UDF support and no `--udf` flag, so I only test that `udfs` is `[]`.\n- **Older-minor warning:** the spec doesn't say which behaviour differs between versions, so I didn't test it.\n\n### Status of each new test on the current code\n- **51 fail for the expected reason:** the new flags aren't recognised (exit 3, \"unrecognized arguments\") or the header line is rejected.\n- **10 already pass, but only because the current code rejects any `",
+  "production_sha256": "4cef8d69e8ac99b05838f0728640561a4ee46f9df86c793cfba0336a18a26ddf",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 61 (51 failed for a behavioral reason, 10 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 260 (46 passed).\n- test_version_resume_meta::test_part1_dsl_with_version_1_0 \u2014 failed (behavioral): AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\n- test_version_resume_meta::test_header_after_comments_and_blank_lines \u2014 failed (behavioral): AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\n- test_version_resume_meta::test_header_via_stdin \u2014 failed (behavioral): AssertionError: ERROR:bad_dsl:unknown statement 'mtl_version'\n- test_version_resume_meta::test_missing_header_rejected \u2014 failed (behavioral): AssertionError: \n- test_version_resume_meta::test_malformed_header_rejected[mtl_version 1] \u2014 passed\n- test_version_resume_meta::test_malformed_header_rejected[mtl_version x.y] \u2014 passed\n- test_version_resume_meta::test_malformed_header_rejected[mtl_version 1.5.2] \u2014 passed\n- test_version_resume_meta::test_malformed_header_rejected[mtl_version] \u2014 passed\n- test_version_resume_meta::test_malformed_header_rejected[mtl_version -1.5] \u2014 passed\n- test_version_resume_meta::test_header_not_first_statement_rejected \u2014 passed\n- test_version_resume_meta::test_unsupported_major_version[2.0] \u2014 failed (behavioral): AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\n- test_version_resume_meta::test_unsupported_major_version[3.5] \u2014 failed (behavioral): AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\n- test_version_resume_meta::test_unsupported_major_version[10.0] \u2014 failed (behavioral): AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\n- test_version_resume_meta::test_higher_minor_with_known_constructs_allowed \u2014 failed (behavioral): AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\n- test_version_resume_meta::test_schema_requires_1_2 \u2014 passed\n- test_version_resume_meta::test_schema_allowed_at_1_2 \u2014 failed (behavioral): AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.2'\\n\"\n- test_version_resume_meta::test_count_column_requires_1_3 \u2014 failed (behavioral): AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\n- test_version_resume_meta::test_lag_requires_1_2 \u2014 passed\n- test_version_resume_meta::test_join_requires_1_4 \u2014 passed\n- test_version_resume_meta::test_join_allowed_at_1_4 \u2014 failed (behavioral): AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.4'\\n\"\n- test_version_resume_meta::test_resume_without_state_dir \u2014 failed (behavioral): AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000\n- test_version_resume_meta::test_resume_with_missing_state_file \u2014 failed (behavioral): AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000\n- test_version_resume_meta::test_resume_with_malformed_state_file \u2014 failed (behavioral): AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000\n- test_version_resume_meta::test_resume_after_dsl_change_is_breaking \u2014 failed (behavioral): AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000\n- test_version_resume_meta::test_resume_after_ingest_config_change_is_breaking \u2014 failed (behavioral): AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000\n- test_version_resume_meta::test_resume_without_config_after_run_with_config_is_breaking \u2014 failed (behavioral): AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000\n- test_version_resume_meta::test_fresh_run_writes_state \u2014 failed (behavioral): AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000\n- test_version_resume_meta::test_state_watermarks_if_present \u2014 failed (behavioral): AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000\n- test_version_resume_meta::test_state_dir_created_if_missing \u2014 failed (behavioral): AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000\n- test_version_resume_meta::test_state_without_ingest_config_has_null_hash \u2014 failed (behavioral): AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000\n- test_version_resume_meta::test_fresh_run_replaces_state \u2014 failed (behavioral): AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000\n- test_version_resume_meta::test_failed_run_leaves_state_intact \u2014 failed (behavioral): AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000\n- test_version_resume_meta::test_no_leftover_temp_files_in_state_dir \u2014 failed (behavioral): AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000\n- test_version_resume_meta::test_state_file_named_after_pipeline \u2014 failed (behavioral): AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000\n- test_version_resume_meta::test_resume_no_changes_output_identical \u2014 failed (behavioral): AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000\n- test_version_resume_meta::test_resume_output_values \u2014 failed (behavioral): AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000\n- test_version_resume_meta::test_resume_to_stdout_identical \u2014 failed (behavioral): AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000\n- ... 24 more",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 20.870748666115105,
+    "exit_code": 1,
+    "finished_tests": 321,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_aggregate_output::test_plain_aggregate_all_functions",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106d8ae40>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregate_output::test_numbers_are_json_numbers",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106847f50>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregate_output::test_median_even_count",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x100ae26c0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregate_output::test_multiline_aggregate_list",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10684c3b0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregate_output::test_comments_and_blank_lines",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10684c170>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregate_output::test_empty_input_semantics",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106da19a0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregate_output::test_group_by_single",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106847110>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregate_output::test_group_by_list_order_and_keys",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10684c620>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregate_output::test_group_by_list_declared_order_matters",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10684d580>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregate_output::test_group_by_numeric_sorted_numerically",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106891670>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregate_output::test_group_by_unicode_codepoint_order",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106da3a40>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregate_output::test_window_only",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106da3ef0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregate_output::test_window_minutes_start_inclusive",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106da2bd0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregate_output::test_window_days_aligned_to_epoch",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106da2ae0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregate_output::test_window_24h",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106db2cf0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregate_output::test_window_and_group_by",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106db0dd0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregate_output::test_group_by_before_window_statement_order",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1068469c0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregate_output::test_tz_applied_to_naive_timestamps",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106db12e0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregate_output::test_naive_timestamps_default_utc",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106337d40>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregate_output::test_offsets_respected",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106da10a0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregate_output::test_custom_timestamp_format",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1063d2d80>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregate_output::test_shuffled_columns_and_extra_columns",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10684cfb0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregate_output::test_out_file",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement 'mtl_version'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1063d2cc0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregate_output::test_dsl_from_stdin",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106db0260>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregate_output::test_deterministic_output",
+        "kind": "behavioral",
+        "message": "assert (1 == 0)\n +  where 1 = <conftest.Result object at 0x106db0470>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_errors::test_bad_dsl[filter(price > 1)\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_bad_dsl[aggregate count(*) as n\\naggregate sum(price) as s\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_bad_dsl[group_by(location)\\ngroup_by(category)\\naggregate count(*) as n\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_bad_dsl[window(1h)\\nwindow(1d)\\naggregate count(*) as n\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_bad_dsl[filter(price >\\naggregate count(*) as n\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_bad_dsl[aggregate sum(price)\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_bad_dsl[aggregate sum(price) as a, max(price) as a\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_bad_dsl[aggregate mode(price) as m\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_bad_dsl[window(5s)\\naggregate count(*) as n\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_bad_dsl[select price\\naggregate count(*) as n\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_bad_dsl[]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_type_errors[aggregate sum(item) as s\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x106d8ce30>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_errors::test_type_errors[aggregate average(timestamp) as s\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x106d8c200>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_errors::test_type_errors[filter(item > 5)\\naggregate count(*) as n\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x106d8d310>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_errors::test_type_errors[filter(price == 'abc')\\naggregate count(*) as n\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x106d8ea20>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_errors::test_type_errors[filter(timestamp > 5)\\naggregate count(*) as n\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x106d8c1d0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_errors::test_type_errors[filter(timestamp == location)\\naggregate count(*) as n\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x106d8c2f0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_errors::test_type_errors[filter(category in 'fruit')\\naggregate count(*) as n\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x106d8fe00>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_errors::test_type_errors[filter('1' in price)\\naggregate count(*) as n\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x106d8d4c0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_errors::test_type_errors[filter(price & true)\\naggregate count(*) as n\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x106db33b0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_errors::test_type_errors[apply(len(price), x)\\naggregate count(*) as n\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x10684ce60>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_errors::test_type_errors[apply(day(item), x)\\naggregate count(*) as n\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x106da2090>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_errors::test_type_errors[apply(month(price), x)\\naggregate count(*) as n\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x106da1970>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_errors::test_type_errors[apply(round(item), x)\\naggregate count(*) as n\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x100c41340>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_errors::test_type_errors[apply(round(price, 1.5), x)\\naggregate count(*) as n\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x106d78080>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_errors::test_type_errors[apply(len(item), x)\\nfilter(x == 'abc')\\naggregate count(*) as n\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x106d7aab0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_errors::test_missing_csv",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 3\n +  where 1 = <conftest.Result object at 0x106d7b380>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_errors::test_missing_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filter_apply::test_filter_predicates[price > 1-4-14.0]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106d7ba70>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter_apply::test_filter_predicates[price >= 2.0-3-12.5]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106d7a7e0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter_apply::test_filter_predicates[price < 2-2-2.0]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106d7a900>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter_apply::test_filter_predicates[price <= 0.5-1-0.5]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106da1c10>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter_apply::test_filter_predicates[price != 0.5-4-14.0]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106da1910>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter_apply::test_filter_predicates[price == 7.5-1-7.5]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106db0140>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter_apply::test_filter_predicates[quantity == 10-1-1.5]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106d8dca0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter_apply::test_filter_predicates[location == 'SF'-2-5.0]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106dda360>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter_apply::test_filter_predicates[location != 'SF'-3-9.5]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106dd8410>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter_apply::test_filter_predicates[item < 'b'-2-3.5]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106dd84d0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter_apply::test_filter_predicates[price > quantity-2-10.5]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106dd9820>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter_apply::test_filter_predicates[true-5-14.5]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106dda870>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter_apply::test_filter_predicates['an' in item-1-0.5]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106e80710>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter_apply::test_filter_predicates['e' in item-3-11.0]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106dda870>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter_apply::test_filter_false_gives_empty",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106ddaf90>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter_apply::test_and_binds_tighter_than_or",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106dd8080>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter_apply::test_parentheses_override_precedence",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106db0650>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter_apply::test_not_operator",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106da0a70>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter_apply::test_not_binds_tighter_than_and",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106d7bda0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter_apply::test_multiple_filters_chain",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106d78860>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter_apply::test_apply_len",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106e80110>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter_apply::test_apply_day_month_year",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106e81e50>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter_apply::test_apply_column_usable_in_filter",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106e82f00>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter_apply::test_apply_column_usable_in_group_by",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106e83e90>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter_apply::test_round_half_away_from_zero",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106e9efc0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter_apply::test_round_with_digits",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106e830b0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter_apply::test_apply_overrides_existing_column",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106e80320>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_inner_join_global_aggregate",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106e81ee0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_spec_example_windowed_grouped",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106da20f0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_temporal_join_within",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106db3c20>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_temporal_join_within_is_inclusive",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106dda090>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_left_join_nulls_skipped_by_count",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106dd9ac0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_right_join",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106e9d9a0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_full_join_null_timestamp_rows_dropped_when_windowing",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106e9e780>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_full_join_null_timestamp_strict_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ingest_join::test_join_on_with_explicit_casts",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106e9c650>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_global_filter_after_join",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106e9f3e0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_with_block_filter_on_right_source",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106e61610>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_with_block_pre_calc_projected",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106e9e870>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_with_block_calc_and_filter_spec_style",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106cd5dc0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_rename_and_defaults_applied",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106e9d490>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_drop_happens_before_defaults",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106ddac90>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_precedence_assigns_overlapping_files",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106da0ef0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_per_source_tz_override",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106d78b90>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_per_source_tz_overrides_cli_tz",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106e82f30>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_per_source_nulls_override",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106e626f0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_per_source_format_override",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106e63170>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_required_fields_drop_bad_rows_non_strict",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106e62db0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_required_fields_strict_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ingest_join::test_required_checked_after_defaults",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106e622a0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_yaml_config",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10730cfb0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_chained_joins_with_join_alias",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106e60e60>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_output_to_file",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106e638f0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_malformed_json_config",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 5\n +  where 1 = <conftest.Result object at 0x106e63380>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_config_without_sources",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 5\n +  where 1 = <conftest.Result object at 0x106e823f0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_missing_config_file",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\n  \nassert 1 in (3, 5)\n +  where 1 = <conftest.Result object at 0x106db10d0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_unknown_source_in_dsl",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 5\n +  where 1 = <conftest.Result object at 0x106dd8080>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_unknown_schema_in_config",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 5\n +  where 1 = <conftest.Result object at 0x106e9e540>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_equal_precedence_overlap",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 5\n +  where 1 = <conftest.Result object at 0x10730f470>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_cast_to_unknown_type",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 5\n +  where 1 = <conftest.Result object at 0x10730f3e0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_duplicate_source_names",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 5\n +  where 1 = <conftest.Result object at 0x10730c4d0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_sources_without_join",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ingest_join::test_join_without_project",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ingest_join::test_duplicate_project_names",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ingest_join::test_unqualified_colliding_column_in_project",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ingest_join::test_group_by_inside_with_block",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ingest_join::test_invalid_join_type",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ingest_join::test_on_predicate_type_mismatch",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x10730e150>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_ambiguous_timestamp_omitted_in_project",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x1072fc590>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_post_agg_calc_in_with_block",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x10730d9a0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_single_file_input",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10730c560>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_plain_mode_with_input_flag",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106e9f6e0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_directory_non_recursive_by_default",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106d793d0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_directory_recursive",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106da3bf0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_glob_input[*.csv-2-3.0]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106e62600>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_glob_input[*.gz-2-48.0]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106e61580>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_glob_input[*.tsv*-3-44.0]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1072ff620>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_glob_input[*.csv*-3-19.0]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1072fc140>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_multiple_inputs_union",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1072fe3c0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_overlapping_inputs_counted_once",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1072fe000>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_missing_input_path_is_bad_io",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 3\n +  where 1 = <conftest.Result object at 0x107230260>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_gzip_csv_and_tsv",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1072fee70>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_tsv_with_shuffled_and_extra_columns",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1072fc320>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_extensions_case_insensitive",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1072fee10>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_forced_format_for_extensionless_file[sales_csv-csv]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106e61220>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_forced_format_for_extensionless_file[sales_tsv-tsv]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106d8cbf0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_quoted_fields_with_newlines_and_escaped_quotes",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106e9e7e0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_quoted_value_with_escaped_quote_is_filterable",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10730deb0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_parquet_logical_types",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1072318e0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_parquet_int64_as_int_field",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1072324b0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_parquet_bool_filter_and_string_group",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x107230fe0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_parquet_tz_aware_timestamp_windows",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x107232210>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_parquet_ignores_timestamp_format",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x107233830>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_parquet_naive_timestamp_default_utc",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x107232c30>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_parquet_naive_timestamp_uses_tz",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1065040b0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_parquet_type_mismatch_rows_dropped",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1064f2870>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_parquet_type_mismatch_strict_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multi_input::test_window_group_across_files",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1064f2cf0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_input_order_independence",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106565c10>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_float_sum_order_independent",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106565e20>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_nan_and_null_markers_are_null",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1065656d0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_filter_null_comparison_drops_row",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106566690>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_filter_not_of_null_drops_row",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106567b30>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_null_propagates_through_calc",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1065d25d0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_all_null_aggregates",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1065d2060>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_custom_nulls_replace_defaults",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1065d3260>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_custom_nulls_literal_null_string_kept",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106532d80>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_default_nulls_on_custom_file",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1065d3f80>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_bad_rows_skipped_non_strict",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1065d2210>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_bad_rows_strict_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multi_input::test_bad_records_out_contents",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106567920>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_bad_records_sorted_by_file_then_line",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1065672f0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_bad_records_file_deterministic_across_input_order",
+        "kind": "behavioral",
+        "message": "assert (1 == 0)\n +  where 1 = <conftest.Result object at 0x106564f80>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_bad_records_file_not_created_without_bad_rows",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1064f29f0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_bad_records_with_out_file",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1065041d0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_int_rejects_float_and_bool_case_insensitive",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106532a50>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_bool_field_filter",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106532d50>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_float_accepts_integers",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106533dd0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_missing_column_is_null_non_strict",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106531640>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_missing_column_strict_is_type_error",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x10652fa70>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_missing_column_in_one_file_only",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106532f60>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_pre_calc_runtime_error_row_skipped",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106532600>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_pre_calc_runtime_error_strict",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 4\n +  where 1 = <conftest.Result object at 0x106533aa0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_repeat_runs_identical",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1064f29c0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_basic_schema_pipeline",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1065641a0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_basic_schema_pipeline_on_part1_csv",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1065d1c70>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_inherited_and_added_physical_field",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1065d20f0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_schema_calc_used_in_aggregate_not_emitted",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10652c470>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_schema_calc_usable_in_filter",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10652e330>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_schema_calc_chain_references_earlier_calc",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10652e990>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_multi_level_inheritance",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10652e7b0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_numeric_widening_override_allowed",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106521a00>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_illegal_override_is_type_error[quantity: int]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x10652dd00>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_illegal_override_is_type_error[price: string]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x10652fd40>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_illegal_override_is_type_error[location: int]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x10652ed80>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_illegal_override_is_type_error[timestamp: string]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x1065d2570>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_illegal_override_is_type_error[item: timestamp]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x106565a90>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_illegal_override_is_type_error[category: bool]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x106532ba0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_inheritance_cycle_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schema_pipeline::test_self_inheritance_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schema_pipeline::test_schema_calc_forward_reference_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schema_pipeline::test_schema_calc_unknown_field_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schema_pipeline::test_schema_calc_type_mismatch_is_type_error",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x106523c50>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_pipeline_using_unknown_schema_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schema_pipeline::test_extends_unknown_schema_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schema_pipeline::test_two_pipelines_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schema_pipeline::test_unclosed_schema_block_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schema_pipeline::test_pre_calc_bool_used_as_filter",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106522d20>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_pre_calc_used_in_aggregate",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106742de0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_pre_calc_used_as_group_key_is_emitted",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1067416d0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_pre_calc_cast",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106741c10>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_pre_calc_type_mismatch",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x106741f40>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_pre_calc_bool_declared_float_mismatch",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x106522870>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_calc_name_collides_with_physical_field",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schema_pipeline::test_calc_name_collides_with_schema_calc",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schema_pipeline::test_duplicate_calc_names",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schema_pipeline::test_post_calc_collides_with_aggregate_alias",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schema_pipeline::test_aggregate_alias_in_pre_calc_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schema_pipeline::test_unknown_stage_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schema_pipeline::test_pre_calc_division_by_zero_is_runtime_error",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 4\n +  where 1 = <conftest.Result object at 0x106564f80>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_post_calc_division_by_zero_is_runtime_error",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 4\n +  where 1 = <conftest.Result object at 0x1065d1e80>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_post_calc_on_plain_aggregate",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10652c8c0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_post_calc_keys_sorted_after_aggregates",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1067414f0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_post_calc_can_reference_earlier_post_calc",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106741220>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_post_calc_type_mismatch",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x106740e60>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_post_calc_referencing_per_row_field_is_type_error",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x106744e30>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_post_calc_referencing_group_key",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1067469c0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_param_default_used",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106747350>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_param_cli_override",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1067458e0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_param_last_one_wins",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106745dc0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_param_required_provided",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106747770>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_param_missing_without_default_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schema_pipeline::test_param_type_parse_failure_is_type_error",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x106746b10>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_int_param_rejects_float_value",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x106740cb0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_untyped_param_is_string",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106740530>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_untyped_param_compared_with_number_is_type_error",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x10652e8d0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_untyped_param_with_string_default",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106531eb0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_string_param_typed",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1065220f0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_bool_param",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1067482f0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_unknown_param_reference",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schema_pipeline::test_param_in_pre_calc",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10674b8c0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_string_functions[starts_with(promo_code, 'Q3-')-4]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10674acc0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_string_functions[ends_with(item, 'e')-4]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1068304d0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_string_functions[contains(item, 'an')-1]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106830dd0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_string_functions[contains(item, 'e')-4]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10674a810>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_string_functions[promo_code starts_with 'Q3-'-4]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10674b440>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_string_function_on_number_is_type_error",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x1064f3e60>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_lag_lead_over_global_sorted_result",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10652f380>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_spec_example_shape",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106742b70>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_lag_k_from_param_and_k2",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106745d90>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_lead_k_larger_than_rows_all_null",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106831e20>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_lag_of_group_key",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106831550>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_lag_with_group_only",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106831d90>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_lag_with_window_only",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106832420>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_lag_on_empty_result",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1068b8320>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_lag_in_pre_stage_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schema_pipeline::test_lag_in_filter_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schema_pipeline::test_lag_bad_k_rejected[1.5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schema_pipeline::test_lag_bad_k_rejected[0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schema_pipeline::test_lag_bad_k_rejected[-1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schema_pipeline::test_lag_bad_k_rejected['1']",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schema_pipeline::test_lag_bad_k_rejected[n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schema_pipeline::test_lag_float_param_k_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schema_pipeline::test_lag_declared_type_mismatch",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x1068bb260>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_coalesce_type_mismatch",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x106831580>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_post_agg_deterministic",
+        "kind": "behavioral",
+        "message": "assert (1 == 0)\n +  where 1 = <conftest.Result object at 0x106833d10>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_pipeline_dsl_from_stdin",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.5'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1067472c0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_part1_dsl_with_version_1_0",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106740ad0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_header_after_comments_and_blank_lines",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1064f3e00>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_header_via_stdin",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement 'mtl_version'\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/venv/bin/pyth...ance/data/sales.csv', '--dsl', '-'], returncode=1, stdout='', stderr=\"ERROR:bad_dsl:un",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_missing_header_rejected",
+        "kind": "behavioral",
+        "message": "AssertionError: \nassert 0 in (1, 6)\n +  where 0 = <conftest.Result object at 0x1068bbaa0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_malformed_header_rejected[mtl_version 1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_version_resume_meta::test_malformed_header_rejected[mtl_version x.y]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_version_resume_meta::test_malformed_header_rejected[mtl_version 1.5.2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_version_resume_meta::test_malformed_header_rejected[mtl_version]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_version_resume_meta::test_malformed_header_rejected[mtl_version -1.5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_version_resume_meta::test_header_not_first_statement_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_version_resume_meta::test_unsupported_major_version[2.0]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 6\n +  where 1 = <conftest.Result object at 0x1068ba780>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_unsupported_major_version[3.5]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 6\n +  where 1 = <conftest.Result object at 0x1068bd3d0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_unsupported_major_version[10.0]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 6\n +  where 1 = <conftest.Result object at 0x1068bde80>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_higher_minor_with_known_constructs_allowed",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1068be6c0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_schema_requires_1_2",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_version_resume_meta::test_schema_allowed_at_1_2",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.2'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1068be3c0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_count_column_requires_1_3",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unknown statement 'mtl_version'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1068b94c0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_lag_requires_1_2",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_version_resume_meta::test_join_requires_1_4",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_version_resume_meta::test_join_allowed_at_1_4",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stdout='' stderr=\"ERROR:bad_dsl:unexpected top-level content 'mtl_version 1.4'\\n\"\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10674b620>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_resume_without_state_dir",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_resume_without_state_dir0/out.meta.json --resume\\n'\nassert 3 == 6\n +  where",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_resume_with_missing_state_file",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_resume_with_missing_state0/out.meta.json --state-dir /private/var/folders/b",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_resume_with_malformed_state_file",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_resume_with_malformed_sta0/out.meta.json --state-dir /private/var/folders/b",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_resume_after_dsl_change_is_breaking",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_resume_after_dsl_change_i0/out.meta.json --state-dir /private/var/folders/b",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_resume_after_ingest_config_change_is_breaking",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_resume_after_ingest_confi0/out.meta.json --state-dir /private/var/folders/b",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_resume_without_config_after_run_with_config_is_breaking",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_resume_without_config_aft0/out.meta.json --state-dir /private/var/folders/b",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_fresh_run_writes_state",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_fresh_run_writes_state0/out.meta.json --state-dir /private/var/folders/bs/d",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_state_watermarks_if_present",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_state_watermarks_if_prese0/out.meta.json --state-dir /private/var/folders/b",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_state_dir_created_if_missing",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_state_dir_created_if_miss0/out.meta.json --state-dir /private/var/folders/b",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_state_without_ingest_config_has_null_hash",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_state_without_ingest_conf0/out.meta.json --state-dir /private/var/folders/b",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_fresh_run_replaces_state",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_fresh_run_replaces_state0/out.meta.json --state-dir /private/var/folders/bs",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_failed_run_leaves_state_intact",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_failed_run_leaves_state_i0/out.meta.json --state-dir /private/var/folders/b",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_no_leftover_temp_files_in_state_dir",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_no_leftover_temp_files_in0/out.meta.json --state-dir /private/var/folders/b",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_state_file_named_after_pipeline",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_state_file_named_after_pi0/out.meta.json --state-dir /private/var/folders/b",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_resume_no_changes_output_identical",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_resume_no_changes_output_0/out.meta.json --state-dir /private/var/folders/b",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_resume_output_values",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_resume_output_values0/out.meta.json --state-dir /private/var/folders/bs/ddp",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_resume_to_stdout_identical",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_resume_to_stdout_identica0/out.meta.json --state-dir /private/var/folders/b",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_resume_with_new_file",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_resume_with_new_file0/out.meta.json --state-dir /private/var/folders/bs/ddp",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_resume_with_modified_file",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_resume_with_modified_file0/out.meta.json --state-dir /private/var/folders/b",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_resume_multiple_increments_match_fresh",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_resume_multiple_increment0/out.meta.json --state-dir /private/var/folders/b",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_resume_with_params_matches",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_resume_with_params_matche0/out.meta.json --state-dir /private/var/folders/b",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_checkpoint_granularity_accepted[file]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_checkpoint_granularity_ac0/out.meta.json --state-dir /private/var/folders/b",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_checkpoint_granularity_accepted[rowgroup]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_checkpoint_granularity_ac1/out.meta.json --state-dir /private/var/folders/b",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_checkpoint_granularity_accepted[line]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_checkpoint_granularity_ac2/out.meta.json --state-dir /private/var/folders/b",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_xxhash64_fingerprint",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_xxhash64_fingerprint0/out.meta.json --state-dir /private/var/folders/bs/ddp",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_xxhash64_detects_same_size_content_change",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_xxhash64_detects_same_siz0/out.meta.json --state-dir /private/var/folders/b",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_xxhash64_gzip_transparent",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_xxhash64_gzip_transparent0/out.meta.json --state-dir /private/var/folders/b",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_invalid_fingerprint_scheme",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_version_resume_meta::test_meta_top_level_shape",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_meta_top_level_shape0/out.meta.json --state-dir /private/var/folders/bs/ddp",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_meta_inputs",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_meta_inputs0/out.meta.json --state-dir /private/var/folders/bs/ddptzpt12jb2",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_meta_params_default_and_timestamp_format",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_meta_params_default_and_t0/out.meta.json --state-dir /private/var/folders/b",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_meta_pipeline_section",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_meta_pipeline_section0/out.meta.json --state-dir /private/var/folders/bs/dd",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_meta_join_pipeline",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_meta_join_pipeline0/m.json\n  \nassert 3 == 0\n +  where 3 = CompletedProcess(args=['/private/var/folde",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_meta_udfs_empty_and_quality",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_meta_udfs_empty_and_quali0/out.meta.json --state-dir /private/var/folders/b",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_meta_quality_strict_true",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_meta_quality_strict_true0/out.meta.json --state-dir /private/var/folders/bs",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_meta_output_section_array",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_meta_output_section_array0/out.meta.json --state-dir /private/var/folders/b",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_meta_not_written_without_flag",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --state-dir /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_meta_not_written_without_0/state\\n'\nassert 3 == 0\n +  where 3 = <conftest.",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_meta_without_state_dir",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_meta_without_state_dir0/out.meta.json\\n'\nassert 3 == 0\n +  where 3 = <conft",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_meta_deterministic_across_fresh_runs",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_meta_deterministic_across0/out.meta.json --state-dir /private/var/folders/b",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_meta_resume_matches_fresh",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_meta_resume_matches_fresh0/out.meta.json --state-dir /private/var/folders/b",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_meta_after_resume_with_new_file",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=3 stdout='' stderr='ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-bictui95/tmp/pytest-of-pierrec/pytest-0/test_meta_after_resume_with_ne0/out.meta.json --state-dir /private/var/folders/b",
+        "outcome": "failed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/conftest.py",
+      "tests/acceptance/test_errors.py",
+      "tests/acceptance/test_ingest_join.py",
+      "tests/acceptance/test_multi_input.py",
+      "tests/acceptance/test_version_resume_meta.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 46,
+    "existing_tests": 260,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 51,
+    "new_passed": 10,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_version_resume_meta::test_checkpoint_granularity_accepted[file]",
+      "test_version_resume_meta::test_checkpoint_granularity_accepted[line]",
+      "test_version_resume_meta::test_checkpoint_granularity_accepted[rowgroup]",
+      "test_version_resume_meta::test_count_column_requires_1_3",
+      "test_version_resume_meta::test_failed_run_leaves_state_intact",
+      "test_version_resume_meta::test_fresh_run_replaces_state",
+      "test_version_resume_meta::test_fresh_run_writes_state",
+      "test_version_resume_meta::test_header_after_comments_and_blank_lines",
+      "test_version_resume_meta::test_header_not_first_statement_rejected",
+      "test_version_resume_meta::test_header_via_stdin",
+      "test_version_resume_meta::test_higher_minor_with_known_constructs_allowed",
+      "test_version_resume_meta::test_invalid_fingerprint_scheme",
+      "test_version_resume_meta::test_join_allowed_at_1_4",
+      "test_version_resume_meta::test_join_requires_1_4",
+      "test_version_resume_meta::test_lag_requires_1_2",
+      "test_version_resume_meta::test_malformed_header_rejected[mtl_version -1.5]",
+      "test_version_resume_meta::test_malformed_header_rejected[mtl_version 1.5.2]",
+      "test_version_resume_meta::test_malformed_header_rejected[mtl_version 1]",
+      "test_version_resume_meta::test_malformed_header_rejected[mtl_version x.y]",
+      "test_version_resume_meta::test_malformed_header_rejected[mtl_version]",
+      "test_version_resume_meta::test_meta_after_resume_with_new_file",
+      "test_version_resume_meta::test_meta_deterministic_across_fresh_runs",
+      "test_version_resume_meta::test_meta_inputs",
+      "test_version_resume_meta::test_meta_join_pipeline",
+      "test_version_resume_meta::test_meta_not_written_without_flag",
+      "test_version_resume_meta::test_meta_output_section_array",
+      "test_version_resume_meta::test_meta_params_default_and_timestamp_format",
+      "test_version_resume_meta::test_meta_pipeline_section",
+      "test_version_resume_meta::test_meta_quality_strict_true",
+      "test_version_resume_meta::test_meta_resume_matches_fresh",
+      "test_version_resume_meta::test_meta_top_level_shape",
+      "test_version_resume_meta::test_meta_udfs_empty_and_quality",
+      "test_version_resume_meta::test_meta_without_state_dir",
+      "test_version_resume_meta::test_missing_header_rejected",
+      "test_version_resume_meta::test_no_leftover_temp_files_in_state_dir",
+      "test_version_resume_meta::test_part1_dsl_with_version_1_0",
+      "test_version_resume_meta::test_resume_after_dsl_change_is_breaking",
+      "test_version_resume_meta::test_resume_after_ingest_config_change_is_breaking",
+      "test_version_resume_meta::test_resume_multiple_increments_match_fresh",
+      "test_version_resume_meta::test_resume_no_changes_output_identical",
+      "test_version_resume_meta::test_resume_output_values",
+      "test_version_resume_meta::test_resume_to_stdout_identical",
+      "test_version_resume_meta::test_resume_with_malformed_state_file",
+      "test_version_resume_meta::test_resume_with_missing_state_file",
+      "test_version_resume_meta::test_resume_with_modified_file",
+      "test_version_resume_meta::test_resume_with_new_file",
+      "test_version_resume_meta::test_resume_with_params_matches",
+      "test_version_resume_meta::test_resume_without_config_after_run_with_config_is_breaking",
+      "test_version_resume_meta::test_resume_without_state_dir",
+      "test_version_resume_meta::test_schema_allowed_at_1_2",
+      "test_version_resume_meta::test_schema_requires_1_2",
+      "test_version_resume_meta::test_state_dir_created_if_missing",
+      "test_version_resume_meta::test_state_file_named_after_pipeline",
+      "test_version_resume_meta::test_state_watermarks_if_present",
+      "test_version_resume_meta::test_state_without_ingest_config_has_null_hash",
+      "test_version_resume_meta::test_unsupported_major_version[10.0]",
+      "test_version_resume_meta::test_unsupported_major_version[2.0]",
+      "test_version_resume_meta::test_unsupported_major_version[3.5]",
+      "test_version_resume_meta::test_xxhash64_detects_same_size_content_change",
+      "test_version_resume_meta::test_xxhash64_fingerprint",
+      "test_version_resume_meta::test_xxhash64_gzip_transparent"
+    ],
+    "new_tests": 61,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

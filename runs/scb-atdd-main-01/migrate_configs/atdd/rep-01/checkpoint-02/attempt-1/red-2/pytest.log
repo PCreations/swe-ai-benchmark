@@ -1,0 +1,678 @@
+FFFFF.FFFFFF...FFF.FF.FFFFFFFFFF..............................           [100%]
+=================================== FAILURES ===================================
+___________________ test_cp2_example1_pattern_with_variables ___________________
+
+setup = <function setup.<locals>._setup at 0x10a5ba200>
+
+    def test_cp2_example1_pattern_with_variables(setup):
+        rules = {
+            "normalize_service_hosts": {
+                "type": "pattern_replace",
+                "key_pattern": "services.$name.host",
+                "value": "${name}.internal.example.com",
+            }
+        }
+        src = json.dumps(
+            {
+                "services": {
+                    "api": {"host": "localhost", "port": 8080},
+                    "database": {"host": "localhost", "port": 5432},
+                }
+            },
+            indent=2,
+        )
+        rules_path, target = setup(rules, {"config.json": src})
+        r = run_migrate(rules_path, target)
+        assert r.returncode == 0, r.stderr
+>       assert json.loads((target / "config.json").read_text()) == {
+            "services": {
+                "api": {"host": "api.internal.example.com", "port": 8080},
+                "database": {"host": "database.internal.example.com", "port": 5432},
+            }
+        }
+E       AssertionError: assert {'services': ...port': 5432}}} == {'services': ...port': 5432}}}
+E         
+E         Differing items:
+E         {'services': {'api': {'host': 'localhost', 'port': 8080}, 'database': {'host': 'localhost', 'port': 5432}}} != {'services': {'api': {'host': 'api.internal.example.com', 'port': 8080}, 'database': {'host': 'database.internal.example.com', 'port': 5432}}}
+E         Use -v to get more diff
+
+tests/acceptance/test_checkpoint2.py:42: AssertionError
+____________________ test_cp2_example2_template_string_yaml ____________________
+
+setup = <function setup.<locals>._setup at 0x10aa57740>
+
+    def test_cp2_example2_template_string_yaml(setup):
+        rules = {
+            "set_bucket_name": {
+                "type": "template_string",
+                "key": "s3.bucket",
+                "variables": {"env": "environment", "region": "aws.region"},
+                "template": "data-${env}-${region}",
+            }
+        }
+        src = "environment: staging\naws:\n  region: us-west-2\ns3:\n  bucket: old-bucket\n"
+        rules_path, target = setup(rules, {"config.yaml": src})
+        r = run_migrate(rules_path, target)
+        assert r.returncode == 0, r.stderr
+>       assert yaml_load((target / "config.yaml").read_text()) == {
+            "environment": "staging",
+            "aws": {"region": "us-west-2"},
+            "s3": {"bucket": "data-staging-us-west-2"},
+        }
+E       AssertionError: assert {'aws': {'reg...'old-bucket'}} == {'aws': {'reg...g-us-west-2'}}
+E         
+E         Omitting 2 identical items, use -vv to show
+E         Differing items:
+E         {'s3': {'bucket': 'old-bucket'}} != {'s3': {'bucket': 'data-staging-us-west-2'}}
+E         Use -v to get more diff
+
+tests/acceptance/test_checkpoint2.py:66: AssertionError
+__________________ test_cp2_example3_conditional_matches_toml __________________
+
+setup = <function setup.<locals>._setup at 0x10ab40360>
+
+    def test_cp2_example3_conditional_matches_toml(setup):
+        rules = {
+            "normalize_hosts": {
+                "type": "conditional_replace",
+                "key": "server.host",
+                "value": "127.0.0.1",
+                "condition": {"current_value_matches": "^localhost$"},
+            }
+        }
+        src = '[server]\nhost = "localhost"\nport = 8080\n'
+        rules_path, target = setup(rules, {"config.toml": src})
+        r = run_migrate(rules_path, target)
+        assert r.returncode == 0, r.stderr
+>       assert tomllib.loads((target / "config.toml").read_text()) == {
+            "server": {"host": "127.0.0.1", "port": 8080}
+        }
+E       AssertionError: assert {'server': {'...'port': 8080}} == {'server': {'...'port': 8080}}
+E         
+E         Differing items:
+E         {'server': {'host': 'localhost', 'port': 8080}} != {'server': {'host': '127.0.0.1', 'port': 8080}}
+E         Use -v to get more diff
+
+tests/acceptance/test_checkpoint2.py:89: AssertionError
+__________________________ test_cp2_example4_combined __________________________
+
+setup = <function setup.<locals>._setup at 0x10ab407c0>
+
+    def test_cp2_example4_combined(setup):
+        rules = {
+            "add_defaults": {
+                "type": "merge_data",
+                "data": {"environment": "production", "timeout": 30},
+            },
+            "set_description": {
+                "type": "template_string",
+                "key": "description",
+                "variables": {"env": "environment"},
+                "template": "${env} service",
+            },
+            "update_ports": {
+                "type": "pattern_replace",
+                "key_pattern": "services.*.port",
+                "value": 9000,
+            },
+        }
+        src = json.dumps(
+            {"description": "My service", "services": {"api": {"port": 8080}, "worker": {"port": 8081}}},
+            indent=2,
+        )
+        rules_path, target = setup(rules, {"config.json": src})
+        r = run_migrate(rules_path, target)
+        assert r.returncode == 0, r.stderr
+>       assert json.loads((target / "config.json").read_text()) == {
+            "description": "production service",
+            "environment": "production",
+            "timeout": 30,
+            "services": {"api": {"port": 9000}, "worker": {"port": 9000}},
+        }
+E       AssertionError: assert {'description...'timeout': 30} == {'description...'timeout': 30}
+E         
+E         Omitting 2 identical items, use -vv to show
+E         Differing items:
+E         {'services': {'api': {'port': 8080}, 'worker': {'port': 8081}}} != {'services': {'api': {'port': 9000}, 'worker': {'port': 9000}}}
+E         {'description': 'My service'} != {'description': 'production service'}
+E         Use -v to get more diff
+
+tests/acceptance/test_checkpoint2.py:122: AssertionError
+____________ test_pattern_does_not_match_other_leaf_or_deeper_paths ____________
+
+setup = <function setup.<locals>._setup at 0x10ab40900>
+
+    def test_pattern_does_not_match_other_leaf_or_deeper_paths(setup):
+        rules = {
+            "p": {"type": "pattern_replace", "key_pattern": "services.$name.host", "value": "X-${name}"}
+        }
+        data = {
+            "services": {
+                "api": {"host": "h", "port": 1, "config": {"host": "deep"}},
+                "nohost": {"port": 2},
+            },
+            "host": "top",
+        }
+        rules_path, target = setup(rules, {"c.json": json.dumps(data)})
+        r = run_migrate(rules_path, target)
+        assert r.returncode == 0, r.stderr
+>       assert json.loads((target / "c.json").read_text()) == {
+            "services": {
+                "api": {"host": "X-api", "port": 1, "config": {"host": "deep"}},
+                "nohost": {"port": 2},
+            },
+            "host": "top",
+        }
+E       AssertionError: assert {'host': 'top... {'port': 2}}} == {'host': 'top... {'port': 2}}}
+E         
+E         Omitting 1 identical items, use -vv to show
+E         Differing items:
+E         {'services': {'api': {'config': {'host': 'deep'}, 'host': 'h', 'port': 1}, 'nohost': {'port': 2}}} != {'services': {'api': {'config': {'host': 'deep'}, 'host': 'X-api', 'port': 1}, 'nohost': {'port': 2}}}
+E         Use -v to get more diff
+
+tests/acceptance/test_checkpoint2.py:155: AssertionError
+_____________________ test_pattern_multiple_variables_deep _____________________
+
+setup = <function setup.<locals>._setup at 0x10ab41800>
+
+    def test_pattern_multiple_variables_deep(setup):
+        rules = {
+            "p": {
+                "type": "pattern_replace",
+                "key_pattern": "regions.$region.clusters.$cluster.endpoint",
+                "value": "${cluster}.${region}.example.com",
+            }
+        }
+        data = {
+            "regions": {
+                "eu": {"clusters": {"a": {"endpoint": "old"}, "b": {"endpoint": "old"}}},
+                "us": {"clusters": {"c": {"endpoint": "old", "size": 3}}},
+            }
+        }
+        rules_path, target = setup(rules, {"c.json": json.dumps(data)})
+        r = run_migrate(rules_path, target)
+        assert r.returncode == 0, r.stderr
+>       assert json.loads((target / "c.json").read_text()) == {
+            "regions": {
+                "eu": {
+                    "clusters": {
+                        "a": {"endpoint": "a.eu.example.com"},
+                        "b": {"endpoint": "b.eu.example.com"},
+                    }
+                },
+                "us": {"clusters": {"c": {"endpoint": "c.us.example.com", "size": 3}}},
+            }
+        }
+E       AssertionError: assert {'regions': {...'size': 3}}}}} == {'regions': {...'size': 3}}}}}
+E         
+E         Differing items:
+E         {'regions': {'eu': {'clusters': {'a': {'endpoint': 'old'}, 'b': {'endpoint': 'old'}}}, 'us': {'clusters': {'c': {'endpoint': 'old', 'size': 3}}}}} != {'regions': {'eu': {'clusters': {'a': {'endpoint': 'a.eu.example.com'}, 'b': {'endpoint': 'b.eu.example.com'}}}, 'us': {'clusters': {'c': {'endpoint': 'c.us.example.com', 'size': 3}}}}}
+E         Use -v to get more diff
+
+tests/acceptance/test_checkpoint2.py:191: AssertionError
+___________________ test_pattern_mixed_wildcard_and_variable ___________________
+
+setup = <function setup.<locals>._setup at 0x10ab41a80>
+
+    def test_pattern_mixed_wildcard_and_variable(setup):
+        rules = {
+            "p": {
+                "type": "pattern_replace",
+                "key_pattern": "*.$svc.url",
+                "value": "https://${svc}",
+            }
+        }
+        data = {"group1": {"a": {"url": "x"}}, "group2": {"b": {"url": "y"}, "c": {"other": 1}}}
+        rules_path, target = setup(rules, {"c.json": json.dumps(data)})
+        r = run_migrate(rules_path, target)
+        assert r.returncode == 0, r.stderr
+>       assert json.loads((target / "c.json").read_text()) == {
+            "group1": {"a": {"url": "https://a"}},
+            "group2": {"b": {"url": "https://b"}, "c": {"other": 1}},
+        }
+E       AssertionError: assert {'group1': {'...{'other': 1}}} == {'group1': {'...{'other': 1}}}
+E         
+E         Differing items:
+E         {'group2': {'b': {'url': 'y'}, 'c': {'other': 1}}} != {'group2': {'b': {'url': 'https://b'}, 'c': {'other': 1}}}
+E         {'group1': {'a': {'url': 'x'}}} != {'group1': {'a': {'url': 'https://a'}}}
+E         Use -v to get more diff
+
+tests/acceptance/test_checkpoint2.py:217: AssertionError
+_________________ test_pattern_wildcard_matches_array_indices __________________
+
+setup = <function setup.<locals>._setup at 0x10ab41c60>
+
+    def test_pattern_wildcard_matches_array_indices(setup):
+        rules = {"p": {"type": "pattern_replace", "key_pattern": "servers.*.port", "value": 443}}
+        data = {"servers": [{"name": "a", "port": 80}, {"name": "b", "port": 8080}, {"name": "c"}]}
+        rules_path, target = setup(rules, {"c.json": json.dumps(data)})
+        r = run_migrate(rules_path, target)
+        assert r.returncode == 0, r.stderr
+>       assert json.loads((target / "c.json").read_text()) == {
+            "servers": [{"name": "a", "port": 443}, {"name": "b", "port": 443}, {"name": "c"}]
+        }
+E       AssertionError: assert {'servers': [...'name': 'c'}]} == {'servers': [...'name': 'c'}]}
+E         
+E         Differing items:
+E         {'servers': [{'name': 'a', 'port': 80}, {'name': 'b', 'port': 8080}, {'name': 'c'}]} != {'servers': [{'name': 'a', 'port': 443}, {'name': 'b', 'port': 443}, {'name': 'c'}]}
+E         Use -v to get more diff
+
+tests/acceptance/test_checkpoint2.py:229: AssertionError
+__________________ test_pattern_variable_captures_array_index __________________
+
+setup = <function setup.<locals>._setup at 0x10ab42020>
+
+    def test_pattern_variable_captures_array_index(setup):
+        rules = {
+            "p": {"type": "pattern_replace", "key_pattern": "nodes.$i.id", "value": "node-${i}"}
+        }
+        data = {"nodes": [{"id": "x"}, {"id": "y"}]}
+        rules_path, target = setup(rules, {"c.json": json.dumps(data)})
+        r = run_migrate(rules_path, target)
+        assert r.returncode == 0, r.stderr
+>       assert json.loads((target / "c.json").read_text()) == {
+            "nodes": [{"id": "node-0"}, {"id": "node-1"}]
+        }
+E       AssertionError: assert {'nodes': [{'... {'id': 'y'}]} == {'nodes': [{'...': 'node-1'}]}
+E         
+E         Differing items:
+E         {'nodes': [{'id': 'x'}, {'id': 'y'}]} != {'nodes': [{'id': 'node-0'}, {'id': 'node-1'}]}
+E         Use -v to get more diff
+
+tests/acceptance/test_checkpoint2.py:243: AssertionError
+_______________ test_pattern_replace_yaml_and_per_file_captures ________________
+
+setup = <function setup.<locals>._setup at 0x10ab423e0>
+
+    def test_pattern_replace_yaml_and_per_file_captures(setup):
+        rules = {
+            "p": {"type": "pattern_replace", "key_pattern": "services.$name.host", "value": "${name}.svc"}
+        }
+        rules_path, target = setup(
+            rules,
+            {
+                "a.yaml": "services:\n  alpha:\n    host: old\n",
+                "b.json": json.dumps({"services": {"beta": {"host": "old"}}}),
+            },
+        )
+        r = run_migrate(rules_path, target)
+        assert r.returncode == 0, r.stderr
+>       assert yaml_load((target / "a.yaml").read_text()) == {"services": {"alpha": {"host": "alpha.svc"}}}
+E       AssertionError: assert {'services': ...ost': 'old'}}} == {'services': ...'alpha.svc'}}}
+E         
+E         Differing items:
+E         {'services': {'alpha': {'host': 'old'}}} != {'services': {'alpha': {'host': 'alpha.svc'}}}
+E         Use -v to get more diff
+
+tests/acceptance/test_checkpoint2.py:261: AssertionError
+__________________________ test_pattern_literal_only ___________________________
+
+setup = <function setup.<locals>._setup at 0x10ab42ac0>
+
+    def test_pattern_literal_only(setup):
+        rules = {"p": {"type": "pattern_replace", "key_pattern": "server.port", "value": 1234}}
+        rules_path, target = setup(rules, {"c.toml": "[server]\nport = 80\n"})
+        r = run_migrate(rules_path, target)
+        assert r.returncode == 0, r.stderr
+>       assert tomllib.loads((target / "c.toml").read_text()) == {"server": {"port": 1234}}
+E       AssertionError: assert {'server': {'port': 80}} == {'server': {'port': 1234}}
+E         
+E         Differing items:
+E         {'server': {'port': 80}} != {'server': {'port': 1234}}
+E         Use -v to get more diff
+
+tests/acceptance/test_checkpoint2.py:274: AssertionError
+________________________ test_template_per_file_values _________________________
+
+setup = <function setup.<locals>._setup at 0x10ab41300>
+
+    def test_template_per_file_values(setup):
+        rules = {
+            "t": {
+                "type": "template_string",
+                "key": "name",
+                "variables": {"e": "env"},
+                "template": "svc-${e}",
+            }
+        }
+        rules_path, target = setup(
+            rules,
+            {
+                "a.json": json.dumps({"env": "dev", "name": "x"}),
+                "b.toml": 'env = "prod"\nname = "y"\n',
+                "c.json": json.dumps({"name": "z"}),
+            },
+        )
+        r = run_migrate(rules_path, target)
+        assert r.returncode == 0, r.stderr
+>       assert json.loads((target / "a.json").read_text()) == {"env": "dev", "name": "svc-dev"}
+E       AssertionError: assert {'env': 'dev', 'name': 'x'} == {'env': 'dev'...e': 'svc-dev'}
+E         
+E         Omitting 1 identical items, use -vv to show
+E         Differing items:
+E         {'name': 'x'} != {'name': 'svc-dev'}
+E         Use -v to get more diff
+
+tests/acceptance/test_checkpoint2.py:341: AssertionError
+_______________ test_template_variable_can_reference_target_key ________________
+
+setup = <function setup.<locals>._setup at 0x10ab41800>
+
+    def test_template_variable_can_reference_target_key(setup):
+        rules = {
+            "t": {"type": "template_string", "key": "name", "variables": {"n": "name"}, "template": "pre-${n}"}
+        }
+        rules_path, target = setup(rules, {"c.json": json.dumps({"name": "app"})})
+        r = run_migrate(rules_path, target)
+        assert r.returncode == 0, r.stderr
+>       assert json.loads((target / "c.json").read_text()) == {"name": "pre-app"}
+E       AssertionError: assert {'name': 'app'} == {'name': 'pre-app'}
+E         
+E         Differing items:
+E         {'name': 'app'} != {'name': 'pre-app'}
+E         Use -v to get more diff
+
+tests/acceptance/test_checkpoint2.py:354: AssertionError
+_______________________ test_conditional_equals_applies ________________________
+
+setup = <function setup.<locals>._setup at 0x10ab42d40>
+
+    def test_conditional_equals_applies(setup):
+        rules_path, target = setup(
+            _cond({"current_value_equals": "localhost"}, "prod.example.com"),
+            {"c.json": json.dumps({"server": {"host": "localhost"}})},
+        )
+        r = run_migrate(rules_path, target)
+        assert r.returncode == 0, r.stderr
+>       assert json.loads((target / "c.json").read_text()) == {"server": {"host": "prod.example.com"}}
+E       AssertionError: assert {'server': {'... 'localhost'}} == {'server': {'...example.com'}}
+E         
+E         Differing items:
+E         {'server': {'host': 'localhost'}} != {'server': {'host': 'prod.example.com'}}
+E         Use -v to get more diff
+
+tests/acceptance/test_checkpoint2.py:372: AssertionError
+____________________ test_conditional_equals_is_exact_type _____________________
+
+setup = <function setup.<locals>._setup at 0x10ab42f20>
+
+    def test_conditional_equals_is_exact_type(setup):
+        rules = {
+            "c": {
+                "type": "conditional_replace",
+                "key": "port",
+                "value": 9000,
+                "condition": {"current_value_equals": 8080},
+            }
+        }
+        rules_path, target = setup(
+            rules,
+            {"a.json": json.dumps({"port": 8080}), "b.json": json.dumps({"port": "8080"})},
+        )
+        r = run_migrate(rules_path, target)
+        assert r.returncode == 0, r.stderr
+>       assert json.loads((target / "a.json").read_text()) == {"port": 9000}
+E       AssertionError: assert {'port': 8080} == {'port': 9000}
+E         
+E         Differing items:
+E         {'port': 8080} != {'port': 9000}
+E         Use -v to get more diff
+
+tests/acceptance/test_checkpoint2.py:400: AssertionError
+_________________________ test_conditional_not_equals __________________________
+
+setup = <function setup.<locals>._setup at 0x10ab400e0>
+
+    def test_conditional_not_equals(setup):
+        rules_path, target = setup(
+            _cond({"current_value_not_equals": "keep"}),
+            {
+                "a.json": json.dumps({"server": {"host": "change-me"}}),
+                "b.json": json.dumps({"server": {"host": "keep"}}),
+            },
+        )
+        r = run_migrate(rules_path, target)
+        assert r.returncode == 0, r.stderr
+>       assert json.loads((target / "a.json").read_text()) == {"server": {"host": "new"}}
+E       AssertionError: assert {'server': {'... 'change-me'}} == {'server': {'host': 'new'}}
+E         
+E         Differing items:
+E         {'server': {'host': 'change-me'}} != {'server': {'host': 'new'}}
+E         Use -v to get more diff
+
+tests/acceptance/test_checkpoint2.py:415: AssertionError
+_______________ test_conditional_matches_regex_partial_and_fail ________________
+
+setup = <function setup.<locals>._setup at 0x10ab43920>
+
+    def test_conditional_matches_regex_partial_and_fail(setup):
+        rules_path, target = setup(
+            _cond({"current_value_matches": "^(localhost|127\\.0\\.0\\.1)$"}),
+            {
+                "a.json": json.dumps({"server": {"host": "127.0.0.1"}}),
+                "b.json": json.dumps({"server": {"host": "example.com"}}),
+            },
+        )
+        r = run_migrate(rules_path, target)
+        assert r.returncode == 0, r.stderr
+>       assert json.loads((target / "a.json").read_text()) == {"server": {"host": "new"}}
+E       AssertionError: assert {'server': {'... '127.0.0.1'}} == {'server': {'host': 'new'}}
+E         
+E         Differing items:
+E         {'server': {'host': '127.0.0.1'}} != {'server': {'host': 'new'}}
+E         Use -v to get more diff
+
+tests/acceptance/test_checkpoint2.py:439: AssertionError
+______________ test_conditional_matches_converts_number_to_string ______________
+
+setup = <function setup.<locals>._setup at 0x10ab43ba0>
+
+    def test_conditional_matches_converts_number_to_string(setup):
+        rules = {
+            "c": {
+                "type": "conditional_replace",
+                "key": "port",
+                "value": 443,
+                "condition": {"current_value_matches": "^80[0-9]{2}$"},
+            }
+        }
+        rules_path, target = setup(
+            rules, {"a.json": json.dumps({"port": 8080}), "b.json": json.dumps({"port": 9090})}
+        )
+        r = run_migrate(rules_path, target)
+        assert r.returncode == 0, r.stderr
+>       assert json.loads((target / "a.json").read_text()) == {"port": 443}
+E       AssertionError: assert {'port': 8080} == {'port': 443}
+E         
+E         Differing items:
+E         {'port': 8080} != {'port': 443}
+E         Use -v to get more diff
+
+tests/acceptance/test_checkpoint2.py:458: AssertionError
+__________________ test_new_rules_follow_lexicographic_order ___________________
+
+setup = <function setup.<locals>._setup at 0x10ab43ec0>
+
+    def test_new_rules_follow_lexicographic_order(setup):
+        rules = {
+            "b_cond": {
+                "type": "conditional_replace",
+                "key": "host",
+                "value": "final",
+                "condition": {"current_value_equals": "middle"},
+            },
+            "a_replace": {"type": "replace_value", "key": "host", "value": "middle"},
+        }
+        rules_path, target = setup(rules, {"c.json": json.dumps({"host": "start"})})
+        r = run_migrate(rules_path, target)
+        assert r.returncode == 0, r.stderr
+>       assert json.loads((target / "c.json").read_text()) == {"host": "final"}
+E       AssertionError: assert {'host': 'middle'} == {'host': 'final'}
+E         
+E         Differing items:
+E         {'host': 'middle'} != {'host': 'final'}
+E         Use -v to get more diff
+
+tests/acceptance/test_checkpoint2.py:479: AssertionError
+_____________ test_invalid_rule_exits_1_names_rule[cond_bad_regex] _____________
+
+setup = <function setup.<locals>._setup at 0x10ace0360>
+bad_name = 'cond_bad_regex'
+
+    @pytest.mark.parametrize("bad_name", sorted(INVALID_RULES))
+    def test_invalid_rule_exits_1_names_rule(setup, bad_name):
+        rules = {
+            "a_valid": {"type": "replace_value", "key": "name", "value": "changed"},
+            bad_name: INVALID_RULES[bad_name],
+        }
+        src = json.dumps({"name": "orig", "env": "dev"}, indent=2)
+        rules_path, target = setup(rules, {"c.json": src})
+        r = run_migrate(rules_path, target)
+>       assert r.returncode == 1
+E       assert 0 == 1
+E        +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-s0uxtuk8/venv/bin/pyth...nfigs'], returncode=0, stdout='{"event": "file_updated", "file": "c.json", "rules_applied": ["a_valid"]}\n', stderr='').returncode
+
+tests/acceptance/test_checkpoint2.py:524: AssertionError
+__________ test_invalid_rule_exits_1_names_rule[cond_empty_condition] __________
+
+setup = <function setup.<locals>._setup at 0x10ace09a0>
+bad_name = 'cond_empty_condition'
+
+    @pytest.mark.parametrize("bad_name", sorted(INVALID_RULES))
+    def test_invalid_rule_exits_1_names_rule(setup, bad_name):
+        rules = {
+            "a_valid": {"type": "replace_value", "key": "name", "value": "changed"},
+            bad_name: INVALID_RULES[bad_name],
+        }
+        src = json.dumps({"name": "orig", "env": "dev"}, indent=2)
+        rules_path, target = setup(rules, {"c.json": src})
+        r = run_migrate(rules_path, target)
+>       assert r.returncode == 1
+E       assert 0 == 1
+E        +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-s0uxtuk8/venv/bin/pyth...nfigs'], returncode=0, stdout='{"event": "file_updated", "file": "c.json", "rules_applied": ["a_valid"]}\n', stderr='').returncode
+
+tests/acceptance/test_checkpoint2.py:524: AssertionError
+_________ test_invalid_rule_exits_1_names_rule[cond_missing_condition] _________
+
+setup = <function setup.<locals>._setup at 0x10ace0d60>
+bad_name = 'cond_missing_condition'
+
+    @pytest.mark.parametrize("bad_name", sorted(INVALID_RULES))
+    def test_invalid_rule_exits_1_names_rule(setup, bad_name):
+        rules = {
+            "a_valid": {"type": "replace_value", "key": "name", "value": "changed"},
+            bad_name: INVALID_RULES[bad_name],
+        }
+        src = json.dumps({"name": "orig", "env": "dev"}, indent=2)
+        rules_path, target = setup(rules, {"c.json": src})
+        r = run_migrate(rules_path, target)
+>       assert r.returncode == 1
+E       assert 0 == 1
+E        +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-s0uxtuk8/venv/bin/pyth...nfigs'], returncode=0, stdout='{"event": "file_updated", "file": "c.json", "rules_applied": ["a_valid"]}\n', stderr='').returncode
+
+tests/acceptance/test_checkpoint2.py:524: AssertionError
+______ test_invalid_rule_exits_1_names_rule[pattern_missing_key_pattern] _______
+
+setup = <function setup.<locals>._setup at 0x10ace1120>
+bad_name = 'pattern_missing_key_pattern'
+
+    @pytest.mark.parametrize("bad_name", sorted(INVALID_RULES))
+    def test_invalid_rule_exits_1_names_rule(setup, bad_name):
+        rules = {
+            "a_valid": {"type": "replace_value", "key": "name", "value": "changed"},
+            bad_name: INVALID_RULES[bad_name],
+        }
+        src = json.dumps({"name": "orig", "env": "dev"}, indent=2)
+        rules_path, target = setup(rules, {"c.json": src})
+        r = run_migrate(rules_path, target)
+>       assert r.returncode == 1
+E       assert 0 == 1
+E        +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-s0uxtuk8/venv/bin/pyth...nfigs'], returncode=0, stdout='{"event": "file_updated", "file": "c.json", "rules_applied": ["a_valid"]}\n', stderr='').returncode
+
+tests/acceptance/test_checkpoint2.py:524: AssertionError
+_______ test_invalid_rule_exits_1_names_rule[template_missing_template] ________
+
+setup = <function setup.<locals>._setup at 0x10ab43ec0>
+bad_name = 'template_missing_template'
+
+    @pytest.mark.parametrize("bad_name", sorted(INVALID_RULES))
+    def test_invalid_rule_exits_1_names_rule(setup, bad_name):
+        rules = {
+            "a_valid": {"type": "replace_value", "key": "name", "value": "changed"},
+            bad_name: INVALID_RULES[bad_name],
+        }
+        src = json.dumps({"name": "orig", "env": "dev"}, indent=2)
+        rules_path, target = setup(rules, {"c.json": src})
+        r = run_migrate(rules_path, target)
+>       assert r.returncode == 1
+E       assert 0 == 1
+E        +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-s0uxtuk8/venv/bin/pyth...nfigs'], returncode=0, stdout='{"event": "file_updated", "file": "c.json", "rules_applied": ["a_valid"]}\n', stderr='').returncode
+
+tests/acceptance/test_checkpoint2.py:524: AssertionError
+______ test_invalid_rule_exits_1_names_rule[template_non_string_template] ______
+
+setup = <function setup.<locals>._setup at 0x10ab42020>
+bad_name = 'template_non_string_template'
+
+    @pytest.mark.parametrize("bad_name", sorted(INVALID_RULES))
+    def test_invalid_rule_exits_1_names_rule(setup, bad_name):
+        rules = {
+            "a_valid": {"type": "replace_value", "key": "name", "value": "changed"},
+            bad_name: INVALID_RULES[bad_name],
+        }
+        src = json.dumps({"name": "orig", "env": "dev"}, indent=2)
+        rules_path, target = setup(rules, {"c.json": src})
+        r = run_migrate(rules_path, target)
+>       assert r.returncode == 1
+E       assert 0 == 1
+E        +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-s0uxtuk8/venv/bin/pyth...nfigs'], returncode=0, stdout='{"event": "file_updated", "file": "c.json", "rules_applied": ["a_valid"]}\n', stderr='').returncode
+
+tests/acceptance/test_checkpoint2.py:524: AssertionError
+______ test_invalid_rule_exits_1_names_rule[template_non_string_variable] ______
+
+setup = <function setup.<locals>._setup at 0x10ab43060>
+bad_name = 'template_non_string_variable'
+
+    @pytest.mark.parametrize("bad_name", sorted(INVALID_RULES))
+    def test_invalid_rule_exits_1_names_rule(setup, bad_name):
+        rules = {
+            "a_valid": {"type": "replace_value", "key": "name", "value": "changed"},
+            bad_name: INVALID_RULES[bad_name],
+        }
+        src = json.dumps({"name": "orig", "env": "dev"}, indent=2)
+        rules_path, target = setup(rules, {"c.json": src})
+        r = run_migrate(rules_path, target)
+>       assert r.returncode == 1
+E       assert 0 == 1
+E        +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-s0uxtuk8/venv/bin/pyth...nfigs'], returncode=0, stdout='{"event": "file_updated", "file": "c.json", "rules_applied": ["a_valid"]}\n', stderr='').returncode
+
+tests/acceptance/test_checkpoint2.py:524: AssertionError
+- generated xml file: /var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-s0uxtuk8/junit.xml -
+=========================== short test summary info ============================
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-s0uxtuk8/ws/test_checkpoint2.py::test_cp2_example1_pattern_with_variables
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-s0uxtuk8/ws/test_checkpoint2.py::test_cp2_example2_template_string_yaml
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-s0uxtuk8/ws/test_checkpoint2.py::test_cp2_example3_conditional_matches_toml
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-s0uxtuk8/ws/test_checkpoint2.py::test_cp2_example4_combined
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-s0uxtuk8/ws/test_checkpoint2.py::test_pattern_does_not_match_other_leaf_or_deeper_paths
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-s0uxtuk8/ws/test_checkpoint2.py::test_pattern_multiple_variables_deep
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-s0uxtuk8/ws/test_checkpoint2.py::test_pattern_mixed_wildcard_and_variable
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-s0uxtuk8/ws/test_checkpoint2.py::test_pattern_wildcard_matches_array_indices
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-s0uxtuk8/ws/test_checkpoint2.py::test_pattern_variable_captures_array_index
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-s0uxtuk8/ws/test_checkpoint2.py::test_pattern_replace_yaml_and_per_file_captures
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-s0uxtuk8/ws/test_checkpoint2.py::test_pattern_literal_only
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-s0uxtuk8/ws/test_checkpoint2.py::test_template_per_file_values
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-s0uxtuk8/ws/test_checkpoint2.py::test_template_variable_can_reference_target_key
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-s0uxtuk8/ws/test_checkpoint2.py::test_conditional_equals_applies
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-s0uxtuk8/ws/test_checkpoint2.py::test_conditional_equals_is_exact_type
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-s0uxtuk8/ws/test_checkpoint2.py::test_conditional_not_equals
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-s0uxtuk8/ws/test_checkpoint2.py::test_conditional_matches_regex_partial_and_fail
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-s0uxtuk8/ws/test_checkpoint2.py::test_conditional_matches_converts_number_to_string
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-s0uxtuk8/ws/test_checkpoint2.py::test_new_rules_follow_lexicographic_order
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-s0uxtuk8/ws/test_checkpoint2.py::test_invalid_rule_exits_1_names_rule[cond_bad_regex]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-s0uxtuk8/ws/test_checkpoint2.py::test_invalid_rule_exits_1_names_rule[cond_empty_condition]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-s0uxtuk8/ws/test_checkpoint2.py::test_invalid_rule_exits_1_names_rule[cond_missing_condition]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-s0uxtuk8/ws/test_checkpoint2.py::test_invalid_rule_exits_1_names_rule[pattern_missing_key_pattern]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-s0uxtuk8/ws/test_checkpoint2.py::test_invalid_rule_exits_1_names_rule[template_missing_template]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-s0uxtuk8/ws/test_checkpoint2.py::test_invalid_rule_exits_1_names_rule[template_non_string_template]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-s0uxtuk8/ws/test_checkpoint2.py::test_invalid_rule_exits_1_names_rule[template_non_string_variable]
+26 failed, 36 passed in 3.80s

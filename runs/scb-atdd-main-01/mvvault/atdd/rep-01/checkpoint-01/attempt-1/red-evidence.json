@@ -1,0 +1,465 @@
+{
+  "agent_explanation": "I've written 59 acceptance tests in `tests/acceptance/`. None of them pass for real yet, because there is no code to test: the workspace had no `mvault.py`. 49 of the tests use a local HTTP server, and this sandbox blocks binding local ports, so I couldn't run those here at all. I couldn't check them against any implementation, so they may still have their own bugs.\n\n**What's in the suite**\n- **`conftest.py`**: a helper that runs `python mvault.py` with a 30s timeout and no stdin, plus a fixture that serves a configurable JSON feed from a local HTTP server on a random port.\n- **`test_cli_init.py`** (9 tests): `--help` (exit 0, lists `init` and `sync`); no subcommand (usage text on stderr, non-zero exit); `init` writes the exact empty catalog; `init` on an existing directory (empty, non-empty, or a second `init`) fails, names the vault and changes nothing; `sync` on a missing vault, a directory with no catalog, or a corrupt catalog fails and names the vault.\n- **`test_sync.py`** (50 tests):\n  - **First sync:** sends a GET to the source, creates all six tracked histories under one timestamp, normalises date-only `published` values, and accepts a `null` like count.\n  - **Timestamps:** match the run time within 120s. Either local time or UTC passes, because the spec doesn't say which.\n  - **Ordering:** newest `published` first, ties broken by `id`, kept stable after later syncs and removals.\n  - **Change tracking:** an unchanged re-sync changes nothing; a change to any tracked field adds history; static fields are kept; `likes` changes between `null`, 0 and numbers are detected.\n  - **Removal:** entries are marked removed, never deleted, and restored when they reappear.\n  - **Timestamp order:** rapid back-to-back syncs give strictly increasing timestamps. One test seeds history dated 2099 to check that new entries still get a later second. \"Current value\" is the chronologically latest key, not the first in JSON order.\n  - **Backup:** `catalog.bak` is a byte-for-byte copy of the catalog before each write, including a hand-formatted one, and replaces any old backup.\n  - **Source failures:** each of the nine fields missing, 11 wrong-type cases, malformed documents, an HTTP 500 and an unreachable source. Each must exit non-zero, print an error to stderr and leave every file in the vault unchanged.\n\nNone of the tests depend on randomness or test order. The one test that compares against the clock uses a 120s window, so it shouldn't give different results between runs.\n\n**Results against the current code (`python -m pytest -q tests/acceptance`)**\n- **9 failed, as expected:** every CLI/`init` test, all because `mvault.py` is missing.\n- **49 errored:** every sync test that needs the local HTTP server stopped at fixture setup with `PermissionError: [Errno 1] Operation not permitted`. That's the sandbox, not the tests. They should run normally in the harness, assuming it allows binding to 127.0.0.1. If you want to run them in this environment, allowing it needs `sandbox.network.allowLocalBinding: true` in your settings.\n- **1 passed without testing anything:** `test_unreachable_source_fails` only checks for a non-zero exit, stderr output and an unchanged vault. A missing `mvault.py` meets all three, so it says nothing until the program exists.\n\nTwo choices of mine go beyond what the spec states. An HTTP 500 response counts as a fetch failure. A float view count (1.5) counts as the wrong type.",
+  "production_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 59 (58 failed for a behavioral reason, 1 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 0 (0 passed).\n- test_cli_init::test_help_lists_subcommands \u2014 failed (behavioral): assert 2 == 0\n- test_cli_init::test_no_subcommand_prints_usage_to_stderr \u2014 failed (behavioral): assert 'usage' in \"/opt/homebrew/cellar/python@3.12/3.12.13_2/frameworks/python.framework/versions/3.12/resources/python.app/contents/ma...lders/bs/ddptzpt12jb2\n- test_cli_init::test_init_creates_exact_empty_catalog \u2014 failed (behavioral): AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file\n- test_cli_init::test_init_existing_directory_fails_without_modification \u2014 failed (behavioral): assert 'keepme' in \"/opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/Ma...lders/bs/ddptzpt12jb\n- test_cli_init::test_init_existing_empty_directory_fails \u2014 failed (behavioral): assert 'emptyvault' in \"/opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/Ma...lders/bs/ddptzpt\n- test_cli_init::test_init_twice_second_fails_and_keeps_first \u2014 failed (behavioral): AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file\n- test_cli_init::test_sync_nonexistent_vault \u2014 failed (behavioral): assert 'ghostvault' in \"/opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/Ma...lders/bs/ddptzpt\n- test_cli_init::test_sync_directory_without_catalog_is_invalid \u2014 failed (behavioral): assert 'nocat' in \"/opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/Ma...lders/bs/ddptzpt12jb2\n- test_cli_init::test_sync_corrupt_catalog_is_invalid \u2014 failed (behavioral): assert 'badcat' in \"/opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/Ma...lders/bs/ddptzpt12jb\n- test_sync::test_sync_issues_get_to_source \u2014 failed (behavioral): AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file\n- test_sync::test_sync_empty_source_keeps_layout \u2014 failed (behavioral): AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file\n- test_sync::test_first_observation_creates_full_entry \u2014 failed (behavioral): AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file\n- test_sync::test_first_observation_null_likes \u2014 failed (behavioral): AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file\n- test_sync::test_sync_timestamp_reflects_execution_time \u2014 failed (behavioral): AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file\n- test_sync::test_date_only_published_normalized \u2014 failed (behavioral): AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file\n- test_sync::test_entries_ordered_newest_first_then_id \u2014 failed (behavioral): AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file\n- test_sync::test_ordering_maintained_after_new_entries \u2014 failed (behavioral): AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file\n- test_sync::test_unchanged_resync_adds_no_history \u2014 failed (behavioral): AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file\n- test_sync::test_changed_field_appends_history \u2014 failed (behavioral): AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file\n- test_sync::test_each_tracked_field_change_detected \u2014 failed (behavioral): AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file\n- test_sync::test_static_fields_preserved \u2014 failed (behavioral): AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file\n- test_sync::test_likes_null_transitions \u2014 failed (behavioral): AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file\n- test_sync::test_likes_zero_vs_null_is_change \u2014 failed (behavioral): AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file\n- test_sync::test_removed_and_restored \u2014 failed (behavioral): AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file\n- test_sync::test_removed_entries_never_deleted \u2014 failed (behavioral): AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file\n- test_sync::test_removed_entry_keeps_sort_position \u2014 failed (behavioral): AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file\n- test_sync::test_rapid_syncs_strictly_increasing_timestamps \u2014 failed (behavioral): AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file\n- test_sync::test_rapid_remove_restore_strictly_increasing \u2014 failed (behavioral): AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file\n- test_sync::test_collision_with_future_history_advances \u2014 failed (behavioral): AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file\n- test_sync::test_current_value_uses_chronological_not_lexical_order \u2014 failed (behavioral): AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file\n- test_sync::test_backup_is_pre_write_copy \u2014 failed (behavioral): AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file\n- test_sync::test_backup_preserves_exact_bytes_of_hand_written_catalog \u2014 failed (behavioral): AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file\n- test_sync::test_malformed_source_entry_fails_and_leaves_vault[missing_id] \u2014 failed (behavioral): AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file\n- test_sync::test_malformed_source_entry_fails_and_leaves_vault[missing_published] \u2014 failed (behavioral): AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file\n- test_sync::test_malformed_source_entry_fails_and_leaves_vault[missing_width] \u2014 failed (behavioral): AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file\n- test_sync::test_malformed_source_entry_fails_and_leaves_vault[missing_height] \u2014 failed (behavioral): AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file\n- test_sync::test_malformed_source_entry_fails_and_leaves_vault[missing_title] \u2014 failed (behavioral): AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file\n- ... 22 more",
+  "run": {
+    "deps_installed": null,
+    "detail": null,
+    "duration_seconds": 26.05205741710961,
+    "exit_code": 1,
+    "finished_tests": 59,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_cli_init::test_help_lists_subcommands",
+        "kind": "behavioral",
+        "message": "assert 2 == 0\n +  where 2 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/venv/bin/pyth...ders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\\n\").returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_init::test_no_subcommand_prints_usage_to_stderr",
+        "kind": "behavioral",
+        "message": "assert 'usage' in \"/opt/homebrew/cellar/python@3.12/3.12.13_2/frameworks/python.framework/versions/3.12/resources/python.app/contents/ma...lders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/t/scb-acceptance-aqgxhsdt/ws/mvault.py': [errno 2] no such file or directory\\n\"\n +  where \"/opt/homebrew/cellar/python@3.",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_init::test_init_creates_exact_empty_catalog",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_init::test_init_existing_directory_fails_without_modification",
+        "kind": "behavioral",
+        "message": "assert 'keepme' in \"/opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/Ma...lders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\\n\"\n +  where \"/opt/homebrew/Cellar/python@3",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_init::test_init_existing_empty_directory_fails",
+        "kind": "behavioral",
+        "message": "assert 'emptyvault' in \"/opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/Ma...lders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\\n\"\n +  where \"/opt/homebrew/Cellar/pyth",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_init::test_init_twice_second_fails_and_keeps_first",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_init::test_sync_nonexistent_vault",
+        "kind": "behavioral",
+        "message": "assert 'ghostvault' in \"/opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/Ma...lders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\\n\"\n +  where \"/opt/homebrew/Cellar/pyth",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_init::test_sync_directory_without_catalog_is_invalid",
+        "kind": "behavioral",
+        "message": "assert 'nocat' in \"/opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/Ma...lders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\\n\"\n +  where \"/opt/homebrew/Cellar/python@3.",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_init::test_sync_corrupt_catalog_is_invalid",
+        "kind": "behavioral",
+        "message": "assert 'badcat' in \"/opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/Ma...lders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\\n\"\n +  where \"/opt/homebrew/Cellar/python@3",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_sync_issues_get_to_source",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_sync_empty_source_keeps_layout",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_first_observation_creates_full_entry",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_first_observation_null_likes",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_sync_timestamp_reflects_execution_time",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_date_only_published_normalized",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_entries_ordered_newest_first_then_id",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_ordering_maintained_after_new_entries",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_unchanged_resync_adds_no_history",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_changed_field_appends_history",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_each_tracked_field_change_detected",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_static_fields_preserved",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_likes_null_transitions",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_likes_zero_vs_null_is_change",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_removed_and_restored",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_removed_entries_never_deleted",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_removed_entry_keeps_sort_position",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_rapid_syncs_strictly_increasing_timestamps",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_rapid_remove_restore_strictly_increasing",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_collision_with_future_history_advances",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_current_value_uses_chronological_not_lexical_order",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_backup_is_pre_write_copy",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_backup_preserves_exact_bytes_of_hand_written_catalog",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[missing_id]",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[missing_published]",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[missing_width]",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[missing_height]",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[missing_title]",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[missing_description]",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[missing_views]",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[missing_likes]",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[missing_preview]",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[id_int]",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[published_int]",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[width_str]",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[height_null]",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[title_null]",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[description_int]",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[views_str]",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[views_float]",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[views_null]",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[likes_str]",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[preview_null]",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_document_fails[not_json]",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_document_fails[array_root]",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_document_fails[missing_clips]",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_document_fails[episodes_not_array]",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_document_fails[entry_not_object]",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_http_error_status_fails",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqgxhsdt/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_unreachable_source_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/conftest.py",
+      "tests/acceptance/test_cli_init.py",
+      "tests/acceptance/test_sync.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 0,
+    "existing_tests": 0,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 58,
+    "new_passed": 1,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_cli_init::test_help_lists_subcommands",
+      "test_cli_init::test_init_creates_exact_empty_catalog",
+      "test_cli_init::test_init_existing_directory_fails_without_modification",
+      "test_cli_init::test_init_existing_empty_directory_fails",
+      "test_cli_init::test_init_twice_second_fails_and_keeps_first",
+      "test_cli_init::test_no_subcommand_prints_usage_to_stderr",
+      "test_cli_init::test_sync_corrupt_catalog_is_invalid",
+      "test_cli_init::test_sync_directory_without_catalog_is_invalid",
+      "test_cli_init::test_sync_nonexistent_vault",
+      "test_sync::test_backup_is_pre_write_copy",
+      "test_sync::test_backup_preserves_exact_bytes_of_hand_written_catalog",
+      "test_sync::test_changed_field_appends_history",
+      "test_sync::test_collision_with_future_history_advances",
+      "test_sync::test_current_value_uses_chronological_not_lexical_order",
+      "test_sync::test_date_only_published_normalized",
+      "test_sync::test_each_tracked_field_change_detected",
+      "test_sync::test_entries_ordered_newest_first_then_id",
+      "test_sync::test_first_observation_creates_full_entry",
+      "test_sync::test_first_observation_null_likes",
+      "test_sync::test_http_error_status_fails",
+      "test_sync::test_likes_null_transitions",
+      "test_sync::test_likes_zero_vs_null_is_change",
+      "test_sync::test_malformed_source_document_fails[array_root]",
+      "test_sync::test_malformed_source_document_fails[entry_not_object]",
+      "test_sync::test_malformed_source_document_fails[episodes_not_array]",
+      "test_sync::test_malformed_source_document_fails[missing_clips]",
+      "test_sync::test_malformed_source_document_fails[not_json]",
+      "test_sync::test_malformed_source_entry_fails_and_leaves_vault[description_int]",
+      "test_sync::test_malformed_source_entry_fails_and_leaves_vault[height_null]",
+      "test_sync::test_malformed_source_entry_fails_and_leaves_vault[id_int]",
+      "test_sync::test_malformed_source_entry_fails_and_leaves_vault[likes_str]",
+      "test_sync::test_malformed_source_entry_fails_and_leaves_vault[missing_description]",
+      "test_sync::test_malformed_source_entry_fails_and_leaves_vault[missing_height]",
+      "test_sync::test_malformed_source_entry_fails_and_leaves_vault[missing_id]",
+      "test_sync::test_malformed_source_entry_fails_and_leaves_vault[missing_likes]",
+      "test_sync::test_malformed_source_entry_fails_and_leaves_vault[missing_preview]",
+      "test_sync::test_malformed_source_entry_fails_and_leaves_vault[missing_published]",
+      "test_sync::test_malformed_source_entry_fails_and_leaves_vault[missing_title]",
+      "test_sync::test_malformed_source_entry_fails_and_leaves_vault[missing_views]",
+      "test_sync::test_malformed_source_entry_fails_and_leaves_vault[missing_width]",
+      "test_sync::test_malformed_source_entry_fails_and_leaves_vault[preview_null]",
+      "test_sync::test_malformed_source_entry_fails_and_leaves_vault[published_int]",
+      "test_sync::test_malformed_source_entry_fails_and_leaves_vault[title_null]",
+      "test_sync::test_malformed_source_entry_fails_and_leaves_vault[views_float]",
+      "test_sync::test_malformed_source_entry_fails_and_leaves_vault[views_null]",
+      "test_sync::test_malformed_source_entry_fails_and_leaves_vault[views_str]",
+      "test_sync::test_malformed_source_entry_fails_and_leaves_vault[width_str]",
+      "test_sync::test_ordering_maintained_after_new_entries",
+      "test_sync::test_rapid_remove_restore_strictly_increasing",
+      "test_sync::test_rapid_syncs_strictly_increasing_timestamps",
+      "test_sync::test_removed_and_restored",
+      "test_sync::test_removed_entries_never_deleted",
+      "test_sync::test_removed_entry_keeps_sort_position",
+      "test_sync::test_static_fields_preserved",
+      "test_sync::test_sync_empty_source_keeps_layout",
+      "test_sync::test_sync_issues_get_to_source",
+      "test_sync::test_sync_timestamp_reflects_execution_time",
+      "test_sync::test_unchanged_resync_adds_no_history",
+      "test_sync::test_unreachable_source_fails"
+    ],
+    "new_tests": 59,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

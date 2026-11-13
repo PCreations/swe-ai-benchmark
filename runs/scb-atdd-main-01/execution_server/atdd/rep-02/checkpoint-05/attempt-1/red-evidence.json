@@ -1,0 +1,1072 @@
+{
+  "agent_explanation": "I wrote the acceptance tests in `tests/acceptance/test_cache.py`, but **I couldn't run them**. The sandbox blocks binding local ports: `conftest.py` calls `socket.bind((\"127.0.0.1\", 0))` to pick a port for the server, and that fails with `PermissionError: [Errno 1] Operation not permitted`. That means every test that needs the server errors during setup, including all the tests from earlier checkpoints. The only check I could do is that pytest collects all 164 tests without errors.\n\nTo let them run, you can set `sandbox.network.allowLocalBinding: true` in your settings (no restart needed), or run `.venv/bin/python -m pytest -q tests/acceptance` yourself. Bare `python` isn't on the PATH here, so use the venv's Python.\n\n**What the new tests cover** (all through HTTP against `python execution_server.py`):\n- **Hit and miss:** the spec example; a cached response repeats the stdout, stderr, exit code, duration and tracked files but gets a new UUIDv4 `id`. Failing commands and stderr output are cached too.\n- **Proving a hit is real:** some tests use `od -An -N16 -tx1 /dev/urandom`, which prints different random bytes every time it actually runs. Identical output across two responses means the second came from the cache; different output means the command re-ran.\n- **Misses:** any change in `files` (contents or name), `command`, `env`, `stdin`, `timeout`, `track` (including none vs. some), `continue_on_error`, or a step's `required` flag runs again. A plain string command and the same command as a one-step chain don't share a cache entry.\n- **`force`:** `true` always re-runs and replaces the cached entry, so the next normal request returns the forced result. Explicit `false` uses the cache. Non-boolean values (`\"true\"`, `1`, `0`, `[]`, `{}`) must be rejected with a 4xx and not counted in stats.\n- **Chains:** `cached` appears only at the top level; a hit returns the identical `commands` list; `force` works for chains too.\n- **Stats:** a new server reports a `cache` object with `hit_rate: null`. Expected numbers: hits 1 / misses 2 / rate \u2248 0.333; hits 3 / misses 1 / rate 0.75; hits 0 / misses 1 / rate 0.0. Cached runs aren't added to `ran`, `duration` or `commands`. Invalid requests aren't counted.\n\n**Judgement calls where the spec is ambiguous:**\n- With nothing run yet, `hits` and `misses` may be `0` or `null`; only `hit_rate` must be `null`.\n- I assumed a failing command (non-zero exit) is cached like any other result.\n- I didn't test whether leaving out `timeout` counts as the same request as sending the default value, or whether key order in `env`/`files` matters.\n\n**Expected results against the current code (not confirmed by a run):** the server has no `cached`, `force` or `cache` handling. So nearly every new test should fail on the missing `cached` field or missing `cache` stats key. The invalid-`force` tests should fail because the field is ignored and the server returns 201. None of the new behaviour is already in place. The earlier tests should still pass once caching is added, because they either start a new server for each test or don't depend on a repeated identical request running again.",
+  "production_sha256": "6fc43642e5dc32bcabab5280cd7e08d69dbc6a4272e2a91b26577d0c63c0b712",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 38 (37 failed for a behavioral reason, 1 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 126 (126 passed).\n- test_cache::test_miss_then_hit_spec_example \u2014 failed (behavioral): KeyError: 'cached'\n- test_cache::test_cached_result_is_not_rerun \u2014 failed (behavioral): KeyError: 'cached'\n- test_cache::test_cache_hit_id_is_unique \u2014 passed\n- test_cache::test_cached_field_present_on_simple_run \u2014 failed (behavioral): KeyError: 'cached'\n- test_cache::test_nonzero_exit_is_cached \u2014 failed (behavioral): KeyError: 'cached'\n- test_cache::test_stderr_is_cached \u2014 failed (behavioral): KeyError: 'cached'\n- test_cache::test_different_files_is_miss_spec_example \u2014 failed (behavioral): KeyError: 'cached'\n- test_cache::test_different_file_name_is_miss \u2014 failed (behavioral): KeyError: 'cached'\n- test_cache::test_different_command_is_miss \u2014 failed (behavioral): KeyError: 'cached'\n- test_cache::test_different_env_is_miss \u2014 failed (behavioral): KeyError: 'cached'\n- test_cache::test_different_stdin_is_miss \u2014 failed (behavioral): KeyError: 'cached'\n- test_cache::test_different_timeout_is_miss \u2014 failed (behavioral): KeyError: 'cached'\n- test_cache::test_different_track_is_miss \u2014 failed (behavioral): KeyError: 'cached'\n- test_cache::test_track_vs_no_track_is_miss \u2014 failed (behavioral): KeyError: 'cached'\n- test_cache::test_string_vs_chain_is_miss \u2014 failed (behavioral): KeyError: 'cached'\n- test_cache::test_different_continue_on_error_is_miss \u2014 failed (behavioral): KeyError: 'cached'\n- test_cache::test_different_required_flag_is_miss \u2014 failed (behavioral): KeyError: 'cached'\n- test_cache::test_tracked_files_returned_from_cache \u2014 failed (behavioral): KeyError: 'cached'\n- test_cache::test_force_bypasses_and_updates_cache \u2014 failed (behavioral): KeyError: 'cached'\n- test_cache::test_force_on_first_request_runs \u2014 failed (behavioral): KeyError: 'cached'\n- test_cache::test_force_always_reruns \u2014 failed (behavioral): KeyError: 'cached'\n- test_cache::test_force_false_explicit_uses_cache \u2014 failed (behavioral): KeyError: 'cached'\n- test_cache::test_invalid_force_rejected[str] \u2014 failed (behavioral): AssertionError: (201, b'{\"id\": \"de0247f5-5b4e-4bda-a4c5-6872b81e439d\", \"stdout\": \"hi\\\n- test_cache::test_invalid_force_rejected[one] \u2014 failed (behavioral): AssertionError: (201, b'{\"id\": \"4a4fadf2-03bb-4722-8e60-8b4099b5b9ab\", \"stdout\": \"hi\\\n- test_cache::test_invalid_force_rejected[zero] \u2014 failed (behavioral): AssertionError: (201, b'{\"id\": \"98937fd2-5aac-43f9-a78b-09a40e06815d\", \"stdout\": \"hi\\\n- test_cache::test_invalid_force_rejected[list] \u2014 failed (behavioral): AssertionError: (201, b'{\"id\": \"5e297f1c-9160-48bb-ae48-d22a5cb366a0\", \"stdout\": \"hi\\\n- test_cache::test_invalid_force_rejected[dict] \u2014 failed (behavioral): AssertionError: (201, b'{\"id\": \"cac53259-c37c-4e3e-b5f7-60e25946f040\", \"stdout\": \"hi\\\n- test_cache::test_invalid_force_not_counted \u2014 failed (behavioral): AssertionError: (201, b'{\"id\": \"16001574-0532-4029-a2a1-69f4bccb3eb3\", \"stdout\": \"hi\\\n- test_cache::test_chain_cache_spec_example \u2014 failed (behavioral): KeyError: 'cached'\n- test_cache::test_chain_cached_not_rerun \u2014 failed (behavioral): KeyError: 'cached'\n- test_cache::test_chain_force_reruns \u2014 failed (behavioral): KeyError: 'cached'\n- test_cache::test_stats_cache_empty \u2014 failed (behavioral): AssertionError: assert 'cache' in {'commands': {'average': None, 'average_ran': None, 'duration': {'average': None, 'max': None, 'median': None, 'min': None, ..\n- test_cache::test_stats_cache_counts \u2014 failed (behavioral): KeyError: 'cache'\n- test_cache::test_stats_cache_hit_rate_values \u2014 failed (behavioral): KeyError: 'cache'\n- test_cache::test_stats_cached_not_counted_in_ran \u2014 failed (behavioral): assert 3 == 1\n- test_cache::test_stats_cached_chain_not_counted \u2014 failed (behavioral): assert 2 == 1\n- test_cache::test_stats_all_hits_after_one_miss_duration_stats \u2014 failed (behavioral): assert 0.005 == 0.009\n- ... 1 more",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 38.52173074986786,
+    "exit_code": 1,
+    "finished_tests": 164,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_cache::test_miss_then_hit_spec_example",
+        "kind": "behavioral",
+        "message": "KeyError: 'cached'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_cached_result_is_not_rerun",
+        "kind": "behavioral",
+        "message": "KeyError: 'cached'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_cache_hit_id_is_unique",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cache::test_cached_field_present_on_simple_run",
+        "kind": "behavioral",
+        "message": "KeyError: 'cached'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_nonzero_exit_is_cached",
+        "kind": "behavioral",
+        "message": "KeyError: 'cached'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_stderr_is_cached",
+        "kind": "behavioral",
+        "message": "KeyError: 'cached'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_different_files_is_miss_spec_example",
+        "kind": "behavioral",
+        "message": "KeyError: 'cached'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_different_file_name_is_miss",
+        "kind": "behavioral",
+        "message": "KeyError: 'cached'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_different_command_is_miss",
+        "kind": "behavioral",
+        "message": "KeyError: 'cached'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_different_env_is_miss",
+        "kind": "behavioral",
+        "message": "KeyError: 'cached'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_different_stdin_is_miss",
+        "kind": "behavioral",
+        "message": "KeyError: 'cached'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_different_timeout_is_miss",
+        "kind": "behavioral",
+        "message": "KeyError: 'cached'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_different_track_is_miss",
+        "kind": "behavioral",
+        "message": "KeyError: 'cached'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_track_vs_no_track_is_miss",
+        "kind": "behavioral",
+        "message": "KeyError: 'cached'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_string_vs_chain_is_miss",
+        "kind": "behavioral",
+        "message": "KeyError: 'cached'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_different_continue_on_error_is_miss",
+        "kind": "behavioral",
+        "message": "KeyError: 'cached'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_different_required_flag_is_miss",
+        "kind": "behavioral",
+        "message": "KeyError: 'cached'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_tracked_files_returned_from_cache",
+        "kind": "behavioral",
+        "message": "KeyError: 'cached'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_force_bypasses_and_updates_cache",
+        "kind": "behavioral",
+        "message": "KeyError: 'cached'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_force_on_first_request_runs",
+        "kind": "behavioral",
+        "message": "KeyError: 'cached'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_force_always_reruns",
+        "kind": "behavioral",
+        "message": "KeyError: 'cached'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_force_false_explicit_uses_cache",
+        "kind": "behavioral",
+        "message": "KeyError: 'cached'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_invalid_force_rejected[str]",
+        "kind": "behavioral",
+        "message": "AssertionError: (201, b'{\"id\": \"de0247f5-5b4e-4bda-a4c5-6872b81e439d\", \"stdout\": \"hi\\\n  \", \"stderr\": \"\", \"exit_code\": 0, \"duration\": 0.015, \"timed_out\": false}')\nassert 400 <= 201\n +  where 201 = <conftest.Response object at 0x10917ecf0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_invalid_force_rejected[one]",
+        "kind": "behavioral",
+        "message": "AssertionError: (201, b'{\"id\": \"4a4fadf2-03bb-4722-8e60-8b4099b5b9ab\", \"stdout\": \"hi\\\n  \", \"stderr\": \"\", \"exit_code\": 0, \"duration\": 0.006, \"timed_out\": false}')\nassert 400 <= 201\n +  where 201 = <conftest.Response object at 0x10917f770>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_invalid_force_rejected[zero]",
+        "kind": "behavioral",
+        "message": "AssertionError: (201, b'{\"id\": \"98937fd2-5aac-43f9-a78b-09a40e06815d\", \"stdout\": \"hi\\\n  \", \"stderr\": \"\", \"exit_code\": 0, \"duration\": 0.006, \"timed_out\": false}')\nassert 400 <= 201\n +  where 201 = <conftest.Response object at 0x109b31370>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_invalid_force_rejected[list]",
+        "kind": "behavioral",
+        "message": "AssertionError: (201, b'{\"id\": \"5e297f1c-9160-48bb-ae48-d22a5cb366a0\", \"stdout\": \"hi\\\n  \", \"stderr\": \"\", \"exit_code\": 0, \"duration\": 0.006, \"timed_out\": false}')\nassert 400 <= 201\n +  where 201 = <conftest.Response object at 0x10917e330>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_invalid_force_rejected[dict]",
+        "kind": "behavioral",
+        "message": "AssertionError: (201, b'{\"id\": \"cac53259-c37c-4e3e-b5f7-60e25946f040\", \"stdout\": \"hi\\\n  \", \"stderr\": \"\", \"exit_code\": 0, \"duration\": 0.006, \"timed_out\": false}')\nassert 400 <= 201\n +  where 201 = <conftest.Response object at 0x10919c6e0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_invalid_force_not_counted",
+        "kind": "behavioral",
+        "message": "AssertionError: (201, b'{\"id\": \"16001574-0532-4029-a2a1-69f4bccb3eb3\", \"stdout\": \"hi\\\n  \", \"stderr\": \"\", \"exit_code\": 0, \"duration\": 0.008, \"timed_out\": false}')\nassert 400 <= 201\n +  where 201 = <conftest.Response object at 0x1091785f0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_chain_cache_spec_example",
+        "kind": "behavioral",
+        "message": "KeyError: 'cached'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_chain_cached_not_rerun",
+        "kind": "behavioral",
+        "message": "KeyError: 'cached'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_chain_force_reruns",
+        "kind": "behavioral",
+        "message": "KeyError: 'cached'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_stats_cache_empty",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'cache' in {'commands': {'average': None, 'average_ran': None, 'duration': {'average': None, 'max': None, 'median': None, 'min': None, ...}, 'ran': 0, ...}, 'duration': {'average': None, 'max': None, 'median': None, 'min': None, ...}, 'ran': 0}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_stats_cache_counts",
+        "kind": "behavioral",
+        "message": "KeyError: 'cache'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_stats_cache_hit_rate_values",
+        "kind": "behavioral",
+        "message": "KeyError: 'cache'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_stats_cached_not_counted_in_ran",
+        "kind": "behavioral",
+        "message": "assert 3 == 1",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_stats_cached_chain_not_counted",
+        "kind": "behavioral",
+        "message": "assert 2 == 1",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_stats_all_hits_after_one_miss_duration_stats",
+        "kind": "behavioral",
+        "message": "assert 0.005 == 0.009",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_stats_invalid_request_not_counted_in_cache",
+        "kind": "behavioral",
+        "message": "KeyError: 'cache'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_stop_on_first_failure",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_required_runs_despite_failure_with_tracking",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_continue_on_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_per_command_timeout_then_required",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_string_command_backward_compatible",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_all_succeed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_single_element_chain_uses_chain_format",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_shared_working_directory",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_env_applies_to_all_commands",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_stdin_only_first_command",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_stdin_array_only_first_command",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_default_timeout_applies_to_commands_without_one",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_per_command_timeout_overrides_default",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_timeout_stops_chain_without_required",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_overall_exit_code_is_first_nonzero",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_required_failure_after_success_sets_exit_code",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_skipped_non_required_but_later_required_runs",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_continue_on_error_false_explicit",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_tracked_files_after_all_commands",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_tracked_files_collected_when_chain_stops",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_chain_workdir_is_throwaway",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_invalid_chain_inputs[empty-array]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_invalid_chain_inputs[string-element]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_invalid_chain_inputs[missing-cmd]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_invalid_chain_inputs[empty-cmd]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_invalid_chain_inputs[int-cmd]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_invalid_chain_inputs[null-cmd]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_invalid_chain_inputs[int-element]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_invalid_chain_inputs[cmd-timeout-zero]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_invalid_chain_inputs[cmd-timeout-negative]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_invalid_chain_inputs[cmd-timeout-string]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_invalid_chain_inputs[required-not-bool]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_invalid_chain_inputs[continue-on-error-not-bool]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_invalid_chain_inputs[default-timeout-zero]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_invalid_chain_inputs[env-bad]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_invalid_chain_inputs[track-bad]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_invalid_chain_inputs[object-command]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_invalid_chain_runs_nothing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_stats_empty_shape",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_stats_counts_chains_and_strings",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_stats_string_command_counts_as_one_command",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_minimal_echo",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_only_command_required",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_ids_are_unique",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_files_are_written_to_working_directory",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_file_content_preserved_exactly",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_files_in_subdirectory",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_multiple_files",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_working_directory_is_throwaway",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_env_variables_passed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_stdin_string",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_stdin_array",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_stdin_default_empty",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_stderr_captured",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_nonzero_exit_code",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_timeout",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_fractional_timeout",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_timeout_keeps_partial_output",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_invalid_json",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_body_not_object",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_missing_command",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_invalid_inputs[empty-command]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_invalid_inputs[int-command]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_invalid_inputs[null-command]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_invalid_inputs[env-not-object]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_invalid_inputs[env-non-string-value]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_invalid_inputs[files-not-object]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_invalid_inputs[files-non-string-value]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_invalid_inputs[stdin-int]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_invalid_inputs[stdin-array-of-ints]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_invalid_inputs[timeout-zero]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_invalid_inputs[timeout-negative]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_invalid_inputs[timeout-string]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_stats_empty",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_stats_after_runs",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_stats_count_timeouts_not_errors",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_structured_files::test_json_object_tracked_spec_example",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_structured_files::test_json_array_value",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_structured_files::test_json_in_subdirectory",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_structured_files::test_jsonl_line_count_spec_example",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_structured_files::test_jsonl_contents",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_structured_files::test_ndjson_contents",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_structured_files::test_csv_list_of_rows_spec_example",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_structured_files::test_csv_columns_sorted_lexicographically",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_structured_files::test_csv_dict_of_columns",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_structured_files::test_csv_empty_string_spec_example",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_structured_files::test_tsv_list_of_rows",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_structured_files::test_tsv_dict_of_columns",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_structured_files::test_yaml_mapping[conf.yaml]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_structured_files::test_yaml_mapping[conf.yml]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_structured_files::test_json_gz",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_structured_files::test_json_bz2",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_structured_files::test_csv_gz",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_structured_files::test_jsonl_bz2",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_structured_files::test_compressed_file_is_really_compressed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_structured_files::test_multiple_compression_extensions_rejected[x.json.gz.bz2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_structured_files::test_multiple_compression_extensions_rejected[x.csv.bz2.gz]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_structured_files::test_multiple_compression_extensions_rejected[x.gz.gz]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_structured_files::test_raw_text_files_unchanged",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_structured_files::test_mixed_structured_and_raw",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_track::test_track_simple_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_track::test_track_multiple_globs_with_overlap_deduplicated",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_track::test_track_no_matches_gives_empty_object",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_track::test_files_omitted_when_track_absent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_track::test_files_omitted_when_track_empty",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_track::test_track_only_matching_files",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_track::test_track_nested_path_relative_keys",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_track::test_track_recursive_double_star",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_track::test_track_content_preserved_exactly",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_track::test_track_literal_filename",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_track::test_track_question_mark_and_class_globs",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_track::test_track_directories_are_not_reported_as_files",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_track::test_track_after_nonzero_exit",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_track::test_track_after_timeout",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_track::test_track_sees_modified_input_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_track::test_track_does_not_leak_between_runs",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_track::test_track_with_null_is_treated_as_absent_or_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_track::test_invalid_track[string-not-array]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_track::test_invalid_track[object-not-array]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_track::test_invalid_track[int-not-array]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_track::test_invalid_track[array-of-ints]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_track::test_invalid_track[array-with-null]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_track::test_invalid_track[absolute-pattern]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_track::test_invalid_track[parent-escape]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_track::test_invalid_track[nested-parent-escape]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_track::test_invalid_track_does_not_count_as_run",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/test_cache.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 126,
+    "existing_tests": 126,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 37,
+    "new_passed": 1,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_cache::test_cache_hit_id_is_unique",
+      "test_cache::test_cached_field_present_on_simple_run",
+      "test_cache::test_cached_result_is_not_rerun",
+      "test_cache::test_chain_cache_spec_example",
+      "test_cache::test_chain_cached_not_rerun",
+      "test_cache::test_chain_force_reruns",
+      "test_cache::test_different_command_is_miss",
+      "test_cache::test_different_continue_on_error_is_miss",
+      "test_cache::test_different_env_is_miss",
+      "test_cache::test_different_file_name_is_miss",
+      "test_cache::test_different_files_is_miss_spec_example",
+      "test_cache::test_different_required_flag_is_miss",
+      "test_cache::test_different_stdin_is_miss",
+      "test_cache::test_different_timeout_is_miss",
+      "test_cache::test_different_track_is_miss",
+      "test_cache::test_force_always_reruns",
+      "test_cache::test_force_bypasses_and_updates_cache",
+      "test_cache::test_force_false_explicit_uses_cache",
+      "test_cache::test_force_on_first_request_runs",
+      "test_cache::test_invalid_force_not_counted",
+      "test_cache::test_invalid_force_rejected[dict]",
+      "test_cache::test_invalid_force_rejected[list]",
+      "test_cache::test_invalid_force_rejected[one]",
+      "test_cache::test_invalid_force_rejected[str]",
+      "test_cache::test_invalid_force_rejected[zero]",
+      "test_cache::test_miss_then_hit_spec_example",
+      "test_cache::test_nonzero_exit_is_cached",
+      "test_cache::test_stats_all_hits_after_one_miss_duration_stats",
+      "test_cache::test_stats_cache_counts",
+      "test_cache::test_stats_cache_empty",
+      "test_cache::test_stats_cache_hit_rate_values",
+      "test_cache::test_stats_cached_chain_not_counted",
+      "test_cache::test_stats_cached_not_counted_in_ran",
+      "test_cache::test_stats_invalid_request_not_counted_in_cache",
+      "test_cache::test_stderr_is_cached",
+      "test_cache::test_string_vs_chain_is_miss",
+      "test_cache::test_track_vs_no_track_is_miss",
+      "test_cache::test_tracked_files_returned_from_cache"
+    ],
+    "new_tests": 38,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

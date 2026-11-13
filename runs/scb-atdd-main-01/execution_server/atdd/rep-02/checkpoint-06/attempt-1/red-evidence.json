@@ -1,0 +1,1350 @@
+{
+  "agent_explanation": "I wrote the acceptance tests, but **I couldn't run any of them.** The sandbox blocks binding a local port: `_free_port()` in `conftest.py` raises `PermissionError: [Errno 1] Operation not permitted`. That stops every server-based test (old and new) before it starts. Collection does work: 209 tests in total, 45 of them new. To run the suite here, allow local binding with `sandbox.network.allowLocalBinding: true` in your settings.\n\n### What changed\n**`tests/acceptance/conftest.py`** \u2014 The spec now makes `environment` a required field on `/v1/execute`, which breaks every earlier test as written. Instead of editing each one, `Client.execute` now quietly adds an empty `\"base\"`-mode environment (`legacy-empty-base`, created once per server) to any request that doesn't name one. A base-mode environment with no files gives each run a fresh, empty working directory, which is what the old tests assumed. Passing `execute(..., auto_env=False)` turns this off. I also added `Client.create_environment()`.\n\n**`tests/acceptance/test_environments.py`** (new, 45 tests):\n- **Creating environments:** the spec examples, including checking that `written_bytes` matches the file size actually on disk; plain-text byte counts; the default mode is `never`; and rejection of duplicate names, invalid modes, invalid names, unsafe paths, unserializable files and bad JSON. A rejected create must not leave an environment behind.\n- **Execute checks:** missing or empty environment gives 400 (`MISSING_ENVIRONMENT`), a wrong type gives 400, an unknown name gives 404 (`ENVIRONMENT_NOT_FOUND`), and none of these count in stats.\n- **`never` mode:** state carries over between runs (the `run.log` append example), deletions persist, request files override environment files, a concurrent request gets 423 (either `ENVIRONMENT_LOCKED` or `ENVIRONMENT_IN_USE`, because the spec lists one and its example uses the other), the lock is per environment, and a rejected request doesn't count in stats.\n- **`fork` mode:** a run on its own reports `exclusive`/committed. While another run is in progress, a second one sees the last committed state, reports `current` with `committed: true`, and the long run's write is what remains afterwards.\n- **`base` mode:** runs report `base` with `committed: false`; writes, deletions and request files never persist; concurrent runs are allowed.\n- **Chain commands** also work against an environment.\n\nTo make the concurrency tests deterministic, the long run touches a marker file and then waits for a release file the test creates, so nothing relies on sleep timing. Every request has a timeout. Stateful runs send `force: true` so the result cache can't serve them.\n\n**Where I departed from the spec:** example 6 says `setup.sh` has `written_bytes: 35`, but that content is 31 bytes, so the test checks the real byte length. Example 7's `ls -la` output can't be right as shown, so I used plain `ls`.\n\n### Expected results against the current code (worked out from the code, not run)\n- **Fail for the right reason (most tests):** `/v1/environment` doesn't exist, so it returns 404. Every create test fails, and so do the earlier-checkpoint tests, because the shared base environment can't be created. The execute tests for missing or unknown environments fail because the current code ignores the field and returns 201.\n- **Probably pass already, by accident:** `test_create_invalid_name_rejected`, `test_create_missing_name_rejected` and `test_create_invalid_json_rejected`. They only check for a 4xx with a JSON error, and the missing route's 404 meets that.",
+  "production_sha256": "8c7be71eae3ae8043f7d8e5b338897fbb97ce66166b549022ae71366e20a83a9",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 45 (38 failed for a behavioral reason, 7 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 164 (5 passed).\n- test_environments::test_create_spec_example_structured_files \u2014 failed (behavioral): AssertionError: (404, b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}')\n- test_environments::test_create_plain_written_bytes \u2014 failed (behavioral): AssertionError: (404, b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}')\n- test_environments::test_create_base_spec_example \u2014 failed (behavioral): AssertionError: (404, b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}')\n- test_environments::test_create_default_mode_is_never \u2014 failed (behavioral): AssertionError: (404, b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}')\n- test_environments::test_create_duplicate_rejected \u2014 failed (behavioral): AssertionError: (404, b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}')\n- test_environments::test_create_invalid_mode_rejected[word] \u2014 failed (behavioral): AssertionError: (201, b'{\"id\": \"9eadd5f7-6903-4946-b04f-86bd9ab77cf3\", \"stdout\": \"\", \"stderr\": \"\", \"exit_code\": 0, \"duration\": 0.024, \"timed_out\": false, \"cache\n- test_environments::test_create_invalid_mode_rejected[empty] \u2014 failed (behavioral): AssertionError: (201, b'{\"id\": \"989209cc-246b-4ce7-9734-6e2d4a2c47a6\", \"stdout\": \"\", \"stderr\": \"\", \"exit_code\": 0, \"duration\": 0.024, \"timed_out\": false, \"cache\n- test_environments::test_create_invalid_mode_rejected[upper] \u2014 failed (behavioral): AssertionError: (201, b'{\"id\": \"316c80a8-a1d4-435b-98b9-897163308161\", \"stdout\": \"\", \"stderr\": \"\", \"exit_code\": 0, \"duration\": 0.024, \"timed_out\": false, \"cache\n- test_environments::test_create_invalid_mode_rejected[int] \u2014 failed (behavioral): AssertionError: (201, b'{\"id\": \"15d0e3d1-0c4d-4536-be82-969ab8dfa3f0\", \"stdout\": \"\", \"stderr\": \"\", \"exit_code\": 0, \"duration\": 0.024, \"timed_out\": false, \"cache\n- test_environments::test_create_invalid_mode_rejected[null] \u2014 failed (behavioral): AssertionError: (201, b'{\"id\": \"c54e7700-15c9-4e52-bd43-503f534350bf\", \"stdout\": \"\", \"stderr\": \"\", \"exit_code\": 0, \"duration\": 0.024, \"timed_out\": false, \"cache\n- test_environments::test_create_invalid_mode_rejected[list] \u2014 failed (behavioral): AssertionError: (201, b'{\"id\": \"42819758-f597-4fe8-a0b9-5c84de34c937\", \"stdout\": \"\", \"stderr\": \"\", \"exit_code\": 0, \"duration\": 0.024, \"timed_out\": false, \"cache\n- test_environments::test_create_invalid_name_rejected[null] \u2014 passed\n- test_environments::test_create_invalid_name_rejected[empty] \u2014 passed\n- test_environments::test_create_invalid_name_rejected[int] \u2014 passed\n- test_environments::test_create_invalid_name_rejected[list] \u2014 passed\n- test_environments::test_create_invalid_name_rejected[dict] \u2014 passed\n- test_environments::test_create_missing_name_rejected \u2014 passed\n- test_environments::test_create_invalid_path_rejected[dotdot] \u2014 failed (behavioral): AssertionError: (201, b'{\"id\": \"12727473-3fce-41c5-b136-79088be340a5\", \"stdout\": \"\", \"stderr\": \"\", \"exit_code\": 0, \"duration\": 0.024, \"timed_out\": false, \"cache\n- test_environments::test_create_invalid_path_rejected[abs] \u2014 failed (behavioral): AssertionError: (201, b'{\"id\": \"f26d71da-2186-4294-851e-f957df09e703\", \"stdout\": \"\", \"stderr\": \"\", \"exit_code\": 0, \"duration\": 0.024, \"timed_out\": false, \"cache\n- test_environments::test_create_invalid_path_rejected[nested] \u2014 failed (behavioral): AssertionError: (201, b'{\"id\": \"b18299eb-84ba-40bc-8454-c56f376ecf3e\", \"stdout\": \"\", \"stderr\": \"\", \"exit_code\": 0, \"duration\": 0.024, \"timed_out\": false, \"cache\n- test_environments::test_create_serialization_failure_rejected \u2014 failed (behavioral): AssertionError: (201, b'{\"id\": \"e2cf4403-2b36-4fb3-b99f-0b392e6d2eb4\", \"stdout\": \"\", \"stderr\": \"\", \"exit_code\": 0, \"duration\": 0.024, \"timed_out\": false, \"cache\n- test_environments::test_create_invalid_json_rejected \u2014 passed\n- test_environments::test_execute_missing_environment \u2014 failed (behavioral): AssertionError: (201, b'{\"id\": \"ea9834b2-e09d-40a7-9c46-30d461a659d2\", \"stdout\": \"hello\\\n- test_environments::test_execute_empty_environment \u2014 failed (behavioral): AssertionError: (201, b'{\"id\": \"56a3ead0-0f55-45bc-8ca8-b53fcf88a252\", \"stdout\": \"hello\\\n- test_environments::test_execute_invalid_environment_type[int] \u2014 failed (behavioral): AssertionError: (201, b'{\"id\": \"8599f66e-19d4-4ebf-9245-3b43ceed7174\", \"stdout\": \"hello\\\n- test_environments::test_execute_invalid_environment_type[list] \u2014 failed (behavioral): AssertionError: (201, b'{\"id\": \"413ef3cb-1652-41d2-a920-a5312b313c81\", \"stdout\": \"hello\\\n- test_environments::test_execute_invalid_environment_type[dict] \u2014 failed (behavioral): AssertionError: (201, b'{\"id\": \"d954129a-1134-497e-81de-087a8c3367f1\", \"stdout\": \"hello\\\n- test_environments::test_execute_invalid_environment_type[bool] \u2014 failed (behavioral): AssertionError: (201, b'{\"id\": \"96965282-829b-40da-92cb-aa125689210a\", \"stdout\": \"hello\\\n- test_environments::test_execute_unknown_environment \u2014 failed (behavioral): AssertionError: (201, b'{\"id\": \"70c9ad37-20dd-4365-bf01-07b1d25b9007\", \"stdout\": \"\", \"stderr\": \"\", \"exit_code\": 0, \"duration\": 0.024, \"timed_out\": false, \"cache\n- test_environments::test_missing_environment_not_counted_in_stats \u2014 failed (behavioral): AssertionError: (201, b'{\"id\": \"19d29cca-2b16-417c-a1a0-bd9c239ad2a2\", \"stdout\": \"hello\\\n- test_environments::test_never_spec_example_state_persists \u2014 failed (behavioral): AssertionError: (404, b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}')\n- test_environments::test_never_deletions_persist \u2014 failed (behavioral): AssertionError: (404, b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}')\n- test_environments::test_never_failed_command_still_returns_meta \u2014 failed (behavioral): AssertionError: (404, b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}')\n- test_environments::test_never_request_files_overlay \u2014 failed (behavioral): AssertionError: (404, b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}')\n- test_environments::test_never_concurrent_rejected \u2014 failed (behavioral): AssertionError: (404, b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}')\n- test_environments::test_never_lock_is_per_environment \u2014 failed (behavioral): AssertionError: (404, b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}')\n- test_environments::test_never_locked_not_counted_in_stats \u2014 failed (behavioral): AssertionError: (404, b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}')\n- ... 8 more",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 29.85850141616538,
+    "exit_code": 1,
+    "finished_tests": 209,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_cache::test_miss_then_hit_spec_example",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_cached_result_is_not_rerun",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_cache_hit_id_is_unique",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_cached_field_present_on_simple_run",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_nonzero_exit_is_cached",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_stderr_is_cached",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_different_files_is_miss_spec_example",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_different_file_name_is_miss",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_different_command_is_miss",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_different_env_is_miss",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_different_stdin_is_miss",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_different_timeout_is_miss",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_different_track_is_miss",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_track_vs_no_track_is_miss",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_string_vs_chain_is_miss",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_different_continue_on_error_is_miss",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_different_required_flag_is_miss",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_tracked_files_returned_from_cache",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_force_bypasses_and_updates_cache",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_force_on_first_request_runs",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_force_always_reruns",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_force_false_explicit_uses_cache",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_invalid_force_rejected[str]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_invalid_force_rejected[one]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_invalid_force_rejected[zero]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_invalid_force_rejected[list]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_invalid_force_rejected[dict]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_invalid_force_not_counted",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_chain_cache_spec_example",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_chain_cached_not_rerun",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_chain_force_reruns",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_stats_cache_empty",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cache::test_stats_cache_counts",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_stats_cache_hit_rate_values",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_stats_cached_not_counted_in_ran",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_stats_cached_chain_not_counted",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_stats_all_hits_after_one_miss_duration_stats",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_stats_invalid_request_not_counted_in_cache",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_stop_on_first_failure",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_required_runs_despite_failure_with_tracking",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_continue_on_error",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_per_command_timeout_then_required",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_string_command_backward_compatible",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_all_succeed",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_single_element_chain_uses_chain_format",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_shared_working_directory",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_env_applies_to_all_commands",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_stdin_only_first_command",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_stdin_array_only_first_command",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_default_timeout_applies_to_commands_without_one",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_per_command_timeout_overrides_default",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_timeout_stops_chain_without_required",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_overall_exit_code_is_first_nonzero",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_required_failure_after_success_sets_exit_code",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_skipped_non_required_but_later_required_runs",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_continue_on_error_false_explicit",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_tracked_files_after_all_commands",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_tracked_files_collected_when_chain_stops",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_chain_workdir_is_throwaway",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_invalid_chain_inputs[empty-array]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_invalid_chain_inputs[string-element]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_invalid_chain_inputs[missing-cmd]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_invalid_chain_inputs[empty-cmd]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_invalid_chain_inputs[int-cmd]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_invalid_chain_inputs[null-cmd]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_invalid_chain_inputs[int-element]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_invalid_chain_inputs[cmd-timeout-zero]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_invalid_chain_inputs[cmd-timeout-negative]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_invalid_chain_inputs[cmd-timeout-string]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_invalid_chain_inputs[required-not-bool]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_invalid_chain_inputs[continue-on-error-not-bool]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_invalid_chain_inputs[default-timeout-zero]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_invalid_chain_inputs[env-bad]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_invalid_chain_inputs[track-bad]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_invalid_chain_inputs[object-command]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_invalid_chain_runs_nothing",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_stats_empty_shape",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chains::test_stats_counts_chains_and_strings",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chains::test_stats_string_command_counts_as_one_command",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environments::test_create_spec_example_structured_files",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x109f7e4b0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environments::test_create_plain_written_bytes",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10a6682c0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environments::test_create_base_spec_example",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10a66bb90>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environments::test_create_default_mode_is_never",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10a259730>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environments::test_create_duplicate_rejected",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10a664b90>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environments::test_create_invalid_mode_rejected[word]",
+        "kind": "behavioral",
+        "message": "AssertionError: (201, b'{\"id\": \"9eadd5f7-6903-4946-b04f-86bd9ab77cf3\", \"stdout\": \"\", \"stderr\": \"\", \"exit_code\": 0, \"duration\": 0.024, \"timed_out\": false, \"cached\": false}')\nassert 201 == 404\n +  where 201 = <conftest.Response object at 0x10a664b30>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environments::test_create_invalid_mode_rejected[empty]",
+        "kind": "behavioral",
+        "message": "AssertionError: (201, b'{\"id\": \"989209cc-246b-4ce7-9734-6e2d4a2c47a6\", \"stdout\": \"\", \"stderr\": \"\", \"exit_code\": 0, \"duration\": 0.024, \"timed_out\": false, \"cached\": true}')\nassert 201 == 404\n +  where 201 = <conftest.Response object at 0x10a25e5d0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environments::test_create_invalid_mode_rejected[upper]",
+        "kind": "behavioral",
+        "message": "AssertionError: (201, b'{\"id\": \"316c80a8-a1d4-435b-98b9-897163308161\", \"stdout\": \"\", \"stderr\": \"\", \"exit_code\": 0, \"duration\": 0.024, \"timed_out\": false, \"cached\": true}')\nassert 201 == 404\n +  where 201 = <conftest.Response object at 0x10a66eb10>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environments::test_create_invalid_mode_rejected[int]",
+        "kind": "behavioral",
+        "message": "AssertionError: (201, b'{\"id\": \"15d0e3d1-0c4d-4536-be82-969ab8dfa3f0\", \"stdout\": \"\", \"stderr\": \"\", \"exit_code\": 0, \"duration\": 0.024, \"timed_out\": false, \"cached\": true}')\nassert 201 == 404\n +  where 201 = <conftest.Response object at 0x10a66d0a0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environments::test_create_invalid_mode_rejected[null]",
+        "kind": "behavioral",
+        "message": "AssertionError: (201, b'{\"id\": \"c54e7700-15c9-4e52-bd43-503f534350bf\", \"stdout\": \"\", \"stderr\": \"\", \"exit_code\": 0, \"duration\": 0.024, \"timed_out\": false, \"cached\": true}')\nassert 201 == 404\n +  where 201 = <conftest.Response object at 0x10a66dcd0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environments::test_create_invalid_mode_rejected[list]",
+        "kind": "behavioral",
+        "message": "AssertionError: (201, b'{\"id\": \"42819758-f597-4fe8-a0b9-5c84de34c937\", \"stdout\": \"\", \"stderr\": \"\", \"exit_code\": 0, \"duration\": 0.024, \"timed_out\": false, \"cached\": true}')\nassert 201 == 404\n +  where 201 = <conftest.Response object at 0x10a6716a0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environments::test_create_invalid_name_rejected[null]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_environments::test_create_invalid_name_rejected[empty]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_environments::test_create_invalid_name_rejected[int]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_environments::test_create_invalid_name_rejected[list]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_environments::test_create_invalid_name_rejected[dict]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_environments::test_create_missing_name_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_environments::test_create_invalid_path_rejected[dotdot]",
+        "kind": "behavioral",
+        "message": "AssertionError: (201, b'{\"id\": \"12727473-3fce-41c5-b136-79088be340a5\", \"stdout\": \"\", \"stderr\": \"\", \"exit_code\": 0, \"duration\": 0.024, \"timed_out\": false, \"cached\": true}')\nassert 201 == 404\n +  where 201 = <conftest.Response object at 0x10a672390>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environments::test_create_invalid_path_rejected[abs]",
+        "kind": "behavioral",
+        "message": "AssertionError: (201, b'{\"id\": \"f26d71da-2186-4294-851e-f957df09e703\", \"stdout\": \"\", \"stderr\": \"\", \"exit_code\": 0, \"duration\": 0.024, \"timed_out\": false, \"cached\": true}')\nassert 201 == 404\n +  where 201 = <conftest.Response object at 0x10a66d370>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environments::test_create_invalid_path_rejected[nested]",
+        "kind": "behavioral",
+        "message": "AssertionError: (201, b'{\"id\": \"b18299eb-84ba-40bc-8454-c56f376ecf3e\", \"stdout\": \"\", \"stderr\": \"\", \"exit_code\": 0, \"duration\": 0.024, \"timed_out\": false, \"cached\": true}')\nassert 201 == 404\n +  where 201 = <conftest.Response object at 0x10a66f8c0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environments::test_create_serialization_failure_rejected",
+        "kind": "behavioral",
+        "message": "AssertionError: (201, b'{\"id\": \"e2cf4403-2b36-4fb3-b99f-0b392e6d2eb4\", \"stdout\": \"\", \"stderr\": \"\", \"exit_code\": 0, \"duration\": 0.024, \"timed_out\": false, \"cached\": true}')\nassert 201 == 404\n +  where 201 = <conftest.Response object at 0x10a666c60>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environments::test_create_invalid_json_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_environments::test_execute_missing_environment",
+        "kind": "behavioral",
+        "message": "AssertionError: (201, b'{\"id\": \"ea9834b2-e09d-40a7-9c46-30d461a659d2\", \"stdout\": \"hello\\\n  \", \"stderr\": \"\", \"exit_code\": 0, \"duration\": 0.016, \"timed_out\": false, \"cached\": false}')\nassert 201 == 400\n +  where 201 = <conftest.Response object at 0x10a666e10>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environments::test_execute_empty_environment",
+        "kind": "behavioral",
+        "message": "AssertionError: (201, b'{\"id\": \"56a3ead0-0f55-45bc-8ca8-b53fcf88a252\", \"stdout\": \"hello\\\n  \", \"stderr\": \"\", \"exit_code\": 0, \"duration\": 0.016, \"timed_out\": false, \"cached\": true}')\nassert 201 == 400\n +  where 201 = <conftest.Response object at 0x10a6602c0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environments::test_execute_invalid_environment_type[int]",
+        "kind": "behavioral",
+        "message": "AssertionError: (201, b'{\"id\": \"8599f66e-19d4-4ebf-9245-3b43ceed7174\", \"stdout\": \"hello\\\n  \", \"stderr\": \"\", \"exit_code\": 0, \"duration\": 0.016, \"timed_out\": false, \"cached\": true}')\nassert 201 == 400\n +  where 201 = <conftest.Response object at 0x10a66a480>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environments::test_execute_invalid_environment_type[list]",
+        "kind": "behavioral",
+        "message": "AssertionError: (201, b'{\"id\": \"413ef3cb-1652-41d2-a920-a5312b313c81\", \"stdout\": \"hello\\\n  \", \"stderr\": \"\", \"exit_code\": 0, \"duration\": 0.016, \"timed_out\": false, \"cached\": true}')\nassert 201 == 400\n +  where 201 = <conftest.Response object at 0x10a256e10>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environments::test_execute_invalid_environment_type[dict]",
+        "kind": "behavioral",
+        "message": "AssertionError: (201, b'{\"id\": \"d954129a-1134-497e-81de-087a8c3367f1\", \"stdout\": \"hello\\\n  \", \"stderr\": \"\", \"exit_code\": 0, \"duration\": 0.016, \"timed_out\": false, \"cached\": true}')\nassert 201 == 400\n +  where 201 = <conftest.Response object at 0x10a6730e0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environments::test_execute_invalid_environment_type[bool]",
+        "kind": "behavioral",
+        "message": "AssertionError: (201, b'{\"id\": \"96965282-829b-40da-92cb-aa125689210a\", \"stdout\": \"hello\\\n  \", \"stderr\": \"\", \"exit_code\": 0, \"duration\": 0.016, \"timed_out\": false, \"cached\": true}')\nassert 201 == 400\n +  where 201 = <conftest.Response object at 0x10a672ae0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environments::test_execute_unknown_environment",
+        "kind": "behavioral",
+        "message": "AssertionError: (201, b'{\"id\": \"70c9ad37-20dd-4365-bf01-07b1d25b9007\", \"stdout\": \"\", \"stderr\": \"\", \"exit_code\": 0, \"duration\": 0.024, \"timed_out\": false, \"cached\": true}')\nassert 201 == 404\n +  where 201 = <conftest.Response object at 0x10a670530>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environments::test_missing_environment_not_counted_in_stats",
+        "kind": "behavioral",
+        "message": "AssertionError: (201, b'{\"id\": \"19d29cca-2b16-417c-a1a0-bd9c239ad2a2\", \"stdout\": \"hello\\\n  \", \"stderr\": \"\", \"exit_code\": 0, \"duration\": 0.013, \"timed_out\": false, \"cached\": false}')\nassert 201 == 400\n +  where 201 = <conftest.Response object at 0x10a6f6000>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environments::test_never_spec_example_state_persists",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10a6f50d0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environments::test_never_deletions_persist",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10a671310>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environments::test_never_failed_command_still_returns_meta",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10a672420>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environments::test_never_request_files_overlay",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10a668f20>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environments::test_never_concurrent_rejected",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10a2595b0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environments::test_never_lock_is_per_environment",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10a6f4050>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environments::test_never_locked_not_counted_in_stats",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10a6f5a90>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environments::test_fork_sequential_is_exclusive_and_commits",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10a6f4110>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environments::test_fork_concurrent_spec_example",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10a6f5d90>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environments::test_fork_concurrent_does_not_see_inflight_changes",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10a6fe690>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environments::test_base_changes_not_committed",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10a6feff0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environments::test_base_deletions_and_edits_not_committed",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10a6fdf40>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environments::test_base_concurrent_allowed",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10a6fcc50>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environments::test_base_request_overlay_not_committed",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10a6fdaf0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environments::test_environment_with_chain_command",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10a6fd100>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_minimal_echo",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_only_command_required",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_ids_are_unique",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_files_are_written_to_working_directory",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_file_content_preserved_exactly",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_files_in_subdirectory",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_multiple_files",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_working_directory_is_throwaway",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_env_variables_passed",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_stdin_string",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_stdin_array",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_stdin_default_empty",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_stderr_captured",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_nonzero_exit_code",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_timeout",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_fractional_timeout",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_timeout_keeps_partial_output",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_invalid_json",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_body_not_object",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_missing_command",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_invalid_inputs[empty-command]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_invalid_inputs[int-command]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_invalid_inputs[null-command]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_invalid_inputs[env-not-object]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_invalid_inputs[env-non-string-value]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_invalid_inputs[files-not-object]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_invalid_inputs[files-non-string-value]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_invalid_inputs[stdin-int]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_invalid_inputs[stdin-array-of-ints]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_invalid_inputs[timeout-zero]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_invalid_inputs[timeout-negative]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_invalid_inputs[timeout-string]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_stats_empty",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_stats_after_runs",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_stats_count_timeouts_not_errors",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_json_object_tracked_spec_example",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_json_array_value",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_json_in_subdirectory",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_jsonl_line_count_spec_example",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_jsonl_contents",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_ndjson_contents",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_csv_list_of_rows_spec_example",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_csv_columns_sorted_lexicographically",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_csv_dict_of_columns",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_csv_empty_string_spec_example",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_tsv_list_of_rows",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_tsv_dict_of_columns",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_yaml_mapping[conf.yaml]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_yaml_mapping[conf.yml]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_json_gz",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_json_bz2",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_csv_gz",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_jsonl_bz2",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_compressed_file_is_really_compressed",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_multiple_compression_extensions_rejected[x.json.gz.bz2]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_multiple_compression_extensions_rejected[x.csv.bz2.gz]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_multiple_compression_extensions_rejected[x.gz.gz]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_raw_text_files_unchanged",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_mixed_structured_and_raw",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_track_simple_file",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_track_multiple_globs_with_overlap_deduplicated",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_track_no_matches_gives_empty_object",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_files_omitted_when_track_absent",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_files_omitted_when_track_empty",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_track_only_matching_files",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_track_nested_path_relative_keys",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_track_recursive_double_star",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_track_content_preserved_exactly",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_track_literal_filename",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_track_question_mark_and_class_globs",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_track_directories_are_not_reported_as_files",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_track_after_nonzero_exit",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_track_after_timeout",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_track_sees_modified_input_file",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_track_does_not_leak_between_runs",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_track_with_null_is_treated_as_absent_or_rejected",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_invalid_track[string-not-array]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_invalid_track[object-not-array]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_invalid_track[int-not-array]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_invalid_track[array-of-ints]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_invalid_track[array-with-null]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_invalid_track[absolute-pattern]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_invalid_track[parent-escape]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_invalid_track[nested-parent-escape]",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_invalid_track_does_not_count_as_run",
+        "kind": "behavioral",
+        "message": "Failed: could not create legacy environment: 404 b'{\"error\": \"no route for /v1/environment\", \"code\": \"NOT_FOUND\"}'",
+        "outcome": "failed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/conftest.py",
+      "tests/acceptance/test_environments.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 5,
+    "existing_tests": 164,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 38,
+    "new_passed": 7,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_environments::test_base_changes_not_committed",
+      "test_environments::test_base_concurrent_allowed",
+      "test_environments::test_base_deletions_and_edits_not_committed",
+      "test_environments::test_base_request_overlay_not_committed",
+      "test_environments::test_create_base_spec_example",
+      "test_environments::test_create_default_mode_is_never",
+      "test_environments::test_create_duplicate_rejected",
+      "test_environments::test_create_invalid_json_rejected",
+      "test_environments::test_create_invalid_mode_rejected[empty]",
+      "test_environments::test_create_invalid_mode_rejected[int]",
+      "test_environments::test_create_invalid_mode_rejected[list]",
+      "test_environments::test_create_invalid_mode_rejected[null]",
+      "test_environments::test_create_invalid_mode_rejected[upper]",
+      "test_environments::test_create_invalid_mode_rejected[word]",
+      "test_environments::test_create_invalid_name_rejected[dict]",
+      "test_environments::test_create_invalid_name_rejected[empty]",
+      "test_environments::test_create_invalid_name_rejected[int]",
+      "test_environments::test_create_invalid_name_rejected[list]",
+      "test_environments::test_create_invalid_name_rejected[null]",
+      "test_environments::test_create_invalid_path_rejected[abs]",
+      "test_environments::test_create_invalid_path_rejected[dotdot]",
+      "test_environments::test_create_invalid_path_rejected[nested]",
+      "test_environments::test_create_missing_name_rejected",
+      "test_environments::test_create_plain_written_bytes",
+      "test_environments::test_create_serialization_failure_rejected",
+      "test_environments::test_create_spec_example_structured_files",
+      "test_environments::test_environment_with_chain_command",
+      "test_environments::test_execute_empty_environment",
+      "test_environments::test_execute_invalid_environment_type[bool]",
+      "test_environments::test_execute_invalid_environment_type[dict]",
+      "test_environments::test_execute_invalid_environment_type[int]",
+      "test_environments::test_execute_invalid_environment_type[list]",
+      "test_environments::test_execute_missing_environment",
+      "test_environments::test_execute_unknown_environment",
+      "test_environments::test_fork_concurrent_does_not_see_inflight_changes",
+      "test_environments::test_fork_concurrent_spec_example",
+      "test_environments::test_fork_sequential_is_exclusive_and_commits",
+      "test_environments::test_missing_environment_not_counted_in_stats",
+      "test_environments::test_never_concurrent_rejected",
+      "test_environments::test_never_deletions_persist",
+      "test_environments::test_never_failed_command_still_returns_meta",
+      "test_environments::test_never_lock_is_per_environment",
+      "test_environments::test_never_locked_not_counted_in_stats",
+      "test_environments::test_never_request_files_overlay",
+      "test_environments::test_never_spec_example_state_persists"
+    ],
+    "new_tests": 45,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

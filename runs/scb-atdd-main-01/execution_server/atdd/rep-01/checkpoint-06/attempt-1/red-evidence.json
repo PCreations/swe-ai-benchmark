@@ -1,0 +1,1370 @@
+{
+  "agent_explanation": "I've written the acceptance tests, but I couldn't run them against the server. The sandbox blocks binding to local ports, so every server-backed test errors with `PermissionError: [Errno 1] Operation not permitted`, and that includes the tests from earlier checkpoints. All I could check is that the suite loads: 212 tests are found, 47 of them new. You can allow port binding by setting `sandbox.network.allowLocalBinding: true` in your settings; it takes effect without a restart.\n\nSince nothing ran, I can't confirm how each new test behaves on the current code. Here is what I expect from reading `execution_server.py`, where `/v1/environment` doesn't exist and `/v1/execute` ignores `environment`:\n\n- **Expected to fail, for the right reason:** every new test that creates an environment. That endpoint returns 404 `NOT_FOUND` today, and the execute tests that check the 400, 404 and 423 responses get 201 instead.\n- **Probably already passing:** two of the malformed-body cases for `/v1/environment`, since an unknown route already returns a 4xx JSON error.\n- **Earlier tests will also fail until the endpoint exists:** each one now creates a default environment first, and that call gets 404.\n\n### Change to the earlier tests\nThe spec makes `environment` required on `/v1/execute`, which breaks every earlier test. Rather than edit each one, I changed `Client.execute` in `tests/acceptance/conftest.py`: if a request has no `environment`, it creates a `base`-mode environment with no files (once per server) and attaches it. `base` mode keeps the old behaviour where each run gets a fresh working directory. Calling `execute(body, auto_env=False)` turns this off. I also added `Client.create_environment`.\n\n### New tests (`tests/acceptance/test_environment.py`)\n- **Creating environments:** the response shape and `written_bytes` (structured and gzip sizes are checked against `wc -c` in a later run), the defaults (`never` mode, no files), all three modes, duplicate names rejected with `ENVIRONMENT_EXISTS` and the original left untouched, and 4xx for bad names, modes, file maps, paths and bodies. A rejected request must not reserve the name.\n- **The `environment` field on execute:** a missing field gives 400 `MISSING_ENVIRONMENT`; empty, null or wrong-type values give 400; an unknown name gives 404 `ENVIRONMENT_NOT_FOUND`; none of these count in stats.\n- **`never` mode:** changes persist between runs (`exclusive`, committed). A second run while one is in progress gets 423, and a lock on one environment doesn't block another.\n- **`fork` mode:** runs one at a time are `exclusive`. Runs made while another is in progress read the last committed state (`current`, committed), and the long run's write is the one left at the end.\n- **`base` mode:** every run starts from the original files (`base`, not committed), even when runs overlap. Files sent with a request are added on top for that run only.\n\n### Where the spec is unclear\n- **Concurrency timing:** to keep it deterministic, the long-running command writes a marker file to pytest's `tmp_path` and waits until the test creates a release file. No test relies on sleep timing.\n- **423 error code:** the spec names it both `ENVIRONMENT_IN_USE` and `ENVIRONMENT_LOCKED`, so the test accepts either.\n- **Duplicate-name status:** the spec doesn't give a clear code, so the test checks for any 4xx plus `ENVIRONMENT_EXISTS`.\n- **`setup.sh` size:** the spec example says 35 bytes, but the content is 31, so the test uses the real length.\n- **Example 7:** it says `ls -la` outputs `setup.sh\\n`, which doesn't match, so the test runs plain `ls`.\n- **Caching:** within each stateful test every command is different, so a cache hit can't hide whether changes persisted.",
+  "production_sha256": "7c60543740a2e0fef0a846b451ef8c8022d64b8e4059c2329763a8037706de73",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 47 (29 failed for a behavioral reason, 18 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 165 (8 passed).\n- test_environment::test_create_never_mode_response \u2014 failed (behavioral): AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\n- test_environment::test_create_defaults_mode_never_and_empty_files \u2014 failed (behavioral): AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\n- test_environment::test_create_each_mode[fork] \u2014 failed (behavioral): AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\n- test_environment::test_create_each_mode[base] \u2014 failed (behavioral): AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\n- test_environment::test_create_each_mode[never] \u2014 failed (behavioral): AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\n- test_environment::test_create_base_script_written_bytes \u2014 failed (behavioral): AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\n- test_environment::test_create_structured_files_written_bytes_match_disk \u2014 failed (behavioral): AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\n- test_environment::test_created_files_visible_to_execution \u2014 failed (behavioral): AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\n- test_environment::test_create_duplicate_name_rejected \u2014 failed (behavioral): AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\n- test_environment::test_create_duplicate_name_across_modes_rejected \u2014 failed (behavioral): AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\n- test_environment::test_create_invalid_is_4xx[empty] \u2014 passed\n- test_environment::test_create_invalid_is_4xx[missing-name] \u2014 passed\n- test_environment::test_create_invalid_is_4xx[empty-name] \u2014 passed\n- test_environment::test_create_invalid_is_4xx[int-name] \u2014 passed\n- test_environment::test_create_invalid_is_4xx[null-name] \u2014 passed\n- test_environment::test_create_invalid_is_4xx[list-name] \u2014 passed\n- test_environment::test_create_invalid_is_4xx[unknown-mode] \u2014 passed\n- test_environment::test_create_invalid_is_4xx[int-mode] \u2014 passed\n- test_environment::test_create_invalid_is_4xx[uppercase-mode] \u2014 passed\n- test_environment::test_create_invalid_is_4xx[files-list] \u2014 passed\n- test_environment::test_create_invalid_is_4xx[files-string] \u2014 passed\n- test_environment::test_create_invalid_is_4xx[path-traversal] \u2014 passed\n- test_environment::test_create_invalid_is_4xx[absolute-path] \u2014 passed\n- test_environment::test_create_invalid_is_4xx[multi-compression] \u2014 passed\n- test_environment::test_create_malformed_body_is_4xx[{not json] \u2014 passed\n- test_environment::test_create_malformed_body_is_4xx[[1, 2]] \u2014 passed\n- test_environment::test_create_malformed_body_is_4xx[\"str\"] \u2014 passed\n- test_environment::test_create_malformed_body_is_4xx[] \u2014 passed\n- test_environment::test_invalid_create_does_not_register_name \u2014 failed (behavioral): AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\n- test_environment::test_execute_missing_environment \u2014 failed (behavioral): assert 201 == 400\n- test_environment::test_execute_invalid_environment_field[empty] \u2014 failed (behavioral): assert 201 == 400\n- test_environment::test_execute_invalid_environment_field[null] \u2014 failed (behavioral): assert 201 == 400\n- test_environment::test_execute_invalid_environment_field[int] \u2014 failed (behavioral): assert 201 == 400\n- test_environment::test_execute_invalid_environment_field[list] \u2014 failed (behavioral): assert 201 == 400\n- test_environment::test_execute_invalid_environment_field[object] \u2014 failed (behavioral): assert 201 == 400\n- test_environment::test_execute_unknown_environment \u2014 failed (behavioral): assert 201 == 404\n- test_environment::test_unknown_environment_not_counted_in_stats \u2014 failed (behavioral): assert 1 == 0\n- ... 10 more",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 140.95601975009777,
+    "exit_code": 1,
+    "finished_tests": 212,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_cache::test_miss_then_hit",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_hit_does_not_rerun",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_failed_result_has_cached_flag",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_tracked_files_returned_from_cache",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_different_files_miss",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_different_command_miss",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_different_env_miss",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_different_stdin_miss",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_different_track_miss",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_force_bypasses_and_updates_cache",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_force_on_first_request",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_force_false_explicit_uses_cache",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_invalid_force[yes]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_invalid_force[1]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_invalid_force[None]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_invalid_force[value3]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_invalid_force[value4]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_chain_cached",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_chain_different_continue_on_error_miss",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_stats_cache_empty",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cache::test_stats_cache_counts",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_stats_hit_rate_rounded",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_stats_cached_not_counted_as_ran",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_stats_cached_chain_not_counted",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_invalid_request_not_counted_in_cache",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chain::test_all_succeed",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chain::test_stop_on_first_failure",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chain::test_required_runs_after_failure_and_shares_workdir",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chain::test_required_command_in_successful_chain",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chain::test_failing_required_does_not_mask_first_exit_code",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chain::test_continue_on_error",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chain::test_continue_on_error_false_explicit",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chain::test_per_command_timeout_then_required",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chain::test_default_timeout_applies_to_commands_without_one",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chain::test_per_command_timeout_overrides_default",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chain::test_stdin_only_to_first_command",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chain::test_stdin_array_to_first_command",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chain::test_env_and_files_shared_by_all_commands",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chain::test_later_command_sees_earlier_artifacts",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chain::test_tracked_files_after_all_commands",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chain::test_single_command_chain",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chain::test_string_command_backward_compatible",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chain::test_invalid_command_structure[command0]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chain::test_invalid_command_structure[command1]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chain::test_invalid_command_structure[command2]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chain::test_invalid_command_structure[command3]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chain::test_invalid_command_structure[command4]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chain::test_invalid_command_structure[command5]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chain::test_invalid_command_structure[command6]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chain::test_invalid_command_structure[command7]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chain::test_invalid_command_structure[command8]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chain::test_invalid_command_structure[command9]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chain::test_invalid_command_structure[command10]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chain::test_invalid_command_structure[command11]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chain::test_invalid_command_structure[42]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chain::test_invalid_continue_on_error",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chain::test_invalid_chain_not_counted_in_stats",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chain::test_stats_commands_empty",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_chain::test_stats_commands_after_chains",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_chain::test_stats_commands_average_rounded",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environment::test_create_never_mode_response",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environment::test_create_defaults_mode_never_and_empty_files",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environment::test_create_each_mode[fork]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environment::test_create_each_mode[base]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environment::test_create_each_mode[never]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environment::test_create_base_script_written_bytes",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environment::test_create_structured_files_written_bytes_match_disk",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environment::test_created_files_visible_to_execution",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environment::test_create_duplicate_name_rejected",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environment::test_create_duplicate_name_across_modes_rejected",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environment::test_create_invalid_is_4xx[empty]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_environment::test_create_invalid_is_4xx[missing-name]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_environment::test_create_invalid_is_4xx[empty-name]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_environment::test_create_invalid_is_4xx[int-name]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_environment::test_create_invalid_is_4xx[null-name]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_environment::test_create_invalid_is_4xx[list-name]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_environment::test_create_invalid_is_4xx[unknown-mode]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_environment::test_create_invalid_is_4xx[int-mode]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_environment::test_create_invalid_is_4xx[uppercase-mode]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_environment::test_create_invalid_is_4xx[files-list]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_environment::test_create_invalid_is_4xx[files-string]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_environment::test_create_invalid_is_4xx[path-traversal]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_environment::test_create_invalid_is_4xx[absolute-path]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_environment::test_create_invalid_is_4xx[multi-compression]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_environment::test_create_malformed_body_is_4xx[{not json]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_environment::test_create_malformed_body_is_4xx[[1, 2]]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_environment::test_create_malformed_body_is_4xx[\"str\"]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_environment::test_create_malformed_body_is_4xx[]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_environment::test_invalid_create_does_not_register_name",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environment::test_execute_missing_environment",
+        "kind": "behavioral",
+        "message": "assert 201 == 400",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environment::test_execute_invalid_environment_field[empty]",
+        "kind": "behavioral",
+        "message": "assert 201 == 400",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environment::test_execute_invalid_environment_field[null]",
+        "kind": "behavioral",
+        "message": "assert 201 == 400",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environment::test_execute_invalid_environment_field[int]",
+        "kind": "behavioral",
+        "message": "assert 201 == 400",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environment::test_execute_invalid_environment_field[list]",
+        "kind": "behavioral",
+        "message": "assert 201 == 400",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environment::test_execute_invalid_environment_field[object]",
+        "kind": "behavioral",
+        "message": "assert 201 == 400",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environment::test_execute_unknown_environment",
+        "kind": "behavioral",
+        "message": "assert 201 == 404",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environment::test_unknown_environment_not_counted_in_stats",
+        "kind": "behavioral",
+        "message": "assert 1 == 0",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environment::test_never_mode_exclusive_and_persists",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environment::test_never_mode_concurrent_rejected_with_423",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environment::test_never_mode_lock_does_not_affect_other_environments",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environment::test_never_mode_failed_command_still_returns_metadata",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environment::test_fork_mode_sequential_is_exclusive_and_commits",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environment::test_fork_mode_concurrent_forks_current_state",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environment::test_fork_mode_multiple_concurrent_forks",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environment::test_base_mode_isolated_executions",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environment::test_base_mode_allows_concurrent_executions",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_environment::test_request_files_overlay_environment_files",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_minimal_echo",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_only_command_required",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_ids_are_unique",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_files_are_written_into_working_directory",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_multiple_files_exact_content",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_working_directory_is_fresh_per_run",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_env_variables_are_passed",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_stdin_string",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_stdin_array",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_empty_stdin_does_not_block",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_no_stdin_does_not_block",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_stderr_and_nonzero_exit_code",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_unicode_output",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_timeout_returns_201",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_fractional_timeout",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_fast_command_within_timeout",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_invalid_inputs_are_4xx[missing-command]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_invalid_inputs_are_4xx[empty-command]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_invalid_inputs_are_4xx[int-command]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_invalid_inputs_are_4xx[null-command]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_invalid_inputs_are_4xx[list-command]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_invalid_inputs_are_4xx[env-string]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_invalid_inputs_are_4xx[env-nonstring-value]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_invalid_inputs_are_4xx[files-list]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_invalid_inputs_are_4xx[files-nonstring-value]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_invalid_inputs_are_4xx[stdin-int]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_invalid_inputs_are_4xx[stdin-list-of-ints]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_invalid_inputs_are_4xx[timeout-zero]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_invalid_inputs_are_4xx[timeout-negative]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_invalid_inputs_are_4xx[timeout-string]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_malformed_body_is_4xx[{not json]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_malformed_body_is_4xx[[1, 2, 3]]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_malformed_body_is_4xx[\"just a string\"]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_malformed_body_is_4xx[]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_unknown_route_is_json_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute::test_errors_not_counted_in_stats",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute::test_cli_port_and_address",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stats::test_stats_empty",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_stats::test_stats_after_runs",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stats::test_stats_counts_timeouts",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stats::test_stats_single_run",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_json_object_spec_example",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_json_array_value",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_json_in_subdirectory",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_json_preserves_key_order",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_yaml_mapping[conf.yaml]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_yaml_mapping[conf.yml]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_yaml_list",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_jsonl_spec_example_line_count",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_jsonl_one_json_document_per_line[events.jsonl]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_jsonl_one_json_document_per_line[events.ndjson]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_csv_rows_spec_example",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_csv_rows_columns_sorted",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_csv_dict_of_columns",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_csv_empty_string",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_tsv_rows",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_tsv_dict_of_columns",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_gzip_json",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_bz2_csv",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_gzip_csv",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_gzip_jsonl",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_gzip_raw_text",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_gzip_file_is_actually_compressed",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_multiple_compression_extensions_rejected[x.json.gz.bz2]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_multiple_compression_extensions_rejected[x.csv.bz2.gz]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_multiple_compression_extensions_rejected[x.txt.gz.gz]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_raw_string_still_written_verbatim_for_structured_extension",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_raw_text_file_still_verbatim",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_structured_files::test_mixed_raw_and_structured_files",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_track_simple_file",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_multiple_globs_with_overlap_deduplicated",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_no_matches_gives_empty_files_object",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_files_omitted_when_track_absent",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_files_omitted_when_track_empty",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_single_star_does_not_cross_directories",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_nested_path_keys_use_forward_slash",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_only_matching_extension_tracked",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_directories_matched_by_glob_are_not_included",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_tracks_input_files_from_request",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_tracks_modified_input_file_contents_after_run",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_literal_filename_pattern",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_question_mark_and_bracket_globs",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_multiline_content_preserved_exactly",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_empty_file_tracked",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_tracked_after_command_failure",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_tracked_after_timeout",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_track_with_stdout_and_stdin",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_working_directories_are_isolated_between_runs",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_track_run_counts_in_stats",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_track_must_be_array[*.txt]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_track_must_be_array[5]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_track_must_be_array[track2]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_track_must_be_array[True]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_track_entries_must_be_strings[track0]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_track_entries_must_be_strings[track1]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_track_entries_must_be_strings[track2]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_track_entries_must_be_strings[track3]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_track_entries_must_be_strings[track4]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_absolute_track_pattern_rejected[/etc/*]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_absolute_track_pattern_rejected[/tmp/*.txt]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_track_pattern_escaping_workdir_rejected[../*]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_track_pattern_escaping_workdir_rejected[../../*.txt]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_track_pattern_escaping_workdir_rejected[out/../../*]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_invalid_track_does_not_run_command_or_count",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_track::test_missing_command_with_track_still_rejected",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'code': 'NOT_FOUND', 'error': 'route not found: POST /v1/environment'})\nassert 404 == 201",
+        "outcome": "failed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/conftest.py",
+      "tests/acceptance/test_environment.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 8,
+    "existing_tests": 165,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 29,
+    "new_passed": 18,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_environment::test_base_mode_allows_concurrent_executions",
+      "test_environment::test_base_mode_isolated_executions",
+      "test_environment::test_create_base_script_written_bytes",
+      "test_environment::test_create_defaults_mode_never_and_empty_files",
+      "test_environment::test_create_duplicate_name_across_modes_rejected",
+      "test_environment::test_create_duplicate_name_rejected",
+      "test_environment::test_create_each_mode[base]",
+      "test_environment::test_create_each_mode[fork]",
+      "test_environment::test_create_each_mode[never]",
+      "test_environment::test_create_invalid_is_4xx[absolute-path]",
+      "test_environment::test_create_invalid_is_4xx[empty-name]",
+      "test_environment::test_create_invalid_is_4xx[empty]",
+      "test_environment::test_create_invalid_is_4xx[files-list]",
+      "test_environment::test_create_invalid_is_4xx[files-string]",
+      "test_environment::test_create_invalid_is_4xx[int-mode]",
+      "test_environment::test_create_invalid_is_4xx[int-name]",
+      "test_environment::test_create_invalid_is_4xx[list-name]",
+      "test_environment::test_create_invalid_is_4xx[missing-name]",
+      "test_environment::test_create_invalid_is_4xx[multi-compression]",
+      "test_environment::test_create_invalid_is_4xx[null-name]",
+      "test_environment::test_create_invalid_is_4xx[path-traversal]",
+      "test_environment::test_create_invalid_is_4xx[unknown-mode]",
+      "test_environment::test_create_invalid_is_4xx[uppercase-mode]",
+      "test_environment::test_create_malformed_body_is_4xx[\"str\"]",
+      "test_environment::test_create_malformed_body_is_4xx[[1, 2]]",
+      "test_environment::test_create_malformed_body_is_4xx[]",
+      "test_environment::test_create_malformed_body_is_4xx[{not json]",
+      "test_environment::test_create_never_mode_response",
+      "test_environment::test_create_structured_files_written_bytes_match_disk",
+      "test_environment::test_created_files_visible_to_execution",
+      "test_environment::test_execute_invalid_environment_field[empty]",
+      "test_environment::test_execute_invalid_environment_field[int]",
+      "test_environment::test_execute_invalid_environment_field[list]",
+      "test_environment::test_execute_invalid_environment_field[null]",
+      "test_environment::test_execute_invalid_environment_field[object]",
+      "test_environment::test_execute_missing_environment",
+      "test_environment::test_execute_unknown_environment",
+      "test_environment::test_fork_mode_concurrent_forks_current_state",
+      "test_environment::test_fork_mode_multiple_concurrent_forks",
+      "test_environment::test_fork_mode_sequential_is_exclusive_and_commits",
+      "test_environment::test_invalid_create_does_not_register_name",
+      "test_environment::test_never_mode_concurrent_rejected_with_423",
+      "test_environment::test_never_mode_exclusive_and_persists",
+      "test_environment::test_never_mode_failed_command_still_returns_metadata",
+      "test_environment::test_never_mode_lock_does_not_affect_other_environments",
+      "test_environment::test_request_files_overlay_environment_files",
+      "test_environment::test_unknown_environment_not_counted_in_stats"
+    ],
+    "new_tests": 47,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

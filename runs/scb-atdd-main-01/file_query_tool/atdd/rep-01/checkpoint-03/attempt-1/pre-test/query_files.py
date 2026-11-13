@@ -1,0 +1,1054 @@
+#!/usr/bin/env python3
+"""Run read-only SQL SELECT queries over a directory of data files (CSV, TSV, JSON, JSONL, Parquet; optionally gz/bz2 compressed).
+
+Usage:
+    python query_files.py --data <dir> --sql <query or path> [--out <file.csv>]
+"""
+import argparse
+import bz2
+import csv
+import gzip
+import io
+import json
+import math
+import os
+import re
+import struct
+import sys
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from parquet_reader import ParquetError, read_parquet  # noqa: E402
+
+
+class QueryError(Exception):
+    """Any user-facing error (bad SQL, unknown table/column, bad data)."""
+
+
+# --------------------------------------------------------------------------- values
+
+_INT_RE = re.compile(r"^[+-]?\d+$")
+_DEC_RE = re.compile(r"^[+-]?(\d+\.\d*|\.\d+|\d+)([eE][+-]?\d+)?$")
+
+
+def parse_cell(text):
+    """Convert a raw CSV cell into a typed value (None for empty cells)."""
+    if text is None or text == "":
+        return None
+    s = text.strip()
+    if _INT_RE.match(s):
+        return int(s)
+    if _DEC_RE.match(s):
+        try:
+            return Decimal(s)
+        except InvalidOperation:
+            return text
+    return text
+
+
+def is_number(v):
+    return isinstance(v, (int, Decimal)) and not isinstance(v, bool)
+
+
+def as_number(v):
+    if is_number(v):
+        return v
+    if isinstance(v, str):
+        n = parse_cell(v)
+        if is_number(n):
+            return n
+    return None
+
+
+def format_value(v, null="NULL"):
+    if v is None:
+        return null
+    if isinstance(v, bool):
+        return "1" if v else "0"
+    if isinstance(v, Decimal):
+        return format(v, "f")
+    return str(v)
+
+
+def compare(a, b):
+    """Return -1/0/1, or None if either side is NULL."""
+    if a is None or b is None:
+        return None
+    if is_number(a) and is_number(b):
+        pass
+    elif is_number(a) or is_number(b):
+        na, nb = as_number(a), as_number(b)
+        if na is not None and nb is not None:
+            a, b = na, nb
+        else:
+            a, b = format_value(a), format_value(b)
+    else:
+        a, b = str(a), str(b)
+    return (a > b) - (a < b)
+
+
+def sort_key(v):
+    if v is None:
+        return (0, 0)
+    if is_number(v):
+        return (1, v)
+    return (2, str(v))
+
+
+def eq_key(v):
+    """Hashable key under which equal SQL values collide."""
+    if isinstance(v, Decimal) and v == v.to_integral_value():
+        return int(v)
+    return v
+
+
+def like_to_regex(pattern):
+    out = []
+    for ch in pattern:
+        if ch == "%":
+            out.append(".*")
+        elif ch == "_":
+            out.append(".")
+        else:
+            out.append(re.escape(ch))
+    return re.compile("^" + "".join(out) + "$", re.DOTALL)
+
+
+# --------------------------------------------------------------------------- tokenizer
+
+KEYWORDS = {
+    "SELECT", "DISTINCT", "FROM", "AS", "INNER", "LEFT", "RIGHT", "FULL", "OUTER",
+    "JOIN", "ON", "WHERE", "GROUP", "BY", "HAVING", "ORDER", "ASC", "DESC",
+    "LIMIT", "OFFSET", "AND", "OR", "NOT", "LIKE", "IS", "NULL", "CROSS",
+}
+AGGREGATES = {"COUNT", "SUM", "MIN", "MAX"}
+
+_TOKEN_RE = re.compile(
+    r"""
+    (?P<ws>\s+|--[^\n]*|/\*.*?\*/)
+  | (?P<str>'(?:[^']|'')*')
+  | (?P<qid>"(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\])
+  | (?P<ident>\d+[A-Za-z_][A-Za-z0-9_$]*|[A-Za-z_][A-Za-z0-9_$]*)
+  | (?P<num>\d+(?:\.\d*)?|\.\d+)
+  | (?P<op><=|>=|!=|<>|==|=|<|>|\(|\)|,|\.|\*|;|-|\+)
+    """,
+    re.VERBOSE | re.DOTALL,
+)
+
+
+class Token:
+    __slots__ = ("kind", "value", "start", "end")
+
+    def __init__(self, kind, value, start, end):
+        self.kind, self.value, self.start, self.end = kind, value, start, end
+
+    def is_kw(self, *words):
+        return self.kind == "ident" and self.value.upper() in words
+
+
+def tokenize(sql):
+    tokens, pos = [], 0
+    while pos < len(sql):
+        m = _TOKEN_RE.match(sql, pos)
+        if not m:
+            raise QueryError(f"unexpected character {sql[pos]!r} at position {pos}")
+        kind = m.lastgroup
+        text = m.group()
+        if kind == "str":
+            tokens.append(Token("str", text[1:-1].replace("''", "'"), m.start(), m.end()))
+        elif kind == "qid":
+            val = text[1:-1].replace('""', '"') if text[0] == '"' else text[1:-1]
+            tokens.append(Token("qid", val, m.start(), m.end()))
+        elif kind != "ws":
+            tokens.append(Token(kind, text, m.start(), m.end()))
+        pos = m.end()
+    while tokens and tokens[-1].kind == "op" and tokens[-1].value == ";":
+        tokens.pop()
+    tokens.append(Token("eof", "", len(sql), len(sql)))
+    return tokens
+
+
+# --------------------------------------------------------------------------- parser
+# Expressions are tuples:
+#   ('col', parts, text)              column reference
+#   ('lit', value)
+#   ('agg', FUNC, col_or_None, text)  None means COUNT(*)
+#   ('cmp', op, left, right)
+#   ('like', left, right, negated)
+#   ('isnull', expr, negated)
+#   ('and', l, r) / ('or', l, r) / ('not', x)
+#   ('star', qualifier_or_None)       select list only
+
+
+class Parser:
+    def __init__(self, sql):
+        self.sql = sql
+        self.toks = tokenize(sql)
+        self.i = 0
+
+    @property
+    def cur(self):
+        return self.toks[self.i]
+
+    def peek(self, k=1):
+        return self.toks[min(self.i + k, len(self.toks) - 1)]
+
+    def advance(self):
+        t = self.toks[self.i]
+        if t.kind != "eof":
+            self.i += 1
+        return t
+
+    def last_end(self):
+        return self.toks[self.i - 1].end
+
+    def accept_kw(self, *words):
+        if self.cur.is_kw(*words):
+            return self.advance()
+        return None
+
+    def expect_kw(self, word):
+        if not self.cur.is_kw(word):
+            raise QueryError(f"expected {word}, found {self.cur.value or 'end of query'!r}")
+        return self.advance()
+
+    def accept_op(self, *ops):
+        if self.cur.kind == "op" and self.cur.value in ops:
+            return self.advance()
+        return None
+
+    def expect_op(self, op):
+        if not self.accept_op(op):
+            raise QueryError(f"expected {op!r}, found {self.cur.value or 'end of query'!r}")
+
+    def is_name(self, tok=None):
+        tok = tok or self.cur
+        return tok.kind == "qid" or (tok.kind == "ident" and tok.value.upper() not in KEYWORDS)
+
+    def name(self):
+        if not self.is_name():
+            raise QueryError(f"expected identifier, found {self.cur.value or 'end of query'!r}")
+        return self.advance().value
+
+    def parse(self):
+        q = {}
+        self.expect_kw("SELECT")
+        q["distinct"] = bool(self.accept_kw("DISTINCT"))
+        q["select"] = [self.select_item()]
+        while self.accept_op(","):
+            q["select"].append(self.select_item())
+        self.expect_kw("FROM")
+        q["from"] = self.table_ref()
+        q["joins"] = []
+        while True:
+            jt = self.join_type()
+            if jt is None:
+                break
+            table = self.table_ref()
+            on = None
+            if jt != "CROSS":
+                self.expect_kw("ON")
+                on = self.bool_expr()
+            q["joins"].append((jt, table, on))
+        q["where"] = self.bool_expr() if self.accept_kw("WHERE") else None
+        q["group"] = []
+        if self.accept_kw("GROUP"):
+            self.expect_kw("BY")
+            q["group"].append(self.operand())
+            while self.accept_op(","):
+                q["group"].append(self.operand())
+        q["having"] = self.bool_expr() if self.accept_kw("HAVING") else None
+        q["order"] = []
+        if self.accept_kw("ORDER"):
+            self.expect_kw("BY")
+            q["order"].append(self.order_item())
+            while self.accept_op(","):
+                q["order"].append(self.order_item())
+        q["limit"] = q["offset"] = None
+        for _ in range(2):
+            if q["limit"] is None and self.accept_kw("LIMIT"):
+                q["limit"] = self.nonneg_int("LIMIT")
+            elif q["offset"] is None and self.accept_kw("OFFSET"):
+                q["offset"] = self.nonneg_int("OFFSET")
+        if self.cur.kind != "eof":
+            raise QueryError(f"unexpected token {self.cur.value!r}")
+        return q
+
+    def nonneg_int(self, what):
+        t = self.advance()
+        if t.kind != "num" or not t.value.isdigit():
+            raise QueryError(f"{what} requires a non-negative integer")
+        return int(t.value)
+
+    def join_type(self):
+        c = self.cur
+        if c.is_kw("JOIN"):
+            self.advance()
+            return "INNER"
+        if c.is_kw("INNER", "CROSS"):
+            self.advance()
+            self.expect_kw("JOIN")
+            return c.value.upper()
+        if c.is_kw("LEFT", "RIGHT", "FULL"):
+            self.advance()
+            self.accept_kw("OUTER")
+            self.expect_kw("JOIN")
+            return c.value.upper()
+        return None
+
+    def table_ref(self):
+        parts = [self.name()]
+        while self.accept_op("."):
+            parts.append(self.name())
+        alias = None
+        if self.accept_kw("AS"):
+            alias = self.name()
+        elif self.is_name():
+            alias = self.advance().value
+        return {"name": ".".join(parts), "alias": alias}
+
+    def select_item(self):
+        if self.accept_op("*"):
+            return {"expr": ("star", None), "alias": None}
+        save = self.i
+        if self.is_name():
+            parts = [self.advance().value]
+            while self.accept_op("."):
+                if self.accept_op("*"):
+                    return {"expr": ("star", ".".join(parts)), "alias": None}
+                if not self.is_name():
+                    break
+                parts.append(self.advance().value)
+        self.i = save
+        start = self.cur.start
+        expr = self.operand()
+        text = self.sql[start:self.last_end()]
+        alias = None
+        if self.accept_kw("AS"):
+            alias = self.advance().value if self.cur.kind == "str" else self.name()
+        elif self.is_name() or self.cur.kind == "str":
+            alias = self.advance().value
+        return {"expr": expr, "alias": alias, "text": text}
+
+    def order_item(self):
+        expr = self.operand()
+        desc = False
+        if self.accept_kw("DESC"):
+            desc = True
+        else:
+            self.accept_kw("ASC")
+        return (expr, desc)
+
+    def bool_expr(self):
+        left = self.and_expr()
+        while self.accept_kw("OR"):
+            left = ("or", left, self.and_expr())
+        return left
+
+    def and_expr(self):
+        left = self.not_expr()
+        while self.accept_kw("AND"):
+            left = ("and", left, self.not_expr())
+        return left
+
+    def not_expr(self):
+        if self.accept_kw("NOT"):
+            return ("not", self.not_expr())
+        return self.predicate()
+
+    def predicate(self):
+        left = self.operand()
+        c = self.cur
+        if c.kind == "op" and c.value in ("=", "==", "!=", "<>", "<", "<=", ">", ">="):
+            self.advance()
+            op = {"==": "=", "<>": "!="}.get(c.value, c.value)
+            return ("cmp", op, left, self.operand())
+        if c.is_kw("NOT") and self.peek().is_kw("LIKE"):
+            self.advance()
+            self.advance()
+            return ("like", left, self.operand(), True)
+        if self.accept_kw("LIKE"):
+            return ("like", left, self.operand(), False)
+        if self.accept_kw("IS"):
+            neg = bool(self.accept_kw("NOT"))
+            self.expect_kw("NULL")
+            return ("isnull", left, neg)
+        return left
+
+    def operand(self):
+        c = self.cur
+        if c.kind == "op" and c.value == "(":
+            self.advance()
+            e = self.bool_expr()
+            self.expect_op(")")
+            return e
+        if c.kind == "str":
+            self.advance()
+            return ("lit", c.value)
+        if c.kind == "op" and c.value in ("-", "+") and self.peek().kind == "num":
+            self.advance()
+            v = parse_cell(self.advance().value)
+            return ("lit", -v if c.value == "-" else v)
+        if c.kind == "num":
+            self.advance()
+            return ("lit", parse_cell(c.value))
+        if c.is_kw("NULL"):
+            self.advance()
+            return ("lit", None)
+        if (c.kind == "ident" and c.value.upper() in AGGREGATES
+                and self.peek().kind == "op" and self.peek().value == "("):
+            start = c.start
+            func = self.advance().value.upper()
+            self.expect_op("(")
+            if self.accept_op("*"):
+                if func != "COUNT":
+                    raise QueryError(f"{func}(*) is not allowed")
+                arg = None
+            else:
+                arg = self.column_ref()
+            self.expect_op(")")
+            return ("agg", func, arg, self.sql[start:self.last_end()])
+        if self.is_name():
+            return self.column_ref()
+        raise QueryError(f"unexpected token {c.value or 'end of query'!r}")
+
+    def column_ref(self):
+        start = self.cur.start
+        parts = [self.name()]
+        while self.accept_op("."):
+            parts.append(self.name())
+        return ("col", tuple(parts), self.sql[start:self.last_end()])
+
+
+# --------------------------------------------------------------------------- data
+
+FORMAT_SUFFIXES = {
+    ".csv": "csv",
+    ".tsv": "tsv",
+    ".tab": "tsv",
+    ".json": "json",
+    ".jsonl": "jsonl",
+    ".ndjson": "jsonl",
+    ".parquet": "parquet",
+    ".pq": "parquet",
+}
+COMPRESSION_SUFFIXES = {".gz": "gz", ".gzip": "gz", ".bz2": "bz2"}
+
+
+def classify_file(fn):
+    """Return (base name, format, compression) or None if not a data file."""
+    lower = fn.lower()
+    comp = None
+    for suf, kind in COMPRESSION_SUFFIXES.items():
+        if lower.endswith(suf):
+            comp = kind
+            fn, lower = fn[: -len(suf)], lower[: -len(suf)]
+            break
+    for suf, kind in FORMAT_SUFFIXES.items():
+        if lower.endswith(suf) and len(fn) > len(suf):
+            return fn[: -len(suf)], kind, comp
+    return None
+
+
+def discover_tables(data_dir):
+    root = Path(data_dir)
+    if not root.is_dir():
+        raise QueryError(f"data directory not found: {data_dir}")
+    tables = {}
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames.sort()
+        for fn in sorted(filenames):
+            info = classify_file(fn)
+            if info is None:
+                continue
+            p = Path(dirpath) / fn
+            if not p.is_file():
+                continue
+            rel = p.relative_to(root)
+            parts = list(rel.parts[:-1]) + [info[0]]
+            name = ".".join(x.replace(".", "_") for x in parts).lower()
+            tables.setdefault(name, []).append((p, info[1], info[2]))
+    return tables
+
+
+def read_bytes(path, comp):
+    if comp == "gz":
+        with gzip.open(path, "rb") as fh:
+            return fh.read()
+    if comp == "bz2":
+        with bz2.open(path, "rb") as fh:
+            return fh.read()
+    with open(path, "rb") as fh:
+        return fh.read()
+
+
+def decode_text(data, path):
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError as e:
+        raise QueryError(f"cannot decode {path} as UTF-8: {e}")
+
+
+def load_delimited(text, path, delimiter):
+    reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
+    header = next(reader, None)
+    if not header or all(h.strip() == "" for h in header):
+        raise QueryError(f"invalid file (no header): {path}")
+    header = [h.strip() for h in header]
+    n = len(header)
+    rows = []
+    for raw in reader:
+        if not raw:
+            continue
+        if len(raw) < n:
+            raw = raw + [""] * (n - len(raw))
+        rows.append(tuple(parse_cell(c) for c in raw[:n]))
+    return header, rows
+
+
+def json_value(v):
+    if v is None:
+        return None
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, int):
+        return v
+    if isinstance(v, float):
+        if math.isnan(v) or math.isinf(v):
+            return None
+        return Decimal(repr(v))
+    if isinstance(v, str):
+        return v
+    return json.dumps(v, ensure_ascii=False)
+
+
+def records_to_table(records, path):
+    header, seen = [], set()
+    for rec in records:
+        if not isinstance(rec, dict):
+            raise QueryError(f"unsupported JSON layout in {path}: expected objects")
+        for k in rec:
+            if k not in seen:
+                seen.add(k)
+                header.append(k)
+    rows = [tuple(json_value(rec.get(k)) for k in header) for rec in records]
+    return header, rows
+
+
+def json_to_table(obj, path):
+    if isinstance(obj, list):
+        return records_to_table(obj, path)
+    if isinstance(obj, dict):
+        # pandas "split" orientation
+        if set(obj) >= {"columns", "data"} and isinstance(obj["columns"], list) \
+                and isinstance(obj["data"], list) and set(obj) <= {"columns", "data", "index"}:
+            header = [str(c) for c in obj["columns"]]
+            rows = []
+            for r in obj["data"]:
+                if not isinstance(r, list):
+                    raise QueryError(f"unsupported JSON layout in {path}")
+                r = list(r) + [None] * (len(header) - len(r))
+                rows.append(tuple(json_value(v) for v in r[: len(header)]))
+            return header, rows
+        values = list(obj.values())
+        if values and all(isinstance(v, list) for v in values):
+            header = list(obj.keys())
+            n = max(len(v) for v in values)
+            rows = [tuple(json_value(col[i]) if i < len(col) else None for col in values)
+                    for i in range(n)]
+            return header, rows
+        if values and all(isinstance(v, dict) for v in values):
+            # pandas "columns" orientation: {col: {index: value}}
+            header = list(obj.keys())
+            index = []
+            seen = set()
+            for v in values:
+                for k in v:
+                    if k not in seen:
+                        seen.add(k)
+                        index.append(k)
+            rows = [tuple(json_value(obj[c].get(i)) for c in header) for i in index]
+            return header, rows
+        return records_to_table([obj], path)
+    raise QueryError(f"unsupported JSON layout in {path}")
+
+
+def load_jsonl(text, path):
+    records = []
+    for lineno, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            records.append(json.loads(line))
+        except json.JSONDecodeError as e:
+            raise QueryError(f"invalid JSON on line {lineno} of {path}: {e}")
+    return records_to_table(records, path)
+
+
+def load_json(text, path):
+    try:
+        obj = json.loads(text)
+    except json.JSONDecodeError:
+        return load_jsonl(text, path)
+    return json_to_table(obj, path)
+
+
+def load_parquet(data, path):
+    try:
+        return read_parquet(data)
+    except ParquetError as e:
+        raise QueryError(f"cannot read parquet file {path}: {e}")
+    except (IndexError, struct.error, KeyError, TypeError, ValueError) as e:
+        raise QueryError(f"cannot read parquet file {path}: corrupt or unsupported ({e})")
+
+
+def load_file(path, fmt, comp):
+    try:
+        data = read_bytes(path, comp)
+    except (OSError, EOFError) as e:
+        raise QueryError(f"cannot read {path}: {e}")
+    if fmt == "parquet":
+        return load_parquet(data, path)
+    text = decode_text(data, path)
+    if fmt == "csv":
+        return load_delimited(text, path, ",")
+    if fmt == "tsv":
+        return load_delimited(text, path, "\t")
+    if fmt == "jsonl":
+        return load_jsonl(text, path)
+    return load_json(text, path)
+
+
+def load_table(files):
+    header, rows, first = None, [], None
+    for path, fmt, comp in files:
+        h, r = load_file(path, fmt, comp)
+        if header is None:
+            header, first = h, path
+        elif h != header:
+            raise QueryError(
+                f"files for the same table have different columns: "
+                f"{first} has {header}, {path} has {h}")
+        rows.extend(r)
+    return header, rows
+
+
+# --------------------------------------------------------------------------- engine
+
+class Schema:
+    def __init__(self):
+        self.cols = []  # (bindings: set of lowercase qualifiers, lowercase name, display)
+
+    def add_table(self, bindings, header):
+        for h in header:
+            self.cols.append((bindings, h.lower(), h))
+
+    def resolve(self, parts, text):
+        col = parts[-1].lower()
+        qual = ".".join(parts[:-1]).lower() if len(parts) > 1 else None
+        matches = [i for i, (b, c, _) in enumerate(self.cols)
+                   if c == col and (qual is None or qual in b)]
+        if not matches:
+            raise QueryError(f"unknown column: {text}")
+        if len(matches) > 1:
+            raise QueryError(f"ambiguous column: {text}")
+        return matches[0]
+
+    def try_resolve(self, parts, text):
+        try:
+            return self.resolve(parts, text)
+        except QueryError:
+            return None
+
+
+def children(e):
+    k = e[0]
+    if k == "cmp":
+        return [e[2], e[3]]
+    if k == "like":
+        return [e[1], e[2]]
+    if k in ("and", "or"):
+        return [e[1], e[2]]
+    if k in ("not", "isnull"):
+        return [e[1]]
+    return []
+
+
+def contains_agg(e):
+    return e[0] == "agg" or any(contains_agg(c) for c in children(e))
+
+
+def free_columns(e, out):
+    """Collect compiled column refs that are not inside aggregate calls."""
+    if e[0] == "col":
+        out.append(e)
+    for c in children(e):
+        free_columns(c, out)
+    return out
+
+
+def compile_expr(e, schema, allow_agg, subst=None):
+    """Resolve column references to row indexes.
+
+    subst: {"priority": {...}} or {"fallback": {...}} mapping lowercase select
+    aliases to compiled select expressions (for ORDER BY / HAVING).
+    """
+    k = e[0]
+    rec = lambda x: compile_expr(x, schema, allow_agg, subst)  # noqa: E731
+    if k == "col":
+        if subst is not None and len(e[1]) == 1:
+            key = e[1][0].lower()
+            if key in subst.get("priority", {}):
+                return subst["priority"][key]
+            if key in subst.get("fallback", {}) and schema.try_resolve(e[1], e[2]) is None:
+                return subst["fallback"][key]
+        return ("col", schema.resolve(e[1], e[2]))
+    if k == "lit":
+        return e
+    if k == "agg":
+        if not allow_agg:
+            raise QueryError(f"aggregate {e[3]} not allowed here")
+        arg = None if e[2] is None else schema.resolve(e[2][1], e[2][2])
+        return ("agg", e[1], arg, e[3])
+    if k == "cmp":
+        return ("cmp", e[1], rec(e[2]), rec(e[3]))
+    if k == "like":
+        return ("like", rec(e[1]), rec(e[2]), e[3])
+    if k in ("and", "or"):
+        return (k, rec(e[1]), rec(e[2]))
+    if k == "not":
+        return ("not", rec(e[1]))
+    if k == "isnull":
+        return ("isnull", rec(e[1]), e[2])
+    raise QueryError(f"unsupported expression {k}")
+
+
+def compute_agg(func, arg, rows):
+    if func == "COUNT":
+        if arg is None:
+            return len(rows)
+        return sum(1 for r in rows if r[arg] is not None)
+    vals = [r[arg] for r in rows if r[arg] is not None]
+    if not vals:
+        return None
+    if func == "SUM":
+        total = 0
+        for v in vals:
+            n = as_number(v)
+            if n is None:
+                raise QueryError(f"SUM over non-numeric value {v!r}")
+            total = total + n
+        return total
+    best = vals[0]
+    for v in vals[1:]:
+        c = compare(v, best)
+        if (func == "MIN" and c < 0) or (func == "MAX" and c > 0):
+            best = v
+    return best
+
+
+class Ctx:
+    """Evaluation context: a representative row, optionally with its group."""
+    __slots__ = ("row", "group", "cache", "out")
+
+    def __init__(self, row, group=None):
+        self.row = row
+        self.group = group
+        self.cache = {}
+        self.out = None
+
+
+def truth(v):
+    if v is None or isinstance(v, bool):
+        return v
+    n = as_number(v)
+    return n is not None and n != 0
+
+
+_CMP = {"=": lambda c: c == 0, "!=": lambda c: c != 0, "<": lambda c: c < 0,
+        "<=": lambda c: c <= 0, ">": lambda c: c > 0, ">=": lambda c: c >= 0}
+
+
+def evaluate(e, ctx):
+    k = e[0]
+    if k == "col":
+        return ctx.row[e[1]]
+    if k == "lit":
+        return e[1]
+    if k == "out":
+        return ctx.out[e[1]]
+    if k == "agg":
+        key = (e[1], e[2])
+        if key not in ctx.cache:
+            rows = ctx.group if ctx.group is not None else [ctx.row]
+            ctx.cache[key] = compute_agg(e[1], e[2], rows)
+        return ctx.cache[key]
+    if k == "cmp":
+        c = compare(evaluate(e[2], ctx), evaluate(e[3], ctx))
+        return None if c is None else _CMP[e[1]](c)
+    if k == "like":
+        v, p = evaluate(e[1], ctx), evaluate(e[2], ctx)
+        if v is None or p is None:
+            return None
+        res = bool(like_to_regex(format_value(p)).match(format_value(v)))
+        return not res if e[3] else res
+    if k == "and":
+        a = truth(evaluate(e[1], ctx))
+        if a is False:
+            return False
+        b = truth(evaluate(e[2], ctx))
+        if b is False:
+            return False
+        return None if (a is None or b is None) else True
+    if k == "or":
+        a = truth(evaluate(e[1], ctx))
+        if a is True:
+            return True
+        b = truth(evaluate(e[2], ctx))
+        if b is True:
+            return True
+        return None if (a is None or b is None) else False
+    if k == "not":
+        a = truth(evaluate(e[1], ctx))
+        return None if a is None else not a
+    if k == "isnull":
+        v = evaluate(e[1], ctx) is None
+        return not v if e[2] else v
+    raise QueryError(f"cannot evaluate {k}")
+
+
+def join_rows(jt, left_rows, right_rows, on, left_width, right_width):
+    eq = None
+    if on is not None and on[0] == "cmp" and on[1] == "=" \
+            and on[2][0] == "col" and on[3][0] == "col":
+        a, b = on[2][1], on[3][1]
+        if a < left_width <= b:
+            eq = (a, b - left_width)
+        elif b < left_width <= a:
+            eq = (b, a - left_width)
+    null_left = (None,) * left_width
+    null_right = (None,) * right_width
+    out = []
+    right_matched = [False] * len(right_rows)
+    if eq is not None:
+        li, ri = eq
+        index = {}
+        for j, r in enumerate(right_rows):
+            if r[ri] is not None:
+                index.setdefault(eq_key(r[ri]), []).append(j)
+        for l in left_rows:
+            hits = [] if l[li] is None else index.get(eq_key(l[li]), [])
+            for j in hits:
+                out.append(l + right_rows[j])
+                right_matched[j] = True
+            if not hits and jt in ("LEFT", "FULL"):
+                out.append(l + null_right)
+    else:
+        for l in left_rows:
+            hit = False
+            for j, r in enumerate(right_rows):
+                combined = l + r
+                if on is None or truth(evaluate(on, Ctx(combined))) is True:
+                    out.append(combined)
+                    right_matched[j] = True
+                    hit = True
+            if not hit and jt in ("LEFT", "FULL"):
+                out.append(l + null_right)
+    if jt in ("RIGHT", "FULL"):
+        for j, r in enumerate(right_rows):
+            if not right_matched[j]:
+                out.append(null_left + r)
+    return out
+
+
+def execute(q, data_dir):
+    tables = discover_tables(data_dir)
+
+    def load(ref):
+        key = ref["name"].lower()
+        if key not in tables:
+            raise QueryError(f"unknown table: {ref['name']}")
+        header, rows = load_table(tables[key])
+        bindings = {ref["alias"].lower()} if ref["alias"] else {key}
+        return bindings, header, rows
+
+    schema = Schema()
+    b, header, rows = load(q["from"])
+    seen = set(b)
+    schema.add_table(b, header)
+    width = len(header)
+    for jt, ref, on in q["joins"]:
+        b2, h2, r2 = load(ref)
+        if b2 & seen:
+            raise QueryError(f"duplicate table name or alias: {ref['alias'] or ref['name']}")
+        seen |= b2
+        schema.add_table(b2, h2)
+        con = compile_expr(on, schema, False) if on is not None else None
+        rows = join_rows(jt, rows, r2, con, width, len(h2))
+        width += len(h2)
+
+    if q["where"] is not None:
+        w = compile_expr(q["where"], schema, False)
+        rows = [r for r in rows if truth(evaluate(w, Ctx(r))) is True]
+
+    items = []  # (output name, compiled expr, raw expr)
+    for it in q["select"]:
+        e = it["expr"]
+        if e[0] == "star":
+            qual = e[1].lower() if e[1] else None
+            found = False
+            for idx, (bind, _c, disp) in enumerate(schema.cols):
+                if qual is None or qual in bind:
+                    items.append((disp, ("col", idx), ("col", (disp,), disp)))
+                    found = True
+            if not found:
+                raise QueryError(f"unknown table in {e[1]}.*")
+            continue
+        if it["alias"] is not None:
+            name = it["alias"]
+        elif e[0] == "col":
+            name = e[1][-1]
+        else:
+            name = it["text"]
+        items.append((name, compile_expr(e, schema, True), e))
+
+    group_exprs = [compile_expr(g, schema, False) for g in q["group"]]
+    for g in group_exprs:
+        if g[0] != "col":
+            raise QueryError("GROUP BY supports column references only")
+    grouped = bool(group_exprs) or q["having"] is not None \
+        or any(contains_agg(raw) for _, _, raw in items)
+
+    alias_map = {}
+    for name, ce, _raw in items:
+        alias_map.setdefault(name.lower(), ce)
+
+    having = None
+    if q["having"] is not None:
+        having = compile_expr(q["having"], schema, True, {"fallback": alias_map})
+    order = []
+    for expr, desc in q["order"]:
+        if expr[0] == "lit" and isinstance(expr[1], int):
+            pos = expr[1]
+            if not 1 <= pos <= len(items):
+                raise QueryError(f"ORDER BY position {pos} out of range")
+            order.append((("out", pos - 1), desc))
+        else:
+            order.append((compile_expr(expr, schema, grouped, {"priority": alias_map}), desc))
+
+    if grouped:
+        group_idx = {g[1] for g in group_exprs}
+
+        def check(ce):
+            for c in free_columns(ce, []):
+                if c[1] not in group_idx:
+                    raise QueryError(
+                        f"column {schema.cols[c[1]][2]} must appear in GROUP BY "
+                        "or be used in an aggregate function")
+        for _n, ce, _r in items:
+            check(ce)
+        if having is not None:
+            check(having)
+        for ce, _d in order:
+            check(ce)
+
+        if group_exprs:
+            groups = {}
+            for r in rows:
+                key = tuple(eq_key(r[g[1]]) for g in group_exprs)
+                groups.setdefault(key, []).append(r)
+            contexts = [Ctx(g[0], g) for g in groups.values()]
+        else:
+            contexts = [Ctx(rows[0] if rows else (None,) * width, rows)]
+        if having is not None:
+            contexts = [c for c in contexts if truth(evaluate(having, c)) is True]
+    else:
+        contexts = [Ctx(r) for r in rows]
+
+    for c in contexts:
+        c.out = tuple(evaluate(ce, c) for _n, ce, _r in items)
+
+    if q["distinct"]:
+        seen_keys, uniq = set(), []
+        for c in contexts:
+            key = tuple(eq_key(v) for v in c.out)
+            if key not in seen_keys:
+                seen_keys.add(key)
+                uniq.append(c)
+        contexts = uniq
+
+    if order:
+        keyed = [(c, [sort_key(evaluate(ce, c)) for ce, _d in order]) for c in contexts]
+        for i in range(len(order) - 1, -1, -1):
+            keyed.sort(key=lambda x, i=i: x[1][i], reverse=order[i][1])
+        contexts = [c for c, _k in keyed]
+
+    contexts = contexts[q["offset"] or 0:]
+    if q["limit"] is not None:
+        contexts = contexts[: q["limit"]]
+
+    return [n for n, _c, _r in items], [c.out for c in contexts]
+
+
+# --------------------------------------------------------------------------- output
+
+def to_markdown(header, rows):
+    def esc(s):
+        return s.replace("|", "\\|").replace("\r", " ").replace("\n", " ")
+    head = [esc(h) for h in header]
+    body = [[esc(format_value(v)) for v in r] for r in rows]
+    widths = [max(3, len(h)) for h in head]
+    for r in body:
+        for i, c in enumerate(r):
+            widths[i] = max(widths[i], len(c))
+    lines = ["| " + " | ".join(h.ljust(widths[i]) for i, h in enumerate(head)) + " |",
+             "|" + "|".join("-" * (w + 2) for w in widths) + "|"]
+    for r in body:
+        lines.append("| " + " | ".join(c.ljust(widths[i]) for i, c in enumerate(r)) + " |")
+    return "\n".join(lines)
+
+
+def write_csv(path, header, rows):
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with open(p, "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(header)
+        for r in rows:
+            w.writerow([format_value(v, null="") for v in r])
+
+
+def read_sql_arg(arg):
+    if "\n" not in arg and len(arg) < 4096:
+        try:
+            p = Path(arg)
+            if p.is_file():
+                return p.read_text(encoding="utf-8-sig")
+        except (OSError, ValueError):
+            pass
+    return arg
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Run read-only SQL over data files.")
+    ap.add_argument("--data", required=True, help="directory containing data files")
+    ap.add_argument("--sql", required=True, help="SQL query or path to a .sql file")
+    ap.add_argument("--out", help="optional path to write the result as CSV")
+    args = ap.parse_args(argv)
+    try:
+        sql = read_sql_arg(args.sql)
+        if not sql.strip():
+            raise QueryError("empty query")
+        header, rows = execute(Parser(sql).parse(), args.data)
+        print(to_markdown(header, rows))
+        if args.out:
+            write_csv(args.out, header, rows)
+    except (QueryError, OSError, UnicodeDecodeError, csv.Error) as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

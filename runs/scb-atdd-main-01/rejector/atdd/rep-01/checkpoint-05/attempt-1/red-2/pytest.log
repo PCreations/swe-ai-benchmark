@@ -1,0 +1,986 @@
+........................................................................ [ 45%]
+.......................................FFFF...F..F.FFFFFFFFFFFFFFFFFFFFF [ 90%]
+FF.FFFFFFF..FF.                                                          [100%]
+=================================== FAILURES ===================================
+____________________ test_rpm_omitted_disables_rpm_limiting ____________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/tmp/pytest-of-pierrec/pytest-0/test_rpm_omitted_disables_rpm_0')
+make_server = <function make_server.<locals>._make at 0x10b6e8e00>
+
+    def test_rpm_omitted_disables_rpm_limiting(tmp_path, make_server):
+        srv = make_server(echo())
+        t = task_base(srv.url)
+        t.pop("rpm", None)
+        start = time.monotonic()
+        proc, out = run(tmp_path, {"task": t}, rows(8))
+        elapsed = time.monotonic() - start
+        assert proc.returncode == 0, proc.stderr
+        assert len(read_jsonl(out)) == 8
+        # with the old 60 rpm default, 8 requests would need ~7 seconds of pacing
+>       assert elapsed < 5, elapsed
+E       AssertionError: 7.135105916066095
+E       assert 7.135105916066095 < 5
+
+tests/acceptance/test_scheduling_cost.py:113: AssertionError
+_______________ test_rpm_sliding_window_allows_burst_then_blocks _______________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/tmp/pytest-of-pierrec/pytest-0/test_rpm_sliding_window_allows0')
+make_server = <function make_server.<locals>._make at 0x10b6ea840>
+
+    def test_rpm_sliding_window_allows_burst_then_blocks(tmp_path, make_server):
+        srv = make_server(echo())
+        t = task_base(srv.url, rate_limits={"rpm": 2})
+        seen = run_briefly(tmp_path, {"task": t}, rows(5), srv, seconds=6.0)
+>       assert seen == 2
+E       assert 5 == 2
+
+tests/acceptance/test_scheduling_cost.py:120: AssertionError
+_________________ test_tpm_blocks_when_token_budget_exhausted __________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/tmp/pytest-of-pierrec/pytest-0/test_tpm_blocks_when_token_bud0')
+make_server = <function make_server.<locals>._make at 0x10b3d8f40>
+
+    def test_tpm_blocks_when_token_budget_exhausted(tmp_path, make_server):
+        srv = make_server(echo({"prompt_tokens": 10, "completion_tokens": 600}))
+        t = task_base(srv.url, rate_limits={"rpm": 600, "tpm": 1000})
+        t["generation"]["max_tokens"] = 600
+        # first request reserves ~603 tokens and records 610; second needs ~603 more
+        seen = run_briefly(tmp_path, {"task": t}, rows(4), srv, seconds=6.0)
+>       assert seen == 1
+E       assert 4 == 1
+
+tests/acceptance/test_scheduling_cost.py:129: AssertionError
+______________________ test_tpm_cli_flag_overrides_config ______________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/tmp/pytest-of-pierrec/pytest-0/test_tpm_cli_flag_overrides_co0')
+make_server = <function make_server.<locals>._make at 0x10b3d9760>
+
+    def test_tpm_cli_flag_overrides_config(tmp_path, make_server):
+        srv = make_server(echo({"prompt_tokens": 10, "completion_tokens": 600}))
+        t = task_base(srv.url, rate_limits={"tpm": 1000000})
+        t["generation"]["max_tokens"] = 600
+        seen = run_briefly(tmp_path, {"task": t}, rows(4), srv, seconds=6.0, extra_args=["--tpm", "1000"])
+>       assert seen == 1
+E       assert 0 == 1
+
+tests/acceptance/test_scheduling_cost.py:137: AssertionError
+_________________________ test_max_concurrent_cli_flag _________________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/tmp/pytest-of-pierrec/pytest-0/test_max_concurrent_cli_flag0')
+make_server = <function make_server.<locals>._make at 0x10b3daa20>
+
+    def test_max_concurrent_cli_flag(tmp_path, make_server):
+        srv = make_server(echo(), delay=0.2)
+        t = task_base(srv.url, rate_limits={"rpm": 6000, "max_concurrent": 8})
+        proc, out = run(tmp_path, {"task": t}, rows(6), extra_args=["--max-concurrent", "1"])
+>       assert proc.returncode == 0, proc.stderr
+E       AssertionError: usage: rejector [-h] {run} ...
+E         rejector: error: unrecognized arguments: --max-concurrent 1
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/venv/bin/pyth...e=1, stdout='', stderr='usage: rejector [-h] {run} ...\nrejector: error: unrecognized arguments: --max-concurrent 1\n').returncode
+
+tests/acceptance/test_scheduling_cost.py:176: AssertionError
+______________________________ test_cost_summary _______________________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/tmp/pytest-of-pierrec/pytest-0/test_cost_summary0')
+make_server = <function make_server.<locals>._make at 0x10b3d9ee0>
+
+    def test_cost_summary(tmp_path, make_server):
+        srv = make_server(echo(USAGE_1K))
+        t = task_base(srv.url, cost=dict(COST, budget=50.0))
+        proc, out = run(tmp_path, {"task": t}, rows(4))
+        assert proc.returncode == 0, proc.stderr
+        s = parse_summary(proc.stdout)
+>       c = s["cost"]
+E       KeyError: 'cost'
+
+tests/acceptance/test_scheduling_cost.py:231: KeyError
+________________________ test_cost_includes_judge_calls ________________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/tmp/pytest-of-pierrec/pytest-0/test_cost_includes_judge_calls0')
+make_server = <function make_server.<locals>._make at 0x10b3dad40>
+
+    def test_cost_includes_judge_calls(tmp_path, make_server):
+        judge_sys = "Judge. Reply with an integer."
+    
+        def responder(body, srv):
+            sysm = body["messages"][0]["content"]
+            if sysm == judge_sys:
+                return 200, "8", {"prompt_tokens": 1000, "completion_tokens": 0}
+            return 200, "an essay", {"prompt_tokens": 1000, "completion_tokens": 0}
+    
+        srv = make_server(responder)
+        t = task_base(
+            srv.url,
+            prompt={"system": "Write.", "user": "{question}"},
+            evaluation={
+                "type": "llm_judge",
+                "judge_prompt": {"system": judge_sys, "user": "Q: {question}\nR: {__response__}"},
+                "threshold": 7,
+                "extract": "first_number",
+            },
+            cost={"prompt_cost_per_1k": 0.01, "completion_cost_per_1k": 0.03},
+        )
+        proc, out = run(tmp_path, {"task": t}, rows(3))
+        assert proc.returncode == 0, proc.stderr
+        assert len(srv.requests) == 6
+>       c = parse_summary(proc.stdout)["cost"]
+E       KeyError: 'cost'
+
+tests/acceptance/test_scheduling_cost.py:271: KeyError
+__________________ test_multitask_cost_defaults_and_override ___________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/tmp/pytest-of-pierrec/pytest-0/test_multitask_cost_defaults_a0')
+make_server = <function make_server.<locals>._make at 0x10b3db1a0>
+
+    def test_multitask_cost_defaults_and_override(tmp_path, make_server):
+        srv = make_server(echo(USAGE_1K))
+        task = {
+            "prompt": {"system": "Solve.", "user": "{question}"},
+            "evaluation": {"type": "exact_match", "answer_field": "answer", "extract": "last_number"},
+        }
+        config = {
+            "defaults": {"api_url": srv.url, "model": "gpt-4", "generation": {"max_tokens": 64},
+                         "rate_limits": {"rpm": 6000}, "cost": dict(COST)},
+            "tasks": {
+                "a": dict(task),
+                # overrides only the prompt rate; completion rate 0.03 inherited
+                "b": dict(task, cost={"prompt_cost_per_1k": 0.0}),
+            },
+        }
+        proc, out = run_multi(tmp_path, config, {"a": rows(2), "b": rows(2)})
+        assert proc.returncode == 0, proc.stderr
+>       c = parse_summary(proc.stdout)["cost"]
+E       KeyError: 'cost'
+
+tests/acceptance/test_scheduling_cost.py:294: KeyError
+_________________ test_budget_exhaustion_stops_and_exits_zero __________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/tmp/pytest-of-pierrec/pytest-0/test_budget_exhaustion_stops_a0')
+make_server = <function make_server.<locals>._make at 0x10b3dbe20>
+
+    def test_budget_exhaustion_stops_and_exits_zero(tmp_path, make_server):
+        srv = make_server(echo(USAGE_1K))
+        t = task_base(srv.url, cost=dict(COST, budget=0.04),
+                      rate_limits={"rpm": 6000, "max_concurrent": 1})
+        data = rows(10)
+        proc, out = run(tmp_path, {"task": t}, data)
+        assert proc.returncode == 0, proc.stderr
+        # call 1 -> $0.025 (< 0.04), call 2 -> $0.05 (>= 0.04): stop
+>       assert len(srv.requests) == 2
+E       AssertionError: assert 10 == 2
+E        +  where 10 = len([{'max_tokens': 64, 'messages': [{'content': 'Solve.', 'role': 'system'}, {'content': 'q 0', 'role': 'user'}], 'model'...content': 'Solve.', 'role': 'system'}, {'content': 'q 5', 'role': 'user'}], 'model': 'gpt-4', 'temperature': 0.0}, ...])
+E        +    where [{'max_tokens': 64, 'messages': [{'content': 'Solve.', 'role': 'system'}, {'content': 'q 0', 'role': 'user'}], 'model'...content': 'Solve.', 'role': 'system'}, {'content': 'q 5', 'role': 'user'}], 'model': 'gpt-4', 'temperature': 0.0}, ...] = <conftest.MockServer object at 0x10b712e70>.requests
+
+tests/acceptance/test_scheduling_cost.py:309: AssertionError
+_____________________________ test_budget_cli_flag _____________________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/tmp/pytest-of-pierrec/pytest-0/test_budget_cli_flag0')
+make_server = <function make_server.<locals>._make at 0x10b3dbec0>
+
+    def test_budget_cli_flag(tmp_path, make_server):
+        srv = make_server(echo(USAGE_1K))
+        t = task_base(srv.url, cost=dict(COST), rate_limits={"rpm": 6000, "max_concurrent": 1})
+        proc, out = run(tmp_path, {"task": t}, rows(10), extra_args=["--budget", "0.06"])
+>       assert proc.returncode == 0, proc.stderr
+E       AssertionError: usage: rejector [-h] {run} ...
+E         rejector: error: unrecognized arguments: --budget 0.06
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/venv/bin/pyth...rncode=1, stdout='', stderr='usage: rejector [-h] {run} ...\nrejector: error: unrecognized arguments: --budget 0.06\n').returncode
+
+tests/acceptance/test_scheduling_cost.py:322: AssertionError
+____________________ test_schema_success_stores_parsed_json ____________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/tmp/pytest-of-pierrec/pytest-0/test_schema_success_stores_par0')
+make_server = <function make_server.<locals>._make at 0x10b3dad40>
+
+    def test_schema_success_stores_parsed_json(tmp_path, make_server):
+        obj = {"code": "def add(a, b): return a + b", "explanation": "Simple addition function"}
+        srv = make_server(fixed({"p": [json.dumps(obj)]}))
+        proc, out = run(tmp_path, {"task": schema_task(srv.url)}, [{"question": "p"}])
+        assert proc.returncode == 0, proc.stderr
+        r = read_jsonl(out)[0]
+>       assert r["output"] == {"code": obj}
+E       assert {'code': '{"c...n function"}'} == {'code': {'co...on function'}}
+E         
+E         Differing items:
+E         {'code': '{"code": "def add(a, b): return a + b", "explanation": "Simple addition function"}'} != {'code': {'code': 'def add(a, b): return a + b', 'explanation': 'Simple addition function'}}
+E         Use -v to get more diff
+
+tests/acceptance/test_scheduling_cost.py:372: AssertionError
+______________________ test_schema_missing_required_field ______________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/tmp/pytest-of-pierrec/pytest-0/test_schema_missing_required_f0')
+make_server = <function make_server.<locals>._make at 0x10b3da980>
+
+    def test_schema_missing_required_field(tmp_path, make_server):
+        srv = make_server(fixed({"p": [json.dumps({"code": "x"})]}))
+        proc, out = run(tmp_path, {"task": schema_task(srv.url)}, [{"question": "p"}])
+        assert proc.returncode == 0, proc.stderr
+        r = read_jsonl(out)[0]
+>       assert r["output"] is None
+E       assert {'code': '{"code": "x"}'} is None
+
+tests/acceptance/test_scheduling_cost.py:382: AssertionError
+_____________________ test_schema_invalid_json_is_failure ______________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/tmp/pytest-of-pierrec/pytest-0/test_schema_invalid_json_is_fa0')
+make_server = <function make_server.<locals>._make at 0x10b3d9bc0>
+
+    def test_schema_invalid_json_is_failure(tmp_path, make_server):
+        srv = make_server(fixed({"p": ["this is not json {"]}))
+        proc, out = run(tmp_path, {"task": schema_task(srv.url)}, [{"question": "p"}])
+        assert proc.returncode == 0, proc.stderr
+        r = read_jsonl(out)[0]
+>       assert r["output"] is None
+E       AssertionError: assert {'code': 'this is not json {'} is None
+
+tests/acceptance/test_scheduling_cost.py:396: AssertionError
+_________________________ test_schema_rules[doc0-True] _________________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/tmp/pytest-of-pierrec/pytest-0/test_schema_rules_doc0_True_0')
+make_server = <function make_server.<locals>._make at 0x10b7482c0>
+doc = {'flag': True, 'kind': 'a', 'name': 'abc', 'ratio': 0.5, ...}
+valid = True
+
+    @pytest.mark.parametrize(
+        "doc,valid",
+        [
+            (GOOD, True),
+            (dict(GOOD, kind="c"), False),            # enum
+            (dict(GOOD, score=11), False),            # maximum
+            (dict(GOOD, score=-1), False),            # minimum
+            (dict(GOOD, score="5"), False),           # type
+            (dict(GOOD, name="a"), False),            # minLength
+            (dict(GOOD, name="abcdef"), False),       # maxLength
+            (dict(GOOD, name="AB1"), False),          # pattern
+            (dict(GOOD, tags=["x", 3]), False),       # items
+            (dict(GOOD, tags="x"), False),            # array type
+            (dict(GOOD, flag="yes"), False),          # boolean type
+            (dict(GOOD, ratio=2), True),              # integer is a number
+            ([1, 2], False),                          # top-level type
+        ],
+    )
+    def test_schema_rules(tmp_path, make_server, doc, valid):
+        srv = make_server(fixed({"p": [json.dumps(doc)]}))
+        t = schema_task(srv.url, output_schema=RULE_SCHEMA)
+        proc, out = run(tmp_path, {"task": t}, [{"question": "p"}])
+        assert proc.returncode == 0, proc.stderr
+        r = read_jsonl(out)[0]
+>       assert r["result"]["schema_valid"] is valid
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost.py:441: KeyError
+________________________ test_schema_rules[doc1-False] _________________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/tmp/pytest-of-pierrec/pytest-0/test_schema_rules_doc1_False_0')
+make_server = <function make_server.<locals>._make at 0x10b6eb920>
+doc = {'flag': True, 'kind': 'c', 'name': 'abc', 'ratio': 0.5, ...}
+valid = False
+
+    @pytest.mark.parametrize(
+        "doc,valid",
+        [
+            (GOOD, True),
+            (dict(GOOD, kind="c"), False),            # enum
+            (dict(GOOD, score=11), False),            # maximum
+            (dict(GOOD, score=-1), False),            # minimum
+            (dict(GOOD, score="5"), False),           # type
+            (dict(GOOD, name="a"), False),            # minLength
+            (dict(GOOD, name="abcdef"), False),       # maxLength
+            (dict(GOOD, name="AB1"), False),          # pattern
+            (dict(GOOD, tags=["x", 3]), False),       # items
+            (dict(GOOD, tags="x"), False),            # array type
+            (dict(GOOD, flag="yes"), False),          # boolean type
+            (dict(GOOD, ratio=2), True),              # integer is a number
+            ([1, 2], False),                          # top-level type
+        ],
+    )
+    def test_schema_rules(tmp_path, make_server, doc, valid):
+        srv = make_server(fixed({"p": [json.dumps(doc)]}))
+        t = schema_task(srv.url, output_schema=RULE_SCHEMA)
+        proc, out = run(tmp_path, {"task": t}, [{"question": "p"}])
+        assert proc.returncode == 0, proc.stderr
+        r = read_jsonl(out)[0]
+>       assert r["result"]["schema_valid"] is valid
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost.py:441: KeyError
+________________________ test_schema_rules[doc2-False] _________________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/tmp/pytest-of-pierrec/pytest-0/test_schema_rules_doc2_False_0')
+make_server = <function make_server.<locals>._make at 0x10b42c040>
+doc = {'flag': True, 'kind': 'a', 'name': 'abc', 'ratio': 0.5, ...}
+valid = False
+
+    @pytest.mark.parametrize(
+        "doc,valid",
+        [
+            (GOOD, True),
+            (dict(GOOD, kind="c"), False),            # enum
+            (dict(GOOD, score=11), False),            # maximum
+            (dict(GOOD, score=-1), False),            # minimum
+            (dict(GOOD, score="5"), False),           # type
+            (dict(GOOD, name="a"), False),            # minLength
+            (dict(GOOD, name="abcdef"), False),       # maxLength
+            (dict(GOOD, name="AB1"), False),          # pattern
+            (dict(GOOD, tags=["x", 3]), False),       # items
+            (dict(GOOD, tags="x"), False),            # array type
+            (dict(GOOD, flag="yes"), False),          # boolean type
+            (dict(GOOD, ratio=2), True),              # integer is a number
+            ([1, 2], False),                          # top-level type
+        ],
+    )
+    def test_schema_rules(tmp_path, make_server, doc, valid):
+        srv = make_server(fixed({"p": [json.dumps(doc)]}))
+        t = schema_task(srv.url, output_schema=RULE_SCHEMA)
+        proc, out = run(tmp_path, {"task": t}, [{"question": "p"}])
+        assert proc.returncode == 0, proc.stderr
+        r = read_jsonl(out)[0]
+>       assert r["result"]["schema_valid"] is valid
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost.py:441: KeyError
+________________________ test_schema_rules[doc3-False] _________________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/tmp/pytest-of-pierrec/pytest-0/test_schema_rules_doc3_False_0')
+make_server = <function make_server.<locals>._make at 0x10b42cb80>
+doc = {'flag': True, 'kind': 'a', 'name': 'abc', 'ratio': 0.5, ...}
+valid = False
+
+    @pytest.mark.parametrize(
+        "doc,valid",
+        [
+            (GOOD, True),
+            (dict(GOOD, kind="c"), False),            # enum
+            (dict(GOOD, score=11), False),            # maximum
+            (dict(GOOD, score=-1), False),            # minimum
+            (dict(GOOD, score="5"), False),           # type
+            (dict(GOOD, name="a"), False),            # minLength
+            (dict(GOOD, name="abcdef"), False),       # maxLength
+            (dict(GOOD, name="AB1"), False),          # pattern
+            (dict(GOOD, tags=["x", 3]), False),       # items
+            (dict(GOOD, tags="x"), False),            # array type
+            (dict(GOOD, flag="yes"), False),          # boolean type
+            (dict(GOOD, ratio=2), True),              # integer is a number
+            ([1, 2], False),                          # top-level type
+        ],
+    )
+    def test_schema_rules(tmp_path, make_server, doc, valid):
+        srv = make_server(fixed({"p": [json.dumps(doc)]}))
+        t = schema_task(srv.url, output_schema=RULE_SCHEMA)
+        proc, out = run(tmp_path, {"task": t}, [{"question": "p"}])
+        assert proc.returncode == 0, proc.stderr
+        r = read_jsonl(out)[0]
+>       assert r["result"]["schema_valid"] is valid
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost.py:441: KeyError
+________________________ test_schema_rules[doc4-False] _________________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/tmp/pytest-of-pierrec/pytest-0/test_schema_rules_doc4_False_0')
+make_server = <function make_server.<locals>._make at 0x10b42d300>
+doc = {'flag': True, 'kind': 'a', 'name': 'abc', 'ratio': 0.5, ...}
+valid = False
+
+    @pytest.mark.parametrize(
+        "doc,valid",
+        [
+            (GOOD, True),
+            (dict(GOOD, kind="c"), False),            # enum
+            (dict(GOOD, score=11), False),            # maximum
+            (dict(GOOD, score=-1), False),            # minimum
+            (dict(GOOD, score="5"), False),           # type
+            (dict(GOOD, name="a"), False),            # minLength
+            (dict(GOOD, name="abcdef"), False),       # maxLength
+            (dict(GOOD, name="AB1"), False),          # pattern
+            (dict(GOOD, tags=["x", 3]), False),       # items
+            (dict(GOOD, tags="x"), False),            # array type
+            (dict(GOOD, flag="yes"), False),          # boolean type
+            (dict(GOOD, ratio=2), True),              # integer is a number
+            ([1, 2], False),                          # top-level type
+        ],
+    )
+    def test_schema_rules(tmp_path, make_server, doc, valid):
+        srv = make_server(fixed({"p": [json.dumps(doc)]}))
+        t = schema_task(srv.url, output_schema=RULE_SCHEMA)
+        proc, out = run(tmp_path, {"task": t}, [{"question": "p"}])
+        assert proc.returncode == 0, proc.stderr
+        r = read_jsonl(out)[0]
+>       assert r["result"]["schema_valid"] is valid
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost.py:441: KeyError
+________________________ test_schema_rules[doc5-False] _________________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/tmp/pytest-of-pierrec/pytest-0/test_schema_rules_doc5_False_0')
+make_server = <function make_server.<locals>._make at 0x10b42d8a0>
+doc = {'flag': True, 'kind': 'a', 'name': 'a', 'ratio': 0.5, ...}, valid = False
+
+    @pytest.mark.parametrize(
+        "doc,valid",
+        [
+            (GOOD, True),
+            (dict(GOOD, kind="c"), False),            # enum
+            (dict(GOOD, score=11), False),            # maximum
+            (dict(GOOD, score=-1), False),            # minimum
+            (dict(GOOD, score="5"), False),           # type
+            (dict(GOOD, name="a"), False),            # minLength
+            (dict(GOOD, name="abcdef"), False),       # maxLength
+            (dict(GOOD, name="AB1"), False),          # pattern
+            (dict(GOOD, tags=["x", 3]), False),       # items
+            (dict(GOOD, tags="x"), False),            # array type
+            (dict(GOOD, flag="yes"), False),          # boolean type
+            (dict(GOOD, ratio=2), True),              # integer is a number
+            ([1, 2], False),                          # top-level type
+        ],
+    )
+    def test_schema_rules(tmp_path, make_server, doc, valid):
+        srv = make_server(fixed({"p": [json.dumps(doc)]}))
+        t = schema_task(srv.url, output_schema=RULE_SCHEMA)
+        proc, out = run(tmp_path, {"task": t}, [{"question": "p"}])
+        assert proc.returncode == 0, proc.stderr
+        r = read_jsonl(out)[0]
+>       assert r["result"]["schema_valid"] is valid
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost.py:441: KeyError
+________________________ test_schema_rules[doc6-False] _________________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/tmp/pytest-of-pierrec/pytest-0/test_schema_rules_doc6_False_0')
+make_server = <function make_server.<locals>._make at 0x10b42e020>
+doc = {'flag': True, 'kind': 'a', 'name': 'abcdef', 'ratio': 0.5, ...}
+valid = False
+
+    @pytest.mark.parametrize(
+        "doc,valid",
+        [
+            (GOOD, True),
+            (dict(GOOD, kind="c"), False),            # enum
+            (dict(GOOD, score=11), False),            # maximum
+            (dict(GOOD, score=-1), False),            # minimum
+            (dict(GOOD, score="5"), False),           # type
+            (dict(GOOD, name="a"), False),            # minLength
+            (dict(GOOD, name="abcdef"), False),       # maxLength
+            (dict(GOOD, name="AB1"), False),          # pattern
+            (dict(GOOD, tags=["x", 3]), False),       # items
+            (dict(GOOD, tags="x"), False),            # array type
+            (dict(GOOD, flag="yes"), False),          # boolean type
+            (dict(GOOD, ratio=2), True),              # integer is a number
+            ([1, 2], False),                          # top-level type
+        ],
+    )
+    def test_schema_rules(tmp_path, make_server, doc, valid):
+        srv = make_server(fixed({"p": [json.dumps(doc)]}))
+        t = schema_task(srv.url, output_schema=RULE_SCHEMA)
+        proc, out = run(tmp_path, {"task": t}, [{"question": "p"}])
+        assert proc.returncode == 0, proc.stderr
+        r = read_jsonl(out)[0]
+>       assert r["result"]["schema_valid"] is valid
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost.py:441: KeyError
+________________________ test_schema_rules[doc7-False] _________________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/tmp/pytest-of-pierrec/pytest-0/test_schema_rules_doc7_False_0')
+make_server = <function make_server.<locals>._make at 0x10b42e660>
+doc = {'flag': True, 'kind': 'a', 'name': 'AB1', 'ratio': 0.5, ...}
+valid = False
+
+    @pytest.mark.parametrize(
+        "doc,valid",
+        [
+            (GOOD, True),
+            (dict(GOOD, kind="c"), False),            # enum
+            (dict(GOOD, score=11), False),            # maximum
+            (dict(GOOD, score=-1), False),            # minimum
+            (dict(GOOD, score="5"), False),           # type
+            (dict(GOOD, name="a"), False),            # minLength
+            (dict(GOOD, name="abcdef"), False),       # maxLength
+            (dict(GOOD, name="AB1"), False),          # pattern
+            (dict(GOOD, tags=["x", 3]), False),       # items
+            (dict(GOOD, tags="x"), False),            # array type
+            (dict(GOOD, flag="yes"), False),          # boolean type
+            (dict(GOOD, ratio=2), True),              # integer is a number
+            ([1, 2], False),                          # top-level type
+        ],
+    )
+    def test_schema_rules(tmp_path, make_server, doc, valid):
+        srv = make_server(fixed({"p": [json.dumps(doc)]}))
+        t = schema_task(srv.url, output_schema=RULE_SCHEMA)
+        proc, out = run(tmp_path, {"task": t}, [{"question": "p"}])
+        assert proc.returncode == 0, proc.stderr
+        r = read_jsonl(out)[0]
+>       assert r["result"]["schema_valid"] is valid
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost.py:441: KeyError
+________________________ test_schema_rules[doc8-False] _________________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/tmp/pytest-of-pierrec/pytest-0/test_schema_rules_doc8_False_0')
+make_server = <function make_server.<locals>._make at 0x10b6e8e00>
+doc = {'flag': True, 'kind': 'a', 'name': 'abc', 'ratio': 0.5, ...}
+valid = False
+
+    @pytest.mark.parametrize(
+        "doc,valid",
+        [
+            (GOOD, True),
+            (dict(GOOD, kind="c"), False),            # enum
+            (dict(GOOD, score=11), False),            # maximum
+            (dict(GOOD, score=-1), False),            # minimum
+            (dict(GOOD, score="5"), False),           # type
+            (dict(GOOD, name="a"), False),            # minLength
+            (dict(GOOD, name="abcdef"), False),       # maxLength
+            (dict(GOOD, name="AB1"), False),          # pattern
+            (dict(GOOD, tags=["x", 3]), False),       # items
+            (dict(GOOD, tags="x"), False),            # array type
+            (dict(GOOD, flag="yes"), False),          # boolean type
+            (dict(GOOD, ratio=2), True),              # integer is a number
+            ([1, 2], False),                          # top-level type
+        ],
+    )
+    def test_schema_rules(tmp_path, make_server, doc, valid):
+        srv = make_server(fixed({"p": [json.dumps(doc)]}))
+        t = schema_task(srv.url, output_schema=RULE_SCHEMA)
+        proc, out = run(tmp_path, {"task": t}, [{"question": "p"}])
+        assert proc.returncode == 0, proc.stderr
+        r = read_jsonl(out)[0]
+>       assert r["result"]["schema_valid"] is valid
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost.py:441: KeyError
+________________________ test_schema_rules[doc9-False] _________________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/tmp/pytest-of-pierrec/pytest-0/test_schema_rules_doc9_False_0')
+make_server = <function make_server.<locals>._make at 0x10b6e8ea0>
+doc = {'flag': True, 'kind': 'a', 'name': 'abc', 'ratio': 0.5, ...}
+valid = False
+
+    @pytest.mark.parametrize(
+        "doc,valid",
+        [
+            (GOOD, True),
+            (dict(GOOD, kind="c"), False),            # enum
+            (dict(GOOD, score=11), False),            # maximum
+            (dict(GOOD, score=-1), False),            # minimum
+            (dict(GOOD, score="5"), False),           # type
+            (dict(GOOD, name="a"), False),            # minLength
+            (dict(GOOD, name="abcdef"), False),       # maxLength
+            (dict(GOOD, name="AB1"), False),          # pattern
+            (dict(GOOD, tags=["x", 3]), False),       # items
+            (dict(GOOD, tags="x"), False),            # array type
+            (dict(GOOD, flag="yes"), False),          # boolean type
+            (dict(GOOD, ratio=2), True),              # integer is a number
+            ([1, 2], False),                          # top-level type
+        ],
+    )
+    def test_schema_rules(tmp_path, make_server, doc, valid):
+        srv = make_server(fixed({"p": [json.dumps(doc)]}))
+        t = schema_task(srv.url, output_schema=RULE_SCHEMA)
+        proc, out = run(tmp_path, {"task": t}, [{"question": "p"}])
+        assert proc.returncode == 0, proc.stderr
+        r = read_jsonl(out)[0]
+>       assert r["result"]["schema_valid"] is valid
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost.py:441: KeyError
+________________________ test_schema_rules[doc10-False] ________________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/tmp/pytest-of-pierrec/pytest-0/test_schema_rules_doc10_False_0')
+make_server = <function make_server.<locals>._make at 0x10b3d9580>
+doc = {'flag': 'yes', 'kind': 'a', 'name': 'abc', 'ratio': 0.5, ...}
+valid = False
+
+    @pytest.mark.parametrize(
+        "doc,valid",
+        [
+            (GOOD, True),
+            (dict(GOOD, kind="c"), False),            # enum
+            (dict(GOOD, score=11), False),            # maximum
+            (dict(GOOD, score=-1), False),            # minimum
+            (dict(GOOD, score="5"), False),           # type
+            (dict(GOOD, name="a"), False),            # minLength
+            (dict(GOOD, name="abcdef"), False),       # maxLength
+            (dict(GOOD, name="AB1"), False),          # pattern
+            (dict(GOOD, tags=["x", 3]), False),       # items
+            (dict(GOOD, tags="x"), False),            # array type
+            (dict(GOOD, flag="yes"), False),          # boolean type
+            (dict(GOOD, ratio=2), True),              # integer is a number
+            ([1, 2], False),                          # top-level type
+        ],
+    )
+    def test_schema_rules(tmp_path, make_server, doc, valid):
+        srv = make_server(fixed({"p": [json.dumps(doc)]}))
+        t = schema_task(srv.url, output_schema=RULE_SCHEMA)
+        proc, out = run(tmp_path, {"task": t}, [{"question": "p"}])
+        assert proc.returncode == 0, proc.stderr
+        r = read_jsonl(out)[0]
+>       assert r["result"]["schema_valid"] is valid
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost.py:441: KeyError
+________________________ test_schema_rules[doc11-True] _________________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/tmp/pytest-of-pierrec/pytest-0/test_schema_rules_doc11_True_0')
+make_server = <function make_server.<locals>._make at 0x10b3daf20>
+doc = {'flag': True, 'kind': 'a', 'name': 'abc', 'ratio': 2, ...}, valid = True
+
+    @pytest.mark.parametrize(
+        "doc,valid",
+        [
+            (GOOD, True),
+            (dict(GOOD, kind="c"), False),            # enum
+            (dict(GOOD, score=11), False),            # maximum
+            (dict(GOOD, score=-1), False),            # minimum
+            (dict(GOOD, score="5"), False),           # type
+            (dict(GOOD, name="a"), False),            # minLength
+            (dict(GOOD, name="abcdef"), False),       # maxLength
+            (dict(GOOD, name="AB1"), False),          # pattern
+            (dict(GOOD, tags=["x", 3]), False),       # items
+            (dict(GOOD, tags="x"), False),            # array type
+            (dict(GOOD, flag="yes"), False),          # boolean type
+            (dict(GOOD, ratio=2), True),              # integer is a number
+            ([1, 2], False),                          # top-level type
+        ],
+    )
+    def test_schema_rules(tmp_path, make_server, doc, valid):
+        srv = make_server(fixed({"p": [json.dumps(doc)]}))
+        t = schema_task(srv.url, output_schema=RULE_SCHEMA)
+        proc, out = run(tmp_path, {"task": t}, [{"question": "p"}])
+        assert proc.returncode == 0, proc.stderr
+        r = read_jsonl(out)[0]
+>       assert r["result"]["schema_valid"] is valid
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost.py:441: KeyError
+________________________ test_schema_rules[doc12-False] ________________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/tmp/pytest-of-pierrec/pytest-0/test_schema_rules_doc12_False_0')
+make_server = <function make_server.<locals>._make at 0x10b3da5c0>, doc = [1, 2]
+valid = False
+
+    @pytest.mark.parametrize(
+        "doc,valid",
+        [
+            (GOOD, True),
+            (dict(GOOD, kind="c"), False),            # enum
+            (dict(GOOD, score=11), False),            # maximum
+            (dict(GOOD, score=-1), False),            # minimum
+            (dict(GOOD, score="5"), False),           # type
+            (dict(GOOD, name="a"), False),            # minLength
+            (dict(GOOD, name="abcdef"), False),       # maxLength
+            (dict(GOOD, name="AB1"), False),          # pattern
+            (dict(GOOD, tags=["x", 3]), False),       # items
+            (dict(GOOD, tags="x"), False),            # array type
+            (dict(GOOD, flag="yes"), False),          # boolean type
+            (dict(GOOD, ratio=2), True),              # integer is a number
+            ([1, 2], False),                          # top-level type
+        ],
+    )
+    def test_schema_rules(tmp_path, make_server, doc, valid):
+        srv = make_server(fixed({"p": [json.dumps(doc)]}))
+        t = schema_task(srv.url, output_schema=RULE_SCHEMA)
+        proc, out = run(tmp_path, {"task": t}, [{"question": "p"}])
+        assert proc.returncode == 0, proc.stderr
+        r = read_jsonl(out)[0]
+>       assert r["result"]["schema_valid"] is valid
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost.py:441: KeyError
+______________________ test_schema_runs_before_evaluation ______________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/tmp/pytest-of-pierrec/pytest-0/test_schema_runs_before_evalua0')
+make_server = <function make_server.<locals>._make at 0x10b42efc0>
+
+    def test_schema_runs_before_evaluation(tmp_path, make_server):
+        good = json.dumps({"code": "x", "explanation": "answer 5"})
+        wrong = json.dumps({"code": "x", "explanation": "answer 4"})
+        bad = json.dumps({"code": "x", "note": "answer 5"})
+        srv = make_server(fixed({"a": [good], "b": [wrong], "c": [bad]}))
+        t = schema_task(srv.url, evaluation={"type": "exact_match", "answer_field": "answer",
+                                             "extract": "last_number"})
+        data = [{"question": q, "answer": "5"} for q in "abc"]
+        proc, out = run(tmp_path, {"task": t}, data)
+        assert proc.returncode == 0, proc.stderr
+        res = read_jsonl(out)
+        assert res[0]["result"]["passed"] is True
+>       assert res[0]["result"]["schema_valid"] is True
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost.py:462: KeyError
+___________________ test_rejection_with_schema_only_retries ____________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/tmp/pytest-of-pierrec/pytest-0/test_rejection_with_schema_onl0')
+make_server = <function make_server.<locals>._make at 0x10b42e020>
+
+    def test_rejection_with_schema_only_retries(tmp_path, make_server):
+        good = {"code": "y", "explanation": "ok"}
+        srv = make_server(fixed({"p": ["not json", json.dumps({"code": "y"}), json.dumps(good)],
+                                 "q": ["nope"]}))
+        t = schema_task(srv.url, generation={"scheme": "rejection", "temperature": 0.8, "n": 3,
+                                             "max_tokens": 64})
+        proc, out = run(tmp_path, {"task": t}, [{"question": "p"}, {"question": "q"}])
+>       assert proc.returncode == 0, proc.stderr
+E       AssertionError: error: evaluation is required for scheme 'rejection'
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/venv/bin/pyth..._schema_onl0/results.jsonl'], returncode=1, stdout='', stderr="error: evaluation is required for scheme 'rejection'\n").returncode
+
+tests/acceptance/test_scheduling_cost.py:478: AssertionError
+_________________ test_resume_skips_completed_rows_and_appends _________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/tmp/pytest-of-pierrec/pytest-0/test_resume_skips_completed_ro0')
+make_server = <function make_server.<locals>._make at 0x10b42db20>
+
+    def test_resume_skips_completed_rows_and_appends(tmp_path, make_server):
+        srv = make_server(echo())
+        data = rows(5)
+        out = tmp_path / "results.jsonl"
+        prior = prior_line(data[0]) + prior_line(data[1])
+        out.write_text(prior)
+        proc, out = run(tmp_path, {"task": task_base(srv.url)}, data, extra_args=["--resume"], out=out)
+>       assert proc.returncode == 0, proc.stderr
+E       AssertionError: usage: rejector [-h] {run} ...
+E         rejector: error: unrecognized arguments: --resume
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/venv/bin/pyth... returncode=1, stdout='', stderr='usage: rejector [-h] {run} ...\nrejector: error: unrecognized arguments: --resume\n').returncode
+
+tests/acceptance/test_scheduling_cost.py:505: AssertionError
+______________ test_resume_without_existing_output_processes_all _______________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/tmp/pytest-of-pierrec/pytest-0/test_resume_without_existing_o0')
+make_server = <function make_server.<locals>._make at 0x10b42ce00>
+
+    def test_resume_without_existing_output_processes_all(tmp_path, make_server):
+        srv = make_server(echo())
+        data = rows(3)
+        proc, out = run(tmp_path, {"task": task_base(srv.url)}, data, extra_args=["--resume"])
+>       assert proc.returncode == 0, proc.stderr
+E       AssertionError: usage: rejector [-h] {run} ...
+E         rejector: error: unrecognized arguments: --resume
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/venv/bin/pyth... returncode=1, stdout='', stderr='usage: rejector [-h] {run} ...\nrejector: error: unrecognized arguments: --resume\n').returncode
+
+tests/acceptance/test_scheduling_cost.py:534: AssertionError
+__________________ test_resume_fully_complete_makes_no_calls ___________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/tmp/pytest-of-pierrec/pytest-0/test_resume_fully_complete_mak0')
+make_server = <function make_server.<locals>._make at 0x10b42f060>
+
+    def test_resume_fully_complete_makes_no_calls(tmp_path, make_server):
+        srv = make_server(echo())
+        data = rows(2)
+        out = tmp_path / "results.jsonl"
+        out.write_text(prior_line(data[0]) + prior_line(data[1]))
+        proc, out = run(tmp_path, {"task": task_base(srv.url)}, data, extra_args=["--resume"], out=out)
+>       assert proc.returncode == 0, proc.stderr
+E       AssertionError: usage: rejector [-h] {run} ...
+E         rejector: error: unrecognized arguments: --resume
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/venv/bin/pyth... returncode=1, stdout='', stderr='usage: rejector [-h] {run} ...\nrejector: error: unrecognized arguments: --resume\n').returncode
+
+tests/acceptance/test_scheduling_cost.py:546: AssertionError
+________________________ test_resume_multitask_per_file ________________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/tmp/pytest-of-pierrec/pytest-0/test_resume_multitask_per_file0')
+make_server = <function make_server.<locals>._make at 0x10b42f420>
+
+    def test_resume_multitask_per_file(tmp_path, make_server):
+        srv = make_server(echo())
+        task = {
+            "prompt": {"system": "Solve.", "user": "{question}"},
+            "evaluation": {"type": "exact_match", "answer_field": "answer", "extract": "last_number"},
+            "output_field": "solution",
+        }
+        config = {"defaults": {"api_url": srv.url, "model": "gpt-4", "generation": {"max_tokens": 64}},
+                  "tasks": {"a": dict(task), "b": dict(task)}}
+        a_rows = [{"question": "a %d" % i, "answer": str(i)} for i in range(4)]
+        b_rows = [{"question": "b %d" % i, "answer": str(i)} for i in range(3)]
+        outdir = tmp_path / "results"
+        outdir.mkdir()
+        (outdir / "a.jsonl").write_text(prior_line(a_rows[0]) + prior_line(a_rows[1]) + prior_line(a_rows[2]))
+        (outdir / "b.jsonl").write_text(prior_line(b_rows[0]))
+        proc, out = run_multi(tmp_path, config, {"a": a_rows, "b": b_rows}, extra_args=["--resume"])
+>       assert proc.returncode == 0, proc.stderr
+E       AssertionError: usage: rejector [-h] {run} ...
+E         rejector: error: unrecognized arguments: --resume
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/venv/bin/pyth... returncode=1, stdout='', stderr='usage: rejector [-h] {run} ...\nrejector: error: unrecognized arguments: --resume\n').returncode
+
+tests/acceptance/test_scheduling_cost.py:570: AssertionError
+____________ test_resume_reprocesses_incomplete_multi_solution_row _____________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/tmp/pytest-of-pierrec/pytest-0/test_resume_reprocesses_incomp0')
+make_server = <function make_server.<locals>._make at 0x10b42fa60>
+
+    def test_resume_reprocesses_incomplete_multi_solution_row(tmp_path, make_server):
+        srv = make_server(echo())
+        t = task_base(srv.url, num_solutions=2,
+                      generation={"scheme": "rejection", "temperature": 0.8, "n": 3, "max_tokens": 64})
+        data = rows(3)
+    
+        def multi_line(row, passed):
+            return json.dumps({
+                "input": row,
+                "output": [{"solution": "#### " + row["answer"], "icl_setup": None}] * passed,
+                "result": {"passed": passed, "failed": 0, "attempts": passed},
+                "meta": [],
+            }) + "\n"
+    
+        out = tmp_path / "results.jsonl"
+        out.write_text(multi_line(data[0], 2) + multi_line(data[1], 1))
+        proc, out = run(tmp_path, {"task": t}, data, extra_args=["--resume"], out=out)
+>       assert proc.returncode == 0, proc.stderr
+E       AssertionError: usage: rejector [-h] {run} ...
+E         rejector: error: unrecognized arguments: --resume
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/venv/bin/pyth... returncode=1, stdout='', stderr='usage: rejector [-h] {run} ...\nrejector: error: unrecognized arguments: --resume\n').returncode
+
+tests/acceptance/test_scheduling_cost.py:595: AssertionError
+______________________ test_dry_run_single_task_estimate _______________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/tmp/pytest-of-pierrec/pytest-0/test_dry_run_single_task_estim0')
+make_server = <function make_server.<locals>._make at 0x10b42c860>
+
+    def test_dry_run_single_task_estimate(tmp_path, make_server):
+        srv = make_server(echo())
+        t = task_base(srv.url, rate_limits={"rpm": 60}, cost=dict(COST))
+        t["generation"]["max_tokens"] = 100
+        out = tmp_path / "results.jsonl"
+        proc, _ = run(tmp_path, {"task": t}, dry_rows(30), extra_args=["--dry-run"], out=out)
+>       assert proc.returncode == 0, proc.stderr
+E       AssertionError: usage: rejector [-h] {run} ...
+E         rejector: error: unrecognized arguments: --dry-run
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/venv/bin/pyth...returncode=1, stdout='', stderr='usage: rejector [-h] {run} ...\nrejector: error: unrecognized arguments: --dry-run\n').returncode
+
+tests/acceptance/test_scheduling_cost.py:624: AssertionError
+______________________ test_dry_run_rejection_time_uses_n ______________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/tmp/pytest-of-pierrec/pytest-0/test_dry_run_rejection_time_us0')
+make_server = <function make_server.<locals>._make at 0x10b7cb560>
+
+    def test_dry_run_rejection_time_uses_n(tmp_path, make_server):
+        srv = make_server(echo())
+        t = task_base(srv.url, rate_limits={"rpm": 60},
+                      generation={"scheme": "rejection", "temperature": 0.8, "n": 4, "max_tokens": 50})
+        proc, _ = run(tmp_path, {"task": t}, dry_rows(30), extra_args=["--dry-run"])
+>       assert proc.returncode == 0, proc.stderr
+E       AssertionError: usage: rejector [-h] {run} ...
+E         rejector: error: unrecognized arguments: --dry-run
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/venv/bin/pyth...returncode=1, stdout='', stderr='usage: rejector [-h] {run} ...\nrejector: error: unrecognized arguments: --dry-run\n').returncode
+
+tests/acceptance/test_scheduling_cost.py:647: AssertionError
+____________________________ test_dry_run_multitask ____________________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/tmp/pytest-of-pierrec/pytest-0/test_dry_run_multitask0')
+make_server = <function make_server.<locals>._make at 0x10a8cb7e0>
+
+    def test_dry_run_multitask(tmp_path, make_server):
+        srv = make_server(echo())
+        task = {
+            "prompt": {"system": "Solve.", "user": "{question}"},
+            "evaluation": {"type": "exact_match", "answer_field": "answer", "extract": "last_number"},
+        }
+        config = {
+            "defaults": {"api_url": srv.url, "model": "gpt-4", "generation": {"max_tokens": 10},
+                         "rate_limits": {"rpm": 60}, "cost": dict(COST)},
+            "tasks": {"a": dict(task), "b": dict(task)},
+        }
+        proc, _ = run_multi(tmp_path, config, {"a": dry_rows(4), "b": dry_rows(6)},
+                            extra_args=["--dry-run"])
+>       assert proc.returncode == 0, proc.stderr
+E       AssertionError: usage: rejector [-h] {run} ...
+E         rejector: error: unrecognized arguments: --dry-run
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/venv/bin/pyth...returncode=1, stdout='', stderr='usage: rejector [-h] {run} ...\nrejector: error: unrecognized arguments: --dry-run\n').returncode
+
+tests/acceptance/test_scheduling_cost.py:667: AssertionError
+_______________________ test_progress_with_eval_and_cost _______________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/tmp/pytest-of-pierrec/pytest-0/test_progress_with_eval_and_co0')
+make_server = <function make_server.<locals>._make at 0x10a93dd00>
+
+    def test_progress_with_eval_and_cost(tmp_path, make_server):
+        srv = make_server(echo(USAGE_1K))
+        t = task_base(srv.url, cost=dict(COST))
+        proc, out = run(tmp_path, {"task": t}, rows(10), extra_args=["--progress"])
+>       assert proc.returncode == 0, proc.stderr
+E       AssertionError: usage: rejector [-h] {run} ...
+E         rejector: error: unrecognized arguments: --progress
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/venv/bin/pyth...eturncode=1, stdout='', stderr='usage: rejector [-h] {run} ...\nrejector: error: unrecognized arguments: --progress\n').returncode
+
+tests/acceptance/test_scheduling_cost.py:711: AssertionError
+______________________ test_progress_without_eval_or_cost ______________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/tmp/pytest-of-pierrec/pytest-0/test_progress_without_eval_or_0')
+make_server = <function make_server.<locals>._make at 0x10a93e200>
+
+    def test_progress_without_eval_or_cost(tmp_path, make_server):
+        srv = make_server(echo())
+        t = task_base(srv.url)
+        del t["evaluation"]
+        proc, out = run(tmp_path, {"task": t}, rows(10), extra_args=["--progress"])
+>       assert proc.returncode == 0, proc.stderr
+E       AssertionError: usage: rejector [-h] {run} ...
+E         rejector: error: unrecognized arguments: --progress
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/venv/bin/pyth...eturncode=1, stdout='', stderr='usage: rejector [-h] {run} ...\nrejector: error: unrecognized arguments: --progress\n').returncode
+
+tests/acceptance/test_scheduling_cost.py:731: AssertionError
+- generated xml file: /var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/junit.xml -
+=========================== short test summary info ============================
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/ws/test_scheduling_cost.py::test_rpm_omitted_disables_rpm_limiting
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/ws/test_scheduling_cost.py::test_rpm_sliding_window_allows_burst_then_blocks
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/ws/test_scheduling_cost.py::test_tpm_blocks_when_token_budget_exhausted
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/ws/test_scheduling_cost.py::test_tpm_cli_flag_overrides_config
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/ws/test_scheduling_cost.py::test_max_concurrent_cli_flag
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/ws/test_scheduling_cost.py::test_cost_summary
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/ws/test_scheduling_cost.py::test_cost_includes_judge_calls
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/ws/test_scheduling_cost.py::test_multitask_cost_defaults_and_override
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/ws/test_scheduling_cost.py::test_budget_exhaustion_stops_and_exits_zero
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/ws/test_scheduling_cost.py::test_budget_cli_flag
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/ws/test_scheduling_cost.py::test_schema_success_stores_parsed_json
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/ws/test_scheduling_cost.py::test_schema_missing_required_field
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/ws/test_scheduling_cost.py::test_schema_invalid_json_is_failure
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/ws/test_scheduling_cost.py::test_schema_rules[doc0-True]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/ws/test_scheduling_cost.py::test_schema_rules[doc1-False]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/ws/test_scheduling_cost.py::test_schema_rules[doc2-False]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/ws/test_scheduling_cost.py::test_schema_rules[doc3-False]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/ws/test_scheduling_cost.py::test_schema_rules[doc4-False]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/ws/test_scheduling_cost.py::test_schema_rules[doc5-False]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/ws/test_scheduling_cost.py::test_schema_rules[doc6-False]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/ws/test_scheduling_cost.py::test_schema_rules[doc7-False]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/ws/test_scheduling_cost.py::test_schema_rules[doc8-False]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/ws/test_scheduling_cost.py::test_schema_rules[doc9-False]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/ws/test_scheduling_cost.py::test_schema_rules[doc10-False]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/ws/test_scheduling_cost.py::test_schema_rules[doc11-True]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/ws/test_scheduling_cost.py::test_schema_rules[doc12-False]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/ws/test_scheduling_cost.py::test_schema_runs_before_evaluation
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/ws/test_scheduling_cost.py::test_rejection_with_schema_only_retries
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/ws/test_scheduling_cost.py::test_resume_skips_completed_rows_and_appends
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/ws/test_scheduling_cost.py::test_resume_without_existing_output_processes_all
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/ws/test_scheduling_cost.py::test_resume_fully_complete_makes_no_calls
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/ws/test_scheduling_cost.py::test_resume_multitask_per_file
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/ws/test_scheduling_cost.py::test_resume_reprocesses_incomplete_multi_solution_row
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/ws/test_scheduling_cost.py::test_dry_run_single_task_estimate
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/ws/test_scheduling_cost.py::test_dry_run_rejection_time_uses_n
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/ws/test_scheduling_cost.py::test_dry_run_multitask
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/ws/test_scheduling_cost.py::test_progress_with_eval_and_cost
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkzccpoh/ws/test_scheduling_cost.py::test_progress_without_eval_or_cost
+38 failed, 121 passed in 183.65s (0:03:03)

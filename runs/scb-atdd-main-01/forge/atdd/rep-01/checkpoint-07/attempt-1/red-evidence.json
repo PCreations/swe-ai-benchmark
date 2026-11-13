@@ -1,0 +1,2366 @@
+{
+  "agent_explanation": "I've written the acceptance tests for this checkpoint. As expected, every test fails against the current code, because it doesn't implement revision negotiation yet. I didn't touch anything outside `tests/acceptance/`.\n\n## Changes to the old tests\nThe spec says every non-`version` response now carries a `revision` field and every list comes wrapped in an object (for example `{\"revision\":\"1.0\",\"blueprints\":[...]}`). That changes the shape of almost every response the old tests check, so I updated them in one central place rather than editing assertions file by file:\n\n- **`conftest.py`**: added a `legacy_view()` helper. It checks that `revision == \"1.0\"` is present (old tests never pass `--revision`), removes it, and turns a list wrapped under one of `blueprints/allocations/units/modules/tags/capabilities` back into a plain array. If the envelope is missing, the test gets `None` and fails.\n- **Each test file's result class** now keeps the full parsed response in `.raw` and sets `.json = legacy_view(...)`. None of the old assertions changed.\n\n**Check that the adapter is correct:** I ran the 308 old tests against a temporary copy of `forge.py` patched only to add the envelope. All 308 passed, so the update keeps their original meaning. Against the real, unchanged code they now fail, because the envelope is missing.\n\n## New tests: `tests/acceptance/test_revision.py` (66 tests)\nEvery new test fails for the intended behavioural reason:\n\n- **`version`**: should return exactly `{\"max_revision\":\"1.2\",\"min_revision\":\"1.0\"}` with no `revision` field, even when `--revision` is given. It fails now because `version` is rejected as an unknown command (`validation_error`).\n- **Negotiation**: the default is `1.0`; `latest` becomes `1.2`; leading zeros are normalised (`01.002` \u2192 `1.2`, `1.01` \u2192 `1.1`); the flag works before or after the resource. These fail because `--revision` is rejected as an unexpected argument and responses have no `revision`.\n- **`parse_error`** (14 bad values such as `abc`, `1`, `-1.0`, `1.2.3`, `\"\"`, plus `--revision` with no value) and **`unsupported_revision`** (`0.9`, `2.0`, `1.3`, `1.10`, `001.003`, and others): the error's `revision` should be `\"1.0\"`, and a rejected create shouldn't save anything. Today these come back as `validation_error`.\n- **Response shape**: success, error and action responses carry the negotiated revision. Every list command, plus `allocation create` and `ledger capabilities`, uses the right wrapper key, including when the list is empty. These fail because responses are raw objects and arrays.\n- **Blueprint get by name**: at 1.0/1.1 a name gives `revision_too_low` with `blueprint get-by-name` in the error detail, even if the name doesn't exist. At 1.2 it finds the blueprint or returns `not_found`. Lookup by UUID works at every revision. An uppercase UUID counts as a name. These fail because there's no name lookup or gating.\n- **`tenant_id`**: in a bind below 1.1 it gives `revision_too_low` and leaves the allocation unchanged. At 1.1 and above it's stored on the affected allocations, and other allocations show `null`. Get and list show the field only at 1.1+, and the allocation fields are exactly as before at 1.0. These fail because the field isn't handled.\n\n## Assumptions the spec doesn't settle\n- `--revision` is accepted anywhere on the command line, like `--data-dir`.\n- `version` still gets `--data-dir`, as all the other commands do.\n- For `revision_too_low`, I only check that the feature description appears somewhere in `detail`, not the exact wording.",
+  "production_sha256": "85f33956c18364570db4761a37636dde7703f0f00c710c5a2d7bb7ea1ce8456f",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 66 (66 failed for a behavioral reason, 0 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 308 (0 passed).\n- test_revision::test_version_exact_shape \u2014 failed (behavioral): AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"usage: forge.py --data-dir <path> <blueprint <create|list|...e> | ledger capabilitie\n- test_revision::test_version_ignores_revision_and_has_no_revision_field[1.0] \u2014 failed (behavioral): AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"usage: forge.py --data-dir <path> <blueprint <create|list|...e> | ledger capabilitie\n- test_revision::test_version_ignores_revision_and_has_no_revision_field[1.1] \u2014 failed (behavioral): AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"usage: forge.py --data-dir <path> <blueprint <create|list|...e> | ledger capabilitie\n- test_revision::test_version_ignores_revision_and_has_no_revision_field[1.2] \u2014 failed (behavioral): AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"usage: forge.py --data-dir <path> <blueprint <create|list|...e> | ledger capabilitie\n- test_revision::test_version_ignores_revision_and_has_no_revision_field[latest] \u2014 failed (behavioral): AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"usage: forge.py --data-dir <path> <blueprint <create|list|...e> | ledger capabilitie\n- test_revision::test_default_revision_is_1_0 \u2014 failed (behavioral): AssertionError: R(code=0, stdout='{\"uuid\": \"94c7cfb0-45a2-4c8d-aa16-1c956fef114c\", \"name\": \"bp\", \"requirement_sets\": [{\"resource_type\": \"gpu\", \"resource_count\":\n- test_revision::test_revision_negotiated_and_normalized[1.0-1.0] \u2014 failed (behavioral): AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 1.0\"]}\n- test_revision::test_revision_negotiated_and_normalized[1.1-1.1] \u2014 failed (behavioral): AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 1.1\"]}\n- test_revision::test_revision_negotiated_and_normalized[1.2-1.2] \u2014 failed (behavioral): AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 1.2\"]}\n- test_revision::test_revision_negotiated_and_normalized[latest-1.2] \u2014 failed (behavioral): AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision latest\"]}\n- test_revision::test_revision_negotiated_and_normalized[01.002-1.2] \u2014 failed (behavioral): AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 01.002\"]}\n- test_revision::test_revision_negotiated_and_normalized[1.01-1.1] \u2014 failed (behavioral): AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 1.01\"]}\n- test_revision::test_revision_negotiated_and_normalized[001.0-1.0] \u2014 failed (behavioral): AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 001.0\"]}\n- test_revision::test_revision_negotiated_and_normalized[1.00-1.0] \u2014 failed (behavioral): AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 1.00\"]}\n- test_revision::test_revision_flag_before_resource \u2014 failed (behavioral): AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"usage: forge.py --data-dir <path> <blueprint <create|list|...e> | ledger capabilitie\n- test_revision::test_create_at_revision_1_2 \u2014 failed (behavioral): AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 1.2\"]}\n- test_revision::test_unparseable_revision_is_parse_error[abc] \u2014 failed (behavioral): AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision abc\"]}\n- test_revision::test_unparseable_revision_is_parse_error[1] \u2014 failed (behavioral): AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 1\"]}\n- test_revision::test_unparseable_revision_is_parse_error[1.] \u2014 failed (behavioral): AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 1.\"]}\n- test_revision::test_unparseable_revision_is_parse_error[.1] \u2014 failed (behavioral): AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision .1\"]}\n- test_revision::test_unparseable_revision_is_parse_error[-1.0] \u2014 failed (behavioral): AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision -1.0\"]}\n- test_revision::test_unparseable_revision_is_parse_error[1.-1] \u2014 failed (behavioral): AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 1.-1\"]}\n- test_revision::test_unparseable_revision_is_parse_error[1.2.3] \u2014 failed (behavioral): AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 1.2.3\"]}\n- test_revision::test_unparseable_revision_is_parse_error[a.b] \u2014 failed (behavioral): AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision a.b\"]}\n- test_revision::test_unparseable_revision_is_parse_error[1.x] \u2014 failed (behavioral): AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 1.x\"]}\n- test_revision::test_unparseable_revision_is_parse_error[x.1] \u2014 failed (behavioral): AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision x.1\"]}\n- test_revision::test_unparseable_revision_is_parse_error[] \u2014 failed (behavioral): AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision \"]}\n- test_revision::test_unparseable_revision_is_parse_error[LATEST] \u2014 failed (behavioral): AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision LATEST\"]}\n- test_revision::test_unparseable_revision_is_parse_error[1,2] \u2014 failed (behavioral): AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 1,2\"]}\n- test_revision::test_unparseable_revision_is_parse_error[v1.2] \u2014 failed (behavioral): AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision v1.2\"]}\n- test_revision::test_revision_flag_without_value_is_parse_error \u2014 failed (behavioral): AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision\"]}\n- test_revision::test_out_of_range_revision_is_unsupported[0.9] \u2014 failed (behavioral): AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 0.9\"]}\n- test_revision::test_out_of_range_revision_is_unsupported[0.0] \u2014 failed (behavioral): AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 0.0\"]}\n- test_revision::test_out_of_range_revision_is_unsupported[2.0] \u2014 failed (behavioral): AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 2.0\"]}\n- test_revision::test_out_of_range_revision_is_unsupported[1.3] \u2014 failed (behavioral): AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 1.3\"]}\n- test_revision::test_out_of_range_revision_is_unsupported[1.10] \u2014 failed (behavioral): AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 1.10\"]}\n- test_revision::test_out_of_range_revision_is_unsupported[001.003] \u2014 failed (behavioral): AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 001.003\"]}\n- ... 29 more",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 18.58388129202649,
+    "exit_code": 1,
+    "finished_tests": 374,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_allocations::test_create_single_set_record_shape",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='[{\"uuid\": \"cef78efe-5f03-4f4b-96e7-8cc71364705a\", \"blueprint_name\": \"train\", \"requirement_set_index\": 0, \"binding_status\": \"unbound\", \"assignment_id\": null, \"created_at\": \"2026-11-12T21:14:14Z\"}]\n  ', stderr='')\nassert False\n +  where False = isinstance(None, list)\n",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_allocations::test_create_one_allocation_per_set_in_order",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='[{\"uuid\": \"4e02c5df-9aca-4323-9814-4115f9220df2\", \"blueprint_name\": \"multi\", \"requirement_set_index\"...et_index\": 2, \"binding_status\": \"unbound\", \"assignment_id\": null, \"created_at\": \"2026-11-12T21:14:14Z\"}]\n  ', stderr='')\nassert False\n +  where False = isinstance(",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_allocations::test_create_type_a_doubles",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='[{\"uuid\": \"362adf7f-7a66-4b9e-8475-0b7c5cd25dae\", \"blueprint_name\": \"ta\", \"requirement_set_index\": 0...et_index\": 0, \"binding_status\": \"unbound\", \"assignment_id\": null, \"created_at\": \"2026-11-12T21:14:14Z\"}]\n  ', stderr='')\nassert False\n +  where False = isinstance(",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_allocations::test_create_mixed_expansion_order",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='[{\"uuid\": \"58e8e968-f18b-4524-aa26-d83627711449\", \"blueprint_name\": \"mix\", \"requirement_set_index\": ...et_index\": 3, \"binding_status\": \"unbound\", \"assignment_id\": null, \"created_at\": \"2026-11-12T21:14:14Z\"}]\n  ', stderr='')\nassert False\n +  where False = isinstance(",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_allocations::test_create_type_a_requires_exact_string",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='[{\"uuid\": \"9331951b-0699-4b3b-b2c4-d491191ce102\", \"blueprint_name\": \"near\", \"requirement_set_index\":...et_index\": 5, \"binding_status\": \"unbound\", \"assignment_id\": null, \"created_at\": \"2026-11-12T21:14:14Z\"}]\n  ', stderr='')\nassert False\n +  where False = isinstance(",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_allocations::test_create_type_a_listed_twice_still_two",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='[{\"uuid\": \"63905373-7e36-4fe6-b545-7f882f69c93d\", \"blueprint_name\": \"dup\", \"requirement_set_index\": ...et_index\": 0, \"binding_status\": \"unbound\", \"assignment_id\": null, \"created_at\": \"2026-11-12T21:14:14Z\"}]\n  ', stderr='')\nassert False\n +  where False = isinstance(",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_allocations::test_create_shares_created_at",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='[{\"uuid\": \"2ed458d8-fd6f-43d8-b16c-f54415982d1d\", \"blueprint_name\": \"many\", \"requirement_set_index\":...et_index\": 9, \"binding_status\": \"unbound\", \"assignment_id\": null, \"created_at\": \"2026-11-12T21:14:15Z\"}]\n  ', stderr='')\nassert False\n +  where False = isinstance(",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_allocations::test_create_ignores_extra_payload_keys",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_allocations::test_create_repeated_produces_new_allocations",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='[{\"uuid\": \"4e6a93ec-1c2b-4bd0-bcc3-ffb1f0d1a7a9\", \"blueprint_name\": \"x\", \"requirement_set_index\": 0, \"binding_status\": \"unbound\", \"assignment_id\": null, \"created_at\": \"2026-11-12T21:14:15Z\"}]\n  ', stderr='')\nassert False\n +  where False = isinstance(None, list)\n +  ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_allocations::test_create_validation_errors[payload0]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"input must be a JSON object\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"input must be a JSON object\"]}\\n', stderr=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_allocations::test_create_validation_errors[payload1]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"input must be a JSON object\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"input must be a JSON object\"]}\\n', stderr=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_allocations::test_create_validation_errors[x]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"input must be a JSON object\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"input must be a JSON object\"]}\\n', stderr=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_allocations::test_create_validation_errors[5]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"input must be a JSON object\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"input must be a JSON object\"]}\\n', stderr=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_allocations::test_create_validation_errors[None]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"input must be a JSON object\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"input must be a JSON object\"]}\\n', stderr=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_allocations::test_create_validation_errors[payload5]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"blueprint_name: is required\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"blueprint_name: is required\"]}\\n', stderr=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_allocations::test_create_validation_errors[payload6]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"blueprint_name: is required\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"blueprint_name: is required\"]}\\n', stderr=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_allocations::test_create_validation_errors[payload7]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"blueprint_name: must be a non-empty string\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"blueprint_name: must be a non",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_allocations::test_create_validation_errors[payload8]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"blueprint_name: must be a non-empty string\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"blueprint_name: must be a non",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_allocations::test_create_validation_errors[payload9]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"blueprint_name: must be a non-empty string\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"blueprint_name: must be a non",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_allocations::test_create_validation_errors[payload10]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"blueprint_name: must be a non-empty string\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"blueprint_name: must be a non",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_allocations::test_create_validation_errors[payload11]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"blueprint_name: must be a non-empty string\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"blueprint_name: must be a non",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_allocations::test_create_validation_errors[payload12]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"blueprint_name: must be a non-empty string\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"blueprint_name: must be a non",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_allocations::test_create_invalid_json_validation_error",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"invalid JSON input: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validat",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_allocations::test_create_unknown_blueprint_not_found",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"not_found\", \"detail\": \"blueprint \\'y\\' not found\"}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"not_found\", \"detail\": \"blueprint \\'y\\' not found\"}\\n', stderr='').json",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_allocations::test_create_not_found_with_no_data",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"not_found\", \"detail\": \"blueprint \\'nothing\\' not found\"}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"not_found\", \"detail\": \"blueprint \\'nothing\\' not found\"}\\n', stderr='').json",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_allocations::test_create_blueprint_name_case_sensitive",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"not_found\", \"detail\": \"blueprint \\'train\\' not found\"}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"not_found\", \"detail\": \"blueprint \\'train\\' not found\"}\\n', stderr='').json",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_allocations::test_create_after_blueprint_deleted_not_found",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_allocations::test_list_empty",
+        "kind": "behavioral",
+        "message": "AssertionError: assert None == []\n +  where None = R(code=0, stdout='[]\\n', stderr='').json",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_allocations::test_list_returns_all_sorted",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='[{\"uuid\": \"df7224a3-2506-49f3-836a-b5086761dc6c\", \"blueprint_name\": \"a\", \"requirement_set_index\": 0,...et_index\": 2, \"binding_status\": \"unbound\", \"assignment_id\": null, \"created_at\": \"2026-11-12T21:14:16Z\"}]\n  ', stderr='')\nassert False\n +  where False = isinstance(",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_allocations::test_list_ties_broken_by_uuid",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='[{\"uuid\": \"0d334273-9126-472f-9554-42e2dc8fb7a6\", \"blueprint_name\": \"t\", \"requirement_set_index\": 0,...et_index\": 7, \"binding_status\": \"unbound\", \"assignment_id\": null, \"created_at\": \"2026-11-12T21:14:16Z\"}]\n  ', stderr='')\nassert False\n +  where False = isinstance(",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_allocations::test_list_status_filter",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='[{\"uuid\": \"0f8b47f8-664f-4e0d-b20c-f272a9a99802\", \"blueprint_name\": \"a\", \"requirement_set_index\": 0,...et_index\": 1, \"binding_status\": \"unbound\", \"assignment_id\": null, \"created_at\": \"2026-11-12T21:14:16Z\"}]\n  ', stderr='')\nassert False\n +  where False = isinstance(",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_allocations::test_list_status_filter_exact_match",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='[{\"uuid\": \"e4beecd0-1ffe-4206-b81c-368ed74015f1\", \"blueprint_name\": \"a\", \"requirement_set_index\": 0, \"binding_status\": \"unbound\", \"assignment_id\": null, \"created_at\": \"2026-11-12T21:14:16Z\"}]\n  ', stderr='')\nassert False\n +  where False = isinstance(None, list)\n +  ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_allocations::test_list_assignment_filter_no_match",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='[{\"uuid\": \"ae2a55c4-ee38-45b9-acb9-e6c4a807b5b1\", \"blueprint_name\": \"a\", \"requirement_set_index\": 0,...et_index\": 1, \"binding_status\": \"unbound\", \"assignment_id\": null, \"created_at\": \"2026-11-12T21:14:16Z\"}]\n  ', stderr='')\nassert False\n +  where False = isinstance(",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_allocations::test_list_filters_compose",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='[{\"uuid\": \"2c668455-2d1e-41f9-8963-a2361ebde687\", \"blueprint_name\": \"a\", \"requirement_set_index\": 0,...et_index\": 1, \"binding_status\": \"unbound\", \"assignment_id\": null, \"created_at\": \"2026-11-12T21:14:16Z\"}]\n  ', stderr='')\nassert False\n +  where False = isinstance(",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_allocations::test_list_unaffected_by_blueprint_listing",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='[{\"uuid\": \"1fed41d2-399f-435c-b4e3-c85a88b3e87e\", \"blueprint_name\": \"a\", \"requirement_set_index\": 0, \"binding_status\": \"unbound\", \"assignment_id\": null, \"created_at\": \"2026-11-12T21:14:17Z\"}]\n  ', stderr='')\nassert False\n +  where False = isinstance(None, list)\n +  ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_allocations::test_get_returns_allocation",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='[{\"uuid\": \"0f1cd6f8-868b-4624-a05a-60fa79a730b1\", \"blueprint_name\": \"a\", \"requirement_set_index\": 0,...et_index\": 1, \"binding_status\": \"unbound\", \"assignment_id\": null, \"created_at\": \"2026-11-12T21:14:17Z\"}]\n  ', stderr='')\nassert False\n +  where False = isinstance(",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_allocations::test_get_unknown_not_found",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='[{\"uuid\": \"b53156a6-f516-4cee-b7f1-761edbcba21b\", \"blueprint_name\": \"a\", \"requirement_set_index\": 0, \"binding_status\": \"unbound\", \"assignment_id\": null, \"created_at\": \"2026-11-12T21:14:17Z\"}]\n  ', stderr='')\nassert False\n +  where False = isinstance(None, list)\n +  ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_allocations::test_get_unknown_with_no_data",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"not_found\", \"detail\": \"allocation \\'nope\\' not found\"}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"not_found\", \"detail\": \"allocation \\'nope\\' not found\"}\\n', stderr='').json",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_allocations::test_get_blueprint_uuid_is_not_allocation",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='[{\"uuid\": \"0bc4a8ea-8617-4b4e-82a5-1e023210610c\", \"blueprint_name\": \"a\", \"requirement_set_index\": 0, \"binding_status\": \"unbound\", \"assignment_id\": null, \"created_at\": \"2026-11-12T21:14:17Z\"}]\n  ', stderr='')\nassert False\n +  where False = isinstance(None, list)\n +  ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_add_sets_bound_and_assignment",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_response_exact",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_preserves_other_fields",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_visible_in_list_filters",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_remove_unbinds",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_remove_already_unbound_noop",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_remove_ignores_payload_assignment",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_remove_only_bypasses_duplicate_guard",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_mixed_add_and_remove",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_rebind_after_full_removal",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_different_assignments_independent",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_validation_errors[payload0]",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_validation_errors[payload1]",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_validation_errors[payload2]",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_validation_errors[payload3]",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_validation_before_invalid_operation",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_invalid_operation[bogus]",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_invalid_operation[ADD]",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_invalid_operation[Remove]",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_invalid_operation[]",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_invalid_operation[delete]",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_invalid_operation_before_not_found",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_not_found_atomic",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_not_found_on_remove",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_not_found_before_duplicate",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_duplicate_assignment",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_duplicate_assignment_with_mixed_ops_atomic",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_duplicate_assignment_same_allocation",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_delete_by_assignment",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_delete_by_assignment_no_match",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_delete_by_assignment_idempotent",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_delete_by_assignment_uses_current_assignment",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_delete_by_assignment_empty_store",
+        "kind": "behavioral",
+        "message": "assert None == {'deleted': 0}\n +  where None = R(code=0, stdout='{\"deleted\": 0}\\n', stderr='').json",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_delete_by_assignment_allows_rebinding",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_delete_by_ids",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_delete_by_single_id",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_delete_by_ids_bound_allocation",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_delete_by_ids_missing_atomic",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_delete_by_ids_not_idempotent",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_delete_by_ids_empty_member_not_found[{a},,{b}]",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_delete_by_ids_empty_member_not_found[{a},]",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_delete_by_ids_empty_member_not_found[,{a}]",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_delete_by_ids_empty_member_not_found[]",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_delete_requires_mode",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_delete_both_modes_rejected",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_delete_both_modes_rejected_even_if_ids_missing",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_and_delete_with_trailing_data_dir",
+        "kind": "behavioral",
+        "message": "TypeError: object of type 'NoneType' has no len()",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_returns_full_blueprint",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=0, stdout='{\"uuid\": \"7dc4502f-e296-4546-bc2a-a965b553b77f\", \"name\": \"train\", \"requirement_sets\": [{\"resour...[\"cuda\", \"fp16\"]}, {\"resource_type\": \"cpu\", \"resource_count\": 1}], \"created_at\": \"2026-11-12T21:14:20Z\"}\n  ', stderr='')\nassert False\n +  where False = isinstance(",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_omits_absent_optional_fields",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=0, stdout='{\"uuid\": \"2a384893-b813-41d8-b49d-ba265807f91f\", \"name\": \"a\", \"requirement_sets\": [{\"resource_type\": \"cpu\", \"resource_count\": 3}], \"created_at\": \"2026-11-12T21:14:20Z\"}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Res",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_preserves_empty_capabilities",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=0, stdout='{\"uuid\": \"92e04c4c-e97e-48fa-ac87-e99f17de7f17\", \"name\": \"a\", \"requirement_sets\": [{\"resource_type\": \"cpu\", \"resource_count\": 1, \"capabilities\": []}], \"created_at\": \"2026-11-12T21:14:20Z\"}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_preserves_requirement_set_order",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=0, stdout='{\"uuid\": \"42e114d1-77f3-4753-97a7-fce095b21ce0\", \"name\": \"ordered\", \"requirement_sets\": [{\"reso...resource_count\": 3}, {\"resource_type\": \"b\", \"resource_count\": 4}], \"created_at\": \"2026-11-12T21:14:20Z\"}\n  ', stderr='')\nassert False\n +  where False = isinstance(",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_ignores_extra_top_level_keys_and_caller_uuid",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=0, stdout='{\"uuid\": \"eaa3775b-c754-4432-be02-aeb3d6c1365e\", \"name\": \"x\", \"requirement_sets\": [{\"resource_type\": \"gpu\", \"resource_count\": 2}], \"created_at\": \"2026-11-12T21:14:20Z\"}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Res",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_assigns_distinct_uuids",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=0, stdout='{\"uuid\": \"6edcb47b-66ea-4260-b57f-157aa9ebb4ad\", \"name\": \"a\", \"requirement_sets\": [{\"resource_type\": \"gpu\", \"resource_count\": 2}], \"created_at\": \"2026-11-12T21:14:20Z\"}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Res",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_duplicate_name_conflict",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=0, stdout='{\"uuid\": \"40fee2c6-33f9-43a8-809c-75112aaeac41\", \"name\": \"dup-name\", \"requirement_sets\": [{\"resource_type\": \"gpu\", \"resource_count\": 2}], \"created_at\": \"2026-11-12T21:14:20Z\"}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where Non",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_persists_across_invocations",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=0, stdout='{\"uuid\": \"8d562fbb-1163-4e2c-9c41-5dc3e2c09f48\", \"name\": \"persist\", \"requirement_sets\": [{\"resource_type\": \"gpu\", \"resource_count\": 2}], \"created_at\": \"2026-11-12T21:14:20Z\"}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_invalid_json",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"invalid JSON input: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Result(code=1, stdout='{\"error\"",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_empty_stdin",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"invalid JSON input: Expecting value: line 1 column 1 (char 0)\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_non_object_input[payload0]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"input must be a JSON object\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"input must be a JSON object\"]}\\n',",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_non_object_input[str]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"input must be a JSON object\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"input must be a JSON object\"]}\\n',",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_non_object_input[5]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"input must be a JSON object\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"input must be a JSON object\"]}\\n',",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_non_object_input[None]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"input must be a JSON object\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"input must be a JSON object\"]}\\n',",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_invalid_name[missing]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"name: is required\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"name: is required\"]}\\n', stderr='').json",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_invalid_name[empty]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"name: must be a non-empty string\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"name: must be a non-empty str",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_invalid_name[int]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"name: must be a non-empty string\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"name: must be a non-empty str",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_invalid_name[null]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"name: must be a non-empty string\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"name: must be a non-empty str",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_invalid_requirement_sets[null]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"requirement_sets: must be a non-empty array\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"requirement_sets: ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_invalid_requirement_sets[empty]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"requirement_sets: must be a non-empty array\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"requirement_sets: ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_invalid_requirement_sets[object]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"requirement_sets: must be a non-empty array\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"requirement_sets: ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_invalid_requirement_sets[string]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"requirement_sets: must be a non-empty array\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"requirement_sets: ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_invalid_requirement_sets[non-object-member]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"requirement_sets[0]: must be an object\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"requirement_sets[0]: mu",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_missing_requirement_sets",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"requirement_sets: is required\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"requirement_sets: is required\"]}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_invalid_requirement_set[rset0-resource_type]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"requirement_sets[0].resource_type: is required\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"requirement_set",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_invalid_requirement_set[rset1-resource_type]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"requirement_sets[0].resource_type: must be a string\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"requiremen",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_invalid_requirement_set[rset2-resource_type]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"requirement_sets[0].resource_type: must be a string\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"requiremen",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_invalid_requirement_set[rset3-resource_count]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"requirement_sets[0].resource_count: is required\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"requirement_se",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_invalid_requirement_set[rset4-resource_count]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"requirement_sets[0].resource_count: must be a positive integer\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_invalid_requirement_set[rset5-resource_count]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"requirement_sets[0].resource_count: must be a positive integer\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_invalid_requirement_set[rset6-resource_count]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"requirement_sets[0].resource_count: must be a positive integer\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_invalid_requirement_set[rset7-resource_count]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"requirement_sets[0].resource_count: must be a positive integer\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_invalid_requirement_set[rset8-resource_count]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"requirement_sets[0].resource_count: must be a positive integer\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_invalid_requirement_set[rset9-resource_count]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"requirement_sets[0].resource_count: must be a positive integer\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_invalid_requirement_set[rset10-capabilities]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"requirement_sets[0].capabilities: must be an array of strings\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_invalid_requirement_set[rset11-capabilities]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"requirement_sets[0].capabilities: must be an array of strings\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_invalid_requirement_set[rset12-capabilities]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"requirement_sets[0].capabilities: must be an array of strings\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_invalid_requirement_set[rset13-capabilities]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"requirement_sets[0].capabilities: must be an array of strings\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_invalid_requirement_set[rset14-vendor]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"requirement_sets[0].vendor: unsupported key\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"requirement_sets[0",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_create_validation_collects_all_errors",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"name: must be a non-empty string\", \"requirement_sets[...ce_count: must be a positive integer\", \"requirement_sets[2].capabilities: must be an array of strings\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_validation_precedes_conflict",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=0, stdout='{\"uuid\": \"c566c2d7-8912-4264-96a4-61e9dcccdd28\", \"name\": \"taken\", \"requirement_sets\": [{\"resource_type\": \"gpu\", \"resource_count\": 2}], \"created_at\": \"2026-11-12T21:14:21Z\"}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None =",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_invalid_create_not_persisted",
+        "kind": "behavioral",
+        "message": "AssertionError: assert None == []\n +  where None = Result(code=0, stdout='[]\\n', stderr='').json\n +    where Result(code=0, stdout='[]\\n', stderr='') = <function forge.<locals>.run at 0x10a1d1d00>('list')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_list_empty",
+        "kind": "behavioral",
+        "message": "AssertionError: assert None == []\n +  where None = Result(code=0, stdout='[]\\n', stderr='').json",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_list_returns_all_in_order",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=0, stdout='{\"uuid\": \"986980b5-a0af-4d1d-a8ab-7b81ea9177e2\", \"name\": \"delta\", \"requirement_sets\": [{\"resource_type\": \"gpu\", \"resource_count\": 2}], \"created_at\": \"2026-11-12T21:14:22Z\"}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None =",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_list_after_delete",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=0, stdout='{\"uuid\": \"7f4784e2-e3bc-476b-aa9c-735e49836658\", \"name\": \"a\", \"requirement_sets\": [{\"resource_type\": \"gpu\", \"resource_count\": 2}], \"created_at\": \"2026-11-12T21:14:22Z\"}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Res",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_get_existing",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=0, stdout='{\"uuid\": \"de2939ef-be1f-46cc-9b19-e44fa80bd4f5\", \"name\": \"a\", \"requirement_sets\": [{\"resource_type\": \"gpu\", \"resource_count\": 2}], \"created_at\": \"2026-11-12T21:14:22Z\"}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Res",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_get_not_found",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=0, stdout='{\"uuid\": \"36010d84-0045-4062-b948-c3e4d1373cf0\", \"name\": \"a\", \"requirement_sets\": [{\"resource_type\": \"gpu\", \"resource_count\": 2}], \"created_at\": \"2026-11-12T21:14:22Z\"}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Res",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_get_not_found_on_empty_store",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\": \"not_found\", \"detail\": \"blueprint \\'abcdefab-cdef-4abc-8def-abcdefabcdef\\' not found\"}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Result(code=1, stdout='{\"error\": \"not_found\", \"detail\": \"blueprint \\'abcdef",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_delete_by_uuid",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=0, stdout='{\"uuid\": \"64c8d228-2118-4af2-9cd2-f208af77aeb5\", \"name\": \"a\", \"requirement_sets\": [{\"resource_type\": \"gpu\", \"resource_count\": 2}], \"created_at\": \"2026-11-12T21:14:22Z\"}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Res",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_delete_by_uuid_not_found",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\": \"not_found\", \"detail\": \"blueprint \\'12345678-1234-4234-8234-123456789abc\\' not found\"}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Result(code=1, stdout='{\"error\": \"not_found\", \"detail\": \"blueprint \\'123456",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_delete_twice_not_found",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=0, stdout='{\"uuid\": \"5c1ae287-974b-4d52-8694-359bfdfcc572\", \"name\": \"a\", \"requirement_sets\": [{\"resource_type\": \"gpu\", \"resource_count\": 2}], \"created_at\": \"2026-11-12T21:14:22Z\"}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Res",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_name_reusable_after_delete",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=0, stdout='{\"uuid\": \"d1514df4-8fe0-4dfe-83ce-9c1cf05b300b\", \"name\": \"reuse\", \"requirement_sets\": [{\"resource_type\": \"gpu\", \"resource_count\": 2}], \"created_at\": \"2026-11-12T21:14:22Z\"}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None =",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_delete_names_success",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=0, stdout='{\"uuid\": \"1f39c541-07e6-4de1-a0cf-85f45a3e592d\", \"name\": \"a\", \"requirement_sets\": [{\"resource_type\": \"gpu\", \"resource_count\": 2}], \"created_at\": \"2026-11-12T21:14:22Z\"}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Res",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_delete_names_single",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=0, stdout='{\"uuid\": \"2bd43b20-6d6c-453b-ac5b-d790c6daedc4\", \"name\": \"only\", \"requirement_sets\": [{\"resource_type\": \"gpu\", \"resource_count\": 2}], \"created_at\": \"2026-11-12T21:14:22Z\"}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_delete_names_atomic_on_missing",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=0, stdout='{\"uuid\": \"b3bde000-d7c4-47ee-8375-6e135e58253c\", \"name\": \"a\", \"requirement_sets\": [{\"resource_type\": \"gpu\", \"resource_count\": 2}], \"created_at\": \"2026-11-12T21:14:22Z\"}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Res",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_delete_names_empty_member_unresolved",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=0, stdout='{\"uuid\": \"47b33cc2-11c9-473e-a192-293d85c04202\", \"name\": \"a\", \"requirement_sets\": [{\"resource_type\": \"gpu\", \"resource_count\": 2}], \"created_at\": \"2026-11-12T21:14:22Z\"}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Res",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_delete_names_trailing_comma_unresolved",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=0, stdout='{\"uuid\": \"8edd65af-0810-44ee-8e6a-17111c32c582\", \"name\": \"a\", \"requirement_sets\": [{\"resource_type\": \"gpu\", \"resource_count\": 2}], \"created_at\": \"2026-11-12T21:14:22Z\"}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Res",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_blueprints::test_delete_names_all_missing",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\": \"not_found\", \"detail\": {\"message\": \"unresolved blueprint names\", \"names\": [\"nope\"]}}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = Result(code=1, stdout='{\"error\": \"not_found\", \"detail\": {\"message\": \"unresolv",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_module_create_returns_full_object",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_module_create_without_firmware_is_null",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_module_create_updates_unit_module_uuids_sorted",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_module_create_nonexistent_unit",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_module_create_validation_error[body0]",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_module_create_validation_error[body1]",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_module_create_validation_error[body2]",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_module_create_validation_error[body3]",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_module_create_validation_error[body4]",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_module_create_validation_error[body5]",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_module_create_invalid_firmware_image[AAAAAAAA-1111-4111-8111-111111111111]",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_module_create_invalid_firmware_image[Aaaaaaaa-1111-4111-8111-111111111111]",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_module_create_invalid_firmware_image[not-a-uuid]",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_module_create_invalid_firmware_image[aaaaaaaa11114111811111111111111]",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_module_create_invalid_firmware_image[aaaaaaaa-1111-4111-8111-11111111111]",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_module_create_invalid_firmware_image[gggggggg-1111-4111-8111-111111111111]",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_module_create_invalid_firmware_image[]",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_module_get",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_module_get_nonexistent",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"not_found\", \"detail\": \"module \\'00000000-0000-4000-8000-000000000000\\' not found\"}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"not_found\", \"detail\": \"module \\'00000000-0000-4000-800",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_module_list_empty",
+        "kind": "behavioral",
+        "message": "AssertionError: assert None == []\n +  where None = R(code=0, stdout='[]\\n', stderr='').json",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_module_list_ordering",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_module_list_filter_unit",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_module_list_generic_filter_string",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_module_list_generic_filter_splits_on_first_equals",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_module_list_generic_filter_null",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_module_list_filters_conjunctive",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_module_list_filter_by_unit_uuid_field",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_module_list_unknown_filter_field_matches_nothing",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_module_list_malformed_filter",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_flash_success_with_known_image",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_flash_same_image_on_self",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_flash_reflects_most_recent",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_flash_unknown_image_fails",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_flash_failed_when_no_images_known",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_flash_failed_keeps_previous_image",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_flash_replaced_image_no_longer_known",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_flash_invalid_image_format[AAAAAAAA-1111-4111-8111-111111111111]",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_flash_invalid_image_format[aaaaaaaA-1111-4111-8111-111111111111]",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_flash_invalid_image_format[not-a-uuid]",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_flash_invalid_image_format[aaaaaaaa111141118111111111111111]",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_flash_invalid_image_format[aaaaaaaa-1111-4111-8111-1111111111111]",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_flash_invalid_image_format[zzzzzzzz-1111-4111-8111-111111111111]",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_flash_invalid_image_precedes_not_found",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"invalid_image\", \"detail\": \"image \\'NOT-A-UUID\\' is not a valid lowercase UUID\"}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"invalid_image\", \"detail\": \"image \\'NOT-A-UUID\\' is not a ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_flash_nonexistent_module_precedes_flash_failed",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_tag_create_returns_full_object",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_tag_create_validation_error[body0]",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_tag_create_validation_error[body1]",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_tag_create_validation_error[body2]",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_tag_create_validation_error[body3]",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_tag_create_validation_error[body4]",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_tag_create_validation_error[body5]",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_tag_create_validation_error[body6]",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_tag_create_validation_error[body7]",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_tag_create_validation_error[body8]",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_tag_create_nonexistent_module",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"not_found\", \"detail\": \"module \\'00000000-0000-4000-8000-000000000000\\' not found\"}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"not_found\", \"detail\": \"module \\'00000000-0000-4000-800",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_tag_create_conflict",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_tag_key_case_sensitive_and_per_module",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_tag_get",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_tag_get_nonexistent",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"not_found\", \"detail\": \"tag \\'00000000-0000-4000-8000-000000000000\\' not found\"}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"not_found\", \"detail\": \"tag \\'00000000-0000-4000-8000-0000",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_tag_list_empty",
+        "kind": "behavioral",
+        "message": "AssertionError: assert None == []\n +  where None = R(code=0, stdout='[]\\n', stderr='').json",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_tag_list_ordering",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_tag_list_filters",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_tag_delete",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_tag_delete_allows_recreate",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_tag_delete_nonexistent",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"not_found\", \"detail\": \"tag \\'00000000-0000-4000-8000-000000000000\\' not found\"}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"not_found\", \"detail\": \"tag \\'00000000-0000-4000-8000-0000",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_tag_update_unknown_command[args0]",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_tag_update_unknown_command[args1]",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_modules_tags::test_tag_update_unknown_command[args2]",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_version_exact_shape",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"usage: forge.py --data-dir <path> <blueprint <create|list|...e> | ledger capabilities | module <create|list|get|flash> | tag <create|list|get|delete>> [arguments]\"]}\n  ', stderr='')\nassert 1 == 0\n +  where 1 = R(code=1, stdo",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_version_ignores_revision_and_has_no_revision_field[1.0]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"usage: forge.py --data-dir <path> <blueprint <create|list|...e> | ledger capabilities | module <create|list|get|flash> | tag <create|list|get|delete>> [arguments]\"]}\n  ', stderr='')\nassert 1 == 0\n +  where 1 = R(code=1, stdo",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_version_ignores_revision_and_has_no_revision_field[1.1]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"usage: forge.py --data-dir <path> <blueprint <create|list|...e> | ledger capabilities | module <create|list|get|flash> | tag <create|list|get|delete>> [arguments]\"]}\n  ', stderr='')\nassert 1 == 0\n +  where 1 = R(code=1, stdo",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_version_ignores_revision_and_has_no_revision_field[1.2]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"usage: forge.py --data-dir <path> <blueprint <create|list|...e> | ledger capabilities | module <create|list|get|flash> | tag <create|list|get|delete>> [arguments]\"]}\n  ', stderr='')\nassert 1 == 0\n +  where 1 = R(code=1, stdo",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_version_ignores_revision_and_has_no_revision_field[latest]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"usage: forge.py --data-dir <path> <blueprint <create|list|...e> | ledger capabilities | module <create|list|get|flash> | tag <create|list|get|delete>> [arguments]\"]}\n  ', stderr='')\nassert 1 == 0\n +  where 1 = R(code=1, stdo",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_default_revision_is_1_0",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='{\"uuid\": \"94c7cfb0-45a2-4c8d-aa16-1c956fef114c\", \"name\": \"bp\", \"requirement_sets\": [{\"resource_type\": \"gpu\", \"resource_count\": 1}], \"created_at\": \"2026-11-12T21:14:25Z\"}\n  ', stderr='')\nassert None == '1.0'\n +  where None = <built-in method get of dict object at 0x1",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_revision_negotiated_and_normalized[1.0-1.0]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 1.0\"]}\n  ', stderr='')\nassert 1 == 0\n +  where 1 = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 1.0\"]}\\n', stderr='').code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_revision_negotiated_and_normalized[1.1-1.1]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 1.1\"]}\n  ', stderr='')\nassert 1 == 0\n +  where 1 = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 1.1\"]}\\n', stderr='').code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_revision_negotiated_and_normalized[1.2-1.2]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 1.2\"]}\n  ', stderr='')\nassert 1 == 0\n +  where 1 = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 1.2\"]}\\n', stderr='').code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_revision_negotiated_and_normalized[latest-1.2]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision latest\"]}\n  ', stderr='')\nassert 1 == 0\n +  where 1 = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision latest\"]}\\n', stderr='').code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_revision_negotiated_and_normalized[01.002-1.2]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 01.002\"]}\n  ', stderr='')\nassert 1 == 0\n +  where 1 = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 01.002\"]}\\n', stderr='').code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_revision_negotiated_and_normalized[1.01-1.1]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 1.01\"]}\n  ', stderr='')\nassert 1 == 0\n +  where 1 = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 1.01\"]}\\n', stderr='').code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_revision_negotiated_and_normalized[001.0-1.0]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 001.0\"]}\n  ', stderr='')\nassert 1 == 0\n +  where 1 = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 001.0\"]}\\n', stderr='').code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_revision_negotiated_and_normalized[1.00-1.0]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 1.00\"]}\n  ', stderr='')\nassert 1 == 0\n +  where 1 = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 1.00\"]}\\n', stderr='').code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_revision_flag_before_resource",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"usage: forge.py --data-dir <path> <blueprint <create|list|...e> | ledger capabilities | module <create|list|get|flash> | tag <create|list|get|delete>> [arguments]\"]}\n  ', stderr='')\nassert 1 == 0\n +  where 1 = R(code=1, stdo",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_create_at_revision_1_2",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 1.2\"]}\n  ', stderr='')\nassert 1 == 0\n +  where 1 = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 1.2\"]}\\n', stderr='').code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_unparseable_revision_is_parse_error[abc]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision abc\"]}\n  ', stderr='')\nassert 'validation_error' == 'parse_error'\n  \n  - parse_error\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_unparseable_revision_is_parse_error[1]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 1\"]}\n  ', stderr='')\nassert 'validation_error' == 'parse_error'\n  \n  - parse_error\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_unparseable_revision_is_parse_error[1.]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 1.\"]}\n  ', stderr='')\nassert 'validation_error' == 'parse_error'\n  \n  - parse_error\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_unparseable_revision_is_parse_error[.1]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision .1\"]}\n  ', stderr='')\nassert 'validation_error' == 'parse_error'\n  \n  - parse_error\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_unparseable_revision_is_parse_error[-1.0]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision -1.0\"]}\n  ', stderr='')\nassert 'validation_error' == 'parse_error'\n  \n  - parse_error\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_unparseable_revision_is_parse_error[1.-1]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 1.-1\"]}\n  ', stderr='')\nassert 'validation_error' == 'parse_error'\n  \n  - parse_error\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_unparseable_revision_is_parse_error[1.2.3]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 1.2.3\"]}\n  ', stderr='')\nassert 'validation_error' == 'parse_error'\n  \n  - parse_error\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_unparseable_revision_is_parse_error[a.b]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision a.b\"]}\n  ', stderr='')\nassert 'validation_error' == 'parse_error'\n  \n  - parse_error\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_unparseable_revision_is_parse_error[1.x]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 1.x\"]}\n  ', stderr='')\nassert 'validation_error' == 'parse_error'\n  \n  - parse_error\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_unparseable_revision_is_parse_error[x.1]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision x.1\"]}\n  ', stderr='')\nassert 'validation_error' == 'parse_error'\n  \n  - parse_error\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_unparseable_revision_is_parse_error[]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision \"]}\n  ', stderr='')\nassert 'validation_error' == 'parse_error'\n  \n  - parse_error\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_unparseable_revision_is_parse_error[LATEST]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision LATEST\"]}\n  ', stderr='')\nassert 'validation_error' == 'parse_error'\n  \n  - parse_error\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_unparseable_revision_is_parse_error[1,2]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 1,2\"]}\n  ', stderr='')\nassert 'validation_error' == 'parse_error'\n  \n  - parse_error\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_unparseable_revision_is_parse_error[v1.2]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision v1.2\"]}\n  ', stderr='')\nassert 'validation_error' == 'parse_error'\n  \n  - parse_error\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_revision_flag_without_value_is_parse_error",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision\"]}\n  ', stderr='')\nassert 'validation_error' == 'parse_error'\n  \n  - parse_error\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_out_of_range_revision_is_unsupported[0.9]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 0.9\"]}\n  ', stderr='')\nassert 'validation_error' == 'unsupported_revision'\n  \n  - unsupported_revision\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_out_of_range_revision_is_unsupported[0.0]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 0.0\"]}\n  ', stderr='')\nassert 'validation_error' == 'unsupported_revision'\n  \n  - unsupported_revision\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_out_of_range_revision_is_unsupported[2.0]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 2.0\"]}\n  ', stderr='')\nassert 'validation_error' == 'unsupported_revision'\n  \n  - unsupported_revision\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_out_of_range_revision_is_unsupported[1.3]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 1.3\"]}\n  ', stderr='')\nassert 'validation_error' == 'unsupported_revision'\n  \n  - unsupported_revision\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_out_of_range_revision_is_unsupported[1.10]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 1.10\"]}\n  ', stderr='')\nassert 'validation_error' == 'unsupported_revision'\n  \n  - unsupported_revision\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_out_of_range_revision_is_unsupported[001.003]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 001.003\"]}\n  ', stderr='')\nassert 'validation_error' == 'unsupported_revision'\n  \n  - unsupported_revision\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_out_of_range_revision_is_unsupported[10.1]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 10.1\"]}\n  ', stderr='')\nassert 'validation_error' == 'unsupported_revision'\n  \n  - unsupported_revision\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_out_of_range_revision_is_unsupported[2.2]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 2.2\"]}\n  ', stderr='')\nassert 'validation_error' == 'unsupported_revision'\n  \n  - unsupported_revision\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_invalid_revision_does_not_mutate_state",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"unexpected arguments: --revision 9.9\"]}\n  ', stderr='')\nassert 'validation_error' == 'unsupported_revision'\n  \n  - unsupported_revision\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_errors_carry_negotiated_revision",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"not_found\", \"detail\": \"blueprint \\'00000000-0000-4000-8000-000000000000\\' not found\"}\n  ', stderr='')\nassert None == '1.0'\n +  where None = <built-in method get of dict object at 0x10a3e4140>('revision')\n +    where <built-in method get of dict object at ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_single_resource_has_revision_alongside_fields",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='{\"uuid\": \"f960223e-b77c-4f9c-8f74-0d16a37d9b60\", \"name\": \"bp\", \"requirement_sets\": [{\"resource_type\": \"gpu\", \"resource_count\": 1}], \"created_at\": \"2026-11-12T21:14:26Z\"}\n  ', stderr='')\nassert None == '1.0'\n +  where None = <built-in method get of dict object at 0x1",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_action_responses_have_revision",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='{\"uuid\": \"dc7f680f-1cbe-4632-8a33-8236ec3eaf8b\", \"name\": \"bp\", \"requirement_sets\": [{\"resource_type\": \"gpu\", \"resource_count\": 1}], \"created_at\": \"2026-11-12T21:14:26Z\"}\n  ', stderr='')\nassert None == '1.0'\n +  where None = <built-in method get of dict object at 0x1",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_collection_envelopes_for_all_resources",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='{\"uuid\": \"44d5175f-e10a-4fec-a4c1-b69cc39b39fd\", \"name\": \"bp\", \"requirement_sets\": [{\"resource_type\": \"gpu\", \"resource_count\": 1}], \"created_at\": \"2026-11-12T21:14:26Z\"}\n  ', stderr='')\nassert None == '1.0'\n +  where None = <built-in method get of dict object at 0x1",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_empty_collection_envelope",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='[]\n  ', stderr='')\nassert False\n +  where False = isinstance([], dict)\n +    where [] = R(code=0, stdout='[]\\n', stderr='').json",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_get_by_name_requires_1_2[None-1.0]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='{\"uuid\": \"834746c5-b06b-45cd-90e9-66b200636aeb\", \"name\": \"alpha\", \"requirement_sets\": [{\"resource_type\": \"gpu\", \"resource_count\": 1}], \"created_at\": \"2026-11-12T21:14:26Z\"}\n  ', stderr='')\nassert None == '1.0'\n +  where None = <built-in method get of dict object at ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_get_by_name_requires_1_2[1.0-1.0]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='{\"uuid\": \"340fb4e0-522d-438f-a3ca-dda96146589f\", \"name\": \"alpha\", \"requirement_sets\": [{\"resource_type\": \"gpu\", \"resource_count\": 1}], \"created_at\": \"2026-11-12T21:14:26Z\"}\n  ', stderr='')\nassert None == '1.0'\n +  where None = <built-in method get of dict object at ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_get_by_name_requires_1_2[1.1-1.1]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='{\"uuid\": \"5e03189c-9663-4fe2-b50d-6d101c8fd849\", \"name\": \"alpha\", \"requirement_sets\": [{\"resource_type\": \"gpu\", \"resource_count\": 1}], \"created_at\": \"2026-11-12T21:14:26Z\"}\n  ', stderr='')\nassert None == '1.0'\n +  where None = <built-in method get of dict object at ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_get_by_unknown_name_below_1_2_is_still_revision_too_low",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"usage: blueprint get <uuid>\"]}\n  ', stderr='')\nassert 'validation_error' == 'revision_too_low'\n  \n  - revision_too_low\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_get_by_name_at_1_2[1.2]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='{\"uuid\": \"fff285dc-5951-4bd1-88dc-7ba3965eea42\", \"name\": \"alpha\", \"requirement_sets\": [{\"resource_type\": \"gpu\", \"resource_count\": 1}], \"created_at\": \"2026-11-12T21:14:26Z\"}\n  ', stderr='')\nassert None == '1.0'\n +  where None = <built-in method get of dict object at ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_get_by_name_at_1_2[latest]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='{\"uuid\": \"850487ee-793c-4b2f-8cdb-24935dbeeb91\", \"name\": \"alpha\", \"requirement_sets\": [{\"resource_type\": \"gpu\", \"resource_count\": 1}], \"created_at\": \"2026-11-12T21:14:26Z\"}\n  ', stderr='')\nassert None == '1.0'\n +  where None = <built-in method get of dict object at ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_get_by_name_at_1_2[01.02]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='{\"uuid\": \"ba564c4a-2d18-4256-bcaf-9e2781f7c866\", \"name\": \"alpha\", \"requirement_sets\": [{\"resource_type\": \"gpu\", \"resource_count\": 1}], \"created_at\": \"2026-11-12T21:14:27Z\"}\n  ', stderr='')\nassert None == '1.0'\n +  where None = <built-in method get of dict object at ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_get_by_unknown_name_at_1_2_not_found",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='{\"uuid\": \"633cb034-bcfa-4970-b233-e31b311eb32e\", \"name\": \"alpha\", \"requirement_sets\": [{\"resource_type\": \"gpu\", \"resource_count\": 1}], \"created_at\": \"2026-11-12T21:14:27Z\"}\n  ', stderr='')\nassert None == '1.0'\n +  where None = <built-in method get of dict object at ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_get_by_uuid_any_revision[None-1.0]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='{\"uuid\": \"ca5565f4-4d04-483f-aedc-602e90e0f18c\", \"name\": \"alpha\", \"requirement_sets\": [{\"resource_type\": \"gpu\", \"resource_count\": 1}], \"created_at\": \"2026-11-12T21:14:27Z\"}\n  ', stderr='')\nassert None == '1.0'\n +  where None = <built-in method get of dict object at ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_get_by_uuid_any_revision[1.1-1.1]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='{\"uuid\": \"73a7c979-b9ca-4fe7-a49e-2731b9c71400\", \"name\": \"alpha\", \"requirement_sets\": [{\"resource_type\": \"gpu\", \"resource_count\": 1}], \"created_at\": \"2026-11-12T21:14:27Z\"}\n  ', stderr='')\nassert None == '1.0'\n +  where None = <built-in method get of dict object at ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_get_by_uuid_any_revision[1.2-1.2]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='{\"uuid\": \"95f16c31-df09-4397-b113-31c0834f9121\", \"name\": \"alpha\", \"requirement_sets\": [{\"resource_type\": \"gpu\", \"resource_count\": 1}], \"created_at\": \"2026-11-12T21:14:27Z\"}\n  ', stderr='')\nassert None == '1.0'\n +  where None = <built-in method get of dict object at ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_unknown_uuid_is_not_found_at_low_revision",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"usage: blueprint get <uuid>\"]}\n  ', stderr='')\nassert 'validation_error' == 'not_found'\n  \n  - not_found\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_uppercase_uuid_is_treated_as_name",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='{\"uuid\": \"bb53f6d8-3167-4534-841a-6121d5b63ee1\", \"name\": \"alpha\", \"requirement_sets\": [{\"resource_type\": \"gpu\", \"resource_count\": 1}], \"created_at\": \"2026-11-12T21:14:27Z\"}\n  ', stderr='')\nassert None == '1.0'\n +  where None = <built-in method get of dict object at ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_mixed_case_name_lookup_at_1_2",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='{\"uuid\": \"7b733faf-8797-4917-b977-573513614e68\", \"name\": \"My-Blueprint\", \"requirement_sets\": [{\"resource_type\": \"gpu\", \"resource_count\": 1}], \"created_at\": \"2026-11-12T21:14:27Z\"}\n  ', stderr='')\nassert None == '1.0'\n +  where None = <built-in method get of dict obj",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_tenant_id_bind_below_1_1_rejected_without_state_change",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='{\"uuid\": \"8579fb11-9559-41f4-919d-4a294a10ffae\", \"name\": \"bp\", \"requirement_sets\": [{\"resource_type\": \"gpu\", \"resource_count\": 1}], \"created_at\": \"2026-11-12T21:14:27Z\"}\n  ', stderr='')\nassert None == '1.0'\n +  where None = <built-in method get of dict object at 0x1",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_tenant_id_hidden_below_1_1",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='{\"uuid\": \"e96e8c68-c851-46e3-97c8-00d9ab74d35c\", \"name\": \"bp\", \"requirement_sets\": [{\"resource_type\": \"gpu\", \"resource_count\": 1}], \"created_at\": \"2026-11-12T21:14:27Z\"}\n  ', stderr='')\nassert None == '1.0'\n +  where None = <built-in method get of dict object at 0x1",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_tenant_id_null_visible_at_1_1_plus[1.1-1.1]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='{\"uuid\": \"8fae5593-58d2-41fa-abe1-35ab1293be0c\", \"name\": \"bp\", \"requirement_sets\": [{\"resource_type\": \"gpu\", \"resource_count\": 1}], \"created_at\": \"2026-11-12T21:14:27Z\"}\n  ', stderr='')\nassert None == '1.0'\n +  where None = <built-in method get of dict object at 0x1",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_tenant_id_null_visible_at_1_1_plus[1.2-1.2]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='{\"uuid\": \"2bbc459b-ec32-4f2d-988a-17cf02f2de33\", \"name\": \"bp\", \"requirement_sets\": [{\"resource_type\": \"gpu\", \"resource_count\": 1}], \"created_at\": \"2026-11-12T21:14:27Z\"}\n  ', stderr='')\nassert None == '1.0'\n +  where None = <built-in method get of dict object at 0x1",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_tenant_id_null_visible_at_1_1_plus[latest-1.2]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='{\"uuid\": \"de5c39f1-aa5c-4714-ab40-eda4532b0f1f\", \"name\": \"bp\", \"requirement_sets\": [{\"resource_type\": \"gpu\", \"resource_count\": 1}], \"created_at\": \"2026-11-12T21:14:27Z\"}\n  ', stderr='')\nassert None == '1.0'\n +  where None = <built-in method get of dict object at 0x1",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_tenant_id_stored_on_bind_at_1_1",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='{\"uuid\": \"92193093-bbb6-4f35-a079-2b9f42ba1aa2\", \"name\": \"bp\", \"requirement_sets\": [{\"resource_type\"...source_count\": 1}, {\"resource_type\": \"gpu\", \"resource_count\": 1}], \"created_at\": \"2026-11-12T21:14:27Z\"}\n  ', stderr='')\nassert None == '1.0'\n +  where None = <bui",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_bind_without_tenant_id_works_at_all_revisions",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='{\"uuid\": \"c7e9d2e9-918b-49c9-82da-28e17d2fa91f\", \"name\": \"bp\", \"requirement_sets\": [{\"resource_type\"...source_count\": 1}, {\"resource_type\": \"gpu\", \"resource_count\": 1}], \"created_at\": \"2026-11-12T21:14:27Z\"}\n  ', stderr='')\nassert None == '1.0'\n +  where None = <bui",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_unit_transitions::test_create_without_capabilities_defaults",
+        "kind": "behavioral",
+        "message": "AttributeError: 'NoneType' object has no attribute 'keys'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_unit_transitions::test_create_with_capabilities_sorted",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_unit_transitions::test_create_with_empty_capabilities",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_unit_transitions::test_get_and_list_include_new_fields",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_unit_transitions::test_create_invalid_capabilities[fast]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"capabilities: must be an array of strings\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"capabilities: must be an array",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_unit_transitions::test_create_invalid_capabilities[5]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"capabilities: must be an array of strings\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"capabilities: must be an array",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_unit_transitions::test_create_invalid_capabilities[caps2]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"capabilities: must be an array of strings\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"capabilities: must be an array",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_unit_transitions::test_create_invalid_capabilities[True]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"capabilities: must be an array of strings\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"capabilities: must be an array",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_unit_transitions::test_create_invalid_capabilities[caps4]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"capabilities: must be an array of strings\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"capabilities: must be an array",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_unit_transitions::test_create_invalid_capabilities[caps5]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"capabilities: must be an array of strings\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"capabilities: must be an array",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_unit_transitions::test_create_invalid_capabilities[caps6]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"capabilities: must be an array of strings\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"capabilities: must be an array",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_unit_transitions::test_create_invalid_capabilities[caps7]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"capabilities: must be an array of strings\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"capabilities: must be an array",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_unit_transitions::test_create_invalid_capabilities[caps8]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"capabilities: must be an array of strings\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"capabilities: must be an array",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_unit_transitions::test_deactivate_returns_updated_unit",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_unit_transitions::test_deactivate_persists",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_unit_transitions::test_deactivate_capacity_zero",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_unit_transitions::test_deactivate_inactive_is_invalid_transition",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_unit_transitions::test_deactivate_not_found",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"not_found\", \"detail\": \"unit \\'00000000-0000-4000-8000-000000000000\\' not found\"}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"not_found\", \"detail\": \"unit \\'00000000-0000-4000-8000-00",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_unit_transitions::test_activate_active_is_invalid_transition",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_unit_transitions::test_activate_after_deactivate",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_unit_transitions::test_activate_not_found",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"not_found\", \"detail\": \"unit \\'00000000-0000-4000-8000-000000000000\\' not found\"}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"not_found\", \"detail\": \"unit \\'00000000-0000-4000-8000-00",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_unit_transitions::test_full_cycle_twice",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_unit_transitions::test_transition_only_affects_target",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_unit_transitions::test_list_filter_by_status",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_unit_transitions::test_ledger_empty",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='[]\n  ', stderr='')\nassert False\n +  where False = isinstance(None, list)\n +    where None = R(code=0, stdout='[]\\n', stderr='').json",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_unit_transitions::test_ledger_units_without_capabilities",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='[]\n  ', stderr='')\nassert False\n +  where False = isinstance(None, list)\n +    where None = R(code=0, stdout='[]\\n', stderr='').json",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_unit_transitions::test_ledger_union_of_active_units",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='[\"a\", \"b\", \"c\"]\n  ', stderr='')\nassert False\n +  where False = isinstance(None, list)\n +    where None = R(code=0, stdout='[\"a\", \"b\", \"c\"]\\n', stderr='').json",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_unit_transitions::test_ledger_deactivate_removes_capabilities",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='[\"a\", \"b\"]\n  ', stderr='')\nassert False\n +  where False = isinstance(None, list)\n +    where None = R(code=0, stdout='[\"a\", \"b\"]\\n', stderr='').json",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_unit_transitions::test_ledger_shared_capability_kept_while_other_active",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_unit_transitions::test_ledger_activate_restores_capabilities",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_unit_transitions::test_ledger_unchanged_by_failed_transition",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_returns_full_record",
+        "kind": "behavioral",
+        "message": "AttributeError: 'NoneType' object has no attribute 'keys'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_capacity_zero_allowed",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_with_parent",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_uuids_unique",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_missing_required_field[category]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"category: is required\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"category: is required\"]}\\n', stderr='').json",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_missing_required_field[manufacturer]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"manufacturer: is required\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"manufacturer: is required\"]}\\n', stderr='').js",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_missing_required_field[host]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"host: is required\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"host: is required\"]}\\n', stderr='').json",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_missing_required_field[capacity]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"capacity: is required\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"capacity: is required\"]}\\n', stderr='').json",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_invalid_string_field[-category]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"category: must be a non-empty string\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"category: must be a non-empty strin",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_invalid_string_field[-manufacturer]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"manufacturer: must be a non-empty string\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"manufacturer: must be a non-emp",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_invalid_string_field[-host]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"host: must be a non-empty string\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"host: must be a non-empty string\"]}\\n',",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_invalid_string_field[5-category]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"category: must be a non-empty string\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"category: must be a non-empty strin",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_invalid_string_field[5-manufacturer]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"manufacturer: must be a non-empty string\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"manufacturer: must be a non-emp",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_invalid_string_field[5-host]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"host: must be a non-empty string\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"host: must be a non-empty string\"]}\\n',",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_invalid_string_field[None-category]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"category: must be a non-empty string\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"category: must be a non-empty strin",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_invalid_string_field[None-manufacturer]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"manufacturer: must be a non-empty string\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"manufacturer: must be a non-emp",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_invalid_string_field[None-host]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"host: must be a non-empty string\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"host: must be a non-empty string\"]}\\n',",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_invalid_string_field[value3-category]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"category: must be a non-empty string\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"category: must be a non-empty strin",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_invalid_string_field[value3-manufacturer]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"manufacturer: must be a non-empty string\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"manufacturer: must be a non-emp",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_invalid_string_field[value3-host]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"host: must be a non-empty string\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"host: must be a non-empty string\"]}\\n',",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_invalid_capacity[-1]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"capacity: must be a non-negative integer\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"capacity: must be a non-negativ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_invalid_capacity[1.5]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"capacity: must be a non-negative integer\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"capacity: must be a non-negativ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_invalid_capacity[8]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"capacity: must be a non-negative integer\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"capacity: must be a non-negativ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_invalid_capacity[True]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"capacity: must be a non-negative integer\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"capacity: must be a non-negativ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_invalid_capacity[False]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"capacity: must be a non-negative integer\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"capacity: must be a non-negativ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_invalid_capacity[None]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"capacity: must be a non-negative integer\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"capacity: must be a non-negativ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_invalid_capacity[value6]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"capacity: must be a non-negative integer\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"capacity: must be a non-negativ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_invalid_parent_uuid[]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"parent_uuid: must be a non-empty string\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"parent_uuid: must be a non-empty",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_invalid_parent_uuid[5]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"parent_uuid: must be a non-empty string\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"parent_uuid: must be a non-empty",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_invalid_parent_uuid[True]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"parent_uuid: must be a non-empty string\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"parent_uuid: must be a non-empty",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_invalid_parent_uuid[value3]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"parent_uuid: must be a non-empty string\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"parent_uuid: must be a non-empty",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_invalid_parent_uuid[value4]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"parent_uuid: must be a non-empty string\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"parent_uuid: must be a non-empty",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_nonexistent_parent_is_not_found",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"not_found\", \"detail\": \"parent unit \\'00000000-0000-4000-8000-000000000000\\' not found\"}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"not_found\", \"detail\": \"parent unit \\'00000000-000",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_system_fields_rejected[uuid-00000000-0000-4000-8000-000000000000]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"uuid: is system-assigned and must not be provided\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"uuid: is system-assign",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_system_fields_rejected[status-active]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"status: is system-assigned and must not be provided\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"status: is system-as",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_system_fields_rejected[module_uuids-value2]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"module_uuids: is system-assigned and must not be provided\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"module_uuids: ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_system_fields_rejected[created_at-2020-01-01T00:00:00Z]",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"created_at: is system-assigned and must not be provided\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"created_at: is s",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_enumerates_all_failing_fields",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"category: must be a non-empty string\", \"manufacturer: is r...ger\", \"parent_uuid: must be a non-empty string\", \"status: is system-assigned and must not be provided\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_empty_object_lists_all_required",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"category: is required\", \"manufacturer: is required\", \"host: is required\", \"capacity: is required\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"valida",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_non_object_payload",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"input must be a JSON object\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"input must be a JSON object\"]}\\n', stderr=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_create_invalid_json",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"validation_error\", \"detail\": [\"invalid JSON input: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)\"]}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"validat",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_get_returns_created_unit",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_get_nonexistent",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=1, stdout='{\"error\": \"not_found\", \"detail\": \"unit \\'00000000-0000-4000-8000-000000000000\\' not found\"}\n  ', stderr='')\nassert False\n +  where False = isinstance(None, dict)\n +    where None = R(code=1, stdout='{\"error\": \"not_found\", \"detail\": \"unit \\'00000000-0000-4000-8000-00",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_list_empty",
+        "kind": "behavioral",
+        "message": "AssertionError: assert None == []\n +  where None = R(code=0, stdout='[]\\n', stderr='').json",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_list_returns_all_including_children",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_list_ordering_host_then_category",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not iterable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_list_ordering_tiebreak_created_at_then_uuid",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not iterable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_list_ordering_is_lexicographic_case_sensitive",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not iterable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_list_filter_category",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_list_filter_manufacturer_case_sensitive",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_list_filter_host",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_list_named_filters_conjunctive",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_list_no_match_returns_empty_array",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_generic_filter_string_field",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_generic_filter_integer_field",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_generic_filter_null_field",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_generic_filter_parent_uuid_value",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_generic_filter_nonexistent_field_matches_none",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_generic_filter_splits_on_first_equals",
+        "kind": "behavioral",
+        "message": "AssertionError: R(code=0, stdout='[{\"uuid\": \"86db4424-db6c-4043-ab0e-b1c2116e3107\", \"category\": \"gpu\", \"manufacturer\": \"acme\", \"host\":...\": [], \"capacity\": 8, \"created_at\": \"2026-11-12T21:14:31Z\", \"capabilities\": [], \"reserved_capacity\": 0}]\n  ', stderr='')\nassert False\n +  where False = isinstance(",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_generic_filter_case_sensitive",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_generic_filter_multiple_conjunctive",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_generic_and_named_filters_compose",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_generic_filter_missing_equals_is_validation_error",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_generic_filter_missing_equals_among_valid",
+        "kind": "behavioral",
+        "message": "TypeError: 'NoneType' object is not subscriptable",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_units::test_units_do_not_affect_blueprints",
+        "kind": "behavioral",
+        "message": "AssertionError: assert None == []\n +  where None = R(code=0, stdout='[]\\n', stderr='').json",
+        "outcome": "failed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/conftest.py",
+      "tests/acceptance/test_allocations.py",
+      "tests/acceptance/test_bind_delete.py",
+      "tests/acceptance/test_modules_tags.py",
+      "tests/acceptance/test_revision.py",
+      "tests/acceptance/test_unit_transitions.py",
+      "tests/acceptance/test_units.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 0,
+    "existing_tests": 308,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 66,
+    "new_passed": 0,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_revision::test_action_responses_have_revision",
+      "test_revision::test_bind_without_tenant_id_works_at_all_revisions",
+      "test_revision::test_collection_envelopes_for_all_resources",
+      "test_revision::test_create_at_revision_1_2",
+      "test_revision::test_default_revision_is_1_0",
+      "test_revision::test_empty_collection_envelope",
+      "test_revision::test_errors_carry_negotiated_revision",
+      "test_revision::test_get_by_name_at_1_2[01.02]",
+      "test_revision::test_get_by_name_at_1_2[1.2]",
+      "test_revision::test_get_by_name_at_1_2[latest]",
+      "test_revision::test_get_by_name_requires_1_2[1.0-1.0]",
+      "test_revision::test_get_by_name_requires_1_2[1.1-1.1]",
+      "test_revision::test_get_by_name_requires_1_2[None-1.0]",
+      "test_revision::test_get_by_unknown_name_at_1_2_not_found",
+      "test_revision::test_get_by_unknown_name_below_1_2_is_still_revision_too_low",
+      "test_revision::test_get_by_uuid_any_revision[1.1-1.1]",
+      "test_revision::test_get_by_uuid_any_revision[1.2-1.2]",
+      "test_revision::test_get_by_uuid_any_revision[None-1.0]",
+      "test_revision::test_invalid_revision_does_not_mutate_state",
+      "test_revision::test_mixed_case_name_lookup_at_1_2",
+      "test_revision::test_out_of_range_revision_is_unsupported[0.0]",
+      "test_revision::test_out_of_range_revision_is_unsupported[0.9]",
+      "test_revision::test_out_of_range_revision_is_unsupported[001.003]",
+      "test_revision::test_out_of_range_revision_is_unsupported[1.10]",
+      "test_revision::test_out_of_range_revision_is_unsupported[1.3]",
+      "test_revision::test_out_of_range_revision_is_unsupported[10.1]",
+      "test_revision::test_out_of_range_revision_is_unsupported[2.0]",
+      "test_revision::test_out_of_range_revision_is_unsupported[2.2]",
+      "test_revision::test_revision_flag_before_resource",
+      "test_revision::test_revision_flag_without_value_is_parse_error",
+      "test_revision::test_revision_negotiated_and_normalized[001.0-1.0]",
+      "test_revision::test_revision_negotiated_and_normalized[01.002-1.2]",
+      "test_revision::test_revision_negotiated_and_normalized[1.0-1.0]",
+      "test_revision::test_revision_negotiated_and_normalized[1.00-1.0]",
+      "test_revision::test_revision_negotiated_and_normalized[1.01-1.1]",
+      "test_revision::test_revision_negotiated_and_normalized[1.1-1.1]",
+      "test_revision::test_revision_negotiated_and_normalized[1.2-1.2]",
+      "test_revision::test_revision_negotiated_and_normalized[latest-1.2]",
+      "test_revision::test_single_resource_has_revision_alongside_fields",
+      "test_revision::test_tenant_id_bind_below_1_1_rejected_without_state_change",
+      "test_revision::test_tenant_id_hidden_below_1_1",
+      "test_revision::test_tenant_id_null_visible_at_1_1_plus[1.1-1.1]",
+      "test_revision::test_tenant_id_null_visible_at_1_1_plus[1.2-1.2]",
+      "test_revision::test_tenant_id_null_visible_at_1_1_plus[latest-1.2]",
+      "test_revision::test_tenant_id_stored_on_bind_at_1_1",
+      "test_revision::test_unknown_uuid_is_not_found_at_low_revision",
+      "test_revision::test_unparseable_revision_is_parse_error[-1.0]",
+      "test_revision::test_unparseable_revision_is_parse_error[.1]",
+      "test_revision::test_unparseable_revision_is_parse_error[1,2]",
+      "test_revision::test_unparseable_revision_is_parse_error[1.-1]",
+      "test_revision::test_unparseable_revision_is_parse_error[1.2.3]",
+      "test_revision::test_unparseable_revision_is_parse_error[1.]",
+      "test_revision::test_unparseable_revision_is_parse_error[1.x]",
+      "test_revision::test_unparseable_revision_is_parse_error[1]",
+      "test_revision::test_unparseable_revision_is_parse_error[LATEST]",
+      "test_revision::test_unparseable_revision_is_parse_error[]",
+      "test_revision::test_unparseable_revision_is_parse_error[a.b]",
+      "test_revision::test_unparseable_revision_is_parse_error[abc]",
+      "test_revision::test_unparseable_revision_is_parse_error[v1.2]",
+      "test_revision::test_unparseable_revision_is_parse_error[x.1]",
+      "test_revision::test_uppercase_uuid_is_treated_as_name",
+      "test_revision::test_version_exact_shape",
+      "test_revision::test_version_ignores_revision_and_has_no_revision_field[1.0]",
+      "test_revision::test_version_ignores_revision_and_has_no_revision_field[1.1]",
+      "test_revision::test_version_ignores_revision_and_has_no_revision_field[1.2]",
+      "test_revision::test_version_ignores_revision_and_has_no_revision_field[latest]"
+    ],
+    "new_tests": 66,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

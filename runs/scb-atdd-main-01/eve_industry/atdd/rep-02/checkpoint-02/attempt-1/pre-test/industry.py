@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+"""EVE Online industry helper built on the Static Data Export (SDE)."""
+import argparse
+import bz2
+import csv
+import math
+import os
+import sys
+
+MANUFACTURING = 1
+REACTIONS = 11
+BUILD_ACTIVITIES = (MANUFACTURING, REACTIONS)
+ACTIVITY_NAMES = {MANUFACTURING: "Manufacturing", REACTIONS: "Reactions"}
+TECH_LEVELS = {"Tech I", "Tech II", "Tech III"}
+
+
+def read_csv(sde, name):
+    path = os.path.join(sde, name)
+    if not os.path.isfile(path):
+        return []
+    with bz2.open(path, "rt", encoding="utf-8", newline="") as fh:
+        return list(csv.DictReader(fh))
+
+
+def to_int(value, default=None):
+    if value is None:
+        return default
+    value = value.strip()
+    if value in ("", "None"):
+        return default
+    try:
+        return int(value)
+    except ValueError:
+        try:
+            return int(float(value))
+        except ValueError:
+            return default
+
+
+def to_float(value, default=0.0):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def load_ship_volumes(sde):
+    """Parse the flat ``group name: volume`` mapping in ship_volumes.yaml."""
+    path = os.path.join(sde, "ship_volumes.yaml")
+    volumes = {}
+    if not os.path.isfile(path):
+        return volumes
+    with open(path, encoding="utf-8") as fh:
+        for raw in fh:
+            line = raw.split(" #", 1)[0].strip()
+            if not line or line.startswith("#") or line == "---" or ":" not in line:
+                continue
+            key, _, value = line.rpartition(":")
+            key = key.strip()
+            if len(key) >= 2 and key[0] == key[-1] and key[0] in "'\"":
+                key = key[1:-1]
+            value = value.strip().strip("'\"")
+            try:
+                volumes[key] = float(value)
+            except ValueError:
+                continue
+    return volumes
+
+
+class SDE:
+    def __init__(self, path):
+        self.path = path
+        self.types = {}
+        self.name_to_id = {}
+        for row in read_csv(path, "invTypes.csv.bz2"):
+            tid = to_int(row.get("typeID"))
+            if tid is None:
+                continue
+            self.types[tid] = row
+            if to_int(row.get("published"), 0) == 1:
+                name = row.get("typeName", "")
+                if name not in self.name_to_id or tid < self.name_to_id[name]:
+                    self.name_to_id[name] = tid
+
+        self.groups = {to_int(r["groupID"]): r for r in read_csv(path, "invGroups.csv.bz2")}
+        self.categories = {
+            to_int(r["categoryID"]): r for r in read_csv(path, "invCategories.csv.bz2")
+        }
+        self.market_groups = {
+            to_int(r["marketGroupID"]): r for r in read_csv(path, "invMarketGroups.csv.bz2")
+        }
+        self.meta_types = {
+            to_int(r["typeID"]): to_int(r.get("metaGroupID"))
+            for r in read_csv(path, "invMetaTypes.csv.bz2")
+        }
+        self.meta_groups = {
+            to_int(r["metaGroupID"]): r.get("metaGroupName", "")
+            for r in read_csv(path, "invMetaGroups.csv.bz2")
+        }
+
+        # (blueprintID, activityID) -> (productID, quantity)
+        self.products = {}
+        # productID -> list of (blueprintID, activityID)
+        self.producers = {}
+        for r in read_csv(path, "industryActivityProducts.csv.bz2"):
+            act = to_int(r.get("activityID"))
+            if act not in BUILD_ACTIVITIES:
+                continue
+            bp = to_int(r.get("typeID"))
+            prod = to_int(r.get("productTypeID"))
+            qty = to_int(r.get("quantity"), 1)
+            self.products.setdefault((bp, act), (prod, qty))
+            self.producers.setdefault(prod, []).append((bp, act))
+
+        self.times = {}
+        for r in read_csv(path, "industryActivity.csv.bz2"):
+            self.times[(to_int(r.get("typeID")), to_int(r.get("activityID")))] = to_int(
+                r.get("time"), 0
+            )
+
+        self.materials = {}
+        for r in read_csv(path, "industryActivityMaterials.csv.bz2"):
+            key = (to_int(r.get("typeID")), to_int(r.get("activityID")))
+            if key[1] not in BUILD_ACTIVITIES:
+                continue
+            self.materials.setdefault(key, []).append(
+                (to_int(r.get("materialTypeID")), to_int(r.get("quantity"), 0))
+            )
+
+        self.ship_volumes = load_ship_volumes(path)
+
+    # -- helpers ---------------------------------------------------------
+    def is_published(self, tid):
+        row = self.types.get(tid)
+        return row is not None and to_int(row.get("published"), 0) == 1
+
+    def blueprint_usable(self, bp):
+        # A blueprint is usable unless it is known and explicitly unpublished.
+        row = self.types.get(bp)
+        return row is None or to_int(row.get("published"), 0) == 1
+
+    def type_name(self, tid):
+        row = self.types.get(tid)
+        return row.get("typeName", str(tid)) if row else str(tid)
+
+    def blueprint_activities(self, bp):
+        return [act for act in BUILD_ACTIVITIES if (bp, act) in self.products]
+
+    def recipe_for_product(self, prod):
+        candidates = [
+            (bp, act)
+            for bp, act in self.producers.get(prod, [])
+            if self.blueprint_usable(bp)
+        ]
+        if not candidates:
+            return None
+        candidates.sort(key=lambda c: (not self.is_published(c[0]), c[1], c[0]))
+        return candidates[0]
+
+    def is_buildable(self, tid):
+        return self.recipe_for_product(tid) is not None
+
+    def resolve(self, name):
+        """Return (blueprintID, activityID, productID) for a name, or None."""
+        tid = self.name_to_id.get(name)
+        if tid is None:
+            return None
+        acts = self.blueprint_activities(tid)
+        if acts:
+            act = acts[0]
+            prod = self.products[(tid, act)][0]
+            if self.is_published(prod):
+                return tid, act, prod
+        recipe = self.recipe_for_product(tid)
+        if recipe is None:
+            return None
+        return recipe[0], recipe[1], tid
+
+    def group_info(self, tid):
+        row = self.types[tid]
+        group = self.groups.get(to_int(row.get("groupID")), {})
+        category = self.categories.get(to_int(group.get("categoryID")), {})
+        return category.get("categoryName", ""), group.get("groupName", "")
+
+    def market_path(self, tid):
+        mg = to_int(self.types[tid].get("marketGroupID"))
+        names = []
+        seen = set()
+        while mg is not None and mg in self.market_groups and mg not in seen:
+            seen.add(mg)
+            row = self.market_groups[mg]
+            names.append(row.get("marketGroupName", ""))
+            mg = to_int(row.get("parentGroupID"))
+        if not names:
+            return "None"
+        return " > ".join(reversed(names))
+
+    def tech_level(self, tid):
+        name = self.meta_groups.get(self.meta_types.get(tid))
+        return name if name in TECH_LEVELS else "Tech I"
+
+    def volume(self, tid):
+        category, group = self.group_info(tid)
+        if category == "Ship" and group in self.ship_volumes:
+            return self.ship_volumes[group], True
+        return to_float(self.types[tid].get("volume")), category == "Ship"
+
+
+def format_volume(value, is_ship):
+    if is_ship:
+        return f"{value:.2f}"
+    text = f"{value:.10f}".rstrip("0")
+    if text.endswith("."):
+        text += "0"
+    return text
+
+
+def render_table(rows):
+    header = ("Item", "Quantity", "Buildable")
+    widths = [max(len(header[i]), *(len(r[i]) for r in rows)) for i in range(3)]
+
+    def line(cells):
+        return "| " + " | ".join(c.ljust(w) for c, w in zip(cells, widths)) + " |"
+
+    sep = "|" + "|".join(
+        [":" + "-" * widths[0] + ":", ":" + "-" * widths[1] + ":", "-" * (widths[2] + 1) + ":"]
+    ) + "|"
+    return [line(header), sep] + [line(r) for r in rows]
+
+
+def cmd_recipe(args):
+    if not os.path.isdir(args.sde):
+        print(f"error: SDE directory not found: {args.sde}", file=sys.stderr)
+        return 2
+    sde = SDE(args.sde)
+    resolved = sde.resolve(args.name)
+    if resolved is None:
+        print(f"error: no published product or blueprint named {args.name!r}", file=sys.stderr)
+        return 1
+    bp, act, prod = resolved
+    _, qty = sde.products[(bp, act)]
+    category, group = sde.group_info(prod)
+    volume, is_ship = sde.volume(prod)
+    seconds = sde.times.get((bp, act), 0)
+    minutes = math.ceil(seconds / 60)
+
+    rows = []
+    for mat, mqty in sde.materials.get((bp, act), []):
+        rows.append(
+            (sde.type_name(mat), str(mqty), "Yes" if sde.is_buildable(mat) else "No")
+        )
+    rows.sort(key=lambda r: (r[0].casefold(), r[0]))
+
+    out = [
+        f"ITEM: {sde.type_name(prod)} ({prod})",
+        f"Group: {category} > {group}",
+        f"Market Group: {sde.market_path(prod)}",
+        f"Tech Level: {sde.tech_level(prod)}",
+        f"Volume: {format_volume(volume, is_ship)}",
+        "",
+        "Recipe:",
+        f"Activity: {ACTIVITY_NAMES[act]}",
+        f"Output Quantity: {qty}",
+        f"Run Time: {minutes}",
+    ]
+    out.extend(render_table(rows))
+    print("\n".join(out))
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="industry.py", description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("recipe", help="Show the recipe for a product or blueprint")
+    p.add_argument("name", help="Exact typeName of a product or its blueprint")
+    p.add_argument("--sde", required=True, help="Path to the SDE directory")
+    p.set_defaults(func=cmd_recipe)
+    args = parser.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

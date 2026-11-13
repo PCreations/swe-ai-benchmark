@@ -1,0 +1,1283 @@
+{
+  "agent_explanation": "I wrote the acceptance tests, but **I couldn't run them against the server**. The sandbox blocks binding a local port: the session server fixture in `conftest.py` stopped with `PermissionError: [Errno 1] Operation not permitted` at `socket.bind`. To run them, allow `sandbox.network.allowLocalBinding: true` in your settings (it applies without a restart), or run `python -m pytest -q tests/acceptance` yourself. What I could check: all 187 tests collect and every file parses. The pass/fail notes below come from reading the current routing code, not from a run.\n\n## What I added\n- **`tests/acceptance/workflow_helpers.py`**: `publish()` and `promote()`. They take a draft through the full workflow: propose against the current active version (`null` for the first one), get two approvals under the default policy, then merge. Earlier tests that need an active version now use these.\n- **`tests/acceptance/test_workflow.py`**: about 55 new tests covering:\n  - versions starting as drafts, and repeated identical creates making new versions;\n  - policy defaults, set/get, and the `[1,10]` range check (`policy_violation`);\n  - proposal document fields, globally increasing ids, `stale_base`, `conflict` for non-draft versions, schema checks on stored and resolved configs, and metadata, label and actor limits;\n  - review rules: quorum counting, rejections overriding approvals, replacing a decision, idempotency, author self-approval, `allowed_reviewers`, using the policy captured on the proposal, and the 1,000-review limit;\n  - merge: response shape, idempotency, `not_mergeable` after a rebind, and superseding other open proposals;\n  - superseding when a newer proposal targets the same draft, withdrawal, and closed proposals staying read-only;\n  - listing and status filters, and `:get`;\n  - `approval_required` on activate and rollback;\n  - exact diff checks: RFC 6902 patches, pointer escaping, canonical values, `includes_changes` and `human` lines;\n  - the spec's example flow.\n\n## Earlier tests I changed (only where the spec changed behaviour)\n- The `create` helper now promotes each version. A new `create_draft` covers checks on the draft response, which is now `status: \"draft\", active: false`.\n- The old idempotent-create test now expects a new version on an identical body.\n- I replaced the old activate/rollback tests with tests that expect `409 approval_required` without a proposal.\n- Exact matches on version lists now compare only `version` and `active`.\n- Some resolve tests were rebuilt, because a proposal resolves its draft when it is created:\n  - type-conflict: the conflict now comes from a later include version;\n  - max-depth: the deep end of the chain stays as drafts and is resolved by explicit version;\n  - missing-include and unpinned-include: same reason.\n\n## Expected results on the current code (reasoned, not run)\n- **Expected to fail, for the right reason:** nearly all new tests and the adapted earlier tests. `:propose`, `:policy` and `/v1/proposals/...` don't exist yet, versions are created active, and activation needs no proposal.\n- **Already passing, by coincidence:**\n  - `test_missing_proposal_not_found`: an unknown route already returns 404 `not_found`.\n  - `test_propose_invalid_author`: the unknown `:propose` path returns 400.\n- **Unchanged:** raw-ingestion, schema-registry and other draft-only earlier tests should still pass.\n\n## Spec gaps where I picked an interpretation\n- The first proposal for a config with no active version uses `base_version: null`.\n- The list response is read as either `{\"proposals\": [...]}` or a bare array.\n- Patches recurse into objects, and `includes_changes` compares includes by position.\n- `INCLUDE_*` lines are sorted as one group by index.\n- Error codes the spec doesn't name are checked by HTTP status only.",
+  "production_sha256": "ee22c66a5a0e46c03145a9975a8cd1057dc35d19b9cddd3f9778a2a8e154777e",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 67 (62 failed for a behavioral reason, 5 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 120 (83 passed).\n- test_config_service::test_create_identical_body_is_not_idempotent \u2014 failed (behavioral): AssertionError: <Response 200 b'{\"active\":true,\"name\":\"test_create_identical_body_is_not_idempotent__cfg\",\"scope\":{\"env\":\"prod\"},\"version\":1}\n- test_config_service::test_activate_without_proposal_requires_approval \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>\n- test_config_service::test_create_after_activation_stays_draft \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>\n- test_config_service::test_rollback_without_proposal_requires_approval \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>\n- test_workflow::test_create_returns_draft_and_does_not_activate \u2014 failed (behavioral): AssertionError: assert {'active': Tr... 'version': 1} == {'active': Fa... 'draft', ...}\n- test_workflow::test_new_draft_does_not_change_active \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>\n- test_workflow::test_identical_create_is_not_idempotent \u2014 failed (behavioral): assert (201, 200) == (201, 201)\n- test_workflow::test_policy_defaults \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n- test_workflow::test_policy_set_and_get \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n- test_workflow::test_policy_required_approvals_out_of_range[0] \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n- test_workflow::test_policy_required_approvals_out_of_range[11] \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n- test_workflow::test_policy_required_approvals_out_of_range[-1] \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n- test_workflow::test_policy_required_approvals_out_of_range[100] \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n- test_workflow::test_policy_required_approvals_bounds_accepted[1] \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n- test_workflow::test_policy_required_approvals_bounds_accepted[10] \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n- test_workflow::test_propose_first_version_document \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n- test_workflow::test_proposal_ids_monotonic \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n- test_workflow::test_propose_stale_base \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>\n- test_workflow::test_propose_non_draft_version_conflict \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>\n- test_workflow::test_propose_missing_version \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n- test_workflow::test_propose_stored_validation_failed \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n- test_workflow::test_propose_resolved_validation_failed \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>\n- test_workflow::test_propose_metadata_limits[extra0] \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n- test_workflow::test_propose_metadata_limits[extra1] \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n- test_workflow::test_propose_metadata_limits[extra2] \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n- test_workflow::test_propose_metadata_limits[extra3] \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n- test_workflow::test_propose_metadata_limits[extra4] \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n- test_workflow::test_propose_metadata_limits[extra5] \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n- test_workflow::test_propose_metadata_limits[extra6] \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n- test_workflow::test_propose_metadata_limits_at_boundary_ok \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n- test_workflow::test_propose_invalid_author[] \u2014 passed\n- test_workflow::test_propose_invalid_author[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa] \u2014 passed\n- test_workflow::test_propose_invalid_author[5] \u2014 passed\n- test_workflow::test_propose_invalid_author[None] \u2014 passed\n- test_workflow::test_propose_snapshots_policy \u2014 failed (behavioral): assert 400 == 200\n- test_workflow::test_review_quorum_and_rejections \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n- test_workflow::test_review_same_actor_counts_once \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n- ... 30 more",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 2.6751565421000123,
+    "exit_code": 1,
+    "finished_tests": 187,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_config_service::test_healthz",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_response_content_type_and_trailing_newline",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_first_version",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'active': Tr... 'version': 1} == {'active': Fa... 'draft', ...}\n  \n  Omitting 3 identical items, use -vv to show\n  Differing items:\n  {'active': True} != {'active': False}\n  Right contains 1 more item:\n  {'status': 'draft'}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_create_increments_versions",
+        "kind": "behavioral",
+        "message": "assert True is False",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_versions_are_per_name_and_scope",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_scope_key_order_does_not_matter",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_identical_body_is_not_idempotent",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 200 b'{\"active\":true,\"name\":\"test_create_identical_body_is_not_idempotent__cfg\",\"scope\":{\"env\":\"prod\"},\"version\":1}\n  '>\nassert 200 == 201\n +  where 200 = <Response 200 b'{\"active\":true,\"name\":\"test_create_identical_body_is_not_idempotent__cfg\",\"scope\":{\"env\":\"prod\"},\"versi",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_create_different_body_creates_new_version",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_invalid_input[body0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_invalid_input[body1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_invalid_input[body2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_invalid_input[body3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_invalid_input[body4]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_invalid_input[body5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_invalid_input[body6]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_invalid_input[body7]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_invalid_input[body8]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_malformed_json",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_body_too_large",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_list_versions",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_list_versions_missing_pair",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_get_raw_version",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_get_raw_version_missing",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_get_active",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_get_active_missing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_activate_without_proposal_requires_approval",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_create_after_activation_stays_draft",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_rollback_without_proposal_requires_approval",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_resolve_spec_example",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_resolve_no_includes",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_resolve_merge_semantics",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_resolve_includes_left_to_right",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_resolve_transitive_depth_first",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_resolve_diamond_graph_unique",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_resolve_pinned_include_version",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_resolve_unpinned_include_uses_active_at_resolve_time",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_resolve_specific_version",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_resolve_after_activate_uses_active",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_resolve_is_idempotent",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_resolve_missing_config",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_resolve_missing_include",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_cycle_detected",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_resolve_self_cycle",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_resolve_include_older_version_of_self_is_not_cycle",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_resolve_type_conflict",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_resolve_type_conflict_nested_array_vs_object",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_resolve_max_depth",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_inherits_active_fills_omitted_includes",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_inherits_active_fills_omitted_config",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_without_inherits_active_includes_not_inherited",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_canonical_json_sorted_keys",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_error_response_shape_and_canonical",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_first_version",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_schema_versions_increment_per_name",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_list_schema_versions_ascending",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_list_schema_versions_missing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_get_schema_version_returns_stored_schema",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_get_schema_version_missing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_raw_schema_json",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_raw_schema_yaml",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_raw_schema_unsupported_format",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_invalid[schema0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_invalid[schema1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_invalid[schema2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_invalid[schema3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_invalid[schema4]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_external_ref_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_internal_ref_allowed_and_used",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_raw_schema_too_large",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_schema_version_limit",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_bind_and_read_binding",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_rebind_updates_binding",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_binding_is_per_scope",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_read_binding_missing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_bind_missing_schema",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_bind_missing_schema_version_conflict",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_bind_does_not_modify_config_versions",
+        "kind": "behavioral",
+        "message": "assert [(1, True)] == [(1, False)]\n  \n  At index 0 diff: (1, True) != (1, False)\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_create_validated_against_binding_ok_and_fail",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_validation_required_rule",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_validation_enum_rule",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_validation_pattern_rule",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_validation_error_smallest_pointer",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_ref_override_does_not_change_binding",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_without_schema_no_validation",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_json_config",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_config",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_scalars_json_types",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_12_semantics_yes_is_string",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_toml_config",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_toml_datetime_as_string_ok",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_toml_datetime_rejected[when = 1979-05-27T07:32:00Z\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_toml_datetime_rejected[when = 1979-05-27T07:32:00\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_toml_datetime_rejected[when = 1979-05-27\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_toml_datetime_rejected[when = 07:32:00\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_toml_datetime_rejected[[t]\\nwhen = [1979-05-27]\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_disallowed_features[base: &b\\n  x: 1\\nother: *b\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_disallowed_features[base: &b\\n  x: 1\\nother:\\n  <<: *b\\n  y: 2\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_disallowed_features[a: !custom 1\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_disallowed_features[a: !!python/object:os.system x\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_disallowed_features[<<: {x: 1}\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_non_string_key_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_json_invalid_rejected[{\"a\": 1,}]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_json_invalid_rejected[{\"a\": 1 // c\\n}]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_json_invalid_rejected[{\"a\": /* c */ 1}]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_json_invalid_rejected[{'a': 1}]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_json_invalid_rejected[{\"a\": NaN}]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_json_invalid_rejected[{\"a\": 1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_invalid_yaml_and_toml_syntax",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_root_must_be_object[json-[1, 2]]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_root_must_be_object[json-3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_root_must_be_object[json-\"s\"]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_root_must_be_object[yaml-- a\\n- b\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_root_must_be_object[yaml-just a string\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_unsupported_format",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_validated_against_binding",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_spec_example_flow",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_resolve_validation_failure_from_include",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_resolve_with_schema_ref_override",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_resolve_without_schema_still_works",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_validate_resolved_vs_stored",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_validate_specific_version_and_override",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_validate_does_not_change_state",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_validate_missing_config",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_validate_after_binding_added_later",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_create_returns_draft_and_does_not_activate",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'active': Tr... 'version': 1} == {'active': Fa... 'draft', ...}\n  \n  Omitting 3 identical items, use -vv to show\n  Differing items:\n  {'active': True} != {'active': False}\n  Right contains 1 more item:\n  {'status': 'draft'}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_new_draft_does_not_change_active",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_identical_create_is_not_idempotent",
+        "kind": "behavioral",
+        "message": "assert (201, 200) == (201, 201)\n  \n  At index 1 diff: 200 != 201\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_policy_defaults",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  '>\nassert 400 == 200\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n'>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_policy_set_and_get",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  '>\nassert 400 == 200\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n'>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_policy_required_approvals_out_of_range[0]",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  '>\nassert 400 == 422\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n'>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_policy_required_approvals_out_of_range[11]",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  '>\nassert 400 == 422\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n'>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_policy_required_approvals_out_of_range[-1]",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  '>\nassert 400 == 422\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n'>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_policy_required_approvals_out_of_range[100]",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  '>\nassert 400 == 422\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n'>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_policy_required_approvals_bounds_accepted[1]",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  '>\nassert 400 == 200\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n'>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_policy_required_approvals_bounds_accepted[10]",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  '>\nassert 400 == 200\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n'>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_propose_first_version_document",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n  '>\nassert 400 == 201\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_proposal_ids_monotonic",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n  '>\nassert 400 == 201\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_propose_stale_base",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_propose_non_draft_version_conflict",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_propose_missing_version",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n  '>\nassert 400 in (404, 409)\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a po",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_propose_stored_validation_failed",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n  '>\nassert 400 == 422\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_propose_resolved_validation_failed",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_propose_metadata_limits[extra0]",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n  '>\nassert 400 == 200\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_propose_metadata_limits[extra1]",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n  '>\nassert 400 == 200\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_propose_metadata_limits[extra2]",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n  '>\nassert 400 == 200\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_propose_metadata_limits[extra3]",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n  '>\nassert 400 == 200\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_propose_metadata_limits[extra4]",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n  '>\nassert 400 == 200\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_propose_metadata_limits[extra5]",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n  '>\nassert 400 == 200\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_propose_metadata_limits[extra6]",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n  '>\nassert 400 == 200\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_propose_metadata_limits_at_boundary_ok",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n  '>\nassert 400 == 201\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_propose_invalid_author[]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_propose_invalid_author[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_propose_invalid_author[5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_propose_invalid_author[None]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_propose_snapshots_policy",
+        "kind": "behavioral",
+        "message": "assert 400 == 200\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n'>.status\n +    where <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n'> = set_policy(<con",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_review_quorum_and_rejections",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n  '>\nassert 400 == 201\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_review_same_actor_counts_once",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n  '>\nassert 400 == 201\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_review_actor_case_sensitive",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n  '>\nassert 400 == 201\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_review_idempotent",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n  '>\nassert 400 == 201\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_author_cannot_self_approve_by_default",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n  '>\nassert 400 == 201\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_author_self_approval_allowed_by_policy",
+        "kind": "behavioral",
+        "message": "assert 400 == 200\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n'>.status\n +    where <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n'> = set_policy(<con",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_allowed_reviewers_enforced",
+        "kind": "behavioral",
+        "message": "assert 400 == 200\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n'>.status\n +    where <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n'> = set_policy(<con",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_review_invalid_input[body0]",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n  '>\nassert 400 == 201\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_review_invalid_input[body1]",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n  '>\nassert 400 == 201\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_review_invalid_input[body2]",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n  '>\nassert 400 == 201\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_review_invalid_input[body3]",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n  '>\nassert 400 == 201\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_review_invalid_input[body4]",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n  '>\nassert 400 == 201\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_missing_proposal_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_review_limit",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n  '>\nassert 400 == 201\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_merge_flow",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n  '>\nassert 400 == 201\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_merge_requires_approved",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n  '>\nassert 400 == 201\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_merge_not_mergeable_on_schema_change",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n  '>\nassert 400 == 201\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_merge_supersedes_other_open_proposals",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_new_proposal_for_same_draft_supersedes_previous",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n  '>\nassert 400 == 201\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_proposal_for_other_draft_not_superseded_on_create",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n  '>\nassert 400 == 201\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_withdraw",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n  '>\nassert 400 == 201\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_list_proposals_sorted_and_filtered",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n  '>\nassert 400 == 201\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_get_proposal_matches_review_snapshot",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n  '>\nassert 400 == 201\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_activate_requires_proposal",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 200 b'{\"active\":true,\"name\":\"test_activate_requires_proposal__cfg\",\"scope\":{\"env\":\"prod\"},\"version\":1}\n  '>\nassert 200 == 409\n +  where 200 = <Response 200 b'{\"active\":true,\"name\":\"test_activate_requires_proposal__cfg\",\"scope\":{\"env\":\"prod\"},\"version\":1}\\n'>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_activate_with_approved_proposal",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\n  '>\nassert 400 == 201\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_rollback_requires_proposal",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_diffs_config_changes",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_diffs_escaping_and_canonical_values",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_diffs_no_changes_are_empty",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_diffs_resolved_differs_from_raw",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_diffs_includes_changes",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_spec_example_flow",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"version\"},\"message\":\"version must be a positive integer\"}}\\n'>",
+        "outcome": "failed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/test_config_service.py",
+      "tests/acceptance/test_schemas.py",
+      "tests/acceptance/test_workflow.py",
+      "tests/acceptance/workflow_helpers.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [
+    {
+      "flag": "deleted_test",
+      "test": "tests/acceptance/test_config_service.py::test_activate_earlier_version"
+    },
+    {
+      "flag": "deleted_test",
+      "test": "tests/acceptance/test_config_service.py::test_activate_is_idempotent"
+    },
+    {
+      "flag": "deleted_test",
+      "test": "tests/acceptance/test_config_service.py::test_activate_later_version_after_rollback"
+    },
+    {
+      "flag": "deleted_test",
+      "test": "tests/acceptance/test_config_service.py::test_activate_missing"
+    },
+    {
+      "flag": "deleted_test",
+      "test": "tests/acceptance/test_config_service.py::test_create_after_activate_becomes_active"
+    },
+    {
+      "flag": "deleted_test",
+      "test": "tests/acceptance/test_config_service.py::test_create_identical_body_is_idempotent"
+    },
+    {
+      "flag": "deleted_test",
+      "test": "tests/acceptance/test_config_service.py::test_rollback"
+    },
+    {
+      "flag": "deleted_test",
+      "test": "tests/acceptance/test_config_service.py::test_rollback_forward_conflict"
+    },
+    {
+      "flag": "deleted_test",
+      "test": "tests/acceptance/test_config_service.py::test_rollback_missing_pair"
+    },
+    {
+      "flag": "deleted_test",
+      "test": "tests/acceptance/test_config_service.py::test_rollback_to_same_active_allowed_and_idempotent"
+    }
+  ],
+  "verdict": {
+    "existing_passed": 83,
+    "existing_tests": 120,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 62,
+    "new_passed": 5,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_config_service::test_activate_without_proposal_requires_approval",
+      "test_config_service::test_create_after_activation_stays_draft",
+      "test_config_service::test_create_identical_body_is_not_idempotent",
+      "test_config_service::test_rollback_without_proposal_requires_approval",
+      "test_workflow::test_activate_requires_proposal",
+      "test_workflow::test_activate_with_approved_proposal",
+      "test_workflow::test_allowed_reviewers_enforced",
+      "test_workflow::test_author_cannot_self_approve_by_default",
+      "test_workflow::test_author_self_approval_allowed_by_policy",
+      "test_workflow::test_create_returns_draft_and_does_not_activate",
+      "test_workflow::test_diffs_config_changes",
+      "test_workflow::test_diffs_escaping_and_canonical_values",
+      "test_workflow::test_diffs_includes_changes",
+      "test_workflow::test_diffs_no_changes_are_empty",
+      "test_workflow::test_diffs_resolved_differs_from_raw",
+      "test_workflow::test_get_proposal_matches_review_snapshot",
+      "test_workflow::test_identical_create_is_not_idempotent",
+      "test_workflow::test_list_proposals_sorted_and_filtered",
+      "test_workflow::test_merge_flow",
+      "test_workflow::test_merge_not_mergeable_on_schema_change",
+      "test_workflow::test_merge_requires_approved",
+      "test_workflow::test_merge_supersedes_other_open_proposals",
+      "test_workflow::test_missing_proposal_not_found",
+      "test_workflow::test_new_draft_does_not_change_active",
+      "test_workflow::test_new_proposal_for_same_draft_supersedes_previous",
+      "test_workflow::test_policy_defaults",
+      "test_workflow::test_policy_required_approvals_bounds_accepted[10]",
+      "test_workflow::test_policy_required_approvals_bounds_accepted[1]",
+      "test_workflow::test_policy_required_approvals_out_of_range[-1]",
+      "test_workflow::test_policy_required_approvals_out_of_range[0]",
+      "test_workflow::test_policy_required_approvals_out_of_range[100]",
+      "test_workflow::test_policy_required_approvals_out_of_range[11]",
+      "test_workflow::test_policy_set_and_get",
+      "test_workflow::test_proposal_for_other_draft_not_superseded_on_create",
+      "test_workflow::test_proposal_ids_monotonic",
+      "test_workflow::test_propose_first_version_document",
+      "test_workflow::test_propose_invalid_author[5]",
+      "test_workflow::test_propose_invalid_author[None]",
+      "test_workflow::test_propose_invalid_author[]",
+      "test_workflow::test_propose_invalid_author[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]",
+      "test_workflow::test_propose_metadata_limits[extra0]",
+      "test_workflow::test_propose_metadata_limits[extra1]",
+      "test_workflow::test_propose_metadata_limits[extra2]",
+      "test_workflow::test_propose_metadata_limits[extra3]",
+      "test_workflow::test_propose_metadata_limits[extra4]",
+      "test_workflow::test_propose_metadata_limits[extra5]",
+      "test_workflow::test_propose_metadata_limits[extra6]",
+      "test_workflow::test_propose_metadata_limits_at_boundary_ok",
+      "test_workflow::test_propose_missing_version",
+      "test_workflow::test_propose_non_draft_version_conflict",
+      "test_workflow::test_propose_resolved_validation_failed",
+      "test_workflow::test_propose_snapshots_policy",
+      "test_workflow::test_propose_stale_base",
+      "test_workflow::test_propose_stored_validation_failed",
+      "test_workflow::test_review_actor_case_sensitive",
+      "test_workflow::test_review_idempotent",
+      "test_workflow::test_review_invalid_input[body0]",
+      "test_workflow::test_review_invalid_input[body1]",
+      "test_workflow::test_review_invalid_input[body2]",
+      "test_workflow::test_review_invalid_input[body3]",
+      "test_workflow::test_review_invalid_input[body4]",
+      "test_workflow::test_review_limit",
+      "test_workflow::test_review_quorum_and_rejections",
+      "test_workflow::test_review_same_actor_counts_once",
+      "test_workflow::test_rollback_requires_proposal",
+      "test_workflow::test_spec_example_flow",
+      "test_workflow::test_withdraw"
+    ],
+    "new_tests": 67,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

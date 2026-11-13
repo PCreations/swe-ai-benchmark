@@ -1,0 +1,1611 @@
+{
+  "agent_explanation": "I wrote the acceptance tests in `tests/acceptance/test_guardrails.py` (49 tests), but I couldn't run them. The sandbox blocks opening a local port, and every server-backed test in the suite needs one. All 252 tests, old and new, stop at setup with `PermissionError: [Errno 1] Operation not permitted`. The new file does load in pytest without errors, and I left the earlier tests unchanged. If you want to run the suite here, you can allow it by setting `sandbox.network.allowLocalBinding: true` in your settings.\n\n**What the tests cover:**\n- **Bundles:** version numbers start at 1 and count up separately for each bundle; fetch returns the stored modules, data and metadata with sorted keys; listing comes back in ascending order. Missing bundles or versions give `404 policy_not_found`. Broken Rego, a missing `deny` or `warn` entrypoint, or a body over 1 MiB (`413 too_large`) are rejected, and a rejected bundle doesn't use up a version number.\n- **Bindings:** creation returns a `binding_id` and defaults `graph_keys` to `[\"env\",\"tenant\"]`; a missing bundle gives `policy_not_found`; empty or malformed selectors give `invalid_input`; a duplicate selector for the same bundle and priority gives `409 policy_conflict`.\n- **Stack:** ordered by priority (highest first), then bundle name, then version; selectors must match exactly, and an empty list comes back when nothing matches.\n- **Evaluate:** no bindings means an empty result; violation fields and counts are checked; warnings use severity `warn`; violations are sorted; bundle `data` is read correctly; a specific `version` can be evaluated; policies see the resolved config including `includes`; evaluating changes nothing. For the related-config graph, it checks that peers sharing env and tenant are included, that changing `graph_keys` changes who is included, and that drafts are left out.\n- **Proposals:** a violation gives `422 policy_violation` with the full result under `error.details` and no proposal is created; warnings are kept in `policy_summary` and show up in both fetch and list; a schema failure comes back as `validation_failed` before any policy runs.\n- **Merge and activate:** both return `409 not_mergeable` when a binding or a related config changes after approval; warnings alone don't block a merge.\n- **Explain:** returns a non-empty, deterministic list of text lines and doesn't change state.\n\n**Expected results against the current code** (worked out by reading the code, not by running it):\n- Nearly all new tests should fail for the right reason: the current server answers every `/v1/policies/*` path with `404 not_found`, and proposals have no `policy_summary`.\n- Two should already pass by coincidence:\n  - `test_bundle_too_large`: the server already rejects any request body over 1 MiB with `413 too_large`.\n  - `test_evaluate_missing_config`: it only checks for a 404, which the unknown route already returns.\n\n**Choices I made where the spec is unclear:**\n- **Isolation:** all tests share one server, so each test puts its own unique `tenant` in its selectors to keep bindings from affecting other tests.\n- **Response shapes:** the stack response may be either a bare list or `{\"policy_stack\": [...]}`. The `evidence` field is written into the test Rego itself, so either a passed-through or a computed `evidence.actual` passes.\n- **Draft creation:** creating a draft that breaks a policy is still allowed, as the spec's example flow implies; only proposing it is blocked.\n- **Graph checks:** the Rego only tests whether `input.graph.by_name[\"<peer>\"]` exists, because the spec doesn't define what each graph entry contains.\n- **Not tested:** quotas (500 bundles, 200 versions, 5,000 bindings), truncation, and timeouts. They would be slow or depend on timing.\n- **Rego support needed:** the tests use OPA's older Rego syntax: `deny[v] { ... }`, `not`, `==`, `<`, `>`, `:=`, object literals, and `input.`/`data.` references. The next phase needs an engine that handles at least that much.",
+  "production_sha256": "d9514f5653c4684e9bb6fb29da1ee9666419cecabfaa313771ac19f03044e3c2",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 49 (47 failed for a behavioral reason, 2 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 203 (203 passed).\n- test_guardrails::test_create_bundle_versions_increment \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_create_bundle_versions_increment_bundle/versions\"},\"\n- test_guardrails::test_bundle_versions_are_per_bundle \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_bundle_versions_are_per_bundle_a/versions\"},\"message\n- test_guardrails::test_get_bundle_version_returns_stored_content \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_get_bundle_version_returns_stored_content_bundle/ver\n- test_guardrails::test_list_bundle_versions_ascending \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_list_bundle_versions_ascending_bundle/versions\"},\"me\n- test_guardrails::test_get_missing_bundle_version \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_get_missing_bundle_version_bundle/versions/1:get\"},\"\n- test_guardrails::test_list_missing_bundle \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_list_missing_bundle_nope/versions:list\"},\"message\":\"\n- test_guardrails::test_bundle_unparseable_rego \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_bundle_unparseable_rego_bundle/versions\"},\"message\":\n- test_guardrails::test_bundle_missing_entrypoints \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_bundle_missing_entrypoints_bundle/versions\"},\"messag\n- test_guardrails::test_bundle_missing_warn_entrypoint \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_bundle_missing_warn_entrypoint_bundle/versions\"},\"me\n- test_guardrails::test_invalid_bundle_does_not_consume_version \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_invalid_bundle_does_not_consume_version_bundle/versi\n- test_guardrails::test_bundle_too_large \u2014 passed\n- test_guardrails::test_create_binding_defaults \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_create_binding_defaults_bundle/versions\"},\"message\":\n- test_guardrails::test_create_binding_explicit_graph_keys \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_create_binding_explicit_graph_keys_bundle/versions\"}\n- test_guardrails::test_binding_distinct_ids \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_binding_distinct_ids_bundle/versions\"},\"message\":\"ro\n- test_guardrails::test_binding_missing_bundle \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bindings\"},\"message\":\"route not found\"}}\n- test_guardrails::test_binding_missing_bundle_version \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_binding_missing_bundle_version_bundle/versions\"},\"me\n- test_guardrails::test_binding_invalid_selector[selector0] \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_binding_invalid_selector_selector0__bundle/versions\"\n- test_guardrails::test_binding_invalid_selector[None] \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_binding_invalid_selector_None__bundle/versions\"},\"me\n- test_guardrails::test_binding_invalid_selector[selector2] \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_binding_invalid_selector_selector2__bundle/versions\"\n- test_guardrails::test_binding_invalid_selector[env=prod] \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_binding_invalid_selector_env_prod_547d1c8a_bundle/ve\n- test_guardrails::test_binding_invalid_selector[selector4] \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_binding_invalid_selector_selector4__bundle/versions\"\n- test_guardrails::test_binding_duplicate_conflict \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_binding_duplicate_conflict_bundle/versions\"},\"messag\n- test_guardrails::test_stack_empty_when_no_bindings \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/stack\"},\"message\":\"route not found\"}}\n- test_guardrails::test_stack_sorted_by_priority_name_version \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_stack_sorted_by_priority_name_version_a/versions\"},\"\n- test_guardrails::test_stack_exact_match_selectors \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_stack_exact_match_selectors_bundle/versions\"},\"messa\n- test_guardrails::test_evaluate_no_bindings_is_empty \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/evaluate\"},\"message\":\"route not found\"}}\n- test_guardrails::test_evaluate_reports_error_violation \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_evaluate_reports_error_violation_bundle/versions\"},\"\n- test_guardrails::test_evaluate_passing_config \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_evaluate_passing_config_bundle/versions\"},\"message\":\n- test_guardrails::test_evaluate_warning_and_error \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_evaluate_warning_and_error_bundle/versions\"},\"messag\n- test_guardrails::test_evaluate_violations_sorted \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_evaluate_violations_sorted_z/versions\"},\"message\":\"r\n- test_guardrails::test_evaluate_uses_bundle_data \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_evaluate_uses_bundle_data_bundle/versions\"},\"message\n- test_guardrails::test_evaluate_specific_version \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_evaluate_specific_version_bundle/versions\"},\"message\n- test_guardrails::test_evaluate_uses_resolved_config \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_evaluate_uses_resolved_config_bundle/versions\"},\"mes\n- test_guardrails::test_evaluate_does_not_mutate \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_evaluate_does_not_mutate_bundle/versions\"},\"message\"\n- test_guardrails::test_evaluate_missing_config \u2014 passed\n- test_guardrails::test_graph_includes_related_configs \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_graph_includes_related_configs_bundle/versions\"},\"me\n- test_guardrails::test_graph_excludes_configs_outside_graph_keys \u2014 failed (behavioral): AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_graph_excludes_configs_outside_graph_keys_bundle/ver\n- ... 12 more",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 2.0358065420296043,
+    "exit_code": 1,
+    "finished_tests": 252,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_config_service::test_healthz",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_response_body_ends_with_single_newline",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_canonical_json_sorted_keys",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_integers_rendered_without_decimal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_error_shape_and_content_type",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_first_version",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_increments_versions",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_versions_are_per_name_and_scope",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_scope_key_order_does_not_matter",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_names_are_case_sensitive",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_identical_body_never_activates",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_with_includes_stored_raw",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_validation_errors[body0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_validation_errors[body1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_validation_errors[body2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_validation_errors[body3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_validation_errors[body4]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_validation_errors[body5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_validation_errors[body6]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_validation_errors[body7]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_validation_errors[body8]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_validation_errors[body9]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_validation_errors[body10]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_validation_errors[body11]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_malformed_json",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_body_not_object",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_body_too_large",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_inherits_active_fills_omitted_includes",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_inherits_active_fills_omitted_config",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_without_inherits_active_includes_not_inherited",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_list_versions",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_list_versions_sorted_with_drafts",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_list_versions_missing_pair",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_get_specific_version",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_get_version_missing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_get_active",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_get_active_missing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_scope_exact_match_no_partial",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_activate_version",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_activate_idempotent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_activate_missing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_new_version_after_activate_is_draft",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_rollback_without_proposal_requires_approval",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_rollback_invalid_to_version",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_spec_example",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_no_includes",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_null_version_include",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_uses_current_active_of_include",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_pinned_include_version",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_explicit_version",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_follows_active_not_latest_draft",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_order_left_to_right_and_depth_first",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_include_order_reversed_changes_winner",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_merge_arrays_replace_and_scalars",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_merge_array_and_scalar_replace",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_merge_type_conflict_object_vs_scalar",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_merge_type_conflict_nested_path",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_merge_type_conflict_between_includes",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_idempotent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_does_not_mutate_versions",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_missing_config",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_missing_version",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_missing_include_target",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_missing_pinned_include_version",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_cycle_self_include",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_cycle_two_configs",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_cycle_three_configs",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_same_name_different_version_not_a_cycle",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_same_name_different_scope_not_a_cycle",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_max_include_depth_exceeded",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_moderate_include_chain_ok",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_unknown_route_404_json",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_guardrails::test_create_bundle_versions_increment",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_create_bundle_versions_increment_bundle/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/poli",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_bundle_versions_are_per_bundle",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_bundle_versions_are_per_bundle_a/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bu",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_get_bundle_version_returns_stored_content",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_get_bundle_version_returns_stored_content_bundle/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_list_bundle_versions_ascending",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_list_bundle_versions_ascending_bundle/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/polici",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_get_missing_bundle_version",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_get_missing_bundle_version_bundle/versions/1:get\"},\"message\":\"route not found\"}}\n  ')\nassert 'not_found' == 'policy_not_found'\n  \n  - policy_not_found\n  + not_found",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_list_missing_bundle",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_list_missing_bundle_nope/versions:list\"},\"message\":\"route not found\"}}\n  ')\nassert 'not_found' == 'policy_not_found'\n  \n  - policy_not_found\n  + not_found",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_bundle_unparseable_rego",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_bundle_unparseable_rego_bundle/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 422\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bund",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_bundle_missing_entrypoints",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_bundle_missing_entrypoints_bundle/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 422\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/b",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_bundle_missing_warn_entrypoint",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_bundle_missing_warn_entrypoint_bundle/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 422\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/polici",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_invalid_bundle_does_not_consume_version",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_invalid_bundle_does_not_consume_version_bundle/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 422\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_bundle_too_large",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_guardrails::test_create_binding_defaults",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_create_binding_defaults_bundle/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bund",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_create_binding_explicit_graph_keys",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_create_binding_explicit_graph_keys_bundle/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/po",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_binding_distinct_ids",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_binding_distinct_ids_bundle/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_binding_missing_bundle",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bindings\"},\"message\":\"route not found\"}}\n  ')\nassert 'not_found' == 'policy_not_found'\n  \n  - policy_not_found\n  + not_found",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_binding_missing_bundle_version",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_binding_missing_bundle_version_bundle/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/polici",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_binding_invalid_selector[selector0]",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_binding_invalid_selector_selector0__bundle/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/p",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_binding_invalid_selector[None]",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_binding_invalid_selector_None__bundle/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/polici",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_binding_invalid_selector[selector2]",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_binding_invalid_selector_selector2__bundle/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/p",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_binding_invalid_selector[env=prod]",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_binding_invalid_selector_env_prod_547d1c8a_bundle/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\"",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_binding_invalid_selector[selector4]",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_binding_invalid_selector_selector4__bundle/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/p",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_binding_duplicate_conflict",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_binding_duplicate_conflict_bundle/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/b",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_stack_empty_when_no_bindings",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/stack\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 200\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/stack\"},\"message\":\"route not found\"}}\\n').status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_stack_sorted_by_priority_name_version",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_stack_sorted_by_priority_name_version_a/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/poli",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_stack_exact_match_selectors",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_stack_exact_match_selectors_bundle/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_evaluate_no_bindings_is_empty",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/evaluate\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 200\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/evaluate\"},\"message\":\"route not found\"}}\\n').statu",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_evaluate_reports_error_violation",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_evaluate_reports_error_violation_bundle/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/poli",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_evaluate_passing_config",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_evaluate_passing_config_bundle/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bund",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_evaluate_warning_and_error",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_evaluate_warning_and_error_bundle/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/b",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_evaluate_violations_sorted",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_evaluate_violations_sorted_z/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundle",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_evaluate_uses_bundle_data",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_evaluate_uses_bundle_data_bundle/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bu",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_evaluate_specific_version",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_evaluate_specific_version_bundle/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bu",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_evaluate_uses_resolved_config",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_evaluate_uses_resolved_config_bundle/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policie",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_evaluate_does_not_mutate",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_evaluate_does_not_mutate_bundle/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bun",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_evaluate_missing_config",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_guardrails::test_graph_includes_related_configs",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_graph_includes_related_configs_bundle/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/polici",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_graph_excludes_configs_outside_graph_keys",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_graph_excludes_configs_outside_graph_keys_bundle/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_graph_keys_control_membership",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_graph_keys_control_membership_bundle/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policie",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_graph_only_includes_active_configs",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_graph_only_includes_active_configs_bundle/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/po",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_propose_blocked_by_policy",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_propose_blocked_by_policy_bundle/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bu",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_propose_records_warnings",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_propose_records_warnings_bundle/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bun",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_propose_without_bindings_has_empty_summary",
+        "kind": "behavioral",
+        "message": "KeyError: 'policy_summary'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_first_version_blocked_by_policy",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_first_version_blocked_by_policy_bundle/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/polic",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_schema_failure_short_circuits_policies",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_schema_failure_short_circuits_policies_bundle/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_merge_blocked_when_policy_added_after_proposal",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_merge_blocked_when_policy_added_after_proposal_bundle/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"p",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_merge_passes_with_warnings_only",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_merge_passes_with_warnings_only_bundle/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/polic",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_merge_blocked_by_graph_change",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_merge_blocked_by_graph_change_bundle/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policie",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_activate_endpoint_enforces_policies",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_activate_endpoint_enforces_policies_bundle/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/p",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_guardrails::test_explain_returns_lines",
+        "kind": "behavioral",
+        "message": "AssertionError: Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundles/t_test_explain_returns_lines_bundle/versions\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = Response(404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/policies/bundle",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_first_version",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_versions_increment_per_name",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_get_schema_returns_stored_schema",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_get_schema_canonical_sorted_keys",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_list_schema_versions_ascending",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_get_schema_missing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_list_schema_versions_missing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_raw_json",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_raw_yaml",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_unsupported_raw_format",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_invalid[schema0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_invalid[schema1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_invalid[schema2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_invalid[schema3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_invalid[schema4]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_raw_unparseable",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_external_ref_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_internal_ref_allowed_and_used",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_schema_too_large",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_schema_version_limit",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_bind_and_read_binding",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_bind_update_replaces_binding",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_bind_does_not_modify_config_versions",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_bind_missing_schema",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_bind_missing_schema_version",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_read_binding_missing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_binding_is_scope_exact",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_validated_against_binding_ok",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_violating_binding_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_violation_does_not_create_new_version",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_no_schema_no_validation",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_ref_override",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_ref_override_without_binding",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_validation_rules_enum_pattern",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_validation_error_smallest_pointer",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_validation_array_item_path",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_ref_missing_schema",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_spec_example",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_json_config",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_toml_config",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_toml_datetime_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_toml_other_date_types_rejected[d = 1979-05-27\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_toml_other_date_types_rejected[t = 07:32:00\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_toml_other_date_types_rejected[ldt = 1979-05-27T07:32:00\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_toml_datetime_as_string_ok",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_toml_syntax_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_unsupported_format",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_json_invalid_rejected[{\"a\": 1,}]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_json_invalid_rejected[{\"a\": 1 // comment\\n}]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_json_invalid_rejected[{\"a\": 1 /* c */}]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_json_invalid_rejected[{'a': 1}]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_json_invalid_rejected[{\"a\": 1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_root_must_be_object[[1, 2, 3]-json]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_root_must_be_object[\"str\"-json]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_root_must_be_object[42-json]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_root_must_be_object[null-json]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_root_must_be_object[- a\\n- b\\n-yaml]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_root_must_be_object[just a string\\n-yaml]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_root_must_be_object[7\\n-yaml]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_disallowed_features[base: &b\\n  x: 1\\nother: *b\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_disallowed_features[a: !custom 5\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_disallowed_features[base:\\n  x: 1\\nother:\\n  <<: {x: 1}\\n  y: 2\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_non_string_keys_rejected[1: a\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_non_string_keys_rejected[? [a, b]\\n: c\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_non_string_keys_rejected[true: x\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_syntax_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_12_scalars",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_config_canonical_output",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_validated_against_binding",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_toml_with_schema_ref",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_config_identical_to_structured_is_idempotent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_resolve_without_schema_has_no_validated_against",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_resolve_validated_against_binding",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_resolve_merged_result_fails_validation",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_resolve_schema_ref_override",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_resolve_override_without_binding",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_binding_after_create_affects_resolve",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_validate_spec_example_failure",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_validate_success_default_mode",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_validate_specific_version_and_override",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_validate_does_not_change_state",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_validate_missing_config",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_validate_missing_version",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_validate_without_any_schema",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_validate_invalid_mode",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_created_version_is_draft_and_not_active",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_new_draft_does_not_change_active",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_policy_defaults",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_policy_set_and_get",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_policy_required_approvals_out_of_range",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_propose_returns_full_document",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_first_proposal_without_active_version",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_proposal_ids_globally_monotonic",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_propose_stale_base",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_propose_non_draft_version_conflict",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_propose_missing_version",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_propose_schema_validation_failed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_propose_resolved_schema_validation_failed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_propose_metadata_limits",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_review_quorum_transitions",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_same_actor_counts_once",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_actor_case_sensitive",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_rejection_blocks_and_clearing_reevaluates",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_rejection_clear_back_to_open",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_author_cannot_self_approve_by_default",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_author_self_approval_allowed_by_policy",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_allowed_reviewers_enforced",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_policy_snapshot_taken_at_proposal_time",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_review_idempotent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_review_invalid_input",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_review_missing_proposal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_merge_approved_proposal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_merge_not_approved",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_merge_missing_proposal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_merge_supersedes_other_open_proposals",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_merge_stale_base",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_merge_revalidates_against_schema",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_new_proposal_for_same_draft_supersedes_previous",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_withdraw",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_list_proposals_sorted_and_filtered",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_list_proposals_invalid_status",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_activate_requires_proposal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_activate_with_approved_proposal_equals_merge",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_rollback_requires_proposal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_diffs_config_changes",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_diffs_canonical_values_and_pointer_escaping",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_diffs_empty_when_identical",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_diffs_first_proposal_against_empty_base",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_diffs_includes_changes",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_diffs_include_removed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_example_flow_end_to_end",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/test_guardrails.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 203,
+    "existing_tests": 203,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 47,
+    "new_passed": 2,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_guardrails::test_activate_endpoint_enforces_policies",
+      "test_guardrails::test_binding_distinct_ids",
+      "test_guardrails::test_binding_duplicate_conflict",
+      "test_guardrails::test_binding_invalid_selector[None]",
+      "test_guardrails::test_binding_invalid_selector[env=prod]",
+      "test_guardrails::test_binding_invalid_selector[selector0]",
+      "test_guardrails::test_binding_invalid_selector[selector2]",
+      "test_guardrails::test_binding_invalid_selector[selector4]",
+      "test_guardrails::test_binding_missing_bundle",
+      "test_guardrails::test_binding_missing_bundle_version",
+      "test_guardrails::test_bundle_missing_entrypoints",
+      "test_guardrails::test_bundle_missing_warn_entrypoint",
+      "test_guardrails::test_bundle_too_large",
+      "test_guardrails::test_bundle_unparseable_rego",
+      "test_guardrails::test_bundle_versions_are_per_bundle",
+      "test_guardrails::test_create_binding_defaults",
+      "test_guardrails::test_create_binding_explicit_graph_keys",
+      "test_guardrails::test_create_bundle_versions_increment",
+      "test_guardrails::test_evaluate_does_not_mutate",
+      "test_guardrails::test_evaluate_missing_config",
+      "test_guardrails::test_evaluate_no_bindings_is_empty",
+      "test_guardrails::test_evaluate_passing_config",
+      "test_guardrails::test_evaluate_reports_error_violation",
+      "test_guardrails::test_evaluate_specific_version",
+      "test_guardrails::test_evaluate_uses_bundle_data",
+      "test_guardrails::test_evaluate_uses_resolved_config",
+      "test_guardrails::test_evaluate_violations_sorted",
+      "test_guardrails::test_evaluate_warning_and_error",
+      "test_guardrails::test_explain_returns_lines",
+      "test_guardrails::test_first_version_blocked_by_policy",
+      "test_guardrails::test_get_bundle_version_returns_stored_content",
+      "test_guardrails::test_get_missing_bundle_version",
+      "test_guardrails::test_graph_excludes_configs_outside_graph_keys",
+      "test_guardrails::test_graph_includes_related_configs",
+      "test_guardrails::test_graph_keys_control_membership",
+      "test_guardrails::test_graph_only_includes_active_configs",
+      "test_guardrails::test_invalid_bundle_does_not_consume_version",
+      "test_guardrails::test_list_bundle_versions_ascending",
+      "test_guardrails::test_list_missing_bundle",
+      "test_guardrails::test_merge_blocked_by_graph_change",
+      "test_guardrails::test_merge_blocked_when_policy_added_after_proposal",
+      "test_guardrails::test_merge_passes_with_warnings_only",
+      "test_guardrails::test_propose_blocked_by_policy",
+      "test_guardrails::test_propose_records_warnings",
+      "test_guardrails::test_propose_without_bindings_has_empty_summary",
+      "test_guardrails::test_schema_failure_short_circuits_policies",
+      "test_guardrails::test_stack_empty_when_no_bindings",
+      "test_guardrails::test_stack_exact_match_selectors",
+      "test_guardrails::test_stack_sorted_by_priority_name_version"
+    ],
+    "new_tests": 49,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

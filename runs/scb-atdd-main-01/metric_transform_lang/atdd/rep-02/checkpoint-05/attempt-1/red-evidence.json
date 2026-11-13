@@ -1,0 +1,1775 @@
+{
+  "agent_explanation": "I've written the acceptance tests for this checkpoint. Against the current, unchanged code the suite gives **236 failed, 41 passed**, and the result was identical on two consecutive runs. No production code or dependency files were changed.\n\n### Changes to the older tests\nThe spec now requires every DSL to start with a version header, so the older tests had to change. I added a `versioned()` helper in `tests/acceptance/conftest.py`: it adds `mtl_version 1.5` to the top of a DSL unless one is already there. The test helpers in `conftest.py` (both the file and stdin paths), `test_ingest_join.py` and `test_multi_input.py` now use it. Nothing else in the older tests changed. They all fail for now because the current parser rejects the header line (`unknown statement: 'mtl_version 1.5'`). That is the expected reason, and they should pass again once the header is supported.\n\n### New file: `tests/acceptance/test_version_resume_meta.py`\n- **Version rules:**\n  - Accepted: a valid header, including after comments; Part 1 syntax under 1.0; a higher minor version (1.9); joins under 1.4 and 1.5; `count(col)` under 1.3.\n  - Major version 2.x and above exits 6 (`artifact_error`).\n  - Using a feature newer than the declared version exits 1 (`bad_dsl`): schemas or pipelines under 1.0, params under 1.1, `count(col)` under 1.2, joins under 1.3.\n  - A missing header, an invalid header, or a header that isn't the first statement is an error. The spec gives both exit 1 and exit 6 for these, so the tests accept either.\n- **Resume errors** (all exit 6): `--resume` without `--state-dir`, no state file, an unreadable state file, a changed DSL, a changed ingest config. In the DSL-change case the test also checks the state file is left untouched.\n- **State file:**\n  - Contents: it's named after the pipeline, holds the required fields with real SHA-256 values, lists files sorted by path, and records `mtime_size` fingerprints. The tests set file modification times to a fixed value so the expected numbers don't depend on the clock.\n  - With `--input` instead of an ingest config, `ingest_config_sha256` is null.\n  - `xxhash64` fingerprints catch a change that keeps the same size and modification time.\n  - A failed run leaves the previous state exactly as it was, with no leftover temp files.\n  - A fresh run replaces the state, and the state directory is created if missing.\n  - The watermark is checked only if present, since the spec calls it optional.\n- **Resume behaviour:**\n  - Resuming with no changes produces byte-identical output, both to a file and to stdout, including for `.gz` input.\n  - A modified file is reprocessed and its old rows are replaced, not counted twice; a new file is added.\n  - A resumed result matches a fresh run byte for byte.\n  - All three `--checkpoint-granularity` values are accepted.\n- **Metadata:**\n  - Key order is checked at the top level and in each section.\n  - `run_id` must be a UUID v4, timestamps must end in `Z`, and `resume` is true or false as appropriate.\n  - Per-file row counts (read, valid, bad) are correct.\n  - tz, timestamp format and params are reported.\n  - Aggregates and post-aggregation calcs are sorted, and the join description is included.\n  - Bad-record counts, the `array`/`object` output shape and row count, and `strict` are reported correctly.\n  - Metadata other than the `run` section is identical between a fresh run and a resume, and between two fresh runs.\n\n### Status of the new tests on the current code\n- **Fail for the expected reason (all the positive tests):** the current code exits 3 because it doesn't recognise the new flags (`--meta-out`, `--state-dir`, `--resume`, `--fingerprint`, `--checkpoint-granularity`), or exits 1 because it rejects the header. The unsupported-major tests get exit 1 instead of 6. \"Header not first\" exits 0 because the current parser ignores a header that isn't at the top.\n- **Already pass, but only by accident (9 tests):** the invalid-header tests and the \"feature needs a newer ",
+  "production_sha256": "9d9f1f391bcee5b99e7a1c1457c8fa0dfe54c072da33ee613ea6feb90f570e5b",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 60 (51 failed for a behavioral reason, 9 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 217 (32 passed).\n- test_version_resume_meta::test_version_header_1_5_accepted \u2014 failed (behavioral): AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n- test_version_resume_meta::test_version_header_after_comments_and_blank_lines \u2014 failed (behavioral): AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n- test_version_resume_meta::test_version_header_part1_dsl_with_1_0 \u2014 failed (behavioral): AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.0'\n- test_version_resume_meta::test_missing_version_header_is_error \u2014 failed (behavioral): AssertionError: (0, '')\n- test_version_resume_meta::test_version_header_not_first_statement_is_error \u2014 passed\n- test_version_resume_meta::test_invalid_version_header_is_error[mtl_version abc] \u2014 passed\n- test_version_resume_meta::test_invalid_version_header_is_error[mtl_version 1] \u2014 passed\n- test_version_resume_meta::test_invalid_version_header_is_error[mtl_version 1.x] \u2014 passed\n- test_version_resume_meta::test_invalid_version_header_is_error[mtl_version -1.5] \u2014 passed\n- test_version_resume_meta::test_unsupported_major_version_exit_6[2.0] \u2014 failed (behavioral): AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 2.0'\n- test_version_resume_meta::test_unsupported_major_version_exit_6[3.5] \u2014 failed (behavioral): AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 3.5'\n- test_version_resume_meta::test_unsupported_major_version_exit_6[10.0] \u2014 failed (behavioral): AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 10.0'\n- test_version_resume_meta::test_higher_minor_with_known_constructs_allowed \u2014 failed (behavioral): AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.9'\n- test_version_resume_meta::test_schema_pipeline_requires_1_2 \u2014 passed\n- test_version_resume_meta::test_params_require_1_2 \u2014 passed\n- test_version_resume_meta::test_count_col_requires_1_3 \u2014 passed\n- test_version_resume_meta::test_count_col_ok_with_1_3 \u2014 failed (behavioral): AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.3'\n- test_version_resume_meta::test_join_requires_1_4 \u2014 passed\n- test_version_resume_meta::test_join_ok_with_1_4 \u2014 failed (behavioral): AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.4'\n- test_version_resume_meta::test_join_ok_with_1_5 \u2014 failed (behavioral): AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n- test_version_resume_meta::test_resume_without_state_dir_exit_6 \u2014 failed (behavioral): AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...0gn/T/scb-acceptance-pu\n- test_version_resume_meta::test_resume_with_missing_state_file_exit_6 \u2014 failed (behavioral): AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...0000gn/T/scb-acceptance\n- test_version_resume_meta::test_resume_with_malformed_state_exit_6 \u2014 failed (behavioral): AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...0000gn/T/scb-acceptance\n- test_version_resume_meta::test_resume_after_dsl_change_exit_6 \u2014 failed (behavioral): AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...1zl3c0_n00000gn/T/scb-a\n- test_version_resume_meta::test_resume_after_ingest_config_change_exit_6 \u2014 failed (behavioral): AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...1zl3c0_n00000gn/T/scb-a\n- test_version_resume_meta::test_state_dir_created_if_missing \u2014 failed (behavioral): AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...n00000gn/T/scb-acceptan\n- test_version_resume_meta::test_checkpoint_granularity_values_accepted[file] \u2014 failed (behavioral): AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...ce-puuh57j0/tmp/pytest-\n- test_version_resume_meta::test_checkpoint_granularity_values_accepted[rowgroup] \u2014 failed (behavioral): AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...uuh57j0/tmp/pytest-of-p\n- test_version_resume_meta::test_checkpoint_granularity_values_accepted[line] \u2014 failed (behavioral): AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...ce-puuh57j0/tmp/pytest-\n- test_version_resume_meta::test_no_state_dir_no_meta_plain_run \u2014 failed (behavioral): AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n- test_version_resume_meta::test_fresh_run_writes_state \u2014 failed (behavioral): AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...jzw1zl3c0_n00000gn/T/sc\n- test_version_resume_meta::test_state_watermark_if_present \u2014 failed (behavioral): AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...1zl3c0_n00000gn/T/scb-a\n- test_version_resume_meta::test_state_with_input_flag_has_null_ingest_sha \u2014 failed (behavioral): AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --state-dir /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-accept\n- test_version_resume_meta::test_state_file_named_after_pipeline \u2014 failed (behavioral): AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...1zl3c0_n00000gn/T/scb-a\n- test_version_resume_meta::test_xxhash64_fingerprint_scheme \u2014 failed (behavioral): AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...cceptance-puuh57j0/tmp/\n- test_version_resume_meta::test_xxhash64_detects_same_size_content_change \u2014 failed (behavioral): AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...cceptance-puuh57j0/tmp/\n- test_version_resume_meta::test_failed_run_keeps_previous_state \u2014 failed (behavioral): AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...1zl3c0_n00000gn/T/scb-a\n- ... 23 more",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 15.736618500202894,
+    "exit_code": 1,
+    "finished_tests": 277,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_aggregate::test_basic_aggregates_single_object",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10813c8f0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregate::test_population_std_and_var",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1089c90d0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregate::test_median_even_count",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1089ed160>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregate::test_aggregate_alias_key_order_lexicographic",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1089ed610>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregate::test_numbers_are_json_numbers",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x107a46480>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregate::test_empty_input_rows_null_semantics",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1089ef350>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregate::test_multiline_aggregate_from_spec",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10852a660>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregate::test_comments_and_blank_lines",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108ac3d40>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregate::test_non_finite_result_is_runtime_error",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 4\n +  where 1 = <conftest.Result object at 0x108ac3650>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregate::test_aggregate_over_string_is_type_error",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x108ab4680>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregate::test_average_over_string_is_type_error",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x108ab4fe0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregate::test_extra_columns_and_reordered_columns",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108ac3e30>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_apply::test_len_transform",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108529fa0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_apply::test_applied_column_usable_in_filter",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1089ef8c0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_apply::test_day_month_year",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1089efe90>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_apply::test_round_half_away_from_zero_default_digits",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1089ecbc0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_apply::test_round_with_digits",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1089c8f80>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_apply::test_apply_overrides_existing_column",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108ab6d50>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_apply::test_len_on_number_is_type_error",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x108ab57c0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_apply::test_day_on_string_is_type_error",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x108ab5a00>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_apply::test_month_on_number_is_type_error",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x108580b90>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_apply::test_round_on_string_is_type_error",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x1089ec7a0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_errors::test_dsl_from_stdin",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10852aed0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_errors::test_out_file",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108ac3650>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_errors::test_missing_csv_is_bad_io",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_errors::test_missing_dsl_is_bad_io",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_errors::test_missing_aggregate_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_errors::test_two_aggregates_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_errors::test_two_group_by_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_errors::test_two_windows_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_errors::test_malformed_expression_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_errors::test_unknown_statement_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_errors::test_missing_alias_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_errors::test_duplicate_alias_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_errors::test_bad_window_unit_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_errors::test_unknown_aggregate_function_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_errors::test_unterminated_string_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filter::test_string_equality",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108ab7530>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter::test_string_inequality",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108a703e0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter::test_float_column_vs_int_literal_widening",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108a70f80>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter::test_int_column_vs_float_literal",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108a71ee0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter::test_le_and_lt",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108a72db0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter::test_and_or_precedence",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108a73ad0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter::test_parentheses_override_precedence",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108a72db0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter::test_not_binds_tighter_than_and",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108a71010>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter::test_boolean_literals",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108a704a0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter::test_substring_in",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108ab6c90>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter::test_column_to_column_numeric",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10852ae10>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter::test_column_to_column_string",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1089ee060>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter::test_multiple_filters_chain",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108a98230>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter::test_string_col_in_literal_is_type_error",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x108a99070>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter::test_number_vs_string_literal_is_type_error",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x108a99d60>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter::test_number_col_vs_string_col_is_type_error",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x108a9ab40>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filter::test_timestamp_vs_string_is_type_error",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x1089efc80>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_group_window::test_group_by_single_column",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108ab7fe0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_group_window::test_group_by_list_order_and_keys",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108a72d80>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_group_window::test_group_by_numeric_sorted_numerically",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108a72300>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_group_window::test_group_by_codepoint_order",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108a99220>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_group_window::test_window_only_hourly",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108a996a0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_group_window::test_window_minutes",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108a9b920>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_group_window::test_window_days",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108aa7530>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_group_window::test_window_7d_epoch_aligned",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108aa5730>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_group_window::test_window_output_sorted_regardless_of_input_order",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108aa45c0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_group_window::test_window_and_group_by",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108a9bbc0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_group_window::test_group_by_before_window_statement_order",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108a9b650>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_group_window::test_timestamp_offset_is_converted_to_utc",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1085829c0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_group_window::test_naive_timestamps_default_utc",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108a70860>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_group_window::test_tz_option_applies_to_naive_timestamps",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1089ef710>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_group_window::test_timestamp_format_option",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108aa5c40>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_group_window::test_filter_then_window",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108aa6f30>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_inner_join",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_ingest_join.Res object at 0x108aa6060>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_left_join_nulls_skipped_by_count",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_ingest_join.Res object at 0x108aaec30>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_right_join",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_ingest_join.Res object at 0x108aaeb10>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_full_join_null_timestamp_rows_dropped_when_windowed",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_ingest_join.Res object at 0x108aae660>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_full_join_null_timestamp_strict_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ingest_join::test_join_then_window_and_group",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_ingest_join.Res object at 0x108aac1d0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_global_filter_after_join_uses_projected_columns",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_ingest_join.Res object at 0x1089c9100>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_project_timestamp_not_first_entry",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_ingest_join.Res object at 0x108aa66c0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_within_temporal_band",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_ingest_join.Res object at 0x1089ef710>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_within_wide_band_matches_both",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_ingest_join.Res object at 0x108a72300>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_within_left_join_keeps_unmatched",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_ingest_join.Res object at 0x108a9b830>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_per_source_tz_used_for_temporal_join",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_ingest_join.Res object at 0x102888b00>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_with_block_filter_scoped_to_alias",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_ingest_join.Res object at 0x108aaf9e0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_with_block_pre_calc_usable_in_project",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_ingest_join.Res object at 0x108aaca70>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_chained_joins",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_ingest_join.Res object at 0x108aafda0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_precedence_assigns_overlapping_files",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_ingest_join.Res object at 0x1090f38f0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_multiple_files_per_source",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_ingest_join.Res object at 0x1090f10d0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_per_source_format_and_mapping",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_ingest_join.Res object at 0x1090f1a90>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_per_source_nulls_and_required",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_ingest_join.Res object at 0x108aaee70>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_yaml_config",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_ingest_join.Res object at 0x108aae4e0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_output_to_file",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <test_ingest_join.Res object at 0x108a98ec0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_malformed_config",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 5\n +  where 1 = <test_ingest_join.Res object at 0x108ac3fb0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_config_without_sources_key",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 5\n +  where 1 = <test_ingest_join.Res object at 0x108aa5520>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_unknown_source_in_dsl",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 5\n +  where 1 = <test_ingest_join.Res object at 0x108aa6810>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_schema_not_in_dsl",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 5\n +  where 1 = <test_ingest_join.Res object at 0x1090f29c0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_equal_precedence_overlap",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 5\n +  where 1 = <test_ingest_join.Res object at 0x1090f23c0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_cast_to_unknown_type",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 5\n +  where 1 = <test_ingest_join.Res object at 0x108aa54f0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_duplicate_source_names",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 5\n +  where 1 = <test_ingest_join.Res object at 0x108a9b830>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_sources_without_join",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ingest_join::test_join_without_project",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ingest_join::test_duplicate_project_columns",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ingest_join::test_invalid_join_type",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ingest_join::test_aggregate_inside_with_block",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_ingest_join::test_on_predicate_type_mismatch",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 2\n +  where 1 = <test_ingest_join.Res object at 0x108aae960>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_ambiguous_timestamp_after_project",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 2\n +  where 1 = <test_ingest_join.Res object at 0x1090f0170>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_post_agg_calc_in_with_block",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 2\n +  where 1 = <test_ingest_join.Res object at 0x1090f3ce0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_project_non_timestamp_as_timestamp",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 2\n +  where 1 = <test_ingest_join.Res object at 0x109016060>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join::test_unreadable_parquet_in_source",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 3\n +  where 1 = <test_ingest_join.Res object at 0x1090f3560>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join_extra::test_chain_with_underscore",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_ingest_join.Res object at 0x108a9be30>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_ingest_join_extra::test_nested_yaml_mapping",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_ingest_join.Res object at 0x108aac4d0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_directory_mixed_formats",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x109015df0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_glob_input",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x109014cb0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_multiple_inputs_union",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x109016300>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_same_file_matched_twice_counted_once",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x109017aa0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_directory_non_recursive_by_default",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x1090e8800>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_directory_recursive",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x1090e9250>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_extensions_case_insensitive",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x1090e9e20>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_format_forced_tsv_for_extensionless_file",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x109016900>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_format_forced_csv_for_extensionless_file",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x108ac0c50>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_format_auto_explicit",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x108ac1cd0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_missing_input_path_is_bad_io",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multi_input::test_quoted_fields_with_newlines_and_escaped_quotes",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x108ac2a50>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_windows_and_groups_across_files",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x10852b530>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_order_independence_of_inputs_and_rows",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x108529ac0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_default_null_markers_in_numeric_field",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x1081d41a0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_filter_with_null_comparison_drops_row",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x1081c2300>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_filter_negated_null_comparison_also_drops_row",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x1081c3ad0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_spec_example_nan_price_dropped_by_pre_calc_filter",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x108236690>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_all_null_aggregates_are_null_except_count_star",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x108235af0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_null_propagates_through_arithmetic_calc",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x108234950>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_empty_string_field_is_null",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x108235f10>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_custom_nulls_replace_defaults",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x1081c3bf0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_custom_nulls_make_former_marker_a_bad_numeric_value",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x1081d41d0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_null_markers_are_case_sensitive",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x108529bb0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_nulls_apply_uniformly_across_files",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x108ac2bd0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_type_coercion_rules",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x108ac1b50>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_timestamp_format_applies_to_textual_inputs",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x108236c90>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_bad_records_skipped_in_non_strict_mode",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x108235160>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_bad_records_strict_mode_fails",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 in (2, 3, 4)\n +  where 1 = <test_multi_input.Res object at 0x108236e40>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_bad_records_out_jsonl",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x1082a2d50>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_bad_records_out_sorted_by_file_then_line",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x1082a2270>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_bad_records_out_not_created_without_bad_rows",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x1082a2450>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_bad_records_out_gz_file_line_numbers",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x108203470>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_pre_stage_runtime_error_is_bad_record",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x1082a38f0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_pre_stage_runtime_error_strict_exits_4",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 4\n +  where 1 = <test_multi_input.Res object at 0x1082a20c0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_missing_column_in_some_files_is_null_non_strict",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x108237ad0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_missing_column_strict_is_type_error",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 2\n +  where 1 = <test_multi_input.Res object at 0x108234560>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_extra_columns_ignored_and_column_order_irrelevant",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x108ac1310>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_parquet_basic",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x1081c30e0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_parquet_mixed_with_csv_and_uppercase_ext",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x1085929f0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_parquet_forced_format_for_extensionless_file",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x108810380>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_parquet_tz_aware_timestamps_any_unit[ms]",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x108810ad0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_parquet_tz_aware_timestamps_any_unit[us]",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x108811340>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_parquet_tz_aware_timestamps_any_unit[ns]",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x108811ac0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_parquet_naive_timestamps_use_tz",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x107a5f8c0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_parquet_timestamp_format_flag_ignored",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x108813b60>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_parquet_int_widened_to_float_and_int_field",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x10813a9c0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_parquet_nulls_excluded_from_aggregates",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x10858fe00>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_parquet_type_mismatch_is_bad_record",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x1081d0d70>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_parquet_type_mismatch_strict_fails",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 in (2, 3, 4)\n +  where 1 = <test_multi_input.Res object at 0x1089a4bf0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_parquet_order_independence",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x107a8d7c0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input_extra::test_strict_reports_first_bad_record_in_line_order",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 3\n +  where 1 = <test_multi_input.Res object at 0x1088122a0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input_extra::test_ragged_row_is_bad_record",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x108812ae0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input_extra::test_three_valued_and_or",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_multi_input.Res object at 0x108528b00>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_pipeline_block_basic",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108593a10>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_pipeline_block_with_filter_group_and_comments",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1081d1280>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_unknown_schema_in_using_is_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schema_pipeline::test_schema_calc_inherited_used_in_aggregate",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x109015fa0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_schema_calc_used_in_filter",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108ab6420>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_multilevel_inheritance",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10858e6c0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_child_physical_field_with_starts_with",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108aa5ca0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_ends_with_and_contains_functions",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108a98350>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_override_same_type_allowed",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108aa4590>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_override_int_to_float_widening_allowed",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108a73b60>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_override_float_to_int_is_type_error",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x1090151f0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_override_string_to_int_is_type_error",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x109015700>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_override_timestamp_to_string_is_type_error",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x1082a2570>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_circular_inheritance_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schema_pipeline::test_schema_calc_forward_reference_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schema_pipeline::test_schema_calc_unknown_field_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schema_pipeline::test_schema_calc_type_mismatch_is_type_error",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x108812690>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_param_default_used",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108140d70>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_param_cli_override",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108aad8b0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_param_duplicate_last_wins",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108ac2270>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_param_type_parse_failure_is_type_error",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x10858f200>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_int_param_parse_failure_is_type_error",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x108592ea0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_param_missing_without_default_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schema_pipeline::test_param_without_default_provided_on_cli",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108ab6240>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_untyped_param_is_string",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108a9a720>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_string_param_default_with_starts_with",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1090f2480>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_bool_param",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1090f1040>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_param_type_used_in_type_checking",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x1090eb890>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_pre_calc_used_in_filter_not_emitted",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1090ea690>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_pre_calc_used_in_aggregate",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1090f0230>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_pre_calc_used_as_group_key_is_emitted",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108aa4c80>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_pre_calc_declared_type_mismatch_is_type_error",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x109015940>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_pre_calc_name_collides_with_field_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schema_pipeline::test_duplicate_calc_names_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schema_pipeline::test_pre_calc_referencing_aggregate_alias_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schema_pipeline::test_pre_calc_division_by_zero_is_runtime_error",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 4\n +  where 1 = <conftest.Result object at 0x108810fb0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_cast_in_calc",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1090e8110>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_calc_without_schema_type_mismatch_bool",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x1090eb7a0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_post_agg_lag_global_order_and_key_order",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1090ebf20>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_post_agg_lead_with_int_param",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108c157c0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_post_agg_lag_default_param",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108c14ec0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_post_agg_coalesce_and_chained_calcs_key_order",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1090e8830>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_post_agg_can_reference_group_keys",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1090e9e50>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_post_agg_on_ungrouped_result_lag_is_null",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1090eb2c0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_post_agg_lag_with_no_rows",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108aa4e30>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_post_agg_division_by_zero_is_runtime_error",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 4\n +  where 1 = <conftest.Result object at 0x108c15bb0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_post_agg_type_mismatch_is_type_error",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x108c16c90>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_post_agg_referencing_row_field_is_type_error",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x10858efc0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_post_agg_name_colliding_with_alias_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schema_pipeline::test_lag_in_pre_stage_is_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schema_pipeline::test_lag_non_positive_k_is_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schema_pipeline::test_lag_non_int_k_is_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schema_pipeline::test_full_spec_example_shape",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108c1d190>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_version_header_1_5_accepted",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_version_resume_meta.Res object at 0x108c1d2e0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_version_header_after_comments_and_blank_lines",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_version_resume_meta.Res object at 0x108c14980>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_version_header_part1_dsl_with_1_0",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.0'\n  \")\nassert 1 == 0\n +  where 1 = <test_version_resume_meta.Res object at 0x108c160c0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_missing_version_header_is_error",
+        "kind": "behavioral",
+        "message": "AssertionError: (0, '')\nassert 0 in (1, 6)\n +  where 0 = <test_version_resume_meta.Res object at 0x1081d36e0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_version_header_not_first_statement_is_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_version_resume_meta::test_invalid_version_header_is_error[mtl_version abc]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_version_resume_meta::test_invalid_version_header_is_error[mtl_version 1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_version_resume_meta::test_invalid_version_header_is_error[mtl_version 1.x]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_version_resume_meta::test_invalid_version_header_is_error[mtl_version -1.5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_version_resume_meta::test_unsupported_major_version_exit_6[2.0]",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 2.0'\n  \")\nassert 1 == 6\n +  where 1 = <test_version_resume_meta.Res object at 0x1090eb020>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_unsupported_major_version_exit_6[3.5]",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 3.5'\n  \")\nassert 1 == 6\n +  where 1 = <test_version_resume_meta.Res object at 0x108c1cf80>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_unsupported_major_version_exit_6[10.0]",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 10.0'\n  \")\nassert 1 == 6\n +  where 1 = <test_version_resume_meta.Res object at 0x108c1f080>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_higher_minor_with_known_constructs_allowed",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.9'\n  \")\nassert 1 == 0\n +  where 1 = <test_version_resume_meta.Res object at 0x108de5700>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_schema_pipeline_requires_1_2",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_version_resume_meta::test_params_require_1_2",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_version_resume_meta::test_count_col_requires_1_3",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_version_resume_meta::test_count_col_ok_with_1_3",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.3'\n  \")\nassert 1 == 0\n +  where 1 = <test_version_resume_meta.Res object at 0x108de7110>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_join_requires_1_4",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_version_resume_meta::test_join_ok_with_1_4",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.4'\n  \")\nassert 1 == 0\n +  where 1 = <test_version_resume_meta.Res object at 0x108de5820>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_join_ok_with_1_5",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_version_resume_meta.Res object at 0x108c1f230>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_resume_without_state_dir_exit_6",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...0gn/T/scb-acceptance-puuh57j0/tmp/pytest-of-pierrec/pytest-0/test_resume_without_state_dir_0/out.meta.json --resume\n  ')\nassert 3 == 6\n +  where 3 = <test_version_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_resume_with_missing_state_file_exit_6",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...0000gn/T/scb-acceptance-puuh57j0/tmp/pytest-of-pierrec/pytest-0/test_resume_with_missing_state0/.mtl_state --resume\n  ')\nassert 3 == 6\n +  where 3 = <test_version_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_resume_with_malformed_state_exit_6",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...0000gn/T/scb-acceptance-puuh57j0/tmp/pytest-of-pierrec/pytest-0/test_resume_with_malformed_sta0/.mtl_state --resume\n  ')\nassert 3 == 6\n +  where 3 = <test_version_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_resume_after_dsl_change_exit_6",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...1zl3c0_n00000gn/T/scb-acceptance-puuh57j0/tmp/pytest-of-pierrec/pytest-0/test_resume_after_dsl_change_e0/.mtl_state\n  ')\nassert 3 == 0\n +  where 3 = <test_version_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_resume_after_ingest_config_change_exit_6",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...1zl3c0_n00000gn/T/scb-acceptance-puuh57j0/tmp/pytest-of-pierrec/pytest-0/test_resume_after_ingest_confi0/.mtl_state\n  ')\nassert 3 == 0\n +  where 3 = <test_version_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_state_dir_created_if_missing",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...n00000gn/T/scb-acceptance-puuh57j0/tmp/pytest-of-pierrec/pytest-0/test_state_dir_created_if_miss0/deep/nested/state\n  ')\nassert 3 == 0\n +  where 3 = <test_version_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_checkpoint_granularity_values_accepted[file]",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...ce-puuh57j0/tmp/pytest-of-pierrec/pytest-0/test_checkpoint_granularity_va0/.mtl_state --checkpoint-granularity file\n  ')\nassert 3 == 0\n +  where 3 = <test_version_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_checkpoint_granularity_values_accepted[rowgroup]",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...uuh57j0/tmp/pytest-of-pierrec/pytest-0/test_checkpoint_granularity_va1/.mtl_state --checkpoint-granularity rowgroup\n  ')\nassert 3 == 0\n +  where 3 = <test_version_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_checkpoint_granularity_values_accepted[line]",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...ce-puuh57j0/tmp/pytest-of-pierrec/pytest-0/test_checkpoint_granularity_va2/.mtl_state --checkpoint-granularity line\n  ')\nassert 3 == 0\n +  where 3 = <test_version_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_no_state_dir_no_meta_plain_run",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement: 'mtl_version 1.5'\n  \")\nassert 1 == 0\n +  where 1 = <test_version_resume_meta.Res object at 0x108a9ae40>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_fresh_run_writes_state",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...jzw1zl3c0_n00000gn/T/scb-acceptance-puuh57j0/tmp/pytest-of-pierrec/pytest-0/test_fresh_run_writes_state0/.mtl_state\n  ')\nassert 3 == 0\n +  where 3 = <test_version_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_state_watermark_if_present",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...1zl3c0_n00000gn/T/scb-acceptance-puuh57j0/tmp/pytest-of-pierrec/pytest-0/test_state_watermark_if_presen0/.mtl_state\n  ')\nassert 3 == 0\n +  where 3 = <test_version_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_state_with_input_flag_has_null_ingest_sha",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --state-dir /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-puuh57j0/tmp/pytest-of-pierrec/pytest-0/test_state_with_input_flag_has0/.mtl_state\n  ')\nassert 3 == 0\n +  where 3 = <test_version_resum",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_state_file_named_after_pipeline",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...1zl3c0_n00000gn/T/scb-acceptance-puuh57j0/tmp/pytest-of-pierrec/pytest-0/test_state_file_named_after_pi0/.mtl_state\n  ')\nassert 3 == 0\n +  where 3 = <test_version_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_xxhash64_fingerprint_scheme",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...cceptance-puuh57j0/tmp/pytest-of-pierrec/pytest-0/test_xxhash64_fingerprint_sche0/.mtl_state --fingerprint xxhash64\n  ')\nassert 3 == 0\n +  where 3 = <test_version_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_xxhash64_detects_same_size_content_change",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...cceptance-puuh57j0/tmp/pytest-of-pierrec/pytest-0/test_xxhash64_detects_same_siz0/.mtl_state --fingerprint xxhash64\n  ')\nassert 3 == 0\n +  where 3 = <test_version_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_failed_run_keeps_previous_state",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...1zl3c0_n00000gn/T/scb-acceptance-puuh57j0/tmp/pytest-of-pierrec/pytest-0/test_failed_run_keeps_previous0/.mtl_state\n  ')\nassert 3 == 0\n +  where 3 = <test_version_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_fresh_run_replaces_state",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...w1zl3c0_n00000gn/T/scb-acceptance-puuh57j0/tmp/pytest-of-pierrec/pytest-0/test_fresh_run_replaces_state0/.mtl_state\n  ')\nassert 3 == 0\n +  where 3 = <test_version_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_resume_no_changes_byte_identical_output",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...1zl3c0_n00000gn/T/scb-acceptance-puuh57j0/tmp/pytest-of-pierrec/pytest-0/test_resume_no_changes_byte_id0/.mtl_state\n  ')\nassert 3 == 0\n +  where 3 = <test_version_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_resume_no_changes_state_files_stable",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...1zl3c0_n00000gn/T/scb-acceptance-puuh57j0/tmp/pytest-of-pierrec/pytest-0/test_resume_no_changes_state_f0/.mtl_state\n  ')\nassert 3 == 0\n +  where 3 = <test_version_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_resume_stdout_output_identical",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...1zl3c0_n00000gn/T/scb-acceptance-puuh57j0/tmp/pytest-of-pierrec/pytest-0/test_resume_stdout_output_iden0/.mtl_state\n  ')\nassert 3 == 0\n +  where 3 = <test_version_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_resume_reprocesses_modified_file",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...1zl3c0_n00000gn/T/scb-acceptance-puuh57j0/tmp/pytest-of-pierrec/pytest-0/test_resume_reprocesses_modifi0/.mtl_state\n  ')\nassert 3 == 0\n +  where 3 = <test_version_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_resume_modified_file_rows_replaced_not_duplicated",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...1zl3c0_n00000gn/T/scb-acceptance-puuh57j0/tmp/pytest-of-pierrec/pytest-0/test_resume_modified_file_rows0/.mtl_state\n  ')\nassert 3 == 0\n +  where 3 = <test_version_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_resume_processes_new_file",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...1zl3c0_n00000gn/T/scb-acceptance-puuh57j0/tmp/pytest-of-pierrec/pytest-0/test_resume_processes_new_file0/.mtl_state\n  ')\nassert 3 == 0\n +  where 3 = <test_version_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_resume_result_equals_fresh_result",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...1zl3c0_n00000gn/T/scb-acceptance-puuh57j0/tmp/pytest-of-pierrec/pytest-0/test_resume_result_equals_fres0/.mtl_state\n  ')\nassert 3 == 0\n +  where 3 = <test_version_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_resume_gz_file",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...0gn/T/scb-acceptance-puuh57j0/tmp/pytest-of-pierrec/pytest-0/test_resume_gz_file0/.mtl_state --fingerprint xxhash64\n  ')\nassert 3 == 0\n +  where 3 = <test_version_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_meta_top_level_and_run_section",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...1zl3c0_n00000gn/T/scb-acceptance-puuh57j0/tmp/pytest-of-pierrec/pytest-0/test_meta_top_level_and_run_se0/.mtl_state\n  ')\nassert 3 == 0\n +  where 3 = <test_version_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_meta_versions",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...tzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-puuh57j0/tmp/pytest-of-pierrec/pytest-0/test_meta_versions0/.mtl_state\n  ')\nassert 3 == 0\n +  where 3 = <test_version_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_meta_declared_older_version_reported",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...1zl3c0_n00000gn/T/scb-acceptance-puuh57j0/tmp/pytest-of-pierrec/pytest-0/test_meta_declared_older_versi0/.mtl_state\n  ')\nassert 3 == 0\n +  where 3 = <test_version_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_meta_inputs",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...dptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-puuh57j0/tmp/pytest-of-pierrec/pytest-0/test_meta_inputs0/.mtl_state\n  ')\nassert 3 == 0\n +  where 3 = <test_version_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_meta_inputs_tz_tsformat_params",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...1zl3c0_n00000gn/T/scb-acceptance-puuh57j0/tmp/pytest-of-pierrec/pytest-0/test_meta_inputs_tz_tsformat_p0/.mtl_state\n  ')\nassert 3 == 0\n +  where 3 = <test_version_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_meta_pipeline_section",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...2jzw1zl3c0_n00000gn/T/scb-acceptance-puuh57j0/tmp/pytest-of-pierrec/pytest-0/test_meta_pipeline_section0/.mtl_state\n  ')\nassert 3 == 0\n +  where 3 = <test_version_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_meta_quality_and_output_array",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...1zl3c0_n00000gn/T/scb-acceptance-puuh57j0/tmp/pytest-of-pierrec/pytest-0/test_meta_quality_and_output_a0/.mtl_state\n  ')\nassert 3 == 0\n +  where 3 = <test_version_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_meta_output_object_shape",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...w1zl3c0_n00000gn/T/scb-acceptance-puuh57j0/tmp/pytest-of-pierrec/pytest-0/test_meta_output_object_shape0/.mtl_state\n  ')\nassert 3 == 0\n +  where 3 = <test_version_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_meta_quality_strict_true",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...w1zl3c0_n00000gn/T/scb-acceptance-puuh57j0/tmp/pytest-of-pierrec/pytest-0/test_meta_quality_strict_true0/.mtl_state\n  ')\nassert 3 == 0\n +  where 3 = <test_version_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_meta_without_state_dir",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-puuh57j0/tmp/pytest-of-pierrec/pytest-0/test_meta_without_state_dir0/out.meta.json\n  ')\nassert 3 == 0\n +  where 3 = <test_version_resume",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_meta_stable_between_fresh_and_resume",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...1zl3c0_n00000gn/T/scb-acceptance-puuh57j0/tmp/pytest-of-pierrec/pytest-0/test_meta_stable_between_fresh0/.mtl_state\n  ')\nassert 3 == 0\n +  where 3 = <test_version_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_meta_stable_between_two_fresh_runs",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...1zl3c0_n00000gn/T/scb-acceptance-puuh57j0/tmp/pytest-of-pierrec/pytest-0/test_meta_stable_between_two_f0/.mtl_state\n  ')\nassert 3 == 0\n +  where 3 = <test_version_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_meta_reflects_modified_file_on_resume",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl...1zl3c0_n00000gn/T/scb-acceptance-puuh57j0/tmp/pytest-of-pierrec/pytest-0/test_meta_reflects_modified_fi0/.mtl_state\n  ')\nassert 3 == 0\n +  where 3 = <test_version_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_version_resume_meta::test_meta_joins_section",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --meta-out /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-puuh57j0/tmp/pytest-of-pierrec/pytest-0/test_meta_joins_section0/m.json\n  ')\nassert 3 == 0\n +  where 3 = <test_version_resume_meta.Res o",
+        "outcome": "failed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/conftest.py",
+      "tests/acceptance/test_ingest_join.py",
+      "tests/acceptance/test_multi_input.py",
+      "tests/acceptance/test_version_resume_meta.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 32,
+    "existing_tests": 217,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 51,
+    "new_passed": 9,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_version_resume_meta::test_checkpoint_granularity_values_accepted[file]",
+      "test_version_resume_meta::test_checkpoint_granularity_values_accepted[line]",
+      "test_version_resume_meta::test_checkpoint_granularity_values_accepted[rowgroup]",
+      "test_version_resume_meta::test_count_col_ok_with_1_3",
+      "test_version_resume_meta::test_count_col_requires_1_3",
+      "test_version_resume_meta::test_failed_run_keeps_previous_state",
+      "test_version_resume_meta::test_fresh_run_replaces_state",
+      "test_version_resume_meta::test_fresh_run_writes_state",
+      "test_version_resume_meta::test_higher_minor_with_known_constructs_allowed",
+      "test_version_resume_meta::test_invalid_version_header_is_error[mtl_version -1.5]",
+      "test_version_resume_meta::test_invalid_version_header_is_error[mtl_version 1.x]",
+      "test_version_resume_meta::test_invalid_version_header_is_error[mtl_version 1]",
+      "test_version_resume_meta::test_invalid_version_header_is_error[mtl_version abc]",
+      "test_version_resume_meta::test_join_ok_with_1_4",
+      "test_version_resume_meta::test_join_ok_with_1_5",
+      "test_version_resume_meta::test_join_requires_1_4",
+      "test_version_resume_meta::test_meta_declared_older_version_reported",
+      "test_version_resume_meta::test_meta_inputs",
+      "test_version_resume_meta::test_meta_inputs_tz_tsformat_params",
+      "test_version_resume_meta::test_meta_joins_section",
+      "test_version_resume_meta::test_meta_output_object_shape",
+      "test_version_resume_meta::test_meta_pipeline_section",
+      "test_version_resume_meta::test_meta_quality_and_output_array",
+      "test_version_resume_meta::test_meta_quality_strict_true",
+      "test_version_resume_meta::test_meta_reflects_modified_file_on_resume",
+      "test_version_resume_meta::test_meta_stable_between_fresh_and_resume",
+      "test_version_resume_meta::test_meta_stable_between_two_fresh_runs",
+      "test_version_resume_meta::test_meta_top_level_and_run_section",
+      "test_version_resume_meta::test_meta_versions",
+      "test_version_resume_meta::test_meta_without_state_dir",
+      "test_version_resume_meta::test_missing_version_header_is_error",
+      "test_version_resume_meta::test_no_state_dir_no_meta_plain_run",
+      "test_version_resume_meta::test_params_require_1_2",
+      "test_version_resume_meta::test_resume_after_dsl_change_exit_6",
+      "test_version_resume_meta::test_resume_after_ingest_config_change_exit_6",
+      "test_version_resume_meta::test_resume_gz_file",
+      "test_version_resume_meta::test_resume_modified_file_rows_replaced_not_duplicated",
+      "test_version_resume_meta::test_resume_no_changes_byte_identical_output",
+      "test_version_resume_meta::test_resume_no_changes_state_files_stable",
+      "test_version_resume_meta::test_resume_processes_new_file",
+      "test_version_resume_meta::test_resume_reprocesses_modified_file",
+      "test_version_resume_meta::test_resume_result_equals_fresh_result",
+      "test_version_resume_meta::test_resume_stdout_output_identical",
+      "test_version_resume_meta::test_resume_with_malformed_state_exit_6",
+      "test_version_resume_meta::test_resume_with_missing_state_file_exit_6",
+      "test_version_resume_meta::test_resume_without_state_dir_exit_6",
+      "test_version_resume_meta::test_schema_pipeline_requires_1_2",
+      "test_version_resume_meta::test_state_dir_created_if_missing",
+      "test_version_resume_meta::test_state_file_named_after_pipeline",
+      "test_version_resume_meta::test_state_watermark_if_present",
+      "test_version_resume_meta::test_state_with_input_flag_has_null_ingest_sha",
+      "test_version_resume_meta::test_unsupported_major_version_exit_6[10.0]",
+      "test_version_resume_meta::test_unsupported_major_version_exit_6[2.0]",
+      "test_version_resume_meta::test_unsupported_major_version_exit_6[3.5]",
+      "test_version_resume_meta::test_version_header_1_5_accepted",
+      "test_version_resume_meta::test_version_header_after_comments_and_blank_lines",
+      "test_version_resume_meta::test_version_header_not_first_statement_is_error",
+      "test_version_resume_meta::test_version_header_part1_dsl_with_1_0",
+      "test_version_resume_meta::test_xxhash64_detects_same_size_content_change",
+      "test_version_resume_meta::test_xxhash64_fingerprint_scheme"
+    ],
+    "new_tests": 60,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

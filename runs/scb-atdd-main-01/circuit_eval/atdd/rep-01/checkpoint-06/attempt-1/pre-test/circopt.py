@@ -1,0 +1,1537 @@
+#!/usr/bin/env python3
+"""circopt - combinational circuit checker / optimizer CLI."""
+
+import json
+import os
+import re
+import sys
+
+VERSION = "circopt 0.1.0"
+
+HELP_TEXT = """usage: circopt.py [--help] [--version] [--json] <command> [args]
+
+Commands:
+  check <file> [--format auto|circ|json|bench]
+                        Parse and validate a circuit file
+  eval <file> [--set name=value ...] [--default 0|1] [--allow-extra]
+                [--radix bin|hex|dec] [--mode 2val|3val]
+                [--format auto|circ|json|bench]
+                        Evaluate the circuit (2- or 3-valued) for the given inputs
+
+Formats (auto-detected by extension): .circ, .json, .bench
+
+Global flags:
+  --help                Show this help and exit
+  --version             Show version and exit
+  --json                Emit exactly one JSON object on stdout
+
+Exit codes:
+  0 success, 1 usage error, 2 parse error, 3 validation error,
+  4 internal error, 10 non-equivalence
+"""
+
+
+# ---------------------------------------------------------------------------
+# Errors
+# ---------------------------------------------------------------------------
+
+
+class CircError(Exception):
+    type_name = "CircError"
+    exit_code = 4
+
+    def __init__(self, message, file=None, line=None, col=None):
+        super().__init__(message)
+        self.message = message
+        self.file = file
+        self.line = line
+        self.col = col
+
+
+class CliUsageError(CircError):
+    type_name = "CliUsageError"
+    exit_code = 1
+
+
+class CircFileNotFoundError(CircError):
+    type_name = "FileNotFoundError"
+    exit_code = 1
+
+
+class CircParseError(CircError):
+    type_name = "CircParseError"
+    exit_code = 2
+
+
+class MissingInputError(CircError):
+    type_name = "MissingInputError"
+    exit_code = 1
+
+
+class UnknownInputError(CircError):
+    type_name = "UnknownInputError"
+    exit_code = 1
+
+
+class InputValueParseError(CircError):
+    type_name = "InputValueParseError"
+    exit_code = 2
+
+
+class RadixNotAllowedIn3ValError(CircError):
+    type_name = "RadixNotAllowedIn3ValError"
+    exit_code = 1
+
+
+class UnknownInputFormatError(CircError):
+    type_name = "UnknownInputFormatError"
+    exit_code = 1
+
+
+class JsonParseError(CircError):
+    type_name = "JsonParseError"
+    exit_code = 2
+
+
+class BenchParseError(CircError):
+    type_name = "BenchParseError"
+    exit_code = 2
+
+
+class ValidationError(CircError):
+    exit_code = 3
+
+
+def _verr(name):
+    return type(name, (ValidationError,), {"type_name": name})
+
+
+DeclarationAfterAssignmentError = _verr("DeclarationAfterAssignmentError")
+DuplicateNameError = _verr("DuplicateNameError")
+UndefinedNameError = _verr("UndefinedNameError")
+UnassignedSignalError = _verr("UnassignedSignalError")
+InputAssignmentError = _verr("InputAssignmentError")
+MultipleAssignmentError = _verr("MultipleAssignmentError")
+ArityError = _verr("ArityError")
+CycleError = _verr("CycleError")
+WidthMismatchError = _verr("WidthMismatchError")
+IndexOutOfBoundsError = _verr("IndexOutOfBoundsError")
+InputWidthMismatchError = _verr("InputWidthMismatchError")
+JsonSchemaError = _verr("JsonSchemaError")
+RedefinitionError = _verr("RedefinitionError")
+
+
+# ---------------------------------------------------------------------------
+# .circ parsing
+# ---------------------------------------------------------------------------
+
+KEYWORDS = ("input", "output", "wire")
+
+# operator -> (min arity, max arity or None)
+OPERATORS = {
+    "NOT": (1, 1),
+    "BUF": (1, 1),
+    "AND": (2, None),
+    "OR": (2, None),
+    "XOR": (2, None),
+    "NAND": (2, None),
+    "NOR": (2, None),
+    "XNOR": (2, None),
+    "MUX": (3, 3),
+    "ITE": (3, 3),
+    "REDUCE_AND": (1, 1),
+    "REDUCE_OR": (1, 1),
+    "REDUCE_XOR": (1, 1),
+    "EQ": (2, 2),
+}
+
+BITWISE_OPS = ("AND", "OR", "XOR", "NAND", "NOR", "XNOR")
+
+
+class Tok:
+    __slots__ = ("kind", "text", "col")
+
+    def __init__(self, kind, text, col):
+        self.kind = kind  # 'id', 'num', 'punct'
+        self.text = text
+        self.col = col  # 1-based
+
+
+_HEX = "0123456789abcdefABCDEF"
+
+
+def parse_literal(text):
+    """Parse a literal; return (value, width). Raise ValueError on bad input."""
+    if text in ("0", "1"):
+        return int(text), 1
+    if "'" in text:
+        size_s, rest = text.split("'", 1)
+        if not size_s.isdigit() or not rest:
+            raise ValueError("malformed sized literal %r" % text)
+        width = int(size_s)
+        if width < 1:
+            raise ValueError("literal width must be >= 1 in %r" % text)
+        base = rest[0].lower()
+        digits = rest[1:].replace("_", "")
+        if not digits:
+            raise ValueError("literal %r has no digits" % text)
+        if base == "b":
+            if any(c not in "01" for c in digits):
+                raise ValueError("invalid binary digits in %r" % text)
+            value = int(digits, 2)
+        elif base == "h":
+            if any(c not in _HEX for c in digits):
+                raise ValueError("invalid hex digits in %r" % text)
+            value = int(digits, 16)
+        elif base == "d":
+            if not digits.isdigit() or not digits.isascii():
+                raise ValueError("invalid decimal digits in %r" % text)
+            value = int(digits, 10)
+        else:
+            raise ValueError("unknown literal base %r in %r" % (rest[0], text))
+        if value >= (1 << width):
+            raise ValueError(
+                "literal %r value %d does not fit in %d bit(s)" % (text, value, width)
+            )
+        return value, width
+    if len(text) >= 2 and text[0] == "0" and text[1] in "bB":
+        digits = text[2:].replace("_", "")
+        if not digits or any(c not in "01" for c in digits):
+            raise ValueError("invalid binary literal %r" % text)
+        return int(digits, 2), len(digits)
+    if len(text) >= 2 and text[0] == "0" and text[1] in "xX":
+        digits = text[2:].replace("_", "")
+        if not digits or any(c not in _HEX for c in digits):
+            raise ValueError("invalid hex literal %r" % text)
+        return int(digits, 16), 4 * len(digits)
+    raise ValueError("invalid literal %r" % text)
+
+
+# Raw expression AST nodes:
+#   ("lit", value, line, col, width)
+#   ("id", name, line, col)
+#   ("index", name, idx, line, col)
+#   ("slice", name, hi, lo, line, col)
+#   ("concat", [args], line, col)
+#   ("call", OPNAME, [args], line, col)
+
+
+def _tokenize(line_text, lineno, path):
+    toks = []
+    i = 0
+    n = len(line_text)
+    while i < n:
+        c = line_text[i]
+        if c in " \t\r\f\v":
+            i += 1
+            continue
+        if c.isalpha() or c == "_":
+            j = i + 1
+            while j < n and (line_text[j].isalnum() or line_text[j] == "_"):
+                j += 1
+            toks.append(Tok("id", line_text[i:j], i + 1))
+            i = j
+            continue
+        if c.isdigit():
+            j = i + 1
+            while j < n and line_text[j].isdigit():
+                j += 1
+            if j < n and line_text[j] == "'":
+                j += 1
+            while j < n and (line_text[j].isalnum() or line_text[j] == "_"):
+                j += 1
+            toks.append(Tok("num", line_text[i:j], i + 1))
+            i = j
+            continue
+        if c in "(),=[]:{}":
+            toks.append(Tok("punct", c, i + 1))
+            i += 1
+            continue
+        raise CircParseError("unexpected character %r" % c, path, lineno, i + 1)
+    return toks
+
+
+class _ExprParser:
+    def __init__(self, toks, start, line_text, lineno, path):
+        self.toks = toks
+        self.pos = start
+        self.lineno = lineno
+        self.path = path
+        self.eol_col = max(1, len(line_text.rstrip()))
+
+    def _err(self, msg, tok=None):
+        col = tok.col if tok is not None else self.eol_col
+        return CircParseError(msg, self.path, self.lineno, col)
+
+    def peek(self):
+        return self.toks[self.pos] if self.pos < len(self.toks) else None
+
+    def next(self):
+        t = self.peek()
+        if t is not None:
+            self.pos += 1
+        return t
+
+    def _is(self, tok, text):
+        return tok is not None and tok.kind == "punct" and tok.text == text
+
+    def expect(self, text):
+        t = self.next()
+        if not self._is(t, text):
+            if t is None:
+                raise self._err("unexpected end of line, expected %r" % text)
+            raise self._err("expected %r, got %r" % (text, t.text), t)
+        return t
+
+    def parse_int(self):
+        t = self.next()
+        if t is None:
+            raise self._err("unexpected end of line, expected integer")
+        if t.kind != "num" or not t.text.isdigit() or not t.text.isascii():
+            raise self._err("expected integer, got %r" % t.text, t)
+        return int(t.text)
+
+    def parse_list(self, close):
+        args = []
+        if self._is(self.peek(), close):
+            self.next()
+            return args
+        while True:
+            args.append(self.parse_expr())
+            sep = self.next()
+            if sep is None:
+                raise self._err("unexpected end of line, expected ',' or %r" % close)
+            if self._is(sep, ","):
+                continue
+            if self._is(sep, close):
+                return args
+            raise self._err("expected ',' or %r, got %r" % (close, sep.text), sep)
+
+    def parse_expr(self):
+        t = self.next()
+        if t is None:
+            raise self._err("unexpected end of line, expected expression")
+        if t.kind == "num":
+            try:
+                value, width = parse_literal(t.text)
+            except ValueError as ex:
+                raise self._err(str(ex), t)
+            return ("lit", value, self.lineno, t.col, width)
+        if self._is(t, "{"):
+            args = self.parse_list("}")
+            if not args:
+                raise self._err("empty concatenation", t)
+            return ("concat", args, self.lineno, t.col)
+        if t.kind == "id":
+            nxt = self.peek()
+            if self._is(nxt, "("):
+                op = t.text.upper()
+                if op not in OPERATORS:
+                    raise self._err("unknown operator %r" % t.text, t)
+                self.next()
+                args = self.parse_list(")")
+                return ("call", op, args, self.lineno, t.col)
+            if t.text == "X":
+                raise self._err("literal X is not allowed in .circ files", t)
+            if self._is(nxt, "["):
+                self.next()
+                hi = self.parse_int()
+                if self._is(self.peek(), ":"):
+                    self.next()
+                    lo = self.parse_int()
+                    self.expect("]")
+                    return ("slice", t.text, hi, lo, self.lineno, t.col)
+                self.expect("]")
+                return ("index", t.text, hi, self.lineno, t.col)
+            return ("id", t.text, self.lineno, t.col)
+        raise self._err("unexpected token %r, expected expression" % t.text, t)
+
+
+class Circuit:
+    def __init__(self):
+        self.inputs = []
+        self.outputs = []
+        self.wires = []
+        self.ranges = {}  # name -> (msb, lsb)
+        self.assignments = []  # (lhs, typed_expr, line, col)
+
+    def width(self, name):
+        msb, lsb = self.ranges[name]
+        return msb - lsb + 1
+
+
+def _parse_decl_names(toks, raw, lineno, path):
+    names = []  # (name, col, msb, lsb)
+    p = _ExprParser(toks, 1, raw, lineno, path)
+    while p.peek() is not None:
+        t = p.next()
+        if t.kind != "id":
+            raise CircParseError(
+                "expected identifier in declaration, got %r" % t.text, path, lineno, t.col
+            )
+        if t.text == "X":
+            raise CircParseError(
+                "'X' is reserved and cannot be used as a signal name", path, lineno, t.col
+            )
+        msb, lsb = 0, 0
+        if p._is(p.peek(), "["):
+            br = p.next()
+            msb = p.parse_int()
+            p.expect(":")
+            lsb = p.parse_int()
+            p.expect("]")
+            if msb < lsb:
+                raise CircParseError(
+                    "invalid range [%d:%d] for %r (msb must be >= lsb)" % (msb, lsb, t.text),
+                    path, lineno, br.col,
+                )
+        names.append((t.text, t.col, msb, lsb))
+    return names
+
+
+def parse_circ(text, path):
+    """Parse .circ text into a raw structure (syntax only)."""
+    decls = []  # (kind, [(name, col, msb, lsb)], line)
+    assigns = []  # (lhs, lhs_col, expr, line)
+    order = []  # ("decl"|"assign", index)
+    for lineno, raw in enumerate(text.splitlines(), start=1):
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        toks = _tokenize(raw, lineno, path)
+        if not toks:
+            continue
+        first = toks[0]
+        is_decl = (
+            first.kind == "id"
+            and first.text.lower() in KEYWORDS
+            and not (len(toks) > 1 and toks[1].kind == "punct" and toks[1].text == "=")
+        )
+        if is_decl:
+            names = _parse_decl_names(toks, raw, lineno, path)
+            if not names:
+                raise CircParseError(
+                    "declaration requires at least one name",
+                    path, lineno, max(1, len(raw.rstrip())),
+                )
+            order.append(("decl", len(decls)))
+            decls.append((first.text.lower(), names, lineno))
+            continue
+        # assignment
+        if first.kind != "id":
+            raise CircParseError(
+                "expected declaration or assignment, got %r" % first.text,
+                path, lineno, first.col,
+            )
+        if first.text == "X":
+            raise CircParseError("literal X is not allowed", path, lineno, first.col)
+        if len(toks) < 2 or toks[1].kind != "punct" or toks[1].text != "=":
+            bad = toks[1] if len(toks) > 1 else None
+            col = bad.col if bad else max(1, len(raw.rstrip()))
+            raise CircParseError("expected '='", path, lineno, col)
+        ep = _ExprParser(toks, 2, raw, lineno, path)
+        expr = ep.parse_expr()
+        extra = ep.peek()
+        if extra is not None:
+            raise CircParseError(
+                "unexpected trailing token %r" % extra.text, path, lineno, extra.col
+            )
+        order.append(("assign", len(assigns)))
+        assigns.append((first.text, first.col, expr, lineno))
+    return decls, assigns, order
+
+
+def validate_circ(decls, assigns, order, path):
+    # Declarations must precede assignments.
+    seen_assign = False
+    for kind, idx in order:
+        if kind == "assign":
+            seen_assign = True
+        elif seen_assign:
+            _, names, line = decls[idx]
+            raise DeclarationAfterAssignmentError(
+                "declaration after assignment", path, line, names[0][1] if names else None
+            )
+
+    circ = Circuit()
+    kinds = {}
+    for kind, names, line in decls:
+        for name, col, msb, lsb in names:
+            if name in kinds:
+                raise DuplicateNameError(
+                    "duplicate name %r (already declared as %s)" % (name, kinds[name]),
+                    path, line, col,
+                )
+            kinds[name] = kind
+            circ.ranges[name] = (msb, lsb)
+            {"input": circ.inputs, "output": circ.outputs, "wire": circ.wires}[kind].append(name)
+
+    def check_names(e):
+        tag = e[0]
+        if tag in ("id", "index", "slice"):
+            if e[1] not in kinds:
+                raise UndefinedNameError("undefined name %r" % e[1], path, e[-2], e[-1])
+        elif tag == "concat":
+            for a in e[1]:
+                check_names(a)
+        elif tag == "call":
+            op, args = e[1], e[2]
+            lo, hi = OPERATORS[op]
+            if len(args) < lo or (hi is not None and len(args) > hi):
+                want = ("exactly %d" % lo) if hi == lo else ("at least %d" % lo)
+                raise ArityError(
+                    "%s expects %s argument(s), got %d" % (op, want, len(args)),
+                    path, e[3], e[4],
+                )
+            for a in args:
+                check_names(a)
+
+    assigned = {}
+    for lhs, lcol, expr, line in assigns:
+        if lhs not in kinds:
+            raise UndefinedNameError("assignment to undeclared name %r" % lhs, path, line, lcol)
+        if kinds[lhs] == "input":
+            raise InputAssignmentError("cannot assign to input %r" % lhs, path, line, lcol)
+        if lhs in assigned:
+            first = assigned[lhs]
+            raise MultipleAssignmentError(
+                "%r assigned multiple times" % lhs
+                + ("" if first is None else " (first at line %d)" % first),
+                path, line, lcol,
+            )
+        assigned[lhs] = line
+        check_names(expr)
+
+    for name in circ.outputs + circ.wires:
+        if name not in assigned:
+            raise UnassignedSignalError(
+                "%s %r is never assigned" % (kinds[name], name), path
+            )
+
+    def typed(e):
+        """Width-check a raw expression; return a typed node (tag, ..., width)."""
+        tag = e[0]
+        if tag == "lit":
+            return ("lit", e[1], e[4])
+        if tag == "id":
+            return ("ref", e[1], circ.width(e[1]))
+        if tag in ("index", "slice"):
+            name = e[1]
+            msb, lsb = circ.ranges[name]
+            if tag == "index":
+                hi = lo = e[2]
+                desc = "index [%d]" % hi
+            else:
+                hi, lo = e[2], e[3]
+                desc = "slice [%d:%d]" % (hi, lo)
+            line, col = e[-2], e[-1]
+            if hi < lo:
+                raise IndexOutOfBoundsError(
+                    "%s of %r has msb < lsb" % (desc, name), path, line, col
+                )
+            if hi > msb or lo < lsb:
+                raise IndexOutOfBoundsError(
+                    "%s out of bounds for %r[%d:%d] (width %d)"
+                    % (desc, name, msb, lsb, msb - lsb + 1),
+                    path, line, col,
+                )
+            return ("bits", name, lo - lsb, hi - lo + 1)
+        if tag == "concat":
+            parts = [typed(a) for a in e[1]]
+            return ("concat", parts, sum(p[-1] for p in parts))
+        op, line, col = e[1], e[3], e[4]
+        args = [typed(a) for a in e[2]]
+        widths = [a[-1] for a in args]
+        if op in ("NOT", "BUF"):
+            w = widths[0]
+        elif op in BITWISE_OPS or op == "EQ":
+            for k, wk in enumerate(widths[1:], start=2):
+                if wk != widths[0]:
+                    raise WidthMismatchError(
+                        "%s operand widths differ: operand 1 has width %d, operand %d has width %d"
+                        % (op, widths[0], k, wk),
+                        path, line, col,
+                    )
+            w = 1 if op == "EQ" else widths[0]
+        elif op in ("MUX", "ITE"):
+            if widths[0] != 1:
+                raise WidthMismatchError(
+                    "%s selector must have width 1, got width %d" % (op, widths[0]),
+                    path, line, col,
+                )
+            if widths[1] != widths[2]:
+                raise WidthMismatchError(
+                    "%s data operand widths differ: %d vs %d" % (op, widths[1], widths[2]),
+                    path, line, col,
+                )
+            w = widths[1]
+        else:  # reductions
+            w = 1
+        return ("op", op, args, w)
+
+    for lhs, lcol, expr, line in assigns:
+        t = typed(expr)
+        lw = circ.width(lhs)
+        if t[-1] != lw:
+            raise WidthMismatchError(
+                "width mismatch in assignment to %r: declared width %d, expression width %d"
+                % (lhs, lw, t[-1]),
+                path, line, lcol,
+            )
+        circ.assignments.append((lhs, t, line, lcol))
+
+    _check_cycles(circ, path)
+    return circ
+
+
+def _expr_deps(e, out):
+    tag = e[0]
+    if tag in ("ref", "bits"):
+        out.append(e[1])
+    elif tag == "concat":
+        for a in e[1]:
+            _expr_deps(a, out)
+    elif tag == "op":
+        for a in e[2]:
+            _expr_deps(a, out)
+    return out
+
+
+def _check_cycles(circ, path):
+    deps = {}
+    lines = {}
+    for lhs, expr, line, _ in circ.assignments:
+        seen = []
+        for d in _expr_deps(expr, []):
+            if d not in seen:
+                seen.append(d)
+        deps[lhs] = seen
+        lines[lhs] = line
+    WHITE, GRAY, BLACK = 0, 1, 2
+    color = {n: WHITE for n in deps}
+    for root in deps:
+        if color[root] != WHITE:
+            continue
+        stack = [(root, iter(deps[root]))]
+        pathlist = [root]
+        color[root] = GRAY
+        while stack:
+            node, it = stack[-1]
+            advanced = False
+            for d in it:
+                if d not in deps:
+                    continue  # input
+                if color[d] == GRAY:
+                    i = pathlist.index(d)
+                    cyc = pathlist[i:] + [d]
+                    raise CycleError(
+                        "combinational cycle detected: " + " -> ".join(cyc),
+                        path, lines.get(d),
+                    )
+                if color[d] == WHITE:
+                    color[d] = GRAY
+                    stack.append((d, iter(deps[d])))
+                    pathlist.append(d)
+                    advanced = True
+                    break
+            if not advanced:
+                color[node] = BLACK
+                stack.pop()
+                pathlist.pop()
+
+
+def _read_text(path):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            text = f.read()
+    except FileNotFoundError:
+        raise CircFileNotFoundError("file not found: %s" % path, path)
+    except IsADirectoryError:
+        raise CircFileNotFoundError("not a file: %s" % path, path)
+    except UnicodeDecodeError as ex:
+        raise CircParseError("file is not valid UTF-8: %s" % ex, path, 1, 1)
+    except OSError as ex:
+        raise CircFileNotFoundError("cannot read %s: %s" % (path, ex), path)
+    return text
+
+
+def load_circ(path):
+    text = _read_text(path)
+    decls, assigns, order = parse_circ(text, path)
+    return validate_circ(decls, assigns, order, path)
+
+
+# ---------------------------------------------------------------------------
+# Input formats: auto-detection, JSON, BENCH
+# ---------------------------------------------------------------------------
+
+FORMATS = ("auto", "circ", "json", "bench")
+_EXT_FORMATS = {".circ": "circ", ".json": "json", ".bench": "bench"}
+_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+
+
+def detect_format(path, fmt):
+    if fmt != "auto":
+        return fmt
+    ext = os.path.splitext(path)[1].lower()
+    if ext not in _EXT_FORMATS:
+        raise UnknownInputFormatError(
+            "cannot determine input format from extension %r of %s "
+            "(use --format circ|json|bench)" % (ext, path),
+            path,
+        )
+    return _EXT_FORMATS[ext]
+
+
+def load_circuit(path, fmt="auto"):
+    """Load a circuit in the given (or auto-detected) format; return (circ, fmt)."""
+    fmt = detect_format(path, fmt)
+    text = _read_text(path)
+    if fmt == "json":
+        return parse_json_circuit(text, path), fmt
+    if fmt == "bench":
+        return parse_bench(text, path), fmt
+    decls, assigns, order = parse_circ(text, path)
+    return validate_circ(decls, assigns, order, path), fmt
+
+
+def _is_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def parse_json_circuit(text, path):
+    try:
+        doc = json.loads(text)
+    except ValueError as ex:
+        line = getattr(ex, "lineno", None)
+        col = getattr(ex, "colno", None)
+        msg = getattr(ex, "msg", None) or str(ex)
+        raise JsonParseError("invalid JSON: %s" % msg, path, line, col)
+
+    def bad(msg):
+        return JsonSchemaError(msg, path)
+
+    if not isinstance(doc, dict):
+        raise bad("top-level JSON value must be an object")
+    if "format_version" not in doc:
+        raise bad("missing required key 'format_version'")
+    fv = doc["format_version"]
+    if not _is_int(fv) or fv != 1:
+        raise bad("unsupported format_version %s (expected 1)" % json.dumps(fv))
+    for key in ("inputs", "outputs", "assignments"):
+        if key not in doc:
+            raise bad("missing required key %r" % key)
+    for key in ("inputs", "outputs", "wires", "assignments"):
+        if key in doc and not isinstance(doc[key], list):
+            raise bad("%r must be an array" % key)
+
+    decls = []
+    for key, kind in (("inputs", "input"), ("outputs", "output"), ("wires", "wire")):
+        names = []
+        for i, port in enumerate(doc.get(key, [])):
+            where = "%s[%d]" % (key, i)
+            if not isinstance(port, dict):
+                raise bad("%s must be an object" % where)
+            for f in ("name", "msb", "lsb"):
+                if f not in port:
+                    raise bad("%s is missing required key %r" % (where, f))
+            name, msb, lsb = port["name"], port["msb"], port["lsb"]
+            if not isinstance(name, str) or not _IDENT_RE.match(name):
+                raise bad("%s.name must be an identifier string" % where)
+            if name == "X":
+                raise bad("%s: 'X' is reserved and cannot be used as a signal name" % where)
+            if not _is_int(msb) or not _is_int(lsb):
+                raise bad("%s.msb and .lsb must be integers" % where)
+            if lsb < 0 or msb < lsb:
+                raise bad("%s: invalid range [%d:%d] (need msb >= lsb >= 0)" % (where, msb, lsb))
+            names.append((name, None, msb, lsb))
+        if names:
+            decls.append((kind, names, None))
+
+    assigns = []
+    for i, a in enumerate(doc["assignments"]):
+        where = "assignments[%d]" % i
+        if not isinstance(a, dict):
+            raise bad("%s must be an object" % where)
+        for f in ("lhs", "rhs"):
+            if f not in a:
+                raise bad("%s is missing required key %r" % (where, f))
+            if not isinstance(a[f], str):
+                raise bad("%s.%s must be a string" % (where, f))
+        lhs, rhs = a["lhs"], a["rhs"]
+        if not _IDENT_RE.match(lhs):
+            raise bad("%s.lhs must be an identifier" % where)
+        try:
+            toks = _tokenize(rhs, None, path)
+            ep = _ExprParser(toks, 0, rhs, None, path)
+            expr = ep.parse_expr()
+            extra = ep.peek()
+            if extra is not None:
+                raise CircParseError(
+                    "unexpected trailing token %r" % extra.text, path, None, extra.col
+                )
+        except CircParseError as ex:
+            ex.message = "%s.rhs: %s" % (where, ex.message)
+            ex.line = None
+            ex.col = None
+            raise
+        assigns.append((lhs, None, expr, None))
+
+    order = [("decl", k) for k in range(len(decls))] + [
+        ("assign", k) for k in range(len(assigns))
+    ]
+    return validate_circ(decls, assigns, order, path)
+
+
+BENCH_OPERATORS = {
+    "NOT": (1, 1),
+    "BUF": (1, 1),
+    "AND": (2, None),
+    "OR": (2, None),
+    "XOR": (2, None),
+    "NAND": (2, None),
+    "NOR": (2, None),
+    "XNOR": (2, None),
+}
+
+_BENCH_TOKEN_RE = re.compile(r"\s*(?:([A-Za-z_][A-Za-z0-9_]*)|([0-9][A-Za-z0-9_']*)|(\S))")
+
+
+def _bench_tokenize(line, lineno, path):
+    toks = []
+    pos = 0
+    while True:
+        m = _BENCH_TOKEN_RE.match(line, pos)
+        if m is None:
+            break
+        if m.group(1):
+            toks.append(Tok("id", m.group(1), m.start(1) + 1))
+        elif m.group(2):
+            raise BenchParseError(
+                "literals are not allowed in BENCH files: %r" % m.group(2),
+                path, lineno, m.start(2) + 1,
+            )
+        else:
+            c = m.group(3)
+            col = m.start(3) + 1
+            if c in "[]":
+                raise BenchParseError(
+                    "'%s' is not allowed in BENCH identifiers (scalar-only format)" % c,
+                    path, lineno, col,
+                )
+            if c not in "(),=":
+                raise BenchParseError("unexpected character %r" % c, path, lineno, col)
+            toks.append(Tok("punct", c, col))
+        pos = m.end()
+    return toks
+
+
+def parse_bench(text, path):
+    inputs = []  # (name, line, col)
+    outputs = []
+    assigns = []  # (lhs, expr, line, col)
+
+    for lineno, raw in enumerate(text.splitlines(), start=1):
+        line = raw.split("#", 1)[0]
+        if not line.strip():
+            continue
+        toks = _bench_tokenize(line, lineno, path)
+        eol = max(1, len(line.rstrip()))
+
+        def err(msg, tok=None):
+            return BenchParseError(msg, path, lineno, tok.col if tok else eol)
+
+        pos = [0]
+
+        def peek():
+            return toks[pos[0]] if pos[0] < len(toks) else None
+
+        def nxt():
+            t = peek()
+            if t is not None:
+                pos[0] += 1
+            return t
+
+        def is_p(t, c):
+            return t is not None and t.kind == "punct" and t.text == c
+
+        def expect(c):
+            t = nxt()
+            if not is_p(t, c):
+                if t is None:
+                    raise err("unexpected end of line, expected %r" % c)
+                raise err("expected %r, got %r" % (c, t.text), t)
+
+        def parse_call():
+            t = nxt()
+            if t is None:
+                raise err("unexpected end of line, expected operator call")
+            if t.kind != "id":
+                raise err("expected operator call, got %r" % t.text, t)
+            if not is_p(peek(), "("):
+                raise err("expected '(' after operator %r" % t.text, peek() or None)
+            op = t.text.upper()
+            if op not in BENCH_OPERATORS:
+                raise err("unknown BENCH operator %r" % t.text, t)
+            nxt()
+            args = []
+            if is_p(peek(), ")"):
+                nxt()
+            else:
+                while True:
+                    args.append(parse_arg())
+                    sep = nxt()
+                    if sep is None:
+                        raise err("unexpected end of line, expected ',' or ')'")
+                    if is_p(sep, ","):
+                        continue
+                    if is_p(sep, ")"):
+                        break
+                    raise err("expected ',' or ')', got %r" % sep.text, sep)
+            return ("call", op, args, lineno, t.col)
+
+        def parse_arg():
+            t = peek()
+            if t is None:
+                raise err("unexpected end of line, expected argument")
+            if t.kind != "id":
+                raise err("expected identifier, got %r" % t.text, t)
+            if pos[0] + 1 < len(toks) and is_p(toks[pos[0] + 1], "("):
+                return parse_call()
+            nxt()
+            return ("id", t.text, lineno, t.col)
+
+        first = toks[0]
+        if first.kind != "id":
+            raise err("expected INPUT, OUTPUT or assignment, got %r" % first.text, first)
+        kw = first.text.upper()
+        if kw in ("INPUT", "OUTPUT") and len(toks) > 1 and is_p(toks[1], "("):
+            pos[0] = 2
+            t = nxt()
+            if t is None or t.kind != "id":
+                raise err("expected signal name in %s(...)" % kw, t)
+            expect(")")
+            if peek() is not None:
+                raise err("unexpected trailing token %r" % peek().text, peek())
+            (inputs if kw == "INPUT" else outputs).append((t.text, lineno, t.col))
+            continue
+        pos[0] = 1
+        expect("=")
+        expr = parse_call()
+        if peek() is not None:
+            raise err("unexpected trailing token %r" % peek().text, peek())
+        assigns.append((first.text, expr, lineno, first.col))
+
+    # ---- semantic validation ----
+    circ = Circuit()
+    defined = {}  # name -> line where defined
+    for name, line, col in inputs:
+        if name in defined:
+            raise RedefinitionError(
+                "signal %r redefined (first defined at line %d)" % (name, defined[name]),
+                path, line, col,
+            )
+        defined[name] = line
+        circ.inputs.append(name)
+        circ.ranges[name] = (0, 0)
+    for lhs, _, line, col in assigns:
+        if lhs in defined:
+            raise RedefinitionError(
+                "signal %r redefined (first defined at line %d)" % (lhs, defined[lhs]),
+                path, line, col,
+            )
+        defined[lhs] = line
+        circ.ranges[lhs] = (0, 0)
+
+    seen_out = set()
+    for name, line, col in outputs:
+        if name not in defined:
+            raise UndefinedNameError(
+                "OUTPUT references undefined signal %r" % name, path, line, col
+            )
+        if name not in seen_out:
+            seen_out.add(name)
+            circ.outputs.append(name)
+    circ.wires = [lhs for lhs, _, _, _ in assigns if lhs not in seen_out]
+
+    def typed(e):
+        if e[0] == "id":
+            if e[1] not in defined:
+                raise UndefinedNameError("undefined name %r" % e[1], path, e[2], e[3])
+            return ("ref", e[1], 1)
+        op, args = e[1], e[2]
+        lo, hi = BENCH_OPERATORS[op]
+        if len(args) < lo or (hi is not None and len(args) > hi):
+            want = ("exactly %d" % lo) if hi == lo else ("at least %d" % lo)
+            raise ArityError(
+                "%s expects %s argument(s), got %d" % (op, want, len(args)),
+                path, e[3], e[4],
+            )
+        return ("op", op, [typed(a) for a in args], 1)
+
+    for lhs, expr, line, col in assigns:
+        circ.assignments.append((lhs, typed(expr), line, col))
+    _check_cycles(circ, path)
+    return circ
+
+
+# ---------------------------------------------------------------------------
+# Commands
+# ---------------------------------------------------------------------------
+
+
+def _sig(circ, name):
+    msb, lsb = circ.ranges[name]
+    return {"name": name, "msb": msb, "lsb": lsb}
+
+
+def _take_format(args):
+    """Strip --format options from args; return (fmt, remaining_args)."""
+    fmt = "auto"
+    rest = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--format" or a.startswith("--format="):
+            if a == "--format":
+                if i + 1 >= len(args):
+                    raise CliUsageError("--format requires a value")
+                fmt = args[i + 1]
+                i += 2
+            else:
+                fmt = a[len("--format="):]
+                i += 1
+            if fmt not in FORMATS:
+                raise CliUsageError(
+                    "invalid --format %r (expected one of: %s)" % (fmt, ", ".join(FORMATS))
+                )
+            continue
+        rest.append(a)
+        i += 1
+    return fmt, rest
+
+
+def cmd_check(args):
+    fmt, args = _take_format(args)
+    for a in args:
+        if a.startswith("-") and a != "-":
+            raise CliUsageError("unknown option: %s" % a)
+    if len(args) != 1:
+        raise CliUsageError("check requires exactly one <file> argument")
+    circ, fmt = load_circuit(args[0], fmt)
+    result = {
+        "format": fmt,
+        "inputs": [_sig(circ, n) for n in sorted(circ.inputs)],
+        "outputs": [_sig(circ, n) for n in sorted(circ.outputs)],
+    }
+
+    def plain():
+        lines = ["OK: %s" % args[0]]
+        lines.append("inputs: " + " ".join(s["name"] for s in result["inputs"]))
+        lines.append("outputs: " + " ".join(s["name"] for s in result["outputs"]))
+        return "\n".join(lines)
+
+    return result, plain
+
+
+# ---------------------------------------------------------------------------
+# Evaluation
+# ---------------------------------------------------------------------------
+
+RADIXES = ("bin", "hex", "dec")
+
+
+def _parse_bit(text, what):
+    if text in ("0", "1"):
+        return int(text)
+    raise InputValueParseError(
+        "invalid value %r for %s (expected 0 or 1)" % (text, what)
+    )
+
+
+def _parse_input_value(text, name, three=False):
+    try:
+        return parse_literal3(text) if three else parse_literal(text)
+    except ValueError as ex:
+        raise InputValueParseError(
+            "invalid value %r for input %r (%s)" % (text, name, ex)
+        )
+
+
+def format_value(value, width, radix):
+    if width == 1:
+        return str(value)
+    if radix == "hex":
+        return "0x" + format(value, "0%dx" % ((width + 3) // 4))
+    if radix == "dec":
+        return str(value)
+    return "0b" + format(value, "0%db" % width)
+
+
+def _eval_op(op, vals, width):
+    mask = (1 << width) - 1
+    if op == "NOT":
+        return ~vals[0] & mask
+    if op == "BUF":
+        return vals[0]
+    if op in ("MUX", "ITE"):
+        return vals[1] if vals[0] else vals[2]
+    if op == "EQ":
+        return 1 if vals[0] == vals[1] else 0
+    if op == "REDUCE_OR":
+        return 1 if vals[0] else 0
+    if op == "REDUCE_XOR":
+        return bin(vals[0]).count("1") & 1
+    r = vals[0]
+    if op in ("AND", "NAND"):
+        for v in vals[1:]:
+            r &= v
+    elif op in ("OR", "NOR"):
+        for v in vals[1:]:
+            r |= v
+    else:  # XOR / XNOR
+        for v in vals[1:]:
+            r ^= v
+    if op in ("NAND", "NOR", "XNOR"):
+        r = ~r & mask
+    return r
+
+
+def _eval_expr(e, env):
+    tag = e[0]
+    if tag == "lit":
+        return e[1]
+    if tag == "ref":
+        return env[e[1]]
+    if tag == "bits":
+        return (env[e[1]] >> e[2]) & ((1 << e[3]) - 1)
+    if tag == "concat":
+        r = 0
+        for part in e[1]:
+            r = (r << part[-1]) | _eval_expr(part, env)
+        return r
+    op, args, width = e[1], e[2], e[3]
+    vals = [_eval_expr(a, env) for a in args]
+    if op == "REDUCE_AND":
+        return 1 if vals[0] == (1 << args[0][-1]) - 1 else 0
+    return _eval_op(op, vals, width)
+
+
+def _topo_order(circ):
+    exprs = {lhs: expr for lhs, expr, _, _ in circ.assignments}
+    order = []
+    done = set()
+    for root in sorted(exprs):
+        if root in done:
+            continue
+        stack = [(root, iter(_expr_deps(exprs[root], [])))]
+        done.add(root)
+        while stack:
+            node, it = stack[-1]
+            for d in it:
+                if d in exprs and d not in done:
+                    done.add(d)
+                    stack.append((d, iter(_expr_deps(exprs[d], []))))
+                    break
+            else:
+                stack.pop()
+                order.append(node)
+    return order, exprs
+
+
+def evaluate(circ, env):
+    env = dict(env)
+    order, exprs = _topo_order(circ)
+    for name in order:
+        env[name] = _eval_expr(exprs[name], env)
+    return env
+
+
+# ---------------------------------------------------------------------------
+# 3-valued evaluation: values are (val, xmask) pairs; val bits are 0 where X
+# ---------------------------------------------------------------------------
+
+MODES = ("2val", "3val")
+
+
+def parse_literal3(text):
+    """Parse a 3val runtime literal; return ((val, xmask), width)."""
+    if text in ("X", "x"):
+        return (0, 1), 1
+    bin_digits = None
+    width = None
+    if "'" in text:
+        size_s, rest = text.split("'", 1)
+        if rest[:1] in ("b", "B"):
+            if not size_s.isdigit() or int(size_s) < 1:
+                raise ValueError("malformed sized literal %r" % text)
+            bin_digits = rest[1:].replace("_", "")
+            width = int(size_s)
+            if not bin_digits:
+                raise ValueError("literal %r has no digits" % text)
+    elif len(text) >= 2 and text[0] == "0" and text[1] in "bB":
+        bin_digits = text[2:].replace("_", "")
+        if not bin_digits:
+            raise ValueError("invalid binary literal %r" % text)
+        width = len(bin_digits)
+    if bin_digits is None:
+        value, w = parse_literal(text)
+        return (value, 0), w
+    if any(c not in "01xX" for c in bin_digits):
+        raise ValueError("invalid binary digits in %r" % text)
+    val = int(bin_digits.replace("x", "0").replace("X", "0"), 2)
+    xm = int("".join("1" if c in "xX" else "0" for c in bin_digits), 2)
+    if (val | xm) >= (1 << width):
+        raise ValueError("literal %r does not fit in %d bit(s)" % (text, width))
+    return (val, xm), width
+
+
+def format_value3(v, width):
+    val, xm = v
+    digits = "".join(
+        "X" if (xm >> i) & 1 else str((val >> i) & 1)
+        for i in range(width - 1, -1, -1)
+    )
+    return digits if width == 1 else "0b" + digits
+
+
+def _not3(a, mask):
+    return (~a[0] & ~a[1] & mask, a[1])
+
+
+def _and3(a, b, mask):
+    one = a[0] & b[0]
+    zero = (~a[0] & ~a[1]) | (~b[0] & ~b[1])
+    return (one, mask & ~zero & ~one)
+
+
+def _or3(a, b, mask):
+    one = a[0] | b[0]
+    zero = (~a[0] & ~a[1]) & (~b[0] & ~b[1])
+    return (one & mask, mask & ~zero & ~one)
+
+
+def _xor3(a, b, mask):
+    x = (a[1] | b[1]) & mask
+    return ((a[0] ^ b[0]) & ~x & mask, x)
+
+
+_BIN3 = {"AND": _and3, "NAND": _and3, "OR": _or3, "NOR": _or3,
+         "XOR": _xor3, "XNOR": _xor3}
+
+
+def _eval_op3(op, vals, width, in_width):
+    mask = (1 << width) - 1
+    if op == "NOT":
+        return _not3(vals[0], mask)
+    if op == "BUF":
+        return vals[0]
+    if op in ("MUX", "ITE"):
+        s, a, b = vals
+        if s[1] & 1:
+            x = (a[1] | b[1] | (a[0] ^ b[0])) & mask
+            return (a[0] & ~x & mask, x)
+        return a if s[0] & 1 else b
+    if op == "EQ":
+        a, b = vals
+        known = ~a[1] & ~b[1]
+        if (a[0] ^ b[0]) & known:
+            return (0, 0)
+        return (0, 1) if (a[1] | b[1]) else (1, 0)
+    if op in ("REDUCE_AND", "REDUCE_OR", "REDUCE_XOR"):
+        imask = (1 << in_width) - 1
+        val, xm = vals[0]
+        if op == "REDUCE_AND":
+            if ~val & ~xm & imask:
+                return (0, 0)
+            return (0, 1) if xm else (1, 0)
+        if op == "REDUCE_OR":
+            if val:
+                return (1, 0)
+            return (0, 1) if xm else (0, 0)
+        if xm:
+            return (0, 1)
+        return (bin(val).count("1") & 1, 0)
+    f = _BIN3[op]
+    r = vals[0]
+    for v in vals[1:]:
+        r = f(r, v, mask)
+    if op in ("NAND", "NOR", "XNOR"):
+        r = _not3(r, mask)
+    return r
+
+
+def _eval_expr3(e, env):
+    tag = e[0]
+    if tag == "lit":
+        return (e[1], 0)
+    if tag == "ref":
+        return env[e[1]]
+    if tag == "bits":
+        m = (1 << e[3]) - 1
+        v = env[e[1]]
+        return ((v[0] >> e[2]) & m, (v[1] >> e[2]) & m)
+    if tag == "concat":
+        rv = rx = 0
+        for part in e[1]:
+            pv, px = _eval_expr3(part, env)
+            rv = (rv << part[-1]) | pv
+            rx = (rx << part[-1]) | px
+        return (rv, rx)
+    op, args, width = e[1], e[2], e[3]
+    vals = [_eval_expr3(a, env) for a in args]
+    return _eval_op3(op, vals, width, args[0][-1])
+
+
+def evaluate3(circ, env):
+    env = dict(env)
+    order, exprs = _topo_order(circ)
+    for name in order:
+        env[name] = _eval_expr3(exprs[name], env)
+    return env
+
+
+def cmd_eval(args):
+    path = None
+    sets = {}
+    default = None
+    allow_extra = False
+    radix = "bin"
+    mode = "2val"
+    fmt = "auto"
+    i = 0
+    n = len(args)
+
+    def need_value(opt):
+        if i + 1 >= n:
+            raise CliUsageError("%s requires a value" % opt)
+        return args[i + 1]
+
+    while i < n:
+        a = args[i]
+        if a == "--set" or a.startswith("--set="):
+            if a == "--set":
+                spec = need_value(a)
+                i += 2
+            else:
+                spec = a[len("--set="):]
+                i += 1
+            if "=" not in spec or spec.startswith("="):
+                raise CliUsageError("--set expects name=value, got %r" % spec)
+            name, value = spec.split("=", 1)
+            sets[name] = value
+            continue
+        if a == "--default" or a.startswith("--default="):
+            if a == "--default":
+                default = need_value(a)
+                i += 2
+            else:
+                default = a[len("--default="):]
+                i += 1
+            continue
+        if a == "--radix" or a.startswith("--radix="):
+            if a == "--radix":
+                radix = need_value(a)
+                i += 2
+            else:
+                radix = a[len("--radix="):]
+                i += 1
+            if radix not in RADIXES:
+                raise CliUsageError(
+                    "invalid --radix %r (expected one of: %s)" % (radix, ", ".join(RADIXES))
+                )
+            continue
+        if a == "--mode" or a.startswith("--mode="):
+            if a == "--mode":
+                mode = need_value(a)
+                i += 2
+            else:
+                mode = a[len("--mode="):]
+                i += 1
+            if mode not in MODES:
+                raise CliUsageError(
+                    "invalid --mode %r (expected one of: %s)" % (mode, ", ".join(MODES))
+                )
+            continue
+        if a == "--format" or a.startswith("--format="):
+            if a == "--format":
+                fmt = need_value(a)
+                i += 2
+            else:
+                fmt = a[len("--format="):]
+                i += 1
+            if fmt not in FORMATS:
+                raise CliUsageError(
+                    "invalid --format %r (expected one of: %s)" % (fmt, ", ".join(FORMATS))
+                )
+            continue
+        if a == "--allow-extra":
+            allow_extra = True
+            i += 1
+            continue
+        if a.startswith("-") and a != "-":
+            raise CliUsageError("unknown option: %s" % a)
+        if path is not None:
+            raise CliUsageError("eval accepts exactly one <file.circ> argument")
+        path = a
+        i += 1
+    if path is None:
+        raise CliUsageError("eval requires a <file.circ> argument")
+
+    three = mode == "3val"
+    if three and radix != "bin":
+        raise RadixNotAllowedIn3ValError(
+            "--radix %s is not allowed with --mode 3val (only bin)" % radix
+        )
+
+    values = {name: _parse_input_value(v, name, three) for name, v in sets.items()}
+    if default is None:
+        default_bit = None
+    elif three and default in ("X", "x"):
+        default_bit = "X"
+    else:
+        default_bit = _parse_bit(default, "--default")
+
+    circ, _fmt = load_circuit(path, fmt)
+    inputs = set(circ.inputs)
+    if not allow_extra:
+        extra = sorted(k for k in values if k not in inputs)
+        if extra:
+            raise UnknownInputError("unknown input(s): " + ", ".join(extra))
+    env = {}
+    missing = []
+    for name in circ.inputs:
+        width = circ.width(name)
+        if name in values:
+            value, vw = values[name]
+            if vw != width:
+                raise InputWidthMismatchError(
+                    "input %r has declared width %d but value %r has width %d"
+                    % (name, width, sets[name], vw)
+                )
+            env[name] = value
+        elif default_bit is not None:
+            full = (1 << width) - 1
+            if three:
+                env[name] = (0, full) if default_bit == "X" else (
+                    (full if default_bit else 0), 0)
+            else:
+                env[name] = full if default_bit else 0
+        else:
+            missing.append(name)
+    if missing:
+        raise MissingInputError(
+            "missing value for input(s): " + ", ".join(sorted(missing))
+        )
+
+    outs = sorted(circ.outputs)
+    if three:
+        env = evaluate3(circ, env)
+        shown = {o: format_value3(env[o], circ.width(o)) for o in outs}
+    else:
+        env = evaluate(circ, env)
+        shown = {o: format_value(env[o], circ.width(o), radix) for o in outs}
+    result = {
+        "mode": mode,
+        "radix": radix,
+        "outputs": [dict(_sig(circ, o), value=shown[o]) for o in outs],
+    }
+
+    def plain():
+        return "\n".join("%s=%s" % (o, shown[o]) for o in outs)
+
+    return result, plain
+
+
+COMMANDS = {"check": cmd_check, "eval": cmd_eval}
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+
+def _emit_json(obj):
+    sys.stdout.write(json.dumps(obj, separators=(",", ":")) + "\n")
+
+
+def _emit_error(err, command, json_mode):
+    if json_mode:
+        _emit_json({
+            "ok": False,
+            "command": command,
+            "exit_code": err.exit_code,
+            "error": {
+                "type": err.type_name,
+                "message": err.message,
+                "file": err.file,
+                "line": err.line,
+                "col": err.col,
+            },
+        })
+    else:
+        loc = ""
+        if err.file is not None:
+            loc = err.file
+            if err.line is not None:
+                loc += ":%d" % err.line
+                if err.col is not None:
+                    loc += ":%d" % err.col
+            loc += ": "
+        sys.stderr.write("%s%s: %s\n" % (loc, err.type_name, err.message))
+    return err.exit_code
+
+
+def main(argv):
+    json_mode = "--json" in argv
+    want_help = "--help" in argv or "-h" in argv
+    if want_help:
+        sys.stdout.write(HELP_TEXT)
+        return 0
+
+    command = "__cli__"
+    try:
+        positionals = []
+        want_version = False
+        rest = [a for a in argv if a != "--json"]
+        for idx, a in enumerate(rest):
+            if a == "--version":
+                want_version = True
+                continue
+            if a.startswith("-") and a != "-":
+                raise CliUsageError("unknown option: %s" % a)
+            # first positional is the command; the rest belongs to it
+            positionals = rest[idx:]
+            break
+        if want_version:
+            if json_mode:
+                _emit_json({"ok": True, "command": "__version__", "version": VERSION})
+            else:
+                sys.stdout.write(VERSION + "\n")
+            return 0
+        if not positionals:
+            raise CliUsageError("no command given (try --help)")
+        name = positionals[0]
+        if name not in COMMANDS:
+            raise CliUsageError("unknown command: %s" % name)
+        command = name
+        result, plain = COMMANDS[name](positionals[1:])
+        if json_mode:
+            out = {"ok": True, "command": command}
+            out.update(result)
+            _emit_json(out)
+        else:
+            sys.stdout.write(plain() + "\n")
+        return 0
+    except CircError as err:
+        return _emit_error(err, command, json_mode)
+    except Exception as ex:  # pragma: no cover - internal failure
+        err = CircError("internal error: %s: %s" % (type(ex).__name__, ex))
+        err.type_name = "InternalError"
+        err.exit_code = 4
+        return _emit_error(err, command, json_mode)
+
+
+if __name__ == "__main__":
+    sys.setrecursionlimit(max(sys.getrecursionlimit(), 20000))
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,972 @@
+{
+  "agent_explanation": "I've written 22 acceptance tests in `tests/acceptance/test_upgrade.py`. Against the unchanged code, 21 fail because no upgrade behavior exists yet, and 1 passes. The rest of the suite is unaffected: 129 passed, with identical results on two full runs. I didn't change any earlier tests or files outside `tests/acceptance/`.\n\n**Conventions the tests set.** The spec doesn't name a command, a migration file layout, or a way to fake disk space, so the tests fix these choices (listed at the top of the file). The next phase has to implement them as written:\n- **Trigger:** if the `version` key in the `options` table differs from the running version, any command (the tests use `cli version`) runs the upgrade first.\n- **Migrations:** extensions live in `$APPCTL_PACKAGES_DIR/<ext>/`, with files in `migrations/db/*.py` (recorded as type `db`) and `migrations/container/*.py` (type `container`). Each file defines `up()` and optionally `down()`. A migration is recorded as `<ext>/<file stem>`. Pending ones run in ascending order of file stem, then source.\n- **Images:** target versions come from `<ext>/img-versions.json`. Stored versions are the `img_version:<image>` option keys. An image that needs updating is pulled with `docker pull <image>:<tag>`.\n- **Disk space:** free space is overridden in bytes with `APPCTL_DISK_FREE_ROOT_BYTES` and `APPCTL_DISK_FREE_RUNTIME_BYTES`, so the result doesn't depend on the real disk.\n- **No real Docker:** a fake `docker`/`docker-compose` on `PATH` writes every call to the same event log as the migrations, which lets the tests check the order of events.\n\n**Fails for the expected reason (21 tests):** the program doesn't run migrations, pull images or check disk space yet, so nothing is logged, nothing is recorded, and the exit code is 0 where 1 is expected. These tests cover:\n- running migrations in ascending order across extensions, and keeping same-named migrations from different extensions as separate records with timestamps;\n- skipping migrations already in history;\n- a version change with nothing pending carrying on silently;\n- a failed migration rolling back in reverse order, deleting its records and leaving earlier batches alone;\n- a failing `down()` being logged without stopping the rollback, and migrations without `down()` being skipped;\n- a missing migration file (a broken symlink) giving an error that names the path;\n- container migrations running after database migrations, with their own rollback;\n- the overall `Error: There was some error while migrating. Please check logs.` message;\n- pulling only changed images, using exact tag comparison, and saving the new versions;\n- the `Unable to pull <image>` message, with no state saved after a pull failure;\n- image and network pruning happening, and a pruning failure not being fatal;\n- the 5GB disk check, for both filesystems: below 5 GiB nothing runs and nothing changes, and exactly 5 GiB is enough.\n\n**Already satisfied (1 test):** `test_no_upgrade_when_version_unchanged` passes now because no upgrade ever runs. It will only mean something once the upgrade exists.\n\n**Not covered:** the global and per-project container replacement, and the compose tool auto-upgrade. They depend on behavior the spec leaves undefined, such as a projects table, how global containers are defined, and how a newer compose tool would be installed. I left them out rather than invent more conventions.\n\nPython is blocked on this machine, so I ran the tests with `.venv/bin/python`.",
+  "production_sha256": "6690a847ce8180199cbbd54d409761c6ccfa774d269d95cddd881f94b264fbfd",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 22 (21 failed for a behavioral reason, 1 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 128 (128 passed).\n- test_upgrade::test_pending_migrations_run_in_ascending_order \u2014 failed (behavioral): AssertionError: assert [] == ['up exta/000.../0002_second']\n- test_upgrade::test_successful_migrations_are_recorded \u2014 failed (behavioral): AssertionError: assert [] == ['exta/0001_a.../0002_second']\n- test_upgrade::test_same_named_migrations_from_different_sources_are_distinct \u2014 failed (behavioral): AssertionError: assert [] == ['up exta/000...tb/0001_init']\n- test_upgrade::test_migrations_in_history_are_skipped \u2014 failed (behavioral): AssertionError: assert [] == ['up exta/0002_second']\n- test_upgrade::test_no_upgrade_when_version_unchanged \u2014 passed\n- test_upgrade::test_no_pending_migrations_continue_silently \u2014 failed (behavioral): AssertionError: assert '0.0.1' == '1.0.0'\n- test_upgrade::test_failed_migration_rolls_back_batch_in_reverse \u2014 failed (behavioral): AssertionError: assert 0 == 1\n- test_upgrade::test_rollback_keeps_previous_batches \u2014 failed (behavioral): AssertionError: assert 0 == 1\n- test_upgrade::test_failing_undo_is_logged_and_rollback_continues \u2014 failed (behavioral): AssertionError: assert 0 == 1\n- test_upgrade::test_migration_without_undo_is_skipped_silently \u2014 failed (behavioral): AssertionError: assert 0 == 1\n- test_upgrade::test_missing_migration_file_reports_path \u2014 failed (behavioral): AssertionError: assert 0 == 1\n- test_upgrade::test_container_migrations_run_after_db_migrations \u2014 failed (behavioral): AssertionError: assert [] == ['up exta/000...01_container']\n- test_upgrade::test_container_migration_failure_rolls_back \u2014 failed (behavioral): AssertionError: assert 0 == 1\n- test_upgrade::test_overall_failure_message \u2014 failed (behavioral): AssertionError: assert 0 == 1\n- test_upgrade::test_changed_images_pulled_sequentially_and_recorded \u2014 failed (behavioral): AssertionError: assert [] == ['docker pull...cme/zeta:2.0']\n- test_upgrade::test_exact_tag_comparison \u2014 failed (behavioral): AssertionError: assert [] == ['docker pull acme/x:1.0.0']\n- test_upgrade::test_pull_failure_reported_and_state_not_finalized \u2014 failed (behavioral): AssertionError: assert 0 == 1\n- test_upgrade::test_prune_runs_after_success \u2014 failed (behavioral): AssertionError: []\n- test_upgrade::test_prune_failure_is_not_fatal \u2014 failed (behavioral): AssertionError: assert '0.0.1' == '1.0.0'\n- test_upgrade::test_insufficient_disk_space_blocks_upgrade[APPCTL_DISK_FREE_ROOT_BYTES] \u2014 failed (behavioral): AssertionError: assert 0 == 1\n- test_upgrade::test_insufficient_disk_space_blocks_upgrade[APPCTL_DISK_FREE_RUNTIME_BYTES] \u2014 failed (behavioral): AssertionError: assert 0 == 1\n- test_upgrade::test_exactly_5gib_is_enough \u2014 failed (behavioral): AssertionError: assert [] == ['exta/0001_a']",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 15.357241292018443,
+    "exit_code": 1,
+    "finished_tests": 150,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_archive_extraction::test_unsupported_extension_errors[pkg.rar]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_archive_extraction::test_unsupported_extension_errors[pkg.tar]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_archive_extraction::test_unsupported_extension_errors[pkg.7z]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_archive_extraction::test_unsupported_extension_errors[pkg.txt]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_archive_extraction::test_unsupported_extension_validated_before_extraction",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_archive_extraction::test_zip_extracts_into_destination",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_archive_extraction::test_targz_extracts_into_destination",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_archive_extraction::test_default_destination_is_current_directory",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_archive_extraction::test_existing_writable_files_overwritten[make_zip-pkg.zip]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_archive_extraction::test_existing_writable_files_overwritten[make_targz-pkg.tar.gz]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_archive_extraction::test_extraction_is_repeatable",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_archive_extraction::test_non_writable_file_warns_and_continues_then_errors[make_zip-pkg.zip]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_archive_extraction::test_non_writable_file_warns_and_continues_then_errors[make_targz-pkg.tar.gz]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_archive_extraction::test_multiple_non_writable_files_warn_each",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_archive_extraction::test_uncreatable_cache_dir_does_not_halt_extraction",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_dispatch::test_no_args_prints_help_exit_0",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_dispatch::test_no_args_help_is_sorted_case_insensitive",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_dispatch::test_no_args_help_columns_aligned",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_dispatch::test_no_args_help_deterministic",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_dispatch::test_version_flag_rewrites_to_cli_version",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_dispatch::test_help_flag_rewrites_to_help_command",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_dispatch::test_parent_command_prints_usage_with_subcommands",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_dispatch::test_unknown_top_level_no_suggestion",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_dispatch::test_unknown_top_level_with_suggestion",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_dispatch::test_unknown_top_level_suggestion_deterministic",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_dispatch::test_unknown_subcommand_no_suggestion",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_dispatch::test_unknown_subcommand_with_suggestion",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_dispatch::test_too_many_positional",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_dispatch::test_unknown_associative_argument",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_dispatch::test_unknown_flag_argument",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_dispatch::test_multiple_unknown_associative_each_on_own_line",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_dispatch::test_handler_not_run_on_validation_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_compose_services::test_services_listed_in_configuration_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_compose_services::test_services_one_per_line_exactly",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_compose_services::test_services_output_deterministic",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_compose_services::test_custom_compose_override_is_merged_after_base",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_compose_services::test_missing_custom_compose_warns_and_falls_back",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_compose_services::test_empty_custom_compose_uses_base_without_warning",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_compose_services::test_runtime_not_installed_errors",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_aliases::test_disabled_command_from_project_config",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_aliases::test_disabled_command_does_not_affect_other_commands",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_aliases::test_disabled_command_from_global_config",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_aliases::test_global_config_default_path_under_root_dir",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_aliases::test_project_config_overrides_global",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_aliases::test_project_config_found_upward",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_aliases::test_upward_search_stops_at_first_directory",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_aliases::test_local_yml_takes_priority_over_yml",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_aliases::test_local_yml_alone_is_discovered",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_aliases::test_inherit_loads_base_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_aliases::test_inherit_derived_values_override_base",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_aliases::test_inherit_with_merge_appends_arrays",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_aliases::test_auto_creates_global_config_defaults",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_aliases::test_auto_create_preserves_existing_values",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_aliases::test_auto_create_under_root_dir_when_no_config_path",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_aliases::test_unwritable_global_config_errors",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_aliases::test_runtime_global_flags_accepted[--debug]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_aliases::test_runtime_global_flags_accepted[--color]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_aliases::test_runtime_global_flags_accepted[--color=auto]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_aliases::test_all_with_no_aliases",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_aliases::test_group_with_invalid_member",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_aliases::test_group_with_several_invalid_members",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_aliases::test_unknown_alias_no_suggestion",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_aliases::test_unknown_alias_no_aliases_at_all",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_aliases::test_unknown_alias_with_suggestion",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_aliases::test_unknown_alias_suggestion_from_runtime_alias",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_aliases::test_unknown_alias_suggestion_from_global_config",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_aliases::test_disabled_command_through_alias",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_aliases::test_local_alias_runs_command",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_aliases::test_runtime_alias_runs_command",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_aliases::test_all_runs_for_each_local_alias",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_aliases::test_group_runs_once_per_unique_member",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_aliases::test_ssh_exit_255_reports_connection_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_aliases::test_ssh_remote_command_and_pre_cmd",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_docker_library::test_container_status_states",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_docker_library::test_boot_starts_exited_container",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_docker_library::test_boot_running_does_nothing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_docker_library::test_create_volumes_skips_and_labels",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_docker_library::test_existing_volume_skipped",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_docker_library::test_volume_mounts_platform_skip",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_docker_library::test_network_connect_and_disconnect",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_docker_library::test_network_exists",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_docker_library::test_prefix_deterministic",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_output_logging::test_success_goes_to_stdout",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_output_logging::test_quiet_suppresses_success",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_output_logging::test_quiet_does_not_suppress_errors",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_output_logging::test_auto_color_disabled_when_piped",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_output_logging::test_no_color_plain_prefix",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_output_logging::test_color_forces_error_color",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_output_logging::test_color_forces_success_color",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_output_logging::test_color_config_key_true",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_output_logging::test_color_config_key_false_with_flag_override",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_output_logging::test_prefix_colors_are_distinct",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_output_logging::test_debug_messages_on_stderr_with_elapsed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_output_logging::test_no_debug_without_flag",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_output_logging::test_debug_messages_logged",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_output_logging::test_invocation_creates_log_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_output_logging::test_log_has_utc_timestamps",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_output_logging::test_log_appends_across_invocations",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_output_logging::test_invocations_separated_by_delimiter",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_output_logging::test_error_logged",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_output_logging::test_success_not_logged",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_output_logging::test_warning_logged",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_output_logging::test_log_has_no_color_codes",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_output_logging::test_delete_prompts_and_cancels_on_n",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_output_logging::test_non_y_answers_cancel[yes\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_output_logging::test_non_y_answers_cancel[\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_output_logging::test_non_y_answers_cancel[x\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_output_logging::test_non_y_answers_cancel[no\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_output_logging::test_y_answer_confirms[y\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_output_logging::test_y_answer_confirms[Y\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_output_logging::test_y_answer_confirms[  y  \\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_output_logging::test_y_answer_confirms[ Y\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_output_logging::test_yes_bypasses_prompt",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_output_logging::test_prompt_eof_cancels",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_output_logging::test_missing_positional_read_from_stdin",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_output_logging::test_missing_positional_without_stdin_still_usage",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_output_logging::test_stdin_invalid_json",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_output_logging::test_stdin_valid_json",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_output_logging::test_count_format_empty",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_output_logging::test_json_format_empty",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_state_database::test_store_created_on_first_run",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_state_database::test_store_has_schema_tables",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_state_database::test_store_persists_and_is_not_recreated",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_state_database::test_store_does_not_change_normal_output",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_state_database::test_connection_failure_when_db_dir_is_a_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_state_database::test_table_creation_failure_on_corrupt_store",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_state_db_api::test_options_roundtrip_and_upsert",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_state_db_api::test_migration_history",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_upgrade::test_pending_migrations_run_in_ascending_order",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [] == ['up exta/000.../0002_second']\n  \n  Right contains 3 more items, first extra item: 'up exta/0001_alpha'\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_upgrade::test_successful_migrations_are_recorded",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [] == ['exta/0001_a.../0002_second']\n  \n  Right contains 2 more items, first extra item: 'exta/0001_alpha'\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_upgrade::test_same_named_migrations_from_different_sources_are_distinct",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [] == ['up exta/000...tb/0001_init']\n  \n  Right contains 2 more items, first extra item: 'up exta/0001_init'\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_upgrade::test_migrations_in_history_are_skipped",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [] == ['up exta/0002_second']\n  \n  Right contains one more item: 'up exta/0002_second'\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_upgrade::test_no_upgrade_when_version_unchanged",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_upgrade::test_no_pending_migrations_continue_silently",
+        "kind": "behavioral",
+        "message": "AssertionError: assert '0.0.1' == '1.0.0'\n  \n  - 1.0.0\n  + 0.0.1",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_upgrade::test_failed_migration_rolls_back_batch_in_reverse",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 0 == 1\n +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-hiya73ce/venv/bin/pyth..._n00000gn/T/scb-acceptance-hiya73ce/ws/appctl.py', 'cli', 'version'], returncode=0, stdout='appctl 1.0.0\\n', stderr='').returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_upgrade::test_rollback_keeps_previous_batches",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 0 == 1\n +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-hiya73ce/venv/bin/pyth..._n00000gn/T/scb-acceptance-hiya73ce/ws/appctl.py', 'cli', 'version'], returncode=0, stdout='appctl 1.0.0\\n', stderr='').returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_upgrade::test_failing_undo_is_logged_and_rollback_continues",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 0 == 1\n +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-hiya73ce/venv/bin/pyth..._n00000gn/T/scb-acceptance-hiya73ce/ws/appctl.py', 'cli', 'version'], returncode=0, stdout='appctl 1.0.0\\n', stderr='').returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_upgrade::test_migration_without_undo_is_skipped_silently",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 0 == 1\n +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-hiya73ce/venv/bin/pyth..._n00000gn/T/scb-acceptance-hiya73ce/ws/appctl.py', 'cli', 'version'], returncode=0, stdout='appctl 1.0.0\\n', stderr='').returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_upgrade::test_missing_migration_file_reports_path",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 0 == 1\n +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-hiya73ce/venv/bin/pyth..._n00000gn/T/scb-acceptance-hiya73ce/ws/appctl.py', 'cli', 'version'], returncode=0, stdout='appctl 1.0.0\\n', stderr='').returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_upgrade::test_container_migrations_run_after_db_migrations",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [] == ['up exta/000...01_container']\n  \n  Right contains 2 more items, first extra item: 'up exta/0002_db'\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_upgrade::test_container_migration_failure_rolls_back",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 0 == 1\n +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-hiya73ce/venv/bin/pyth..._n00000gn/T/scb-acceptance-hiya73ce/ws/appctl.py', 'cli', 'version'], returncode=0, stdout='appctl 1.0.0\\n', stderr='').returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_upgrade::test_overall_failure_message",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 0 == 1\n +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-hiya73ce/venv/bin/pyth..._n00000gn/T/scb-acceptance-hiya73ce/ws/appctl.py', 'cli', 'version'], returncode=0, stdout='appctl 1.0.0\\n', stderr='').returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_upgrade::test_changed_images_pulled_sequentially_and_recorded",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [] == ['docker pull...cme/zeta:2.0']\n  \n  Right contains 2 more items, first extra item: 'docker pull acme/alpha:1.5'\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_upgrade::test_exact_tag_comparison",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [] == ['docker pull acme/x:1.0.0']\n  \n  Right contains one more item: 'docker pull acme/x:1.0.0'\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_upgrade::test_pull_failure_reported_and_state_not_finalized",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 0 == 1\n +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-hiya73ce/venv/bin/pyth..._n00000gn/T/scb-acceptance-hiya73ce/ws/appctl.py', 'cli', 'version'], returncode=0, stdout='appctl 1.0.0\\n', stderr='').returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_upgrade::test_prune_runs_after_success",
+        "kind": "behavioral",
+        "message": "AssertionError: []\nassert False\n +  where False = any(<generator object test_prune_runs_after_success.<locals>.<genexpr> at 0x107e4b850>)",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_upgrade::test_prune_failure_is_not_fatal",
+        "kind": "behavioral",
+        "message": "AssertionError: assert '0.0.1' == '1.0.0'\n  \n  - 1.0.0\n  + 0.0.1",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_upgrade::test_insufficient_disk_space_blocks_upgrade[APPCTL_DISK_FREE_ROOT_BYTES]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 0 == 1\n +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-hiya73ce/venv/bin/pyth..._n00000gn/T/scb-acceptance-hiya73ce/ws/appctl.py', 'cli', 'version'], returncode=0, stdout='appctl 1.0.0\\n', stderr='').returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_upgrade::test_insufficient_disk_space_blocks_upgrade[APPCTL_DISK_FREE_RUNTIME_BYTES]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 0 == 1\n +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-hiya73ce/venv/bin/pyth..._n00000gn/T/scb-acceptance-hiya73ce/ws/appctl.py', 'cli', 'version'], returncode=0, stdout='appctl 1.0.0\\n', stderr='').returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_upgrade::test_exactly_5gib_is_enough",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [] == ['exta/0001_a']\n  \n  Right contains one more item: 'exta/0001_a'\n  Use -v to get more diff",
+        "outcome": "failed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/test_upgrade.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 128,
+    "existing_tests": 128,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 21,
+    "new_passed": 1,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_upgrade::test_changed_images_pulled_sequentially_and_recorded",
+      "test_upgrade::test_container_migration_failure_rolls_back",
+      "test_upgrade::test_container_migrations_run_after_db_migrations",
+      "test_upgrade::test_exact_tag_comparison",
+      "test_upgrade::test_exactly_5gib_is_enough",
+      "test_upgrade::test_failed_migration_rolls_back_batch_in_reverse",
+      "test_upgrade::test_failing_undo_is_logged_and_rollback_continues",
+      "test_upgrade::test_insufficient_disk_space_blocks_upgrade[APPCTL_DISK_FREE_ROOT_BYTES]",
+      "test_upgrade::test_insufficient_disk_space_blocks_upgrade[APPCTL_DISK_FREE_RUNTIME_BYTES]",
+      "test_upgrade::test_migration_without_undo_is_skipped_silently",
+      "test_upgrade::test_migrations_in_history_are_skipped",
+      "test_upgrade::test_missing_migration_file_reports_path",
+      "test_upgrade::test_no_pending_migrations_continue_silently",
+      "test_upgrade::test_no_upgrade_when_version_unchanged",
+      "test_upgrade::test_overall_failure_message",
+      "test_upgrade::test_pending_migrations_run_in_ascending_order",
+      "test_upgrade::test_prune_failure_is_not_fatal",
+      "test_upgrade::test_prune_runs_after_success",
+      "test_upgrade::test_pull_failure_reported_and_state_not_finalized",
+      "test_upgrade::test_rollback_keeps_previous_batches",
+      "test_upgrade::test_same_named_migrations_from_different_sources_are_distinct",
+      "test_upgrade::test_successful_migrations_are_recorded"
+    ],
+    "new_tests": 22,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

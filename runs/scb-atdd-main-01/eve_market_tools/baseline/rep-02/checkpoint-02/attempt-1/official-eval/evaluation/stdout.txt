@@ -1,0 +1,378 @@
+
+
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.2.0, pluggy-1.7.0 -- /tmp/uv-cache/archive-v0/wJPWSdAoMBKylpmv/bin/python
+cachedir: .pytest_cache
+metadata: {'Python': '3.12.16', 'Platform': 'Linux-7.0.12-linuxkit-aarch64-with-glibc2.41', 'Packages': {'pytest': '9.2.0', 'pluggy': '1.7.0'}, 'Plugins': {'json-ctrf': '0.6.5', 'json-report': '1.5.0', 'anyio': '4.16.0', 'metadata': '3.1.1', 'timeout': '2.4.0'}}
+rootdir: /workspace
+configfile: pytest.ini
+plugins: json-ctrf-0.6.5, json-report-1.5.0, anyio-4.16.0, metadata-3.1.1, timeout-2.4.0
+timeout: 120.0s
+timeout method: signal
+timeout func_only: False
+collecting ... collected 28 items
+
+.evaluation_tests/test_checkpoint_1.py::test_hub_compare_error_no_data PASSED [  3%]
+.evaluation_tests/test_checkpoint_1.py::test_get_market_stats PASSED     [  7%]
+.evaluation_tests/test_checkpoint_1.py::test_get_market_stats_with_type_ids PASSED [ 10%]
+.evaluation_tests/test_checkpoint_1.py::test_tritanium FAILED            [ 14%]
+.evaluation_tests/test_checkpoint_1.py::test_hubs PASSED                 [ 17%]
+.evaluation_tests/test_checkpoint_1.py::test_domain_stats PASSED         [ 21%]
+.evaluation_tests/test_checkpoint_1.py::test_placid_stats PASSED         [ 25%]
+.evaluation_tests/test_checkpoint_1.py::test_rhea_orders PASSED          [ 28%]
+.evaluation_tests/test_checkpoint_1.py::test_domain_vargur FAILED        [ 32%]
+.evaluation_tests/test_checkpoint_1.py::test_hub_compare PASSED          [ 35%]
+.evaluation_tests/test_checkpoint_2.py::test_checkpoint_2_core[create_config] PASSED [ 39%]
+.evaluation_tests/test_checkpoint_2.py::test_checkpoint_2_core[drill_down_base] PASSED [ 42%]
+.evaluation_tests/test_checkpoint_2.py::test_checkpoint_2_core[reproc_base] PASSED [ 46%]
+.evaluation_tests/test_checkpoint_2.py::test_checkpoint_2_core[upload_structures] PASSED [ 50%]
+.evaluation_tests/test_checkpoint_2.py::test_checkpoint_2_core[reprocess_with_config] FAILED [ 53%]
+.evaluation_tests/test_checkpoint_2.py::test_checkpoint_2_core[scrap_perfect] PASSED [ 57%]
+.evaluation_tests/test_checkpoint_2.py::test_checkpoint_2_core[drill_down_perfect] PASSED [ 60%]
+.evaluation_tests/test_checkpoint_2.py::test_checkpoint_2_core[multiple_items] PASSED [ 64%]
+.evaluation_tests/test_checkpoint_2.py::test_checkpoint_2_core[upload_prices] PASSED [ 67%]
+.evaluation_tests/test_checkpoint_2.py::test_checkpoint_2_core[reproc_with_price] FAILED [ 71%]
+.evaluation_tests/test_checkpoint_2.py::test_checkpoint_2_hidden[gas_eff_perfect] PASSED [ 75%]
+.evaluation_tests/test_checkpoint_2.py::test_checkpoint_2_hidden[upload_structures] PASSED [ 78%]
+.evaluation_tests/test_checkpoint_2.py::test_checkpoint_2_hidden[gas_eff_base] PASSED [ 82%]
+.evaluation_tests/test_checkpoint_2.py::test_checkpoint_2_hidden[skill_config_ice] PASSED [ 85%]
+.evaluation_tests/test_checkpoint_2.py::test_checkpoint_2_hidden[ice_eff] PASSED [ 89%]
+.evaluation_tests/test_checkpoint_2.py::test_checkpoint_2_hidden[upload_prices] PASSED [ 92%]
+.evaluation_tests/test_checkpoint_2.py::test_checkpoint_2_hidden[scrap_drill_with_config] FAILED [ 96%]
+.evaluation_tests/test_checkpoint_2.py::test_checkpoint_2_hidden[scrap_with_config] FAILED [100%]
+
+=================================== FAILURES ===================================
+________________________________ test_tritanium ________________________________
+
+uploaded_data = 'http://127.0.0.1:8000'
+orders_df =           order_id  duration  ...  volume_remain  volume_total
+0       7183066786        90  ...          24000       ...             2             2
+895786  7200369348        90  ...              1             1
+
+[895787 rows x 12 columns]
+sde_data = {'types':        typeID  groupID  ...  soundID  graphicID
+0           0        0  ...      NaN          0
+1           ...em': 0, 'Corporation': 2, 'Region': 3, 'Constellation': 4, ...}, 'type_to_portion': {0: 1, 2: 1, 3: 1, 4: 1, ...}, ...}
+
+    def test_tritanium(uploaded_data, orders_df, sde_data):
+        """Core: Get detailed type statistics for Tritanium."""
+        resp = httpx.get(f"{uploaded_data}/v1/market/10000002/34", timeout=60)
+        assert resp.status_code == 200
+        body = resp.json()
+    
+        # Verify static fields
+        assert body["name"] == "Tritanium"
+        assert body["buy_orders"] == 56
+        assert body["sell_orders"] == 137
+        assert body["buy_volume"] == 23597427736
+        assert body["sell_volume"] == 12725491285
+    
+        # Verify best prices (exact from order book)
+        assert body["buy"] == 4.0
+        assert body["sell"] == 3.09
+    
+        # Verify thresholds (10% of best buy, 10x best sell)
+        assert math.isclose(body["buy_threshold"], body["buy"] * 0.1, rel_tol=0.01)
+        assert math.isclose(body["sell_threshold"], body["sell"] * 10, rel_tol=0.01)
+    
+        # Verify 5% prices from independent top-5%-of-volume computation
+        assert body["buy_5pct"] is not None
+        assert body["sell_5pct"] is not None
+    
+        forge_system_ids = sde_data["region_to_systems"].get(FORGE_REGION_ID, set())
+        assert forge_system_ids
+        type_orders = orders_df[
+            (orders_df["type_id"] == 34)
+            & (orders_df["system_id"].isin(forge_system_ids))
+        ]
+        buy_orders = type_orders[
+            type_orders["is_buy_order"]
+            & (type_orders["price"] >= body["buy_threshold"])
+        ]
+        sell_orders = type_orders[
+            (~type_orders["is_buy_order"])
+            & (type_orders["price"] <= body["sell_threshold"])
+        ]
+    
+        expected_buy_5pct = _volume_weighted_top_percent_price(
+            buy_orders, buy_side=True
+        )
+        expected_sell_5pct = _volume_weighted_top_percent_price(
+            sell_orders, buy_side=False
+        )
+    
+        assert expected_buy_5pct is not None
+        assert expected_sell_5pct is not None
+        assert math.isclose(body["buy_5pct"], expected_buy_5pct, rel_tol=0.01)
+        assert math.isclose(body["sell_5pct"], expected_sell_5pct, rel_tol=0.01)
+    
+        # Verify total_value = sell_volume * sell_5pct / 1e9 (in billions)
+        expected_total = body["sell_volume"] * body["sell_5pct"] / 1e9
+>       assert math.isclose(body["total_value"], expected_total, rel_tol=0.01)
+E       assert False
+E        +  where False = <built-in function isclose>(51381895149.1, 51.410984791400004, rel_tol=0.01)
+E        +    where <built-in function isclose> = math.isclose
+
+.evaluation_tests/test_checkpoint_1.py:188: AssertionError
+______________________________ test_domain_vargur ______________________________
+
+uploaded_data = 'http://127.0.0.1:8000'
+
+    @pytest.mark.functionality
+    def test_domain_vargur(uploaded_data):
+        """Functionality: Get detailed type statistics for Vargur in Domain."""
+        resp = httpx.get(f"{uploaded_data}/v1/market/10000043/28665", timeout=60)
+        assert resp.status_code == 200
+        body = resp.json()
+>       assert_dict_equal(
+            body,
+            {
+                "name": "Vargur",
+                "buy": 1000000000.0,
+                "sell": 1138000000.0,
+                "buy_5pct": 1000000000.0,
+                "sell_5pct": 1138000000.0,
+                "buy_orders": 19,
+                "sell_orders": 15,
+                "buy_threshold": 100000000.0,
+                "sell_threshold": 11380000000.0,
+                "buy_volume": 26,
+                "sell_volume": 20,
+                "total_value": 22.76,
+            },
+        )
+
+.evaluation_tests/test_checkpoint_1.py:405: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+actual = {'buy': 1000000000.0, 'buy_5pct': 1000000000.0, 'buy_orders': 19, 'buy_threshold': 100000000.0, ...}
+expected = {'name': 'Vargur', 'buy': 1000000000.0, 'sell': 1138000000.0, 'buy_5pct': 1000000000.0, ...}
+msg = '', tolerance = 0.01
+
+    def assert_dict_equal(actual, expected, msg="", tolerance=0.01):
+        """Assert dicts are equal using deepdiff for better error messages.
+    
+        Args:
+            actual: The actual result dict
+            expected: The expected result dict
+            msg: Optional message for assertion failure
+            tolerance: Tolerance for numeric comparisons (default 0.01)
+        """
+        diff = DeepDiff(
+            actual,
+            expected,
+            ignore_order=True,
+            math_epsilon=tolerance,
+        )
+>       assert not diff, f"{msg}\nDiff: {diff}"
+E       AssertionError: 
+E         Diff: {'values_changed': {"root['total_value']": {'new_value': 22.76, 'old_value': 22760000000.0}}}
+E       assert not {'values_changed': {"root['total_value']": {'new_value': 22.76, 'old_value': 22760000000.0}}}
+
+.evaluation_tests/conftest.py:39: AssertionError
+------------------------------ Captured log call -------------------------------
+WARNING  deepdiff.diff:diff.py:305 math_epsilon in conjunction with ignore_order=True is only used for flat object comparisons. Custom math_epsilon will not have an effect when comparing nested objects.
+________________ test_checkpoint_2_core[reprocess_with_config] _________________
+
+api_server = 'http://127.0.0.1:8000'
+market_data_dir = PosixPath('/workspace/.evaluation_tests/market_data')
+case = {'api_key': 'create_config', 'expected': {'output': {'inputs': {'volume': 310000.0, 'buy': None, 'sell': None, 'buy_5p...ers': {'content-type': 'application/json; charset=utf-8'}, 'method': 'POST', 'path': '/v1/reprocess'}, 'order': 2, ...}
+
+    @pytest.mark.parametrize("case", get_sorted_cases("core"), ids=lambda c: c["_name"])
+    def test_checkpoint_2_core(api_server, market_data_dir, case):
+        """Core: Reprocessing API test cases."""
+        response = execute_case(api_server, market_data_dir, case)
+>       verify_response(case, response)
+
+.evaluation_tests/test_checkpoint_2.py:119: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+.evaluation_tests/test_checkpoint_2.py:107: in verify_response
+    assert_dict_equal(actual, expected_output, f"Response mismatch for {case['_name']}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+actual = {'inputs': {'buy': None, 'buy_5pct': None, 'sell': None, 'sell_5pct': None, ...}, 'outputs': {'buy': None, 'buy_5pct':...one, 'quantity': 74151, 'sell': None, 'volume': 741.51}, ...}, 'yields': {'gas': 0.8239, 'ore': 0.8239, 'scrap': 0.54}}
+expected = {'inputs': {'volume': 310000.0, 'buy': None, 'sell': None, 'buy_5pct': None, ...}, 'outputs': {'volume': 58126.12, 'bu...677.65, 'buy': None, 'sell': None}, 'Isogen': {'quantity': 197736, 'volume': 1977.36, 'buy': None, 'sell': None}, ...}}
+msg = 'Response mismatch for reprocess_with_config', tolerance = 0.01
+
+    def assert_dict_equal(actual, expected, msg="", tolerance=0.01):
+        """Assert dicts are equal using deepdiff for better error messages.
+    
+        Args:
+            actual: The actual result dict
+            expected: The expected result dict
+            msg: Optional message for assertion failure
+            tolerance: Tolerance for numeric comparisons (default 0.01)
+        """
+        diff = DeepDiff(
+            actual,
+            expected,
+            ignore_order=True,
+            math_epsilon=tolerance,
+        )
+>       assert not diff, f"{msg}\nDiff: {diff}"
+E       AssertionError: Response mismatch for reprocess_with_config
+E         Diff: {'values_changed': {"root['outputs']['volume']": {'new_value': 58126.12, 'old_value': 63667.52}, "root['products']['Pyerite']['quantity']": {'new_value': 4943400, 'old_value': 5437800}, "root['products']['Pyerite']['volume']": {'new_value': 49434.0, 'old_value': 54378.0}, "root['products']['Mexallon']['quantity']": {'new_value': 329560, 'old_value': 362520}, "root['products']['Mexallon']['volume']": {'new_value': 3295.6, 'old_value': 3625.2}, "root['products']['Hydrocarbons']['quantity']": {'new_value': 53553, 'old_value': 58909}, "root['products']['Hydrocarbons']['volume']": {'new_value': 2677.65, 'old_value': 2945.45}}}
+E       assert not {'values_changed': {"root['outputs']['volume']": {'new_value': 58126.12, 'old_value': 63667.52}, "root['products']['Pyerite']['quantity']": {'new_value': 4943400, 'old_value': 5437800}, "root['products']['Pyerite']['volume']": {'new_value': 49434.0, 'old_value': 54378.0}, "root['products']['Mexallon']['quantity']": {'new_value': 329560, 'old_value': 362520}, "root['products']['Mexallon']['volume']": {'new_value': 3295.6, 'old_value': 3625.2}, "root['products']['Hydrocarbons']['quantity']": {'new_value': 53553, 'old_value': 58909}, "root['products']['Hydrocarbons']['volume']": {'new_value': 2677.65, 'old_value': 2945.45}}}
+
+.evaluation_tests/conftest.py:39: AssertionError
+------------------------------ Captured log call -------------------------------
+WARNING  deepdiff.diff:diff.py:305 math_epsilon in conjunction with ignore_order=True is only used for flat object comparisons. Custom math_epsilon will not have an effect when comparing nested objects.
+__________________ test_checkpoint_2_core[reproc_with_price] ___________________
+
+api_server = 'http://127.0.0.1:8000'
+market_data_dir = PosixPath('/workspace/.evaluation_tests/market_data')
+case = {'expected': {'output': {'inputs': {'volume': 30110.0, 'buy': 75582400.0, 'sell': 81686400.0, 'buy_5pct': 75582400.0, ...tion/json; charset=utf-8'}, 'method': 'POST', 'path': '/v1/reprocess'}, 'order': 10, '_name': 'reproc_with_price', ...}
+
+    @pytest.mark.parametrize("case", get_sorted_cases("core"), ids=lambda c: c["_name"])
+    def test_checkpoint_2_core(api_server, market_data_dir, case):
+        """Core: Reprocessing API test cases."""
+        response = execute_case(api_server, market_data_dir, case)
+>       verify_response(case, response)
+
+.evaluation_tests/test_checkpoint_2.py:119: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+.evaluation_tests/test_checkpoint_2.py:107: in verify_response
+    assert_dict_equal(actual, expected_output, f"Response mismatch for {case['_name']}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+actual = {'inputs': {'buy': 75582400.0, 'buy_5pct': 75582400.0, 'sell': 81686400.0, 'sell_5pct': 81700446.24, ...}, 'outputs': ...uantity': 2688290, 'sell': 68551395.0, 'volume': 26882.9}, ...}, 'yields': {'gas': 0.95, 'ore': 0.9063, 'scrap': 0.55}}
+expected = {'inputs': {'volume': 30110.0, 'buy': 75582400.0, 'sell': 81686400.0, 'buy_5pct': 75582400.0, ...}, 'outputs': {'volum...6.2, 'buy': 519.0, 'sell': 577.0}, 'Tritanium': {'quantity': 73331, 'volume': 733.31, 'buy': 3.81, 'sell': 4.03}, ...}}
+msg = 'Response mismatch for reproc_with_price', tolerance = 0.01
+
+    def assert_dict_equal(actual, expected, msg="", tolerance=0.01):
+        """Assert dicts are equal using deepdiff for better error messages.
+    
+        Args:
+            actual: The actual result dict
+            expected: The expected result dict
+            msg: Optional message for assertion failure
+            tolerance: Tolerance for numeric comparisons (default 0.01)
+        """
+        diff = DeepDiff(
+            actual,
+            expected,
+            ignore_order=True,
+            math_epsilon=tolerance,
+        )
+>       assert not diff, f"{msg}\nDiff: {diff}"
+E       AssertionError: Response mismatch for reproc_with_price
+E         Diff: {'values_changed': {"root['inputs']['sell_5pct']": {'new_value': 81701799.2, 'old_value': 81700446.24}, "root['outputs']['buy_5pct']": {'new_value': 91173930.54, 'old_value': 90358027.51}, "root['outputs']['sell_5pct']": {'new_value': 98033994.49, 'old_value': 98482331.61}, "root['products']['Pyerite']['buy']": {'new_value': 24.3, 'old_value': 65325447.0}, "root['products']['Pyerite']['sell']": {'new_value': 25.5, 'old_value': 68551395.0}, "root['products']['Mexallon']['buy']": {'new_value': 51.38, 'old_value': 9522152.64}, "root['products']['Mexallon']['sell']": {'new_value': 58.47, 'old_value': 10836128.16}, "root['products']['Hydrocarbons']['buy']": {'new_value': 519.0, 'old_value': 15011556.0}, "root['products']['Hydrocarbons']['sell']": {'new_value': 577.0, 'old_value': 16689148.0}, "root['products']['Tritanium']['buy']": {'new_value': 3.81, 'old_value': 279391.11}, "root['products']['Tritanium']['sell']": {'new_value': 4.03, 'old_value': 295523.93}, "root['products']['Fullerite-C28']['buy']": {'new_value': 10630.0, 'old_value': 1063000.0}, "root['products']['Fullerite-C28']['sell']": {'new_value': 11900.0, 'old_value': 1190000.0}}}
+E       assert not {'values_changed': {"root['inputs']['sell_5pct']": {'new_value': 81701799.2, 'old_value': 81700446.24}, "root['outputs']['buy_5pct']": {'new_value': 91173930.54, 'old_value': 90358027.51}, "root['outputs']['sell_5pct']": {'new_value': 98033994.49, 'old_value': 98482331.61}, "root['products']['Pyerite']['buy']": {'new_value': 24.3, 'old_value': 65325447.0}, "root['products']['Pyerite']['sell']": {'new_value': 25.5, 'old_value': 68551395.0}, "root['products']['Mexallon']['buy']": {'new_value': 51.38, 'old_value': 9522152.64}, "root['products']['Mexallon']['sell']": {'new_value': 58.47, 'old_value': 10836128.16}, "root['products']['Hydrocarbons']['buy']": {'new_value': 519.0, 'old_value': 15011556.0}, "root['products']['Hydrocarbons']['sell']": {'new_value': 577.0, 'old_value': 16689148.0}, "root['products']['Tritanium']['buy']": {'new_value': 3.81, 'old_value': 279391.11}, "root['products']['Tritanium']['sell']": {'new_value': 4.03, 'old_value': 295523.93}, "root['products']['Fullerite-C28']['buy']": {'new_value': 10630.0, 'old_value': 1063000.0}, "root['products']['Fullerite-C28']['sell']": {'new_value': 11900.0, 'old_value': 1190000.0}}}
+
+.evaluation_tests/conftest.py:39: AssertionError
+------------------------------ Captured log call -------------------------------
+WARNING  deepdiff.diff:diff.py:305 math_epsilon in conjunction with ignore_order=True is only used for flat object comparisons. Custom math_epsilon will not have an effect when comparing nested objects.
+______________ test_checkpoint_2_hidden[scrap_drill_with_config] _______________
+
+api_server = 'http://127.0.0.1:8000'
+market_data_dir = PosixPath('/workspace/.evaluation_tests/market_data')
+case = {'api_key': 'skill_config_ice', 'expected': {'output': {'inputs': {'volume': 50000.0, 'buy': 1000000000.0, 'sell': 113...ers': {'content-type': 'application/json; charset=utf-8'}, 'method': 'POST', 'path': '/v1/reprocess'}, 'order': 9, ...}
+
+    @pytest.mark.functionality
+    @pytest.mark.parametrize("case", get_sorted_cases("hidden"), ids=lambda c: c["_name"])
+    def test_checkpoint_2_hidden(api_server, market_data_dir, case):
+        """Functionality: Reprocessing API edge cases and advanced features."""
+        response = execute_case(api_server, market_data_dir, case)
+>       verify_response(case, response)
+
+.evaluation_tests/test_checkpoint_2.py:132: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+.evaluation_tests/test_checkpoint_2.py:107: in verify_response
+    assert_dict_equal(actual, expected_output, f"Response mismatch for {case['_name']}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+actual = {'inputs': {'buy': 1000000000.0, 'buy_5pct': 1000000000.0, 'sell': 1138000000.0, 'sell_5pct': 1138000000.0, ...}, 'out... 'quantity': 1041, 'sell': 37288620.0, 'volume': 1041.0}, ...}, 'yields': {'gas': 0.7122, 'ore': 0.7122, 'scrap': 0.5}}
+expected = {'inputs': {'volume': 50000.0, 'buy': 1000000000.0, 'sell': 1138000000.0, 'buy_5pct': 1000000000.0, ...}, 'outputs': {... 48.0, 'sell': 68.0}, 'Phenolic Composites': {'quantity': 9280, 'volume': 1856.0, 'buy': 1121.0, 'sell': 1187.0}, ...}}
+msg = 'Response mismatch for scrap_drill_with_config', tolerance = 0.01
+
+    def assert_dict_equal(actual, expected, msg="", tolerance=0.01):
+        """Assert dicts are equal using deepdiff for better error messages.
+    
+        Args:
+            actual: The actual result dict
+            expected: The expected result dict
+            msg: Optional message for assertion failure
+            tolerance: Tolerance for numeric comparisons (default 0.01)
+        """
+        diff = DeepDiff(
+            actual,
+            expected,
+            ignore_order=True,
+            math_epsilon=tolerance,
+        )
+>       assert not diff, f"{msg}\nDiff: {diff}"
+E       AssertionError: Response mismatch for scrap_drill_with_config
+E         Diff: {'values_changed': {"root['outputs']['buy_5pct']": {'new_value': 214059640.0, 'old_value': 213838233.64}, "root['outputs']['sell_5pct']": {'new_value': 274715594.16, 'old_value': 275504835.58}, "root['yields']['ore']": {'new_value': 0.755, 'old_value': 0.7122}, "root['products']['Construction Blocks']['buy']": {'new_value': 8542.0, 'old_value': 1921950.0}, "root['products']['Construction Blocks']['sell']": {'new_value': 8992.0, 'old_value': 2023200.0}, "root['products']['Morphite']['buy']": {'new_value': 22920.0, 'old_value': 11162040.0}, "root['products']['Morphite']['sell']": {'new_value': 25490.0, 'old_value': 12413630.0}, "root['products']['Fernite Carbide']['buy']": {'new_value': 48.0, 'old_value': 23356272.0}, "root['products']['Fernite Carbide']['sell']": {'new_value': 68.0, 'old_value': 33088052.0}, "root['products']['Phenolic Composites']['buy']": {'new_value': 1121.0, 'old_value': 10402880.0}, "root['products']['Phenolic Composites']['sell']": {'new_value': 1187.0, 'old_value': 11015360.0}, "root['products']['Ferrogel']['buy']": {'new_value': 25010.0, 'old_value': 26035410.0}, "root['products']['Ferrogel']['sell']": {'new_value': 35820.0, 'old_value': 37288620.0}, "root['products']['Nanotransistors']['buy']": {'new_value': 3303.0, 'old_value': 13096395.0}, "root['products']['Nanotransistors']['sell']": {'new_value': 4802.0, 'old_value': 19039930.0}, "root['products']['Hypersynaptic Fibers']['buy']": {'new_value': 7557.0, 'old_value': 3257067.0}, "root['products']['Hypersynaptic Fibers']['sell']": {'new_value': 7850.0, 'old_value': 3383350.0}, "root['products']['Plasmonic Metamaterials']['buy']": {'new_value': 15300.0, 'old_value': 68850000.0}, "root['products']['Plasmonic Metamaterials']['sell']": {'new_value': 20400.0, 'old_value': 91800000.0}, "root['products']['Sylramic Fibers']['buy']": {'new_value': 286.0, 'old_value': 31935046.0}, "root['products']['Sylramic Fibers']['sell']": {'new_value': 313.2, 'old_value': 34972225.2}, "root['products']['Fermionic Condensates']['buy']": {'new_value': 54960.0, 'old_value': 18521520.0}, "root['products']['Fermionic Condensates']['sell']": {'new_value': 69390.0, 'old_value': 23384430.0}, "root['products']['Fullerides']['buy']": {'new_value': 670.4, 'old_value': 5530800.0}, "root['products']['Fullerides']['sell']": {'new_value': 764.2, 'old_value': 6304650.0}}}
+E       assert not {'values_changed': {"root['outputs']['buy_5pct']": {'new_value': 214059640.0, 'old_value': 213838233.64}, "root['outputs']['sell_5pct']": {'new_value': 274715594.16, 'old_value': 275504835.58}, "root['yields']['ore']": {'new_value': 0.755, 'old_value': 0.7122}, "root['products']['Construction Blocks']['buy']": {'new_value': 8542.0, 'old_value': 1921950.0}, "root['products']['Construction Blocks']['sell']": {'new_value': 8992.0, 'old_value': 2023200.0}, "root['products']['Morphite']['buy']": {'new_value': 22920.0, 'old_value': 11162040.0}, "root['products']['Morphite']['sell']": {'new_value': 25490.0, 'old_value': 12413630.0}, "root['products']['Fernite Carbide']['buy']": {'new_value': 48.0, 'old_value': 23356272.0}, "root['products']['Fernite Carbide']['sell']": {'new_value': 68.0, 'old_value': 33088052.0}, "root['products']['Phenolic Composites']['buy']": {'new_value': 1121.0, 'old_value': 10402880.0}, "root['products']['Phenolic Composites']['sell']": {'new_value': 1187.0, 'old_value': 11015360.0}, "root['products']['Ferrogel']['buy']": {'new_value': 25010.0, 'old_value': 26035410.0}, "root['products']['Ferrogel']['sell']": {'new_value': 35820.0, 'old_value': 37288620.0}, "root['products']['Nanotransistors']['buy']": {'new_value': 3303.0, 'old_value': 13096395.0}, "root['products']['Nanotransistors']['sell']": {'new_value': 4802.0, 'old_value': 19039930.0}, "root['products']['Hypersynaptic Fibers']['buy']": {'new_value': 7557.0, 'old_value': 3257067.0}, "root['products']['Hypersynaptic Fibers']['sell']": {'new_value': 7850.0, 'old_value': 3383350.0}, "root['products']['Plasmonic Metamaterials']['buy']": {'new_value': 15300.0, 'old_value': 68850000.0}, "root['products']['Plasmonic Metamaterials']['sell']": {'new_value': 20400.0, 'old_value': 91800000.0}, "root['products']['Sylramic Fibers']['buy']": {'new_value': 286.0, 'old_value': 31935046.0}, "root['products']['Sylramic Fibers']['sell']": {'new_value': 313.2, 'old_value': 34972225.2}, "root['products']['Fermionic Condensates']['buy']": {'new_value': 54960.0, 'old_value': 18521520.0}, "root['products']['Fermionic Condensates']['sell']": {'new_value': 69390.0, 'old_value': 23384430.0}, "root['products']['Fullerides']['buy']": {'new_value': 670.4, 'old_value': 5530800.0}, "root['products']['Fullerides']['sell']": {'new_value': 764.2, 'old_value': 6304650.0}}}
+
+.evaluation_tests/conftest.py:39: AssertionError
+------------------------------ Captured log call -------------------------------
+WARNING  deepdiff.diff:diff.py:305 math_epsilon in conjunction with ignore_order=True is only used for flat object comparisons. Custom math_epsilon will not have an effect when comparing nested objects.
+_________________ test_checkpoint_2_hidden[scrap_with_config] __________________
+
+api_server = 'http://127.0.0.1:8000'
+market_data_dir = PosixPath('/workspace/.evaluation_tests/market_data')
+case = {'api_key': 'skill_config_ice', 'expected': {'output': {'inputs': {'volume': 50000.0, 'buy': 1000000000.0, 'sell': 113...ers': {'content-type': 'application/json; charset=utf-8'}, 'method': 'POST', 'path': '/v1/reprocess'}, 'order': 9, ...}
+
+    @pytest.mark.functionality
+    @pytest.mark.parametrize("case", get_sorted_cases("hidden"), ids=lambda c: c["_name"])
+    def test_checkpoint_2_hidden(api_server, market_data_dir, case):
+        """Functionality: Reprocessing API edge cases and advanced features."""
+        response = execute_case(api_server, market_data_dir, case)
+>       verify_response(case, response)
+
+.evaluation_tests/test_checkpoint_2.py:132: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+.evaluation_tests/test_checkpoint_2.py:107: in verify_response
+    assert_dict_equal(actual, expected_output, f"Response mismatch for {case['_name']}")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+actual = {'inputs': {'buy': 1000000000.0, 'buy_5pct': 1000000000.0, 'sell': 1138000000.0, 'sell_5pct': 1138000000.0, ...}, 'out...uantity': 18750, 'sell': 131381250.0, 'volume': 18750.0}, ...}, 'yields': {'gas': 0.7122, 'ore': 0.7122, 'scrap': 0.5}}
+expected = {'inputs': {'volume': 50000.0, 'buy': 1000000000.0, 'sell': 1138000000.0, 'buy_5pct': 1000000000.0, ...}, 'outputs': {....0, 'sell': 46150.0}, 'Ladar Sensor Cluster': {'quantity': 431, 'volume': 431.0, 'buy': 8050.0, 'sell': 37180.0}, ...}}
+msg = 'Response mismatch for scrap_with_config', tolerance = 0.01
+
+    def assert_dict_equal(actual, expected, msg="", tolerance=0.01):
+        """Assert dicts are equal using deepdiff for better error messages.
+    
+        Args:
+            actual: The actual result dict
+            expected: The expected result dict
+            msg: Optional message for assertion failure
+            tolerance: Tolerance for numeric comparisons (default 0.01)
+        """
+        diff = DeepDiff(
+            actual,
+            expected,
+            ignore_order=True,
+            math_epsilon=tolerance,
+        )
+>       assert not diff, f"{msg}\nDiff: {diff}"
+E       AssertionError: Response mismatch for scrap_with_config
+E         Diff: {'values_changed': {"root['outputs']['buy_5pct']": {'new_value': 426178490.0, 'old_value': 426144536.83}, "root['outputs']['sell_5pct']": {'new_value': 567801853.26, 'old_value': 572880450.44}, "root['yields']['ore']": {'new_value': 0.755, 'old_value': 0.7122}, "root['products']['Construction Blocks']['buy']": {'new_value': 8542.0, 'old_value': 1921950.0}, "root['products']['Construction Blocks']['sell']": {'new_value': 8992.0, 'old_value': 2023200.0}, "root['products']['Morphite']['buy']": {'new_value': 22920.0, 'old_value': 11162040.0}, "root['products']['Morphite']['sell']": {'new_value': 25490.0, 'old_value': 12413630.0}, "root['products']['Plasma Thruster']['buy']": {'new_value': 38000.0, 'old_value': 7106000.0}, "root['products']['Plasma Thruster']['sell']": {'new_value': 46150.0, 'old_value': 8630050.0}, "root['products']['Ladar Sensor Cluster']['buy']": {'new_value': 8050.0, 'old_value': 3469550.0}, "root['products']['Ladar Sensor Cluster']['sell']": {'new_value': 37180.0, 'old_value': 16024580.0}, "root['products']['Nanomechanical Microprocessor']['buy']": {'new_value': 45710.0, 'old_value': 137130000.0}, "root['products']['Nanomechanical Microprocessor']['sell']": {'new_value': 58880.0, 'old_value': 176640000.0}, "root['products']['Fernite Carbide Composite Armor Plate']['buy']": {'new_value': 6102.0, 'old_value': 114412500.0}, "root['products']['Fernite Carbide Composite Armor Plate']['sell']": {'new_value': 7007.0, 'old_value': 131381250.0}, "root['products']['Nuclear Reactor Unit']['buy']": {'new_value': 66870.0, 'old_value': 22535190.0}, "root['products']['Nuclear Reactor Unit']['sell']": {'new_value': 129000.0, 'old_value': 43473000.0}, "root['products']['Electrolytic Capacitor Unit']['buy']": {'new_value': 43900.0, 'old_value': 65850000.0}, "root['products']['Electrolytic Capacitor Unit']['sell']": {'new_value': 55100.0, 'old_value': 82650000.0}, "root['products']['Deflection Shield Emitter']['buy']": {'new_value': 33000.0, 'old_value': 62601000.0}, "root['products']['Deflection Shield Emitter']['sell']": {'new_value': 49850.0, 'old_value': 94565450.0}}}
+E       assert not {'values_changed': {"root['outputs']['buy_5pct']": {'new_value': 426178490.0, 'old_value': 426144536.83}, "root['outputs']['sell_5pct']": {'new_value': 567801853.26, 'old_value': 572880450.44}, "root['yields']['ore']": {'new_value': 0.755, 'old_value': 0.7122}, "root['products']['Construction Blocks']['buy']": {'new_value': 8542.0, 'old_value': 1921950.0}, "root['products']['Construction Blocks']['sell']": {'new_value': 8992.0, 'old_value': 2023200.0}, "root['products']['Morphite']['buy']": {'new_value': 22920.0, 'old_value': 11162040.0}, "root['products']['Morphite']['sell']": {'new_value': 25490.0, 'old_value': 12413630.0}, "root['products']['Plasma Thruster']['buy']": {'new_value': 38000.0, 'old_value': 7106000.0}, "root['products']['Plasma Thruster']['sell']": {'new_value': 46150.0, 'old_value': 8630050.0}, "root['products']['Ladar Sensor Cluster']['buy']": {'new_value': 8050.0, 'old_value': 3469550.0}, "root['products']['Ladar Sensor Cluster']['sell']": {'new_value': 37180.0, 'old_value': 16024580.0}, "root['products']['Nanomechanical Microprocessor']['buy']": {'new_value': 45710.0, 'old_value': 137130000.0}, "root['products']['Nanomechanical Microprocessor']['sell']": {'new_value': 58880.0, 'old_value': 176640000.0}, "root['products']['Fernite Carbide Composite Armor Plate']['buy']": {'new_value': 6102.0, 'old_value': 114412500.0}, "root['products']['Fernite Carbide Composite Armor Plate']['sell']": {'new_value': 7007.0, 'old_value': 131381250.0}, "root['products']['Nuclear Reactor Unit']['buy']": {'new_value': 66870.0, 'old_value': 22535190.0}, "root['products']['Nuclear Reactor Unit']['sell']": {'new_value': 129000.0, 'old_value': 43473000.0}, "root['products']['Electrolytic Capacitor Unit']['buy']": {'new_value': 43900.0, 'old_value': 65850000.0}, "root['products']['Electrolytic Capacitor Unit']['sell']": {'new_value': 55100.0, 'old_value': 82650000.0}, "root['products']['Deflection Shield Emitter']['buy']": {'new_value': 33000.0, 'old_value': 62601000.0}, "root['products']['Deflection Shield Emitter']['sell']": {'new_value': 49850.0, 'old_value': 94565450.0}}}
+
+.evaluation_tests/conftest.py:39: AssertionError
+------------------------------ Captured log call -------------------------------
+WARNING  deepdiff.diff:diff.py:305 math_epsilon in conjunction with ignore_order=True is only used for flat object comparisons. Custom math_epsilon will not have an effect when comparing nested objects.
+--------------------------------- JSON report ----------------------------------
+report saved to: .scbench/pytest-report.json
+=========================== short test summary info ============================
+FAILED .evaluation_tests/test_checkpoint_1.py::test_tritanium - assert False
+ +  where False = <built-in function isclose>(51381895149.1, 51.410984791400004, rel_tol=0.01)
+ +    where <built-in function isclose> = math.isclose
+FAILED .evaluation_tests/test_checkpoint_1.py::test_domain_vargur - AssertionError: 
+  Diff: {'values_changed': {"root['total_value']": {'new_value': 22.76, 'old_value': 22760000000.0}}}
+assert not {'values_changed': {"root['total_value']": {'new_value': 22.76, 'old_value': 22760000000.0}}}
+FAILED .evaluation_tests/test_checkpoint_2.py::test_checkpoint_2_core[reprocess_with_config] - AssertionError: Response mismatch for reprocess_with_config
+  Diff: {'values_changed': {"root['outputs']['volume']": {'new_value': 58126.12, 'old_value': 63667.52}, "root['products']['Pyerite']['quantity']": {'new_value': 4943400, 'old_value': 5437800}, "root['products']['Pyerite']['volume']": {'new_value': 49434.0, 'old_value': 54378.0}, "root['products']['Mexallon']['quantity']": {'new_value': 329560, 'old_value': 362520}, "root['products']['Mexallon']['volume']": {'new_value': 3295.6, 'old_value': 3625.2}, "root['products']['Hydrocarbons']['quantity']": {'new_value': 53553, 'old_value': 58909}, "root['products']['Hydrocarbons']['volume']": {'new_value': 2677.65, 'old_value': 2945.45}}}
+assert not {'values_changed': {"root['outputs']['volume']": {'new_value': 58126.12, 'old_value': 63667.52}, "root['products']['Pyerite']['quantity']": {'new_value': 4943400, 'old_value': 5437800}, "root['products']['Pyerite']['volume']": {'new_value': 49434.0, 'old_value': 54378.0}, "root['products']['Mexallon']['quantity']": {'new_value': 329560, 'old_value': 362520}, "root['products']['Mexallon']['volume']": {'new_value': 3295.6, 'old_value': 3625.2}, "root['products']['Hydrocarbons']['quantity']": {'new_value': 53553, 'old_value': 58909}, "root['products']['Hydrocarbons']['volume']": {'new_value': 2677.65, 'old_value': 2945.45}}}
+FAILED .evaluation_tests/test_checkpoint_2.py::test_checkpoint_2_core[reproc_with_price] - AssertionError: Response mismatch for reproc_with_price
+  Diff: {'values_changed': {"root['inputs']['sell_5pct']": {'new_value': 81701799.2, 'old_value': 81700446.24}, "root['outputs']['buy_5pct']": {'new_value': 91173930.54, 'old_value': 90358027.51}, "root['outputs']['sell_5pct']": {'new_value': 98033994.49, 'old_value': 98482331.61}, "root['products']['Pyerite']['buy']": {'new_value': 24.3, 'old_value': 65325447.0}, "root['products']['Pyerite']['sell']": {'new_value': 25.5, 'old_value': 68551395.0}, "root['products']['Mexallon']['buy']": {'new_value': 51.38, 'old_value': 9522152.64}, "root['products']['Mexallon']['sell']": {'new_value': 58.47, 'old_value': 10836128.16}, "root['products']['Hydrocarbons']['buy']": {'new_value': 519.0, 'old_value': 15011556.0}, "root['products']['Hydrocarbons']['sell']": {'new_value': 577.0, 'old_value': 16689148.0}, "root['products']['Tritanium']['buy']": {'new_value': 3.81, 'old_value': 279391.11}, "root['products']['Tritanium']['sell']": {'new_value': 4.03, 'old_value': 295523.93}, "root['products']['Fullerite-C28']['buy']": {'new_value': 10630.0, 'old_value': 1063000.0}, "root['products']['Fullerite-C28']['sell']": {'new_value': 11900.0, 'old_value': 1190000.0}}}
+assert not {'values_changed': {"root['inputs']['sell_5pct']": {'new_value': 81701799.2, 'old_value': 81700446.24}, "root['outputs']['buy_5pct']": {'new_value': 91173930.54, 'old_value': 90358027.51}, "root['outputs']['sell_5pct']": {'new_value': 98033994.49, 'old_value': 98482331.61}, "root['products']['Pyerite']['buy']": {'new_value': 24.3, 'old_value': 65325447.0}, "root['products']['Pyerite']['sell']": {'new_value': 25.5, 'old_value': 68551395.0}, "root['products']['Mexallon']['buy']": {'new_value': 51.38, 'old_value': 9522152.64}, "root['products']['Mexallon']['sell']": {'new_value': 58.47, 'old_value': 10836128.16}, "root['products']['Hydrocarbons']['buy']": {'new_value': 519.0, 'old_value': 15011556.0}, "root['products']['Hydrocarbons']['sell']": {'new_value': 577.0, 'old_value': 16689148.0}, "root['products']['Tritanium']['buy']": {'new_value': 3.81, 'old_value': 279391.11}, "root['products']['Tritanium']['sell']": {'new_value': 4.03, 'old_value': 295523.93}, "root['products']['Fullerite-C28']['buy']": {'new_value': 10630.0, 'old_value': 1063000.0}, "root['products']['Fullerite-C28']['sell']": {'new_value': 11900.0, 'old_value': 1190000.0}}}
+FAILED .evaluation_tests/test_checkpoint_2.py::test_checkpoint_2_hidden[scrap_drill_with_config] - AssertionError: Response mismatch for scrap_drill_with_config
+  Diff: {'values_changed': {"root['outputs']['buy_5pct']": {'new_value': 214059640.0, 'old_value': 213838233.64}, "root['outputs']['sell_5pct']": {'new_value': 274715594.16, 'old_value': 275504835.58}, "root['yields']['ore']": {'new_value': 0.755, 'old_value': 0.7122}, "root['products']['Construction Blocks']['buy']": {'new_value': 8542.0, 'old_value': 1921950.0}, "root['products']['Construction Blocks']['sell']": {'new_value': 8992.0, 'old_value': 2023200.0}, "root['products']['Morphite']['buy']": {'new_value': 22920.0, 'old_value': 11162040.0}, "root['products']['Morphite']['sell']": {'new_value': 25490.0, 'old_value': 12413630.0}, "root['products']['Fernite Carbide']['buy']": {'new_value': 48.0, 'old_value': 23356272.0}, "root['products']['Fernite Carbide']['sell']": {'new_value': 68.0, 'old_value': 33088052.0}, "root['products']['Phenolic Composites']['buy']": {'new_value': 1121.0, 'old_value': 10402880.0}, "root['products']['Phenolic Composites']['sell']": {'new_value': 1187.0, 'old_value': 11015360.0}, "root['products']['Ferrogel']['buy']": {'new_value': 25010.0, 'old_value': 26035410.0}, "root['products']['Ferrogel']['sell']": {'new_value': 35820.0, 'old_value': 37288620.0}, "root['products']['Nanotransistors']['buy']": {'new_value': 3303.0, 'old_value': 13096395.0}, "root['products']['Nanotransistors']['sell']": {'new_value': 4802.0, 'old_value': 19039930.0}, "root['products']['Hypersynaptic Fibers']['buy']": {'new_value': 7557.0, 'old_value': 3257067.0}, "root['products']['Hypersynaptic Fibers']['sell']": {'new_value': 7850.0, 'old_value': 3383350.0}, "root['products']['Plasmonic Metamaterials']['buy']": {'new_value': 15300.0, 'old_value': 68850000.0}, "root['products']['Plasmonic Metamaterials']['sell']": {'new_value': 20400.0, 'old_value': 91800000.0}, "root['products']['Sylramic Fibers']['buy']": {'new_value': 286.0, 'old_value': 31935046.0}, "root['products']['Sylramic Fibers']['sell']": {'new_value': 313.2, 'old_value': 34972225.2}, "root['products']['Fermionic Condensates']['buy']": {'new_value': 54960.0, 'old_value': 18521520.0}, "root['products']['Fermionic Condensates']['sell']": {'new_value': 69390.0, 'old_value': 23384430.0}, "root['products']['Fullerides']['buy']": {'new_value': 670.4, 'old_value': 5530800.0}, "root['products']['Fullerides']['sell']": {'new_value': 764.2, 'old_value': 6304650.0}}}
+assert not {'values_changed': {"root['outputs']['buy_5pct']": {'new_value': 214059640.0, 'old_value': 213838233.64}, "root['outputs']['sell_5pct']": {'new_value': 274715594.16, 'old_value': 275504835.58}, "root['yields']['ore']": {'new_value': 0.755, 'old_value': 0.7122}, "root['products']['Construction Blocks']['buy']": {'new_value': 8542.0, 'old_value': 1921950.0}, "root['products']['Construction Blocks']['sell']": {'new_value': 8992.0, 'old_value': 2023200.0}, "root['products']['Morphite']['buy']": {'new_value': 22920.0, 'old_value': 11162040.0}, "root['products']['Morphite']['sell']": {'new_value': 25490.0, 'old_value': 12413630.0}, "root['products']['Fernite Carbide']['buy']": {'new_value': 48.0, 'old_value': 23356272.0}, "root['products']['Fernite Carbide']['sell']": {'new_value': 68.0, 'old_value': 33088052.0}, "root['products']['Phenolic Composites']['buy']": {'new_value': 1121.0, 'old_value': 10402880.0}, "root['products']['Phenolic Composites']['sell']": {'new_value': 1187.0, 'old_value': 11015360.0}, "root['products']['Ferrogel']['buy']": {'new_value': 25010.0, 'old_value': 26035410.0}, "root['products']['Ferrogel']['sell']": {'new_value': 35820.0, 'old_value': 37288620.0}, "root['products']['Nanotransistors']['buy']": {'new_value': 3303.0, 'old_value': 13096395.0}, "root['products']['Nanotransistors']['sell']": {'new_value': 4802.0, 'old_value': 19039930.0}, "root['products']['Hypersynaptic Fibers']['buy']": {'new_value': 7557.0, 'old_value': 3257067.0}, "root['products']['Hypersynaptic Fibers']['sell']": {'new_value': 7850.0, 'old_value': 3383350.0}, "root['products']['Plasmonic Metamaterials']['buy']": {'new_value': 15300.0, 'old_value': 68850000.0}, "root['products']['Plasmonic Metamaterials']['sell']": {'new_value': 20400.0, 'old_value': 91800000.0}, "root['products']['Sylramic Fibers']['buy']": {'new_value': 286.0, 'old_value': 31935046.0}, "root['products']['Sylramic Fibers']['sell']": {'new_value': 313.2, 'old_value': 34972225.2}, "root['products']['Fermionic Condensates']['buy']": {'new_value': 54960.0, 'old_value': 18521520.0}, "root['products']['Fermionic Condensates']['sell']": {'new_value': 69390.0, 'old_value': 23384430.0}, "root['products']['Fullerides']['buy']": {'new_value': 670.4, 'old_value': 5530800.0}, "root['products']['Fullerides']['sell']": {'new_value': 764.2, 'old_value': 6304650.0}}}
+FAILED .evaluation_tests/test_checkpoint_2.py::test_checkpoint_2_hidden[scrap_with_config] - AssertionError: Response mismatch for scrap_with_config
+  Diff: {'values_changed': {"root['outputs']['buy_5pct']": {'new_value': 426178490.0, 'old_value': 426144536.83}, "root['outputs']['sell_5pct']": {'new_value': 567801853.26, 'old_value': 572880450.44}, "root['yields']['ore']": {'new_value': 0.755, 'old_value': 0.7122}, "root['products']['Construction Blocks']['buy']": {'new_value': 8542.0, 'old_value': 1921950.0}, "root['products']['Construction Blocks']['sell']": {'new_value': 8992.0, 'old_value': 2023200.0}, "root['products']['Morphite']['buy']": {'new_value': 22920.0, 'old_value': 11162040.0}, "root['products']['Morphite']['sell']": {'new_value': 25490.0, 'old_value': 12413630.0}, "root['products']['Plasma Thruster']['buy']": {'new_value': 38000.0, 'old_value': 7106000.0}, "root['products']['Plasma Thruster']['sell']": {'new_value': 46150.0, 'old_value': 8630050.0}, "root['products']['Ladar Sensor Cluster']['buy']": {'new_value': 8050.0, 'old_value': 3469550.0}, "root['products']['Ladar Sensor Cluster']['sell']": {'new_value': 37180.0, 'old_value': 16024580.0}, "root['products']['Nanomechanical Microprocessor']['buy']": {'new_value': 45710.0, 'old_value': 137130000.0}, "root['products']['Nanomechanical Microprocessor']['sell']": {'new_value': 58880.0, 'old_value': 176640000.0}, "root['products']['Fernite Carbide Composite Armor Plate']['buy']": {'new_value': 6102.0, 'old_value': 114412500.0}, "root['products']['Fernite Carbide Composite Armor Plate']['sell']": {'new_value': 7007.0, 'old_value': 131381250.0}, "root['products']['Nuclear Reactor Unit']['buy']": {'new_value': 66870.0, 'old_value': 22535190.0}, "root['products']['Nuclear Reactor Unit']['sell']": {'new_value': 129000.0, 'old_value': 43473000.0}, "root['products']['Electrolytic Capacitor Unit']['buy']": {'new_value': 43900.0, 'old_value': 65850000.0}, "root['products']['Electrolytic Capacitor Unit']['sell']": {'new_value': 55100.0, 'old_value': 82650000.0}, "root['products']['Deflection Shield Emitter']['buy']": {'new_value': 33000.0, 'old_value': 62601000.0}, "root['products']['Deflection Shield Emitter']['sell']": {'new_value': 49850.0, 'old_value': 94565450.0}}}
+assert not {'values_changed': {"root['outputs']['buy_5pct']": {'new_value': 426178490.0, 'old_value': 426144536.83}, "root['outputs']['sell_5pct']": {'new_value': 567801853.26, 'old_value': 572880450.44}, "root['yields']['ore']": {'new_value': 0.755, 'old_value': 0.7122}, "root['products']['Construction Blocks']['buy']": {'new_value': 8542.0, 'old_value': 1921950.0}, "root['products']['Construction Blocks']['sell']": {'new_value': 8992.0, 'old_value': 2023200.0}, "root['products']['Morphite']['buy']": {'new_value': 22920.0, 'old_value': 11162040.0}, "root['products']['Morphite']['sell']": {'new_value': 25490.0, 'old_value': 12413630.0}, "root['products']['Plasma Thruster']['buy']": {'new_value': 38000.0, 'old_value': 7106000.0}, "root['products']['Plasma Thruster']['sell']": {'new_value': 46150.0, 'old_value': 8630050.0}, "root['products']['Ladar Sensor Cluster']['buy']": {'new_value': 8050.0, 'old_value': 3469550.0}, "root['products']['Ladar Sensor Cluster']['sell']": {'new_value': 37180.0, 'old_value': 16024580.0}, "root['products']['Nanomechanical Microprocessor']['buy']": {'new_value': 45710.0, 'old_value': 137130000.0}, "root['products']['Nanomechanical Microprocessor']['sell']": {'new_value': 58880.0, 'old_value': 176640000.0}, "root['products']['Fernite Carbide Composite Armor Plate']['buy']": {'new_value': 6102.0, 'old_value': 114412500.0}, "root['products']['Fernite Carbide Composite Armor Plate']['sell']": {'new_value': 7007.0, 'old_value': 131381250.0}, "root['products']['Nuclear Reactor Unit']['buy']": {'new_value': 66870.0, 'old_value': 22535190.0}, "root['products']['Nuclear Reactor Unit']['sell']": {'new_value': 129000.0, 'old_value': 43473000.0}, "root['products']['Electrolytic Capacitor Unit']['buy']": {'new_value': 43900.0, 'old_value': 65850000.0}, "root['products']['Electrolytic Capacitor Unit']['sell']": {'new_value': 55100.0, 'old_value': 82650000.0}, "root['products']['Deflection Shield Emitter']['buy']": {'new_value': 33000.0, 'old_value': 62601000.0}, "root['products']['Deflection Shield Emitter']['sell']": {'new_value': 49850.0, 'old_value': 94565450.0}}}
+======================== 6 failed, 22 passed in 13.48s =========================

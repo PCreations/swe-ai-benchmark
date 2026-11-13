@@ -1,0 +1,701 @@
+{
+  "agent_explanation": "I've written the acceptance tests in `tests/acceptance/test_primary_store.py`, but 28 of the 32 new tests haven't actually run. The sandbox here won't let a process open a local port (`bind` returns \"Operation not permitted\"), and those tests need a fake store server on 127.0.0.1. Of the 4 that did run, 2 fail for the expected reason and 2 already pass. All 71 earlier tests still pass.\n\n**How the tests work.** Each test starts a small fake primary-store server in-process on a random free port. It serves `/v1/primary/kv?key=\u2026`, records which keys were requested, and can be set up per test to return a found key, a missing key, or a chosen status and body. Nothing goes to the real network.\n\n**Changes to `conftest.py`:**\n- `run(...)` takes a new `flags=` option, so `--primary-store <url>` can go before the schema path.\n- The test environment now drops any `*_proxy` variables and sets `NO_PROXY=*`, so requests to 127.0.0.1 never go through a proxy.\n\n**What the new tests cover:**\n- The three spec examples (7.1\u20137.3).\n- The flag: optional when no parameter uses the store, accepted when none does, and arguments after the schema path still work.\n- Missing `--primary-store` is fatal and names the parameter, even when the parameter has a default or a CLI argument.\n- Priority: the store beats default, env and file; a CLI argument beats the store; a missing key falls through to file, then env, then default, or ends up unresolved.\n- Several parameters from the store, with output values always strings.\n- Keys with special characters are URL-encoded, requests go to `/v1/primary/kv`, and `version` is ignored.\n- A bad store value for the declared type is fatal and names the parameter and `primary-store`.\n- Connector failures are fatal and print no JSON: 500, 503, 403, invalid JSON, missing `value`, non-string `value`, a JSON array, and a closed port.\n- Two parameters sharing a store key is an error that names both and makes no lookups; distinct keys work fine.\n\nI dropped two cases the spec leaves open: a 404 with a malformed body, and which error wins when a schema has a duplicate key *and* the flag is missing.\n\n**Results against the current code** (`python -m pytest -q tests/acceptance`: 73 passed, 3 failed, 27 errors):\n\n| Tests | Result | Why |\n|---|---|---|\n| `test_missing_configuration_fatal_even_with_default`, `\u2026_even_when_arg_given` | Fail, as expected | The code ignores `primary-store`, so it resolves from the default or argument instead of failing on the missing flag. |\n| `test_example_missing_store_configuration_is_fatal`, `test_flag_optional_when_no_parameter_uses_store` | Already pass | The current code happens to give the right result: the parameter is unresolved, or the flag isn't needed. |\n| `test_network_error_is_fatal` and the 27 other server-based tests | Couldn't run | Local port binding is blocked here. Against the current code they should fail as expected, because `--primary-store` is taken as the schema path. |\n\n**Environment notes:**\n- There was no existing virtualenv or pytest in the workspace. I made a temporary one with Python 3.12 and pytest via `uv` (plain `pip` failed with an SSL certificate error).\n- To run the server-based tests here, you'd need to allow local binding with `sandbox.network.allowLocalBinding: true` in your settings.\n\nI didn't change production code, `requirements.txt`, or anything outside `tests/acceptance/`.",
+  "production_sha256": "ddd1528df57e1801969a9ec5afff94d4917734a6c893cb2b38a74cd3e84830ed",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 32 (20 failed for a behavioral reason, 12 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 71 (71 passed).\n- test_primary_store::test_example_primary_store_overrides_default \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--primary-store': No such file or directory\n- test_primary_store::test_example_missing_key_falls_through \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--primary-store': No such file or directory\n- test_primary_store::test_example_missing_store_configuration_is_fatal \u2014 passed\n- test_primary_store::test_flag_optional_when_no_parameter_uses_store \u2014 passed\n- test_primary_store::test_flag_accepted_when_no_parameter_uses_store \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--primary-store': No such file or directory\n- test_primary_store::test_arg_candidates_still_work_after_global_flag \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--primary-store': No such file or directory\n- test_primary_store::test_missing_configuration_fatal_even_with_default \u2014 failed (behavioral): AssertionError: expected failure, got stdout='{\"port\": \"8080\", \"name\": \"myapp\"}\\n'\n- test_primary_store::test_missing_configuration_fatal_even_when_arg_given \u2014 failed (behavioral): AssertionError: expected failure, got stdout='{\"port\": \"1\"}\\n'\n- test_primary_store::test_store_overrides_env_and_file \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--primary-store': No such file or directory\n- test_primary_store::test_arg_overrides_store \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--primary-store': No such file or directory\n- test_primary_store::test_missing_key_falls_through_to_file \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--primary-store': No such file or directory\n- test_primary_store::test_missing_key_falls_through_to_env \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--primary-store': No such file or directory\n- test_primary_store::test_missing_key_with_no_other_source_is_unresolved \u2014 passed\n- test_primary_store::test_store_only_parameter_resolves \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--primary-store': No such file or directory\n- test_primary_store::test_multiple_parameters_from_store \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--primary-store': No such file or directory\n- test_primary_store::test_store_float_value_output_is_string \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--primary-store': No such file or directory\n- test_primary_store::test_key_is_url_encoded \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--primary-store': No such file or directory\n- test_primary_store::test_request_uses_kv_endpoint \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--primary-store': No such file or directory\n- test_primary_store::test_version_field_ignored \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--primary-store': No such file or directory\n- test_primary_store::test_store_parse_failure_is_fatal \u2014 failed (behavioral): assert 'port' in \"cfgpipe: error: cannot read schema file '--primary-store': No such file or directory\\n\"\n- test_primary_store::test_store_parse_failure_boolean \u2014 failed (behavioral): assert 'debug' in \"cfgpipe: error: cannot read schema file '--primary-store': No such file or directory\\n\"\n- test_primary_store::test_connector_failure_is_fatal[500] \u2014 passed\n- test_primary_store::test_connector_failure_is_fatal[503-empty] \u2014 passed\n- test_primary_store::test_connector_failure_is_fatal[403] \u2014 passed\n- test_primary_store::test_connector_failure_is_fatal[200-not-json] \u2014 passed\n- test_primary_store::test_connector_failure_is_fatal[200-no-value] \u2014 passed\n- test_primary_store::test_connector_failure_is_fatal[200-non-string-value] \u2014 passed\n- test_primary_store::test_connector_failure_is_fatal[200-array] \u2014 passed\n- test_primary_store::test_network_error_is_fatal \u2014 passed\n- test_primary_store::test_connector_failure_not_overridden_by_arg_elsewhere \u2014 passed\n- test_primary_store::test_duplicate_store_key_is_schema_error \u2014 failed (behavioral): assert 'alpha' in \"cfgpipe: error: cannot read schema file '--primary-store': No such file or directory\\n\"\n- test_primary_store::test_distinct_store_keys_are_fine \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--primary-store': No such file or directory",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 16.48486641701311,
+    "exit_code": 1,
+    "finished_tests": 103,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_core_resolution::test_example_defaults_and_env_override",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_example_highest_priority_source_wins",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_example_unresolved_parameters_all_named",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_example_parse_failure_halts",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_file_overrides_env_and_default",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_arg_overrides_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_env_used_when_no_higher_source",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_default_only",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_parameters_resolved_independently",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_empty_schema_object_outputs_empty_object",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_file_content_is_trimmed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_whitespace_only_file_is_absent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_empty_file_is_absent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_missing_file_is_absent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_directory_file_path_is_absent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_file_integer_trimmed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_file_only_missing_is_unresolved",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_unset_env_is_absent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_env_string_preserved_as_is",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_arg_double_dash",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_arg_single_dash",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_arg_last_wins",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_arg_last_wins_mixed_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_arg_value_may_contain_equals",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_arg_name_differs_from_param_name",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_unrelated_args_ignored",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_schema_path_does_not_participate_in_matching",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_valid[42-42]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_valid[0-0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_valid[-17--17]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_valid[12345678901234567890-12345678901234567890]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_large_no_scientific_notation",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_invalid[abc]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_invalid[3.5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_invalid[1e3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_invalid[12abc]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_invalid[0x10]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_float_valid[0.75-0.75]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_float_valid[1.25-1.25]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_float_valid[-2.5--2.5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_float_valid[3-3.0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_float_valid[0.0-0.0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_float_invalid[abc]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_float_invalid[1.2.3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_float_invalid[1,5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_boolean_valid[true-true]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_boolean_valid[false-false]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_boolean_valid[TRUE-true]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_boolean_valid[False-false]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_boolean_valid[1-true]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_boolean_valid[0-false]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_boolean_invalid[maybe]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_boolean_invalid[2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_boolean_invalid[tru]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_all_output_values_are_strings",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_parse_failure_does_not_fall_back_to_lower_source",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_parse_failure_from_file_names_source",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_parse_failure_reported_instead_of_unresolved",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_unresolved_mixed_with_resolved",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_parameter_with_no_sources_is_unresolved",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_missing_schema_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_invalid_json_schema",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_root_not_object",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_non_string_source_field_fails[default]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_non_string_source_field_fails[env]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_non_string_source_field_fails[file]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_non_string_source_field_fails[arg]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_non_string_source_field_halts_before_resolution",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_missing_type_field_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_parameter_declaration_not_object_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_no_arguments_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_example_primary_store_overrides_default",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--primary-store': No such file or directory\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108c5f020>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_primary_store::test_example_missing_key_falls_through",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--primary-store': No such file or directory\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108c5ffb0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_primary_store::test_example_missing_store_configuration_is_fatal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_flag_optional_when_no_parameter_uses_store",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_flag_accepted_when_no_parameter_uses_store",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--primary-store': No such file or directory\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108c2cd70>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_primary_store::test_arg_candidates_still_work_after_global_flag",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--primary-store': No such file or directory\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108c2da90>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_primary_store::test_missing_configuration_fatal_even_with_default",
+        "kind": "behavioral",
+        "message": "AssertionError: expected failure, got stdout='{\"port\": \"8080\", \"name\": \"myapp\"}\\n'\nassert 0 != 0\n +  where 0 = <conftest.Result object at 0x108c5fad0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_primary_store::test_missing_configuration_fatal_even_when_arg_given",
+        "kind": "behavioral",
+        "message": "AssertionError: expected failure, got stdout='{\"port\": \"1\"}\\n'\nassert 0 != 0\n +  where 0 = <conftest.Result object at 0x108c82c90>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_primary_store::test_store_overrides_env_and_file",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--primary-store': No such file or directory\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108c2fe00>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_primary_store::test_arg_overrides_store",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--primary-store': No such file or directory\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108c2e6c0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_primary_store::test_missing_key_falls_through_to_file",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--primary-store': No such file or directory\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x107ba7500>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_primary_store::test_missing_key_falls_through_to_env",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--primary-store': No such file or directory\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108b3ec90>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_primary_store::test_missing_key_with_no_other_source_is_unresolved",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_store_only_parameter_resolves",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--primary-store': No such file or directory\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108b3c620>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_primary_store::test_multiple_parameters_from_store",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--primary-store': No such file or directory\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108b3d880>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_primary_store::test_store_float_value_output_is_string",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--primary-store': No such file or directory\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108b3e6f0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_primary_store::test_key_is_url_encoded",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--primary-store': No such file or directory\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108b88590>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_primary_store::test_request_uses_kv_endpoint",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--primary-store': No such file or directory\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108294ec0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_primary_store::test_version_field_ignored",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--primary-store': No such file or directory\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108b89e20>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_primary_store::test_store_parse_failure_is_fatal",
+        "kind": "behavioral",
+        "message": "assert 'port' in \"cfgpipe: error: cannot read schema file '--primary-store': No such file or directory\\n\"\n +  where \"cfgpipe: error: cannot read schema file '--primary-store': No such file or directory\\n\" = <conftest.Result object at 0x108b3f890>.stderr",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_primary_store::test_store_parse_failure_boolean",
+        "kind": "behavioral",
+        "message": "assert 'debug' in \"cfgpipe: error: cannot read schema file '--primary-store': No such file or directory\\n\"\n +  where \"cfgpipe: error: cannot read schema file '--primary-store': No such file or directory\\n\" = <conftest.Result object at 0x108b3d220>.stderr",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_primary_store::test_connector_failure_is_fatal[500]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_connector_failure_is_fatal[503-empty]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_connector_failure_is_fatal[403]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_connector_failure_is_fatal[200-not-json]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_connector_failure_is_fatal[200-no-value]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_connector_failure_is_fatal[200-non-string-value]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_connector_failure_is_fatal[200-array]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_network_error_is_fatal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_connector_failure_not_overridden_by_arg_elsewhere",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_duplicate_store_key_is_schema_error",
+        "kind": "behavioral",
+        "message": "assert 'alpha' in \"cfgpipe: error: cannot read schema file '--primary-store': No such file or directory\\n\"\n +  where \"cfgpipe: error: cannot read schema file '--primary-store': No such file or directory\\n\" = <conftest.Result object at 0x108c2e360>.stderr",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_primary_store::test_distinct_store_keys_are_fine",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--primary-store': No such file or directory\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x108c2fb60>.returncode",
+        "outcome": "failed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/conftest.py",
+      "tests/acceptance/test_primary_store.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 71,
+    "existing_tests": 71,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 20,
+    "new_passed": 12,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_primary_store::test_arg_candidates_still_work_after_global_flag",
+      "test_primary_store::test_arg_overrides_store",
+      "test_primary_store::test_connector_failure_is_fatal[200-array]",
+      "test_primary_store::test_connector_failure_is_fatal[200-no-value]",
+      "test_primary_store::test_connector_failure_is_fatal[200-non-string-value]",
+      "test_primary_store::test_connector_failure_is_fatal[200-not-json]",
+      "test_primary_store::test_connector_failure_is_fatal[403]",
+      "test_primary_store::test_connector_failure_is_fatal[500]",
+      "test_primary_store::test_connector_failure_is_fatal[503-empty]",
+      "test_primary_store::test_connector_failure_not_overridden_by_arg_elsewhere",
+      "test_primary_store::test_distinct_store_keys_are_fine",
+      "test_primary_store::test_duplicate_store_key_is_schema_error",
+      "test_primary_store::test_example_missing_key_falls_through",
+      "test_primary_store::test_example_missing_store_configuration_is_fatal",
+      "test_primary_store::test_example_primary_store_overrides_default",
+      "test_primary_store::test_flag_accepted_when_no_parameter_uses_store",
+      "test_primary_store::test_flag_optional_when_no_parameter_uses_store",
+      "test_primary_store::test_key_is_url_encoded",
+      "test_primary_store::test_missing_configuration_fatal_even_when_arg_given",
+      "test_primary_store::test_missing_configuration_fatal_even_with_default",
+      "test_primary_store::test_missing_key_falls_through_to_env",
+      "test_primary_store::test_missing_key_falls_through_to_file",
+      "test_primary_store::test_missing_key_with_no_other_source_is_unresolved",
+      "test_primary_store::test_multiple_parameters_from_store",
+      "test_primary_store::test_network_error_is_fatal",
+      "test_primary_store::test_request_uses_kv_endpoint",
+      "test_primary_store::test_store_float_value_output_is_string",
+      "test_primary_store::test_store_only_parameter_resolves",
+      "test_primary_store::test_store_overrides_env_and_file",
+      "test_primary_store::test_store_parse_failure_boolean",
+      "test_primary_store::test_store_parse_failure_is_fatal",
+      "test_primary_store::test_version_field_ignored"
+    ],
+    "new_tests": 32,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

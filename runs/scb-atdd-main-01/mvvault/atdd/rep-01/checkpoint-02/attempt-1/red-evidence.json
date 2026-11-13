@@ -1,0 +1,796 @@
+{
+  "agent_explanation": "I wrote the new tests in `tests/acceptance/test_legacy.py`. None of the earlier tests changed. I couldn't fully run the suite here: the sandbox blocks binding a local port (`PermissionError: [Errno 1] Operation not permitted`), so every test that needs the fake HTTP source server stops at setup. That includes the 49 existing sync tests from the last checkpoint, not just the new ones. If you want them to run here, set `sandbox.network.allowLocalBinding: true` in your settings; changing that is your call.\n\nThe run against the unchanged code gave **25 failed, 36 passed, 54 errors**.\n\n**Fail for the expected reason** (there is no `migrate` command, or v1/v2/bad-version catalogs aren't handled):\n- `test_help_lists_migrate`: `migrate` isn't listed in `--help`.\n- All the `test_migrate_v1_*`, `test_migrate_v2_*`, `test_migrate_v3_*`, `test_migrate_twice_second_is_noop[1,2]` and `test_migrate_missing_vault` tests: the argument parser rejects `migrate`. Between them they check:\n  - the v1 source URL derivation and the move from `entries` to `episodes`\n  - epoch keys converted to UTC (e.g. `1718444400` \u2192 `2024-06-15T09:40:00`, `999999999`/`1000000000` keep their order)\n  - the single `removed: false` entry and `annotations: []`\n  - the backup holding the original catalog, and the v3/idempotent no-op with no backup\n- `test_bad_version_fails_without_modification` for string, float, null, 4 and 99, under both `migrate` and `sync`: current errors say \"malformed\" and never mention \"version\" (and `migrate` doesn't exist).\n- `test_sync_v1_uses_derived_source_url`: it sends traffic through a local recording proxy and expects a request to `media.example.com`. It can only fail at setup here, because it also binds a local port. One caveat: it relies on the program honouring `HTTPS_PROXY`, which Python's built-in `urllib` does by default.\n\n**Already pass, but only because the current code rejects anything that isn't v3, or the command doesn't exist:**\n- The missing-version cases, the invalid-JSON cases, all `test_malformed_legacy_catalog_fails_without_modification` cases (malformed v1/v2 data) and `test_backup_write_failure_aborts_migration[1,2]`. They describe the required behaviour correctly, but they will only really check anything once `migrate` and v1/v2 loading exist.\n\n**Can't be checked here (local server needed):** `test_sync_v2_migrates_and_applies_updates`, `test_sync_v2_then_migrate_is_noop`, `test_sync_after_migrate_behaves_as_v3`, `test_sync_v2_source_failure_leaves_vault_unchanged` and `test_sync_v2_history_keys_are_iso_after_migration`. The current code rejects v2 catalogs, so I expect all but the source-failure test to fail for the right reason once ports can be bound. That one will probably pass already, since the current code refuses the v2 catalog before writing anything.\n\nI didn't write tests for the rule that read-only loading doesn't rewrite the catalog, because `serve` and `digest` don't exist yet. Sync failures and the v3 no-op cover the \"unchanged on disk\" side for now.",
+  "production_sha256": "99d7d0341052a9948c7a0f159b2c6689610b5db3b0750c75ec2f2a9e070b6e47",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 56 (29 failed for a behavioral reason, 27 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 59 (59 passed).\n- test_legacy::test_help_lists_migrate \u2014 failed (behavioral): AssertionError: assert 'migrate' in 'usage: mvault [-h] {init,sync} ...\\n\\nCreate local vaults for media-platform metadata and record tracked-field\\nhisto... sy\n- test_legacy::test_migrate_v1_layout_and_source \u2014 failed (behavioral): AssertionError: usage: mvault [-h] {init,sync} ...\n- test_legacy::test_migrate_v1_converts_epoch_keys_to_utc_iso \u2014 failed (behavioral): AssertionError: usage: mvault [-h] {init,sync} ...\n- test_legacy::test_migrate_v1_preserves_static_and_adds_removed_annotations \u2014 failed (behavioral): AssertionError: usage: mvault [-h] {init,sync} ...\n- test_legacy::test_migrate_v1_empty_entries \u2014 failed (behavioral): AssertionError: usage: mvault [-h] {init,sync} ...\n- test_legacy::test_migrate_v1_writes_backup_of_original \u2014 failed (behavioral): AssertionError: usage: mvault [-h] {init,sync} ...\n- test_legacy::test_migrate_v2_preserves_categories_and_history \u2014 failed (behavioral): AssertionError: usage: mvault [-h] {init,sync} ...\n- test_legacy::test_migrate_v2_writes_backup_of_original \u2014 failed (behavioral): AssertionError: usage: mvault [-h] {init,sync} ...\n- test_legacy::test_migrate_v2_overwrites_stale_backup \u2014 failed (behavioral): AssertionError: usage: mvault [-h] {init,sync} ...\n- test_legacy::test_migrate_v3_is_noop_without_backup \u2014 failed (behavioral): AssertionError: usage: mvault [-h] {init,sync} ...\n- test_legacy::test_migrate_v3_keeps_existing_backup_untouched \u2014 failed (behavioral): AssertionError: usage: mvault [-h] {init,sync} ...\n- test_legacy::test_migrate_twice_second_is_noop[1] \u2014 failed (behavioral): AssertionError: usage: mvault [-h] {init,sync} ...\n- test_legacy::test_migrate_twice_second_is_noop[2] \u2014 failed (behavioral): AssertionError: usage: mvault [-h] {init,sync} ...\n- test_legacy::test_migrate_missing_vault \u2014 failed (behavioral): assert 'ghostvault' in \"usage: mvault [-h] {init,sync} ...\\nmvault: error: argument {init,sync}: invalid choice: 'migrate' (choose from init, sync)\\n\"\n- test_legacy::test_bad_version_fails_without_modification[missing-migrate] \u2014 passed\n- test_legacy::test_bad_version_fails_without_modification[missing-sync] \u2014 passed\n- test_legacy::test_bad_version_fails_without_modification[string-migrate] \u2014 failed (behavioral): assert 'version' in \"usage: mvault [-h] {init,sync} ...\\nmvault: error: argument {init,sync}: invalid choice: 'migrate' (choose from init, sync)\\n\"\n- test_legacy::test_bad_version_fails_without_modification[string-sync] \u2014 failed (behavioral): assert 'version' in \"mvault: error: vault 'v' is invalid: malformed catalog.json\\n\"\n- test_legacy::test_bad_version_fails_without_modification[float-migrate] \u2014 failed (behavioral): assert 'version' in \"usage: mvault [-h] {init,sync} ...\\nmvault: error: argument {init,sync}: invalid choice: 'migrate' (choose from init, sync)\\n\"\n- test_legacy::test_bad_version_fails_without_modification[float-sync] \u2014 failed (behavioral): assert 'version' in \"mvault: error: vault 'v' is invalid: malformed catalog.json\\n\"\n- test_legacy::test_bad_version_fails_without_modification[null-migrate] \u2014 failed (behavioral): assert 'version' in \"usage: mvault [-h] {init,sync} ...\\nmvault: error: argument {init,sync}: invalid choice: 'migrate' (choose from init, sync)\\n\"\n- test_legacy::test_bad_version_fails_without_modification[null-sync] \u2014 failed (behavioral): assert 'version' in \"mvault: error: vault 'v' is invalid: malformed catalog.json\\n\"\n- test_legacy::test_bad_version_fails_without_modification[too_new-migrate] \u2014 failed (behavioral): assert 'version' in \"usage: mvault [-h] {init,sync} ...\\nmvault: error: argument {init,sync}: invalid choice: 'migrate' (choose from init, sync)\\n\"\n- test_legacy::test_bad_version_fails_without_modification[too_new-sync] \u2014 failed (behavioral): assert 'version' in \"mvault: error: vault 'v' is invalid: malformed catalog.json\\n\"\n- test_legacy::test_bad_version_fails_without_modification[far_future-migrate] \u2014 failed (behavioral): assert 'version' in \"usage: mvault [-h] {init,sync} ...\\nmvault: error: argument {init,sync}: invalid choice: 'migrate' (choose from init, sync)\\n\"\n- test_legacy::test_bad_version_fails_without_modification[far_future-sync] \u2014 failed (behavioral): assert 'version' in \"mvault: error: vault 'v' is invalid: malformed catalog.json\\n\"\n- test_legacy::test_invalid_json_fails_without_modification[migrate] \u2014 passed\n- test_legacy::test_invalid_json_fails_without_modification[sync] \u2014 passed\n- test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_entries_not_list-migrate] \u2014 passed\n- test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_entries_not_list-sync] \u2014 passed\n- test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_missing_source_id-migrate] \u2014 passed\n- test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_missing_source_id-sync] \u2014 passed\n- test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_entry_not_object-migrate] \u2014 passed\n- test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_entry_not_object-sync] \u2014 passed\n- test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_entry_missing_id-migrate] \u2014 passed\n- test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_entry_missing_id-sync] \u2014 passed\n- test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_history_not_object-migrate] \u2014 passed\n- ... 19 more",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 40.3410454581026,
+    "exit_code": 1,
+    "finished_tests": 115,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_cli_init::test_help_lists_subcommands",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_init::test_no_subcommand_prints_usage_to_stderr",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_init::test_init_creates_exact_empty_catalog",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_init::test_init_existing_directory_fails_without_modification",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_init::test_init_existing_empty_directory_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_init::test_init_twice_second_fails_and_keeps_first",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_init::test_sync_nonexistent_vault",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_init::test_sync_directory_without_catalog_is_invalid",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_init::test_sync_corrupt_catalog_is_invalid",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_help_lists_migrate",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'migrate' in 'usage: mvault [-h] {init,sync} ...\\n\\nCreate local vaults for media-platform metadata and record tracked-field\\nhisto... sync       fetch source metadata and update the catalog\\n\\noptions:\\n  -h, --help   show this help message and exit\\n'\n +  where 'usage: mvaul",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_legacy::test_migrate_v1_layout_and_source",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: mvault [-h] {init,sync} ...\n  mvault: error: argument {init,sync}: invalid choice: 'migrate' (choose from init, sync)\n  \nassert 2 == 0\n +  where 2 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-n_6tgaw4/venv/bin/pyth...vault [",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_legacy::test_migrate_v1_converts_epoch_keys_to_utc_iso",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: mvault [-h] {init,sync} ...\n  mvault: error: argument {init,sync}: invalid choice: 'migrate' (choose from init, sync)\n  \nassert 2 == 0\n +  where 2 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-n_6tgaw4/venv/bin/pyth...vault [",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_legacy::test_migrate_v1_preserves_static_and_adds_removed_annotations",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: mvault [-h] {init,sync} ...\n  mvault: error: argument {init,sync}: invalid choice: 'migrate' (choose from init, sync)\n  \nassert 2 == 0\n +  where 2 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-n_6tgaw4/venv/bin/pyth...vault [",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_legacy::test_migrate_v1_empty_entries",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: mvault [-h] {init,sync} ...\n  mvault: error: argument {init,sync}: invalid choice: 'migrate' (choose from init, sync)\n  \nassert 2 == 0\n +  where 2 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-n_6tgaw4/venv/bin/pyth...vault [",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_legacy::test_migrate_v1_writes_backup_of_original",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: mvault [-h] {init,sync} ...\n  mvault: error: argument {init,sync}: invalid choice: 'migrate' (choose from init, sync)\n  \nassert 2 == 0\n +  where 2 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-n_6tgaw4/venv/bin/pyth...vault [",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_legacy::test_migrate_v2_preserves_categories_and_history",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: mvault [-h] {init,sync} ...\n  mvault: error: argument {init,sync}: invalid choice: 'migrate' (choose from init, sync)\n  \nassert 2 == 0\n +  where 2 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-n_6tgaw4/venv/bin/pyth...vault [",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_legacy::test_migrate_v2_writes_backup_of_original",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: mvault [-h] {init,sync} ...\n  mvault: error: argument {init,sync}: invalid choice: 'migrate' (choose from init, sync)\n  \nassert 2 == 0\n +  where 2 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-n_6tgaw4/venv/bin/pyth...vault [",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_legacy::test_migrate_v2_overwrites_stale_backup",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: mvault [-h] {init,sync} ...\n  mvault: error: argument {init,sync}: invalid choice: 'migrate' (choose from init, sync)\n  \nassert 2 == 0\n +  where 2 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-n_6tgaw4/venv/bin/pyth...vault [",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_legacy::test_migrate_v3_is_noop_without_backup",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: mvault [-h] {init,sync} ...\n  mvault: error: argument {init,sync}: invalid choice: 'migrate' (choose from init, sync)\n  \nassert 2 == 0\n +  where 2 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-n_6tgaw4/venv/bin/pyth...vault [",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_legacy::test_migrate_v3_keeps_existing_backup_untouched",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: mvault [-h] {init,sync} ...\n  mvault: error: argument {init,sync}: invalid choice: 'migrate' (choose from init, sync)\n  \nassert 2 == 0\n +  where 2 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-n_6tgaw4/venv/bin/pyth...vault [",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_legacy::test_migrate_twice_second_is_noop[1]",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: mvault [-h] {init,sync} ...\n  mvault: error: argument {init,sync}: invalid choice: 'migrate' (choose from init, sync)\n  \nassert 2 == 0\n +  where 2 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-n_6tgaw4/venv/bin/pyth...vault [",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_legacy::test_migrate_twice_second_is_noop[2]",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: mvault [-h] {init,sync} ...\n  mvault: error: argument {init,sync}: invalid choice: 'migrate' (choose from init, sync)\n  \nassert 2 == 0\n +  where 2 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-n_6tgaw4/venv/bin/pyth...vault [",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_legacy::test_migrate_missing_vault",
+        "kind": "behavioral",
+        "message": "assert 'ghostvault' in \"usage: mvault [-h] {init,sync} ...\\nmvault: error: argument {init,sync}: invalid choice: 'migrate' (choose from init, sync)\\n\"\n +  where \"usage: mvault [-h] {init,sync} ...\\nmvault: error: argument {init,sync}: invalid choice: 'migrate' (choose from init, sync)\\n\" = Completed",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_legacy::test_bad_version_fails_without_modification[missing-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_bad_version_fails_without_modification[missing-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_bad_version_fails_without_modification[string-migrate]",
+        "kind": "behavioral",
+        "message": "assert 'version' in \"usage: mvault [-h] {init,sync} ...\\nmvault: error: argument {init,sync}: invalid choice: 'migrate' (choose from init, sync)\\n\"\n +  where \"usage: mvault [-h] {init,sync} ...\\nmvault: error: argument {init,sync}: invalid choice: 'migrate' (choose from init, sync)\\n\" = <built-in me",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_legacy::test_bad_version_fails_without_modification[string-sync]",
+        "kind": "behavioral",
+        "message": "assert 'version' in \"mvault: error: vault 'v' is invalid: malformed catalog.json\\n\"\n +  where \"mvault: error: vault 'v' is invalid: malformed catalog.json\\n\" = <built-in method lower of str object at 0x109919060>()\n +    where <built-in method lower of str object at 0x109919060> = \"mvault: error: va",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_legacy::test_bad_version_fails_without_modification[float-migrate]",
+        "kind": "behavioral",
+        "message": "assert 'version' in \"usage: mvault [-h] {init,sync} ...\\nmvault: error: argument {init,sync}: invalid choice: 'migrate' (choose from init, sync)\\n\"\n +  where \"usage: mvault [-h] {init,sync} ...\\nmvault: error: argument {init,sync}: invalid choice: 'migrate' (choose from init, sync)\\n\" = <built-in me",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_legacy::test_bad_version_fails_without_modification[float-sync]",
+        "kind": "behavioral",
+        "message": "assert 'version' in \"mvault: error: vault 'v' is invalid: malformed catalog.json\\n\"\n +  where \"mvault: error: vault 'v' is invalid: malformed catalog.json\\n\" = <built-in method lower of str object at 0x109bb81f0>()\n +    where <built-in method lower of str object at 0x109bb81f0> = \"mvault: error: va",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_legacy::test_bad_version_fails_without_modification[null-migrate]",
+        "kind": "behavioral",
+        "message": "assert 'version' in \"usage: mvault [-h] {init,sync} ...\\nmvault: error: argument {init,sync}: invalid choice: 'migrate' (choose from init, sync)\\n\"\n +  where \"usage: mvault [-h] {init,sync} ...\\nmvault: error: argument {init,sync}: invalid choice: 'migrate' (choose from init, sync)\\n\" = <built-in me",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_legacy::test_bad_version_fails_without_modification[null-sync]",
+        "kind": "behavioral",
+        "message": "assert 'version' in \"mvault: error: vault 'v' is invalid: malformed catalog.json\\n\"\n +  where \"mvault: error: vault 'v' is invalid: malformed catalog.json\\n\" = <built-in method lower of str object at 0x109bb8960>()\n +    where <built-in method lower of str object at 0x109bb8960> = \"mvault: error: va",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_legacy::test_bad_version_fails_without_modification[too_new-migrate]",
+        "kind": "behavioral",
+        "message": "assert 'version' in \"usage: mvault [-h] {init,sync} ...\\nmvault: error: argument {init,sync}: invalid choice: 'migrate' (choose from init, sync)\\n\"\n +  where \"usage: mvault [-h] {init,sync} ...\\nmvault: error: argument {init,sync}: invalid choice: 'migrate' (choose from init, sync)\\n\" = <built-in me",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_legacy::test_bad_version_fails_without_modification[too_new-sync]",
+        "kind": "behavioral",
+        "message": "assert 'version' in \"mvault: error: vault 'v' is invalid: malformed catalog.json\\n\"\n +  where \"mvault: error: vault 'v' is invalid: malformed catalog.json\\n\" = <built-in method lower of str object at 0x10991a330>()\n +    where <built-in method lower of str object at 0x10991a330> = \"mvault: error: va",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_legacy::test_bad_version_fails_without_modification[far_future-migrate]",
+        "kind": "behavioral",
+        "message": "assert 'version' in \"usage: mvault [-h] {init,sync} ...\\nmvault: error: argument {init,sync}: invalid choice: 'migrate' (choose from init, sync)\\n\"\n +  where \"usage: mvault [-h] {init,sync} ...\\nmvault: error: argument {init,sync}: invalid choice: 'migrate' (choose from init, sync)\\n\" = <built-in me",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_legacy::test_bad_version_fails_without_modification[far_future-sync]",
+        "kind": "behavioral",
+        "message": "assert 'version' in \"mvault: error: vault 'v' is invalid: malformed catalog.json\\n\"\n +  where \"mvault: error: vault 'v' is invalid: malformed catalog.json\\n\" = <built-in method lower of str object at 0x109bb88f0>()\n +    where <built-in method lower of str object at 0x109bb88f0> = \"mvault: error: va",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_legacy::test_invalid_json_fails_without_modification[migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_invalid_json_fails_without_modification[sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_entries_not_list-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_entries_not_list-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_missing_source_id-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_missing_source_id-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_entry_not_object-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_entry_not_object-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_entry_missing_id-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_entry_missing_id-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_history_not_object-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_history_not_object-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_non_numeric_epoch_key-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_non_numeric_epoch_key-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v2_missing_clips-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v2_missing_clips-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v2_category_not_list-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v2_category_not_list-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v2_entry_not_object-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v2_entry_not_object-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v2_history_not_object-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v2_history_not_object-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_backup_write_failure_aborts_migration[1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_backup_write_failure_aborts_migration[2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_sync_v2_migrates_and_applies_updates",
+        "kind": "behavioral",
+        "message": "AssertionError: mvault: error: vault 'v' is invalid: malformed catalog.json\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-n_6tgaw4/venv/bin/pyth...ult.py', 'sync', 'v'], returncode=1, stdout='', stderr=\"mvault: error: v",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_legacy::test_sync_v2_then_migrate_is_noop",
+        "kind": "behavioral",
+        "message": "AssertionError: mvault: error: vault 'v' is invalid: malformed catalog.json\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-n_6tgaw4/venv/bin/pyth...ult.py', 'sync', 'v'], returncode=1, stdout='', stderr=\"mvault: error: v",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_legacy::test_sync_after_migrate_behaves_as_v3",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: mvault [-h] {init,sync} ...\n  mvault: error: argument {init,sync}: invalid choice: 'migrate' (choose from init, sync)\n  \nassert 2 == 0\n +  where 2 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-n_6tgaw4/venv/bin/pyth...vault [",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_legacy::test_sync_v2_source_failure_leaves_vault_unchanged",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_legacy::test_sync_v2_history_keys_are_iso_after_migration",
+        "kind": "behavioral",
+        "message": "AssertionError: mvault: error: vault 'v' is invalid: malformed catalog.json\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-n_6tgaw4/venv/bin/pyth...ult.py', 'sync', 'v'], returncode=1, stdout='', stderr=\"mvault: error: v",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_legacy::test_sync_v1_uses_derived_source_url",
+        "kind": "behavioral",
+        "message": "AssertionError: sync on a v1 vault did not contact the derived source\nassert []\n +  where [] = <test_legacy.ConnectRecorder object at 0x10993f950>.lines",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_sync::test_sync_issues_get_to_source",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_sync_empty_source_keeps_layout",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_first_observation_creates_full_entry",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_first_observation_null_likes",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_sync_timestamp_reflects_execution_time",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_date_only_published_normalized",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_entries_ordered_newest_first_then_id",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_ordering_maintained_after_new_entries",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_unchanged_resync_adds_no_history",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_changed_field_appends_history",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_each_tracked_field_change_detected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_static_fields_preserved",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_likes_null_transitions",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_likes_zero_vs_null_is_change",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_removed_and_restored",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_removed_entries_never_deleted",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_removed_entry_keeps_sort_position",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_rapid_syncs_strictly_increasing_timestamps",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_rapid_remove_restore_strictly_increasing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_collision_with_future_history_advances",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_current_value_uses_chronological_not_lexical_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_backup_is_pre_write_copy",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_backup_preserves_exact_bytes_of_hand_written_catalog",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[missing_id]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[missing_published]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[missing_width]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[missing_height]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[missing_title]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[missing_description]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[missing_views]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[missing_likes]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[missing_preview]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[id_int]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[published_int]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[width_str]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[height_null]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[title_null]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[description_int]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[views_str]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[views_float]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[views_null]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[likes_str]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_entry_fails_and_leaves_vault[preview_null]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_document_fails[not_json]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_document_fails[array_root]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_document_fails[missing_clips]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_document_fails[episodes_not_array]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_malformed_source_document_fails[entry_not_object]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_http_error_status_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_sync::test_unreachable_source_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/test_legacy.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 59,
+    "existing_tests": 59,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 29,
+    "new_passed": 27,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_legacy::test_backup_write_failure_aborts_migration[1]",
+      "test_legacy::test_backup_write_failure_aborts_migration[2]",
+      "test_legacy::test_bad_version_fails_without_modification[far_future-migrate]",
+      "test_legacy::test_bad_version_fails_without_modification[far_future-sync]",
+      "test_legacy::test_bad_version_fails_without_modification[float-migrate]",
+      "test_legacy::test_bad_version_fails_without_modification[float-sync]",
+      "test_legacy::test_bad_version_fails_without_modification[missing-migrate]",
+      "test_legacy::test_bad_version_fails_without_modification[missing-sync]",
+      "test_legacy::test_bad_version_fails_without_modification[null-migrate]",
+      "test_legacy::test_bad_version_fails_without_modification[null-sync]",
+      "test_legacy::test_bad_version_fails_without_modification[string-migrate]",
+      "test_legacy::test_bad_version_fails_without_modification[string-sync]",
+      "test_legacy::test_bad_version_fails_without_modification[too_new-migrate]",
+      "test_legacy::test_bad_version_fails_without_modification[too_new-sync]",
+      "test_legacy::test_help_lists_migrate",
+      "test_legacy::test_invalid_json_fails_without_modification[migrate]",
+      "test_legacy::test_invalid_json_fails_without_modification[sync]",
+      "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_entries_not_list-migrate]",
+      "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_entries_not_list-sync]",
+      "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_entry_missing_id-migrate]",
+      "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_entry_missing_id-sync]",
+      "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_entry_not_object-migrate]",
+      "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_entry_not_object-sync]",
+      "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_history_not_object-migrate]",
+      "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_history_not_object-sync]",
+      "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_missing_source_id-migrate]",
+      "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_missing_source_id-sync]",
+      "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_non_numeric_epoch_key-migrate]",
+      "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v1_non_numeric_epoch_key-sync]",
+      "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v2_category_not_list-migrate]",
+      "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v2_category_not_list-sync]",
+      "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v2_entry_not_object-migrate]",
+      "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v2_entry_not_object-sync]",
+      "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v2_history_not_object-migrate]",
+      "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v2_history_not_object-sync]",
+      "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v2_missing_clips-migrate]",
+      "test_legacy::test_malformed_legacy_catalog_fails_without_modification[v2_missing_clips-sync]",
+      "test_legacy::test_migrate_missing_vault",
+      "test_legacy::test_migrate_twice_second_is_noop[1]",
+      "test_legacy::test_migrate_twice_second_is_noop[2]",
+      "test_legacy::test_migrate_v1_converts_epoch_keys_to_utc_iso",
+      "test_legacy::test_migrate_v1_empty_entries",
+      "test_legacy::test_migrate_v1_layout_and_source",
+      "test_legacy::test_migrate_v1_preserves_static_and_adds_removed_annotations",
+      "test_legacy::test_migrate_v1_writes_backup_of_original",
+      "test_legacy::test_migrate_v2_overwrites_stale_backup",
+      "test_legacy::test_migrate_v2_preserves_categories_and_history",
+      "test_legacy::test_migrate_v2_writes_backup_of_original",
+      "test_legacy::test_migrate_v3_is_noop_without_backup",
+      "test_legacy::test_migrate_v3_keeps_existing_backup_untouched",
+      "test_legacy::test_sync_after_migrate_behaves_as_v3",
+      "test_legacy::test_sync_v1_uses_derived_source_url",
+      "test_legacy::test_sync_v2_history_keys_are_iso_after_migration",
+      "test_legacy::test_sync_v2_migrates_and_applies_updates",
+      "test_legacy::test_sync_v2_source_failure_leaves_vault_unchanged",
+      "test_legacy::test_sync_v2_then_migrate_is_noop"
+    ],
+    "new_tests": 56,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

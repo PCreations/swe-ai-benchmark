@@ -1,0 +1,1035 @@
+"""meshctl: manage mesh resources from YAML specs, printing JSON to stdout."""
+
+import json
+import os
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+try:
+    import yaml
+except ImportError:  # pragma: no cover
+    yaml = None
+
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*[a-z0-9]$")
+RUNTIME_RE = re.compile(r"^(0|[0-9]+)\.([0-9]+)\.([0-9]+)$")
+MEMORY_RE = re.compile(r"^([0-9]+)(Ki|Mi|Gi|Ti)?$")
+CPU_RE = re.compile(r"^([0-9]+)(m)?$")
+MEMORY_UNITS = {None: 1, "Ki": 1024, "Mi": 1024**2, "Gi": 1024**3, "Ti": 1024**4}
+DEFAULT_MEMORY = "1Gi"
+
+
+# --------------------------------------------------------------------------
+# Output helpers
+# --------------------------------------------------------------------------
+
+
+def emit(obj, code=0):
+    sys.stdout.write(json.dumps(obj, indent=2) + "\n")
+    sys.stdout.flush()
+    return code
+
+
+def err(field, type_, message):
+    return {"field": field, "message": message, "type": type_}
+
+
+def fail(errors):
+    return emit({"errors": errors}, 1)
+
+
+# --------------------------------------------------------------------------
+# Storage
+# --------------------------------------------------------------------------
+
+
+def state_dir():
+    override = os.environ.get("MESHCTL_HOME")
+    if override:
+        return Path(override)
+    base = os.environ.get("XDG_DATA_HOME")
+    if base:
+        return Path(base) / "meshctl"
+    return Path.home() / ".local" / "share" / "meshctl"
+
+
+def state_file(kind="mesh"):
+    return state_dir() / ("vaults.json" if kind == "vault" else "meshes.json")
+
+
+def load_state(kind="mesh"):
+    path = state_file(kind)
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        if isinstance(data, dict):
+            return data
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def save_state(state, kind="mesh"):
+    directory = state_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(directory), prefix=f".{kind}-", suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(state, fh, indent=2, sort_keys=True)
+        os.replace(tmp, state_file(kind))
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+# --------------------------------------------------------------------------
+# Validation
+# --------------------------------------------------------------------------
+
+
+def find_forbidden(node, path, errors):
+    if isinstance(node, dict):
+        for key, value in node.items():
+            child = f"{path}.{key}"
+            if key == "autoScaling":
+                errors.append(err(child, "forbidden", f"field '{child}' is forbidden"))
+            else:
+                find_forbidden(value, child, errors)
+    elif isinstance(node, list):
+        for index, value in enumerate(node):
+            find_forbidden(value, f"{path}[{index}]", errors)
+
+
+def quantity_text(value):
+    """Return the string form of a quantity, or None if it is not scalar text."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, str):
+        return value
+    return None
+
+
+def parse_memory(value):
+    text = quantity_text(value)
+    if text is None:
+        return None, None
+    match = MEMORY_RE.match(text)
+    if not match:
+        return text, None
+    return text, int(match.group(1)) * MEMORY_UNITS[match.group(2)]
+
+
+def parse_cpu(value):
+    text = quantity_text(value)
+    if text is None:
+        return None, None
+    match = CPU_RE.match(text)
+    if not match:
+        return text, None
+    number = int(match.group(1))
+    return text, number if match.group(2) else number * 1000
+
+
+def validate_resource(kind, raw, parser, accepted, errors):
+    """Validate a memory/cpu block. Returns normalized dict or None."""
+    base = f"spec.resources.{kind}"
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        errors.append(err(base, "invalid", f"{base} must be an object"))
+        return None
+    limit_raw = raw.get("limit")
+    request_raw = raw.get("request")
+    limit_text = limit_val = None
+    ok = True
+    if limit_raw is None or limit_raw == "":
+        errors.append(err(f"{base}.limit", "required", f"{base}.limit is required"))
+        ok = False
+    else:
+        limit_text, limit_val = parser(limit_raw)
+        if limit_val is None:
+            errors.append(
+                err(f"{base}.limit", "invalid", f"{base}.limit must be {accepted}")
+            )
+            ok = False
+    if request_raw is None:
+        request_text, request_val = limit_text, limit_val
+    else:
+        request_text, request_val = parser(request_raw)
+        if request_val is None:
+            errors.append(
+                err(f"{base}.request", "invalid", f"{base}.request must be {accepted}")
+            )
+            ok = False
+    if not ok:
+        return None
+    if request_val > limit_val:
+        errors.append(
+            err(
+                f"{base}.request",
+                "invalid",
+                f"{base}.request ({request_text}) must not exceed limit ({limit_text})",
+            )
+        )
+        return None
+    return {"limit": limit_text, "request": request_text}
+
+
+def build_resource(doc, allow_zero=False):
+    """Validate the document and return (resource, errors).
+
+    ``allow_zero`` permits ``spec.instances == 0`` (used for post-merge
+    validation during update, where 0 means "stop").
+    """
+    errors = []
+
+    metadata = doc.get("metadata")
+    name = None
+    if metadata is not None and not isinstance(metadata, dict):
+        errors.append(err("metadata", "invalid", "metadata must be an object"))
+        metadata = None
+    raw_name = metadata.get("name") if metadata else None
+    if raw_name is None or raw_name == "":
+        errors.append(err("metadata.name", "required", "metadata.name is required"))
+    elif not isinstance(raw_name, str) or not NAME_RE.match(raw_name):
+        errors.append(
+            err(
+                "metadata.name",
+                "invalid",
+                "metadata.name must match ^[a-z0-9][a-z0-9-]*[a-z0-9]$",
+            )
+        )
+    else:
+        name = raw_name
+
+    spec_raw = doc.get("spec")
+    if spec_raw is None:
+        spec_raw = {}
+    if not isinstance(spec_raw, dict):
+        errors.append(err("spec", "invalid", "spec must be an object"))
+        spec_raw = {}
+
+    find_forbidden(spec_raw, "spec", errors)
+
+    spec = {}
+
+    # instances
+    instances = spec_raw.get("instances", 1)
+    minimum = 0 if allow_zero else 1
+    if (
+        isinstance(instances, bool)
+        or not isinstance(instances, int)
+        or instances < minimum
+    ):
+        kind = "a non-negative" if allow_zero else "a positive"
+        errors.append(
+            err("spec.instances", "invalid", f"spec.instances must be {kind} integer")
+        )
+        instances = None
+    else:
+        spec["instances"] = instances
+
+    # runtime
+    if "runtime" in spec_raw and spec_raw["runtime"] is not None:
+        runtime = spec_raw["runtime"]
+        if not isinstance(runtime, str) or not RUNTIME_RE.match(runtime):
+            errors.append(
+                err(
+                    "spec.runtime",
+                    "invalid",
+                    "spec.runtime must be a semantic version major.minor.patch",
+                )
+            )
+        else:
+            spec["runtime"] = runtime
+
+    # resources
+    resources_raw = spec_raw.get("resources")
+    if resources_raw is None:
+        resources_raw = {}
+    if not isinstance(resources_raw, dict):
+        errors.append(err("spec.resources", "invalid", "spec.resources must be an object"))
+        resources_raw = {}
+    resources = {}
+    if "memory" in resources_raw:
+        memory = validate_resource(
+            "memory",
+            resources_raw["memory"],
+            parse_memory,
+            "a non-negative integer optionally suffixed with Ki, Mi, Gi or Ti",
+            errors,
+        )
+        if memory is not None:
+            resources["memory"] = memory
+    else:
+        resources["memory"] = {"limit": DEFAULT_MEMORY, "request": DEFAULT_MEMORY}
+    if "cpu" in resources_raw:
+        cpu = validate_resource(
+            "cpu",
+            resources_raw["cpu"],
+            parse_cpu,
+            "a non-negative integer optionally suffixed with m",
+            errors,
+        )
+        if cpu is not None:
+            resources["cpu"] = cpu
+    spec["resources"] = resources
+
+    # access
+    access_raw = spec_raw.get("access")
+    if access_raw is None:
+        access_raw = {}
+    enabled = True
+    if not isinstance(access_raw, dict):
+        errors.append(err("spec.access", "invalid", "spec.access must be an object"))
+    else:
+        auth_raw = access_raw.get("authentication")
+        if auth_raw is None:
+            auth_raw = {}
+        if not isinstance(auth_raw, dict):
+            errors.append(
+                err(
+                    "spec.access.authentication",
+                    "invalid",
+                    "spec.access.authentication must be an object",
+                )
+            )
+        else:
+            value = auth_raw.get("enabled")
+            if value is None:
+                enabled = True
+            elif isinstance(value, bool):
+                enabled = value
+            else:
+                errors.append(
+                    err(
+                        "spec.access.authentication.enabled",
+                        "invalid",
+                        "spec.access.authentication.enabled must be a boolean",
+                    )
+                )
+    spec["access"] = {"authentication": {"enabled": enabled}}
+
+    # migration
+    migration_raw = spec_raw.get("migration")
+    if migration_raw is None:
+        migration_raw = {}
+    if not isinstance(migration_raw, dict):
+        errors.append(err("spec.migration", "invalid", "spec.migration must be an object"))
+    else:
+        strategy = migration_raw.get("strategy", "FullStop")
+        if strategy is None:
+            strategy = "FullStop"
+        if strategy != "FullStop":
+            errors.append(
+                err(
+                    "spec.migration.strategy",
+                    "invalid",
+                    'spec.migration.strategy must be "FullStop"',
+                )
+            )
+    spec["migration"] = {"strategy": "FullStop"}
+
+    network = validate_network(spec_raw.get("network"), instances, errors)
+    if network is not None:
+        spec["network"] = network
+
+    if errors:
+        return None, errors
+    return {"metadata": {"name": name}, "spec": spec}, []
+
+
+def default_replication_factor(instances):
+    return max(1, min(2, instances or 1))
+
+
+def validate_network(raw, instances, errors):
+    base = "spec.network"
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        errors.append(err(base, "invalid", f"{base} must be an object"))
+        return None
+    network = {}
+    ok = True
+
+    # storage
+    storage_raw = raw.get("storage")
+    if storage_raw is None:
+        storage_raw = {}
+    if not isinstance(storage_raw, dict):
+        errors.append(err(f"{base}.storage", "invalid", f"{base}.storage must be an object"))
+        ok = False
+    else:
+        storage = {}
+        size = storage_raw.get("size")
+        if size is None:
+            storage["size"] = DEFAULT_MEMORY
+        else:
+            text, value = parse_memory(size)
+            if value is None:
+                errors.append(
+                    err(
+                        f"{base}.storage.size",
+                        "invalid",
+                        f"{base}.storage.size must be a non-negative integer "
+                        "optionally suffixed with Ki, Mi, Gi or Ti",
+                    )
+                )
+                ok = False
+            else:
+                storage["size"] = text
+        ephemeral = storage_raw.get("ephemeral")
+        if ephemeral is None:
+            storage["ephemeral"] = False
+        elif isinstance(ephemeral, bool):
+            storage["ephemeral"] = ephemeral
+        else:
+            errors.append(
+                err(
+                    f"{base}.storage.ephemeral",
+                    "invalid",
+                    f"{base}.storage.ephemeral must be a boolean",
+                )
+            )
+            ok = False
+        class_name = storage_raw.get("className")
+        if class_name is not None:
+            if not isinstance(class_name, str) or class_name == "":
+                errors.append(
+                    err(
+                        f"{base}.storage.className",
+                        "invalid",
+                        f"{base}.storage.className must be a non-empty string",
+                    )
+                )
+                ok = False
+            else:
+                storage["className"] = class_name
+        network["storage"] = storage
+
+    # replication factor
+    field = f"{base}.replicationFactor"
+    rf = raw.get("replicationFactor")
+    if rf is None:
+        network["replicationFactor"] = default_replication_factor(instances)
+    elif isinstance(rf, bool) or not isinstance(rf, int):
+        errors.append(err(field, "invalid", f"{field} must be a positive integer"))
+        ok = False
+    elif rf < 1:
+        errors.append(err(field, "invalid", f"{field} ({rf}) must be at least 1"))
+        ok = False
+    elif instances is not None and instances > 0 and rf > instances:
+        errors.append(
+            err(
+                field,
+                "invalid",
+                f"{field} ({rf}) must not exceed spec.instances ({instances})",
+            )
+        )
+        ok = False
+    else:
+        network["replicationFactor"] = rf
+
+    return network if ok else None
+
+
+# --------------------------------------------------------------------------
+# Status / conditions / rendering
+# --------------------------------------------------------------------------
+
+
+def set_condition(status, type_, value="True", message=""):
+    conds = [c for c in status.get("conditions", []) if c["type"] != type_]
+    conds.append({"type": type_, "status": value, "message": message})
+    conds.sort(key=lambda c: c["type"])
+    status["conditions"] = conds
+
+
+def clear_condition(status, type_):
+    status["conditions"] = [
+        c for c in status.get("conditions", []) if c["type"] != type_
+    ]
+
+
+def render(resource):
+    """Return the externally visible form of a stored resource."""
+    out = json.loads(json.dumps(resource))
+    out.pop("_pending", None)
+    storage = out.get("spec", {}).get("network", {}).get("storage")
+    if isinstance(storage, dict) and storage.get("ephemeral") is True:
+        out["spec"]["network"]["storage"] = {"ephemeral": True}
+    return out
+
+
+def settle(resource):
+    """Complete a pending transition. Returns True if the resource changed."""
+    if not resource.get("_pending"):
+        return False
+    status = resource["status"]
+    count = resource["spec"]["instances"]
+    if count > 0:
+        status["instances"] = {"ready": count, "starting": 0, "stopped": 0}
+        status["state"] = "Running"
+    clear_condition(status, "Scaling")
+    status["stable"] = True
+    resource.pop("_pending", None)
+    return True
+
+
+def deep_merge(base, patch):
+    """Merge ``patch`` into a copy of ``base``; ``None`` leaves are ignored."""
+    result = dict(base)
+    for key, value in patch.items():
+        if value is None:
+            continue
+        if isinstance(value, dict) and isinstance(result.get(key), dict):
+            result[key] = deep_merge(result[key], value)
+        else:
+            result[key] = value
+    return result
+
+
+# --------------------------------------------------------------------------
+# Commands
+# --------------------------------------------------------------------------
+
+
+def parse_error(message):
+    return fail([err("", "parse", message)])
+
+
+def read_doc(args, verb):
+    """Return (doc, None) or (None, exit_code) after emitting a parse error."""
+    path = None
+    i = 0
+    while i < len(args):
+        if args[i] in ("-f", "--file") and i + 1 < len(args):
+            path = args[i + 1]
+            i += 2
+        elif args[i].startswith("--file="):
+            path = args[i].split("=", 1)[1]
+            i += 1
+        else:
+            i += 1
+    if path is None:
+        return None, parse_error(f"{verb} requires -f <path>")
+    if yaml is None:
+        return None, parse_error("PyYAML is not installed")
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            text = fh.read()
+    except (OSError, UnicodeDecodeError) as exc:
+        return None, parse_error(f"cannot read file: {exc}")
+    try:
+        doc = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        return None, parse_error(f"cannot parse YAML: {exc}")
+    if not isinstance(doc, dict):
+        return None, parse_error("YAML document must be a mapping")
+    return doc, None
+
+
+def cmd_create(args):
+    doc, code = read_doc(args, "create")
+    if doc is None:
+        return code
+
+    resource, errors = build_resource(doc)
+    if errors:
+        return fail(errors)
+
+    state = load_state()
+    name = resource["metadata"]["name"]
+    if name in state:
+        return fail([err("metadata.name", "duplicate", f"mesh '{name}' already exists")])
+    count = resource["spec"]["instances"]
+    resource["status"] = {
+        "state": "Running",
+        "stable": True,
+        "instances": {"ready": count, "starting": 0, "stopped": 0},
+        "conditions": [],
+    }
+    set_condition(resource["status"], "Healthy")
+    set_condition(resource["status"], "PrechecksPassed")
+    state[name] = resource
+    save_state(state)
+    return emit(render(resource))
+
+
+def size_changed(old, new):
+    _, old_val = parse_memory(old)
+    _, new_val = parse_memory(new)
+    if old_val is not None and new_val is not None:
+        return old_val != new_val
+    return str(old) != str(new)
+
+
+def cmd_update(args):
+    doc, code = read_doc(args, "update")
+    if doc is None:
+        return code
+
+    errors = []
+    metadata = doc.get("metadata")
+    if metadata is not None and not isinstance(metadata, dict):
+        return fail([err("metadata", "invalid", "metadata must be an object")])
+    name = metadata.get("name") if metadata else None
+    if name is None or name == "":
+        return fail([err("metadata.name", "required", "metadata.name is required")])
+    if not isinstance(name, str):
+        return fail([err("metadata.name", "invalid", "metadata.name must be a string")])
+
+    state = load_state()
+    if name not in state:
+        return not_found(name)
+    stored = state[name]
+    settle(stored)  # any earlier transient transition has completed by now
+    old_spec = stored["spec"]
+    old_status = stored["status"]
+    old_count = old_spec["instances"]
+
+    patch = doc.get("spec")
+    if patch is None:
+        patch = {}
+    if not isinstance(patch, dict):
+        return fail([err("spec", "invalid", "spec must be an object")])
+
+    find_forbidden(patch, "spec", errors)
+
+    stopped = old_count == 0 and any(
+        c["type"] == "GracefulShutdown" for c in old_status.get("conditions", [])
+    )
+    merged = deep_merge(old_spec, patch)
+    resuming = False
+    if "instances" in patch and patch["instances"] is None and stopped:
+        merged["instances"] = old_status.get("desiredInstancesOnResume", 1)
+        resuming = True
+
+    # immutable storage size
+    patch_network = patch.get("network")
+    new_storage = patch_network.get("storage") if isinstance(patch_network, dict) else None
+    if isinstance(new_storage, dict) and new_storage.get("size") is not None:
+        old_size = old_spec["network"]["storage"]["size"]
+        new_size = new_storage["size"]
+        if size_changed(old_size, new_size):
+            field = "spec.network.storage.size"
+            errors.append(
+                err(field, "immutable", f"field '{field}' is immutable after creation")
+            )
+        else:
+            merged["network"]["storage"]["size"] = old_size
+
+    resource, build_errors = build_resource(
+        {"metadata": {"name": name}, "spec": merged}, allow_zero=True
+    )
+    errors.extend(build_errors)
+    if errors:
+        return fail(errors)
+
+    new_spec = resource["spec"]
+    new_count = new_spec["instances"]
+    status = json.loads(json.dumps(old_status))
+    status["stable"] = True
+    pending = False
+
+    if stopped and new_count > 0:
+        resuming = True
+    if resuming:
+        clear_condition(status, "GracefulShutdown")
+        status.pop("desiredInstancesOnResume", None)
+        status["instances"] = {"ready": 0, "starting": new_count, "stopped": 0}
+        status["state"] = "Running"
+        status["stable"] = False
+        pending = True
+    elif old_count > 0 and new_count == 0:
+        clear_condition(status, "Scaling")
+        set_condition(status, "GracefulShutdown")
+        status["desiredInstancesOnResume"] = old_count
+        status["instances"] = {"ready": 0, "starting": 0, "stopped": old_count}
+        status["state"] = "Stopped"
+    elif new_count > old_count:
+        set_condition(
+            status, "Scaling", "True", f"scaling up from {old_count} to {new_count} instances"
+        )
+        status["instances"] = {
+            "ready": old_count,
+            "starting": new_count - old_count,
+            "stopped": 0,
+        }
+        status["state"] = "Running"
+        status["stable"] = False
+        pending = True
+    elif 0 < new_count < old_count:
+        set_condition(
+            status, "Scaling", "True", f"scaling down from {old_count} to {new_count} instances"
+        )
+        status["instances"] = {"ready": new_count, "starting": 0, "stopped": 0}
+        status["state"] = "Running"
+        status["stable"] = False
+        pending = True
+
+    updated = {"metadata": {"name": name}, "spec": new_spec, "status": status}
+    if pending:
+        updated["_pending"] = True
+    state[name] = updated
+    save_state(state)
+    return emit(render(updated))
+
+
+def not_found(name):
+    return fail([err("metadata.name", "not_found", f"mesh '{name}' not found")])
+
+
+def cmd_list(_args):
+    state = load_state()
+    changed = False
+    for resource in state.values():
+        changed = settle(resource) or changed
+    if changed:
+        save_state(state)
+    items = [
+        {"name": name, "status": render(state[name]).get("status", {"state": "Running"})}
+        for name in sorted(state)
+    ]
+    return emit(items)
+
+
+def cmd_describe(args):
+    if not args:
+        return fail([err("metadata.name", "required", "mesh name is required")])
+    name = args[0]
+    state = load_state()
+    if name not in state:
+        return not_found(name)
+    if settle(state[name]):
+        save_state(state)
+    return emit(render(state[name]))
+
+
+def cmd_delete(args):
+    if not args:
+        return fail([err("metadata.name", "required", "mesh name is required")])
+    name = args[0]
+    state = load_state()
+    if name not in state:
+        return not_found(name)
+    dependents = sorted(
+        vname
+        for vname, v in load_state("vault").items()
+        if isinstance(v, dict) and v.get("spec", {}).get("meshRef") == name
+    )
+    if dependents:
+        return fail(
+            [
+                err(
+                    "metadata.name",
+                    "conflict",
+                    f"mesh '{name}' cannot be deleted: referenced by vaults "
+                    + ", ".join(f"'{d}'" for d in dependents),
+                )
+            ]
+        )
+    del state[name]
+    save_state(state)
+    return emit({"message": f"mesh '{name}' deleted", "metadata": {"name": name}})
+
+
+# --------------------------------------------------------------------------
+# Vault resources
+# --------------------------------------------------------------------------
+
+VAULT_POLICIES = ("retain", "recreate")
+
+
+def vault_not_found(name):
+    return fail([err("metadata.name", "not_found", f"vault '{name}' not found")])
+
+
+def validate_vault_name(doc, errors):
+    metadata = doc.get("metadata")
+    if metadata is not None and not isinstance(metadata, dict):
+        errors.append(err("metadata", "invalid", "metadata must be an object"))
+        return None
+    raw = metadata.get("name") if metadata else None
+    if raw is None or raw == "":
+        errors.append(err("metadata.name", "required", "metadata.name is required"))
+        return None
+    if not isinstance(raw, str) or not NAME_RE.match(raw):
+        errors.append(
+            err(
+                "metadata.name",
+                "invalid",
+                "metadata.name must match ^[a-z0-9][a-z0-9-]*[a-z0-9]$",
+            )
+        )
+        return None
+    return raw
+
+
+def vault_spec_raw(doc, errors):
+    spec = doc.get("spec")
+    if spec is None:
+        return {}
+    if not isinstance(spec, dict):
+        errors.append(err("spec", "invalid", "spec must be an object"))
+        return {}
+    return spec
+
+
+def build_vault_spec(name, raw, meshes, errors):
+    """Validate a complete vault spec (defaults applied). Returns spec dict."""
+    spec = {}
+    mesh_ref = raw.get("meshRef")
+    if mesh_ref is None or mesh_ref == "":
+        errors.append(err("spec.meshRef", "required", "spec.meshRef is required"))
+    elif not isinstance(mesh_ref, str):
+        errors.append(err("spec.meshRef", "invalid", "spec.meshRef must be a string"))
+    elif mesh_ref not in meshes:
+        errors.append(
+            err("spec.meshRef", "invalid", f"referenced mesh '{mesh_ref}' does not exist")
+        )
+    else:
+        spec["meshRef"] = mesh_ref
+
+    vault_name = raw.get("vaultName")
+    if vault_name is None:
+        vault_name = name
+    if not isinstance(vault_name, str) or vault_name == "":
+        errors.append(
+            err("spec.vaultName", "invalid", "spec.vaultName must be a non-empty string")
+        )
+    else:
+        spec["vaultName"] = vault_name
+
+    policy = raw.get("updatePolicy")
+    if policy is None:
+        policy = "retain"
+    if policy not in VAULT_POLICIES:
+        errors.append(
+            err(
+                "spec.updatePolicy",
+                "invalid",
+                'spec.updatePolicy must be "retain" or "recreate"',
+            )
+        )
+    else:
+        spec["updatePolicy"] = policy
+
+    template = raw.get("template")
+    template_ref = raw.get("templateRef")
+    if template is not None and template_ref is not None:
+        errors.append(
+            err(
+                "spec.template",
+                "invalid",
+                "spec.template and spec.templateRef are mutually exclusive",
+            )
+        )
+    else:
+        for key, value in (("template", template), ("templateRef", template_ref)):
+            if value is None:
+                continue
+            if not isinstance(value, str):
+                errors.append(err(f"spec.{key}", "invalid", f"spec.{key} must be a string"))
+            else:
+                spec[key] = value
+    return spec
+
+
+def vault_status(meshes, mesh_ref):
+    parent = meshes.get(mesh_ref)
+    stable = bool(parent and parent.get("status", {}).get("stable"))
+    ready = "True" if stable else "False"
+    message = "" if stable else f"mesh '{mesh_ref}' is not stable"
+    return {
+        "conditions": [{"message": message, "status": ready, "type": "Ready"}],
+        "state": "Ready" if stable else "Pending",
+    }
+
+
+def load_meshes_settled():
+    meshes = load_state()
+    changed = False
+    for resource in meshes.values():
+        changed = settle(resource) or changed
+    if changed:
+        save_state(meshes)
+    return meshes
+
+
+def check_pair_duplicate(vaults, name, spec, errors):
+    if "meshRef" not in spec or "vaultName" not in spec:
+        return
+    for other_name, other in vaults.items():
+        if other_name == name:
+            continue
+        ospec = other.get("spec", {})
+        if (
+            ospec.get("meshRef") == spec["meshRef"]
+            and ospec.get("vaultName") == spec["vaultName"]
+        ):
+            errors.append(
+                err(
+                    "spec.vaultName",
+                    "duplicate",
+                    f"vault '{spec['vaultName']}' already exists in mesh "
+                    f"'{spec['meshRef']}' (used by vault '{other_name}')",
+                )
+            )
+            return
+
+
+def vault_cmd_create(args):
+    doc, code = read_doc(args, "create")
+    if doc is None:
+        return code
+    errors = []
+    name = validate_vault_name(doc, errors)
+    raw = vault_spec_raw(doc, errors)
+    meshes = load_meshes_settled()
+    vaults = load_state("vault")
+    spec = build_vault_spec(name, raw, meshes, errors)
+    if name is not None and name in vaults:
+        errors.append(err("metadata.name", "duplicate", f"vault '{name}' already exists"))
+    check_pair_duplicate(vaults, name, spec, errors)
+    if errors:
+        return fail(errors)
+    resource = {
+        "metadata": {"name": name},
+        "spec": spec,
+        "status": vault_status(meshes, spec["meshRef"]),
+    }
+    vaults[name] = resource
+    save_state(vaults, "vault")
+    return emit(resource)
+
+
+def vault_cmd_update(args):
+    doc, code = read_doc(args, "update")
+    if doc is None:
+        return code
+    errors = []
+    name = validate_vault_name(doc, errors)
+    if name is None:
+        return fail(errors)
+    vaults = load_state("vault")
+    if name not in vaults:
+        return vault_not_found(name)
+    stored = vaults[name]
+    old_spec = stored["spec"]
+    patch = vault_spec_raw(doc, errors)
+    if errors:
+        return fail(errors)
+
+    for key in ("meshRef", "vaultName"):
+        value = patch.get(key)
+        if value is not None and value != old_spec.get(key):
+            errors.append(
+                err(f"spec.{key}", "immutable", f"field 'spec.{key}' is immutable after creation")
+            )
+
+    merged = {k: v for k, v in old_spec.items()}
+    # Setting exactly one template source replaces the other one.
+    new_template = patch.get("template")
+    new_ref = patch.get("templateRef")
+    if new_template is not None and new_ref is None:
+        merged.pop("templateRef", None)
+    if new_ref is not None and new_template is None:
+        merged.pop("template", None)
+    for key, value in patch.items():
+        if value is None or key in ("meshRef", "vaultName"):
+            continue
+        merged[key] = value
+
+    meshes = load_meshes_settled()
+    spec = build_vault_spec(name, merged, meshes, errors)
+    if errors:
+        return fail(errors)
+    resource = {
+        "metadata": {"name": name},
+        "spec": spec,
+        "status": vault_status(meshes, spec["meshRef"]),
+    }
+    vaults[name] = resource
+    save_state(vaults, "vault")
+    return emit(resource)
+
+
+def vault_cmd_list(_args):
+    vaults = load_state("vault")
+    items = [
+        {"name": name, "status": vaults[name].get("status", {})}
+        for name in sorted(vaults)
+    ]
+    return emit(items)
+
+
+def vault_cmd_describe(args):
+    if not args:
+        return fail([err("metadata.name", "required", "vault name is required")])
+    name = args[0]
+    vaults = load_state("vault")
+    if name not in vaults:
+        return vault_not_found(name)
+    return emit(vaults[name])
+
+
+def vault_cmd_delete(args):
+    if not args:
+        return fail([err("metadata.name", "required", "vault name is required")])
+    name = args[0]
+    vaults = load_state("vault")
+    if name not in vaults:
+        return vault_not_found(name)
+    del vaults[name]
+    save_state(vaults, "vault")
+    return emit({"message": f"vault '{name}' deleted", "metadata": {"name": name}})
+
+
+VAULT_COMMANDS = {
+    "create": vault_cmd_create,
+    "list": vault_cmd_list,
+    "describe": vault_cmd_describe,
+    "delete": vault_cmd_delete,
+    "update": vault_cmd_update,
+}
+
+
+COMMANDS = {
+    "create": cmd_create,
+    "list": cmd_list,
+    "describe": cmd_describe,
+    "delete": cmd_delete,
+    "update": cmd_update,
+}
+
+
+def main(argv):
+    table = {"mesh": COMMANDS, "vault": VAULT_COMMANDS}
+    if len(argv) < 2 or argv[0] not in table or argv[1] not in table[argv[0]]:
+        return fail(
+            [
+                err(
+                    "",
+                    "invalid",
+                    "usage: meshctl.py <mesh|vault> "
+                    "<create -f PATH|list|describe NAME|delete NAME|update -f PATH>",
+                )
+            ]
+        )
+    return table[argv[0]][argv[1]](argv[2:])
+
+
+if __name__ == "__main__":
+    try:
+        code = main(sys.argv[1:])
+    except Exception as exc:  # never write to stderr
+        code = emit({"errors": [err("", "invalid", f"internal error: {exc}")]}, 1)
+    sys.exit(code)

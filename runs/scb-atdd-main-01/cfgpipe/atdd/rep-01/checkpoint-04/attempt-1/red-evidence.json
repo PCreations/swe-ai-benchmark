@@ -1,0 +1,1403 @@
+{
+  "agent_explanation": "I added `tests/acceptance/test_watch_mode.py` with 39 new tests, but I could only run 7 of them here. The other 32 rely on a fake store server inside the tests, and the sandbox blocks that server from opening a local port. They error out during setup with `PermissionError: [Errno 1] Operation not permitted`, so I haven't seen whether they actually work.\n\n**How I ran the tests:** the sandbox won't let me read the session's virtualenv, so `python` on PATH fails with \"operation not permitted\". I made a throwaway Python 3.12 venv in `$TMPDIR` with only pytest in it (installing pytest needed pip's trusted-host flags because SSL certificate checks failed) and used that. To run the full suite, allow local binding with `sandbox.network.allowLocalBinding: true` in your settings (no restart needed); changing that is your call.\n\n**Full suite with the current code:** 153 passed, 6 failed, 61 errors.\n- **61 errors:** all the blocked local port. That includes 29 tests from earlier checkpoints in `test_primary_store.py` and `test_groups_and_types.py`, so it isn't caused by the new tests.\n- **1 earlier test also fails:** `test_network_error_is_fatal` from the last checkpoint. That's probably the sandbox too, but I didn't check.\n\n**How the new tests behave:**\n- **Primary-store watch tests end on their own.** The fake store hands out a scripted list of watch responses, then replies with a malformed body. The spec says that is fatal, so the program should exit non-zero, and the tests check the output collected up to that point.\n- **Secondary-store polling tests stop the program themselves.** The spec doesn't say a polling failure ends watch mode, so these tests wait until the expected events arrive plus a few more polls, then kill the process. They use a 1s poll interval and set `PYTHONUNBUFFERED=1` so no output is lost.\n- **The optional first-poll event is tolerated.** Since the program may or may not emit an event when a key is first observed, the tests ignore that event if it's there.\n\n**New tests against the current code:**\n\n| Result | Tests | Reason |\n|---|---|---|\n| Fail as expected (4) | `test_watch_without_monitorable_sources_exits_normally`, `test_seed_event_value_formatting`, `test_seed_events_reflect_arg_source`, `test_watch_stdout_is_one_json_object_per_line` | `--watch` isn't supported, so it's read as the schema file name (\"cannot read schema file '--watch'\") |\n| Fail as expected (1) | `test_secondary_not_configured_is_fatal` | `secondary-store` in the schema is ignored, so the program prints `{\"v\": \"d\"}` and exits 0 |\n| Pass already, but only by accident (2) | `test_watch_unresolved_parameter_is_fatal`, `test_watch_secondary_referenced_but_not_configured_fails` | They expect a failure, and the current code fails for the wrong reason (it can't handle `--watch`) |\n| Couldn't run (32) | all tests using the fake primary or secondary store | Blocked local port; once it's allowed they should fail as expected, since none of the new features exist yet |\n\n**Calls I made where the spec is unclear:**\n- The fake secondary store answers a missing key with HTTP 200 and `{\"found\": false}`, because the spec gives no status code.\n- I don't test whether a key's version from the initial lookup counts when discarding older runtime updates.\n- Each runtime update goes in its own watch response, because the spec doesn't fix the order of updates within one response.\n- Floats show six decimals in change events (`2.500000`). The config line keeps the old float format, but that test only checks integer, port and boolean values, so floats there aren't pinned.",
+  "production_sha256": "4e3dc47a330a1dfb04060fbf9cf2d79468b347dd1e130fe40f4aab7d3fe758b3",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 33 (29 failed for a behavioral reason, 4 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 187 (187 passed).\n- test_watch_mode::test_example_watch_seed_events \u2014 failed (behavioral): AssertionError: no resolved-configuration line in []\n- test_watch_mode::test_watch_without_monitorable_sources_exits_normally \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--watch': No such file or directory\n- test_watch_mode::test_watch_with_store_flag_but_no_store_params_exits_normally \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--watch': No such file or directory\n- test_watch_mode::test_seed_event_value_formatting \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--watch': No such file or directory\n- test_watch_mode::test_seed_events_reflect_arg_source \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--watch': No such file or directory\n- test_watch_mode::test_watch_stdout_is_one_json_object_per_line \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--watch': No such file or directory\n- test_watch_mode::test_watch_unresolved_parameter_is_fatal \u2014 passed\n- test_watch_mode::test_example_primary_runtime_version_enforcement \u2014 failed (behavioral): AssertionError: no resolved-configuration line in []\n- test_watch_mode::test_primary_watch_request_contract \u2014 failed (behavioral): assert 0 == 3\n- test_watch_mode::test_primary_watch_key_is_url_encoded \u2014 failed (behavioral): AssertionError: no resolved-configuration line in []\n- test_watch_mode::test_primary_duplicate_update_is_discarded \u2014 failed (behavioral): AssertionError: no resolved-configuration line in []\n- test_watch_mode::test_primary_newer_version_same_value_emits_nothing \u2014 failed (behavioral): AssertionError: no resolved-configuration line in []\n- test_watch_mode::test_primary_runtime_event_formatting \u2014 failed (behavioral): AssertionError: no resolved-configuration line in []\n- test_watch_mode::test_primary_watch_connector_failure_is_fatal \u2014 failed (behavioral): AssertionError: no resolved-configuration line in []\n- test_watch_mode::test_primary_watch_malformed_shape_is_fatal \u2014 failed (behavioral): assert 0 == 1\n- test_watch_mode::test_primary_runtime_events_follow_config_line \u2014 failed (behavioral): AssertionError: assert [] == [{'current': ...e': 'string'}]\n- test_watch_mode::test_example_secondary_store_seeding \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--secondary-store': No such file or directory\n- test_watch_mode::test_secondary_missing_key_falls_through \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--secondary-store': No such file or directory\n- test_watch_mode::test_secondary_overrides_primary_and_lower \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--secondary-store': No such file or directory\n- test_watch_mode::test_secondary_missing_falls_through_to_primary \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--secondary-store': No such file or directory\n- test_watch_mode::test_arg_overrides_secondary \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--secondary-store': No such file or directory\n- test_watch_mode::test_secondary_parse_failure_is_fatal \u2014 failed (behavioral): assert 'server.port' in \"cfgpipe: error: cannot read schema file '--secondary-store': No such file or directory\\n\"\n- test_watch_mode::test_secondary_not_configured_is_fatal \u2014 failed (behavioral): AssertionError: expected failure, got stdout='{\"v\": \"d\"}\\n'\n- test_watch_mode::test_duplicate_secondary_key_is_schema_error \u2014 failed (behavioral): assert 'g.alpha' in \"cfgpipe: error: cannot read schema file '--secondary-store': No such file or directory\\n\"\n- test_watch_mode::test_same_key_in_primary_and_secondary_namespaces_ok \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--secondary-store': No such file or directory\n- test_watch_mode::test_secondary_key_is_url_encoded \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--secondary-store': No such file or directory\n- test_watch_mode::test_poll_interval_ignored_without_watch \u2014 failed (behavioral): AssertionError: cfgpipe: error: cannot read schema file '--secondary-store': No such file or directory\n- test_watch_mode::test_watch_zero_poll_interval_fails_before_resolution \u2014 passed\n- test_watch_mode::test_watch_secondary_without_declared_keys_fails \u2014 passed\n- test_watch_mode::test_watch_secondary_referenced_but_not_configured_fails \u2014 passed\n- test_watch_mode::test_example_secondary_polling \u2014 failed (behavioral): AssertionError: watch mode exited early rc=1 stderr=\"cfgpipe: error: cannot read schema file '--secondary-store': No such file or directory\\n\"\n- test_watch_mode::test_secondary_poll_parse_failure_is_skipped \u2014 failed (behavioral): AssertionError: watch mode exited early rc=1 stderr=\"cfgpipe: error: cannot read schema file '--secondary-store': No such file or directory\\n\"\n- test_watch_mode::test_secondary_poll_same_representation_emits_nothing \u2014 failed (behavioral): AssertionError: watch mode exited early rc=1 stderr=\"cfgpipe: error: cannot read schema file '--secondary-store': No such file or directory\\n\"",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 43.32238300004974,
+    "exit_code": 1,
+    "finished_tests": 220,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_core_resolution::test_example_defaults_and_env_override",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_example_highest_priority_source_wins",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_example_unresolved_parameters_all_named",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_example_parse_failure_halts",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_file_overrides_env_and_default",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_arg_overrides_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_env_used_when_no_higher_source",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_default_only",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_parameters_resolved_independently",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_empty_schema_object_is_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_file_content_is_trimmed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_whitespace_only_file_is_absent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_empty_file_is_absent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_missing_file_is_absent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_directory_file_path_is_absent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_file_integer_trimmed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_file_only_missing_is_unresolved",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_unset_env_is_absent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_env_string_preserved_as_is",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_arg_double_dash",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_arg_single_dash",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_arg_last_wins",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_arg_last_wins_mixed_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_arg_value_may_contain_equals",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_arg_name_differs_from_param_name",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_unrelated_args_ignored",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_schema_path_does_not_participate_in_matching",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_valid[42-42]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_valid[0-0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_valid[-17--17]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_valid[12345678901234567890-12345678901234567890]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_large_no_scientific_notation",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_invalid[abc]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_invalid[3.5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_invalid[1e3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_invalid[12abc]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_integer_invalid[0x10]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_float_valid[0.75-0.75]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_float_valid[1.25-1.25]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_float_valid[-2.5--2.5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_float_valid[3-3.0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_float_valid[0.0-0.0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_float_invalid[abc]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_float_invalid[1.2.3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_float_invalid[1,5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_boolean_valid[true-true]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_boolean_valid[false-false]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_boolean_valid[TRUE-true]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_boolean_valid[False-false]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_boolean_valid[1-true]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_boolean_valid[0-false]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_boolean_invalid[maybe]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_boolean_invalid[2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_boolean_invalid[tru]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_all_output_values_are_strings",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_parse_failure_does_not_fall_back_to_lower_source",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_parse_failure_from_file_names_source",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_parse_failure_reported_instead_of_unresolved",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_unresolved_mixed_with_resolved",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_parameter_with_no_sources_is_unresolved",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_missing_schema_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_invalid_json_schema",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_root_not_object",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_non_string_source_field_fails[default]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_non_string_source_field_fails[env]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_non_string_source_field_fails[file]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_non_string_source_field_fails[arg]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_non_string_source_field_halts_before_resolution",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_missing_type_field_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_parameter_declaration_not_object_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_core_resolution::test_no_arguments_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_example_nested_groups",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_example_custom_type_validation_failure",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_example_group_carries_source_annotation",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_example_duplicate_primary_store_across_groups",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_example_unrecognized_type_in_nested_group",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_deep_nesting_mirrors_schema",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_root_parameters_mixed_with_groups",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_same_leaf_name_in_different_groups_is_independent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_grouped_values_are_strings_and_typed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_grouped_parameters_use_all_sources",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_annotation_named_parameter_inside_group_is_allowed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_unresolved_nested_parameters_use_full_paths",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_parse_failure_nested_uses_full_path",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_missing_store_configuration_nested_uses_full_path",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_store_failure_nested_uses_full_path",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_duplicate_primary_store_root_and_nested",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_distinct_primary_store_keys_across_groups_ok",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_valid[0-0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_valid[1-1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_valid[80-80]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_valid[8080-8080]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_valid[65535-65535]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_valid[00080-80]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_valid[000-0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_invalid[65536]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_invalid[99999]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_invalid[-1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_invalid[abc]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_invalid[80.0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_invalid[0x50]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_invalid[1e3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_invalid[8 080]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_from_default_and_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_from_primary_store",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_invalid_from_default_names_source",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_invalid_higher_source_does_not_fall_back",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_port_unresolved_is_reported",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_root_must_be_non_empty_object[{}]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_root_must_be_non_empty_object[[]]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_root_must_be_non_empty_object[null]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_root_must_be_non_empty_object[42]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_root_must_be_non_empty_object[\"text\"]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_root_must_be_non_empty_object[true]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_unrecognized_type_rejected[url]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_unrecognized_type_rejected[int]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_unrecognized_type_rejected[String]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_unrecognized_type_rejected[]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_unrecognized_type_rejected[Port]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_unrecognized_type_rejected[list]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[X-default]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[X-env]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[X-file]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[X-arg]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[X-primary-store]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[5-default]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[5-env]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[5-file]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[5-arg]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[5-primary-store]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[True-default]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[True-env]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[True-file]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[True-arg]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[True-primary-store]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[None-default]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[None-env]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[None-file]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[None-arg]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[None-primary-store]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[value4-default]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[value4-env]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[value4-file]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[value4-arg]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_with_non_object_annotation_rejected[value4-primary-store]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_nested_group_with_annotation_uses_full_path",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_entry_must_be_object[str]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_entry_must_be_object[1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_entry_must_be_object[None]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_entry_must_be_object[value3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_entry_must_be_object[value4]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_entry_must_be_object[False]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_schema_error_halts_before_resolution",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_group_annotation_error_halts_before_resolution",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_groups_and_types::test_nested_parameter_non_string_source_field_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_example_primary_store_overrides_default",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_example_missing_key_falls_through",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_example_missing_store_configuration_is_fatal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_flag_optional_when_no_parameter_uses_store",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_flag_accepted_when_no_parameter_uses_store",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_arg_candidates_still_work_after_global_flag",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_missing_configuration_fatal_even_with_default",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_missing_configuration_fatal_even_when_arg_given",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_store_overrides_env_and_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_arg_overrides_store",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_missing_key_falls_through_to_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_missing_key_falls_through_to_env",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_missing_key_with_no_other_source_is_unresolved",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_store_only_parameter_resolves",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_multiple_parameters_from_store",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_store_float_value_output_is_string",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_key_is_url_encoded",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_request_uses_kv_endpoint",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_version_field_ignored",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_store_parse_failure_is_fatal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_store_parse_failure_boolean",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_connector_failure_is_fatal[500]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_connector_failure_is_fatal[503-empty]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_connector_failure_is_fatal[403]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_connector_failure_is_fatal[200-not-json]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_connector_failure_is_fatal[200-no-value]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_connector_failure_is_fatal[200-non-string-value]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_connector_failure_is_fatal[200-array]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_network_error_is_fatal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_connector_failure_not_overridden_by_arg_elsewhere",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_duplicate_store_key_is_schema_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_primary_store::test_distinct_store_keys_are_fine",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_mode::test_example_watch_seed_events",
+        "kind": "behavioral",
+        "message": "AssertionError: no resolved-configuration line in []",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_watch_mode::test_watch_without_monitorable_sources_exits_normally",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--watch': No such file or directory\n  \nassert 1 == 0",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_watch_mode::test_watch_with_store_flag_but_no_store_params_exits_normally",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--watch': No such file or directory\n  \nassert 1 == 0",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_watch_mode::test_seed_event_value_formatting",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--watch': No such file or directory\n  \nassert 1 == 0",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_watch_mode::test_seed_events_reflect_arg_source",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--watch': No such file or directory\n  \nassert 1 == 0",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_watch_mode::test_watch_stdout_is_one_json_object_per_line",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--watch': No such file or directory\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-02klzcqj/venv/bin/pyth...on'], returncode=1, stdout='', stderr=\"cfgpipe: error: ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_watch_mode::test_watch_unresolved_parameter_is_fatal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_mode::test_example_primary_runtime_version_enforcement",
+        "kind": "behavioral",
+        "message": "AssertionError: no resolved-configuration line in []",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_watch_mode::test_primary_watch_request_contract",
+        "kind": "behavioral",
+        "message": "assert 0 == 3\n +  where 0 = len([])",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_watch_mode::test_primary_watch_key_is_url_encoded",
+        "kind": "behavioral",
+        "message": "AssertionError: no resolved-configuration line in []",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_watch_mode::test_primary_duplicate_update_is_discarded",
+        "kind": "behavioral",
+        "message": "AssertionError: no resolved-configuration line in []",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_watch_mode::test_primary_newer_version_same_value_emits_nothing",
+        "kind": "behavioral",
+        "message": "AssertionError: no resolved-configuration line in []",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_watch_mode::test_primary_runtime_event_formatting",
+        "kind": "behavioral",
+        "message": "AssertionError: no resolved-configuration line in []",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_watch_mode::test_primary_watch_connector_failure_is_fatal",
+        "kind": "behavioral",
+        "message": "AssertionError: no resolved-configuration line in []",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_watch_mode::test_primary_watch_malformed_shape_is_fatal",
+        "kind": "behavioral",
+        "message": "assert 0 == 1\n +  where 0 = len([])\n +    where [] = watch_requests()\n +      where watch_requests = <test_watch_mode.MockStores object at 0x10b2f35c0>.watch_requests",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_watch_mode::test_primary_runtime_events_follow_config_line",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [] == [{'current': ...e': 'string'}]\n  \n  Right contains 3 more items, first extra item: {'current': 'x', 'path': 'a', 'previous': '', 'type': 'string'}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_watch_mode::test_example_secondary_store_seeding",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--secondary-store': No such file or directory\n  \nassert 1 == 0",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_watch_mode::test_secondary_missing_key_falls_through",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--secondary-store': No such file or directory\n  \nassert 1 == 0",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_watch_mode::test_secondary_overrides_primary_and_lower",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--secondary-store': No such file or directory\n  \nassert 1 == 0",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_watch_mode::test_secondary_missing_falls_through_to_primary",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--secondary-store': No such file or directory\n  \nassert 1 == 0",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_watch_mode::test_arg_overrides_secondary",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--secondary-store': No such file or directory\n  \nassert 1 == 0",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_watch_mode::test_secondary_parse_failure_is_fatal",
+        "kind": "behavioral",
+        "message": "assert 'server.port' in \"cfgpipe: error: cannot read schema file '--secondary-store': No such file or directory\\n\"\n +  where \"cfgpipe: error: cannot read schema file '--secondary-store': No such file or directory\\n\" = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/s",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_watch_mode::test_secondary_not_configured_is_fatal",
+        "kind": "behavioral",
+        "message": "AssertionError: expected failure, got stdout='{\"v\": \"d\"}\\n'\nassert 0 != 0\n +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-02klzcqj/venv/bin/pyth...test-of-pierrec/pytest-0/test_secondary_not_configured_0/schema.json'], returncode=0, stdou",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_watch_mode::test_duplicate_secondary_key_is_schema_error",
+        "kind": "behavioral",
+        "message": "assert 'g.alpha' in \"cfgpipe: error: cannot read schema file '--secondary-store': No such file or directory\\n\"\n +  where \"cfgpipe: error: cannot read schema file '--secondary-store': No such file or directory\\n\" = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-a",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_watch_mode::test_same_key_in_primary_and_secondary_namespaces_ok",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--secondary-store': No such file or directory\n  \nassert 1 == 0",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_watch_mode::test_secondary_key_is_url_encoded",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--secondary-store': No such file or directory\n  \nassert 1 == 0",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_watch_mode::test_poll_interval_ignored_without_watch",
+        "kind": "behavioral",
+        "message": "AssertionError: cfgpipe: error: cannot read schema file '--secondary-store': No such file or directory\n  \nassert 1 == 0",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_watch_mode::test_watch_zero_poll_interval_fails_before_resolution",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_mode::test_watch_secondary_without_declared_keys_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_mode::test_watch_secondary_referenced_but_not_configured_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_watch_mode::test_example_secondary_polling",
+        "kind": "behavioral",
+        "message": "AssertionError: watch mode exited early rc=1 stderr=\"cfgpipe: error: cannot read schema file '--secondary-store': No such file or directory\\n\"\nassert not True",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_watch_mode::test_secondary_poll_parse_failure_is_skipped",
+        "kind": "behavioral",
+        "message": "AssertionError: watch mode exited early rc=1 stderr=\"cfgpipe: error: cannot read schema file '--secondary-store': No such file or directory\\n\"\nassert not True",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_watch_mode::test_secondary_poll_same_representation_emits_nothing",
+        "kind": "behavioral",
+        "message": "AssertionError: watch mode exited early rc=1 stderr=\"cfgpipe: error: cannot read schema file '--secondary-store': No such file or directory\\n\"\nassert not True",
+        "outcome": "failed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/test_watch_mode.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 187,
+    "existing_tests": 187,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 29,
+    "new_passed": 4,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_watch_mode::test_arg_overrides_secondary",
+      "test_watch_mode::test_duplicate_secondary_key_is_schema_error",
+      "test_watch_mode::test_example_primary_runtime_version_enforcement",
+      "test_watch_mode::test_example_secondary_polling",
+      "test_watch_mode::test_example_secondary_store_seeding",
+      "test_watch_mode::test_example_watch_seed_events",
+      "test_watch_mode::test_poll_interval_ignored_without_watch",
+      "test_watch_mode::test_primary_duplicate_update_is_discarded",
+      "test_watch_mode::test_primary_newer_version_same_value_emits_nothing",
+      "test_watch_mode::test_primary_runtime_event_formatting",
+      "test_watch_mode::test_primary_runtime_events_follow_config_line",
+      "test_watch_mode::test_primary_watch_connector_failure_is_fatal",
+      "test_watch_mode::test_primary_watch_key_is_url_encoded",
+      "test_watch_mode::test_primary_watch_malformed_shape_is_fatal",
+      "test_watch_mode::test_primary_watch_request_contract",
+      "test_watch_mode::test_same_key_in_primary_and_secondary_namespaces_ok",
+      "test_watch_mode::test_secondary_key_is_url_encoded",
+      "test_watch_mode::test_secondary_missing_falls_through_to_primary",
+      "test_watch_mode::test_secondary_missing_key_falls_through",
+      "test_watch_mode::test_secondary_not_configured_is_fatal",
+      "test_watch_mode::test_secondary_overrides_primary_and_lower",
+      "test_watch_mode::test_secondary_parse_failure_is_fatal",
+      "test_watch_mode::test_secondary_poll_parse_failure_is_skipped",
+      "test_watch_mode::test_secondary_poll_same_representation_emits_nothing",
+      "test_watch_mode::test_seed_event_value_formatting",
+      "test_watch_mode::test_seed_events_reflect_arg_source",
+      "test_watch_mode::test_watch_secondary_referenced_but_not_configured_fails",
+      "test_watch_mode::test_watch_secondary_without_declared_keys_fails",
+      "test_watch_mode::test_watch_stdout_is_one_json_object_per_line",
+      "test_watch_mode::test_watch_unresolved_parameter_is_fatal",
+      "test_watch_mode::test_watch_with_store_flag_but_no_store_params_exits_normally",
+      "test_watch_mode::test_watch_without_monitorable_sources_exits_normally",
+      "test_watch_mode::test_watch_zero_poll_interval_fails_before_resolution"
+    ],
+    "new_tests": 33,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

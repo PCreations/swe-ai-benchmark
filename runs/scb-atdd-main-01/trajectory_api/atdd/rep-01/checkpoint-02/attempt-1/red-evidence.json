@@ -1,0 +1,1242 @@
+{
+  "agent_explanation": "I wrote the acceptance tests for this checkpoint, but I couldn't run them. The sandbox blocks binding to a local port, so the server can't start. Every test errors out in `conftest.py:22` (`_free_port`) with `PermissionError: [Errno 1] Operation not permitted`, including the tests from earlier checkpoints, and one of those (`test_ready_line_defaults_address`) fails for the same reason. All I could check is that pytest collects them: 189 tests, no import or syntax errors. The pass/fail results below are what I expect from reading `trajectory_api.py`, not what I saw run.\n\nTo run them, you'd need to set `sandbox.network.allowLocalBinding: true` in your settings (it takes effect without a restart). That's your call; once it's on I can run the suite and confirm these predictions.\n\n**New file `tests/acceptance/test_mutable_trajectories.py` (~60 tests)**\n- **Create and read:** a normal create gives `status` `\"finalized\"` and `rev` `1`; creating with `\"status\": \"in_progress\"` is stored that way.\n- **Append:** the success response matches Example 1. Appended steps show up in GET, `/totals` and search. `rev` goes up by one per append, and batches of 100 steps work.\n- **Append errors:**\n  - Running-total violations, against earlier steps and within the batch, return 422 `VALIDATION_FAILED` with paths like `steps[2].output_tokens`.\n  - Bad step fields or a bad `steps` array (empty, 101 steps, wrong type, missing) also return 422.\n  - A failed append adds nothing and leaves `rev` unchanged.\n  - A missing, stale or too-high `If-Match` returns 409 `REV_CONFLICT` with the exact message from the spec.\n  - Appending to a finalized trajectory returns 409 `ALREADY_FINALIZED`.\n  - 404, 413 and 415 are covered too.\n- **Finalize:**\n  - The success response matches Example 3. With no body or `{}`, metrics stay as they are; a new `metrics` object replaces the old one completely.\n  - Invalid metrics return 422 and change nothing. Finalizing twice, or finalizing a normally created trajectory, returns 409 `ALREADY_FINALIZED`.\n  - 404, `REV_CONFLICT` and 415 are covered.\n- **\"Assistant step before the end\" rule:** I read it as \"some assistant step must come before the last step\". Finalizing `[user, assistant]` returns 422; after appending one more step, finalize succeeds. Creating or appending with an assistant step last is allowed while in progress.\n- **Search:** the `?status=in_progress` and `?status=finalized` filters work, and list items include `status` and `rev`.\n\n**Changes to earlier tests (only where the spec changes behaviour)**\n- `test_list_item_shape` now expects `\"status\": \"finalized\", \"rev\": 1` in list items.\n- `test_get_returns_original_record_and_derived` no longer requires the GET body to match exactly. It still checks every original field, so `status` and `rev` can be added. My tests accept those two fields at the top level of the GET response, or inside `record` or `derived`, because the spec doesn't say where they go.\n\n**Expected results against the current code**\n- **Fail as they should:** all append and finalize tests, the status/rev tests, the search-filter tests and the updated `test_list_item_shape`. The current server returns 404 for the new routes and has no `status` or `rev`.\n- **Pass already:**\n  - `test_append_not_found` and `test_finalize_not_found` pass only because every unknown route returns 404 right now.\n  - `test_create_in_progress_assistant_at_end_allowed` passes because unknown fields are ignored on create.\n  - The relaxed `test_get_returns_original_record_and_derived` still passes.",
+  "production_sha256": "11a1d02730d702ed503d6d4dd3c82cda0319ecfb7d06f2b3511201543b729fc2",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 56 (53 failed for a behavioral reason, 3 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 133 (132 passed).\n- test_mutable_trajectories::test_default_status_finalized_rev_1 \u2014 failed (behavioral): AssertionError: status/rev not found in {'id': '7a7b006e-c35e-48d1-a481-028eac22294c', 'record': {'date': '2025-10-12T00:00:00Z', 'task': 'cot_math_gsm8k', 'env\n- test_mutable_trajectories::test_create_in_progress_status \u2014 failed (behavioral): AssertionError: status/rev not found in {'id': '8ba3fd13-9105-4726-8206-9cfc3702363f', 'record': {'date': '2025-10-12T00:00:00Z', 'task': 'cot_math_gsm8k', 'env\n- test_mutable_trajectories::test_append_success_example \u2014 failed (behavioral): AssertionError: b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}'\n- test_mutable_trajectories::test_append_reflected_in_get \u2014 failed (behavioral): AssertionError: b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}'\n- test_mutable_trajectories::test_append_reflected_in_totals \u2014 failed (behavioral): AssertionError: b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}'\n- test_mutable_trajectories::test_append_multiple_times_rev_increments \u2014 failed (behavioral): AssertionError: b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}'\n- test_mutable_trajectories::test_append_non_assistant_only_keeps_totals \u2014 failed (behavioral): AssertionError: b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}'\n- test_mutable_trajectories::test_append_to_trajectory_without_assistant \u2014 failed (behavioral): AssertionError: b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}'\n- test_mutable_trajectories::test_append_equal_totals_allowed \u2014 failed (behavioral): AssertionError: b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}'\n- test_mutable_trajectories::test_append_running_total_tokens_violation \u2014 failed (behavioral): AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\n- test_mutable_trajectories::test_append_running_total_cost_violation \u2014 failed (behavioral): AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\n- test_mutable_trajectories::test_append_running_total_violation_within_batch \u2014 failed (behavioral): AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\n- test_mutable_trajectories::test_append_invalid_step_fields[bad_step0-steps[1].input_tokens] \u2014 failed (behavioral): AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\n- test_mutable_trajectories::test_append_invalid_step_fields[bad_step1-steps[1].output_tokens] \u2014 failed (behavioral): AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\n- test_mutable_trajectories::test_append_invalid_step_fields[bad_step2-steps[1].cost] \u2014 failed (behavioral): AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\n- test_mutable_trajectories::test_append_invalid_step_fields[bad_step3-steps[1].input_tokens] \u2014 failed (behavioral): AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\n- test_mutable_trajectories::test_append_invalid_step_fields[bad_step4-steps[1].cost] \u2014 failed (behavioral): AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\n- test_mutable_trajectories::test_append_invalid_step_fields[bad_step5-steps[1].role] \u2014 failed (behavioral): AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\n- test_mutable_trajectories::test_append_invalid_step_fields[bad_step6-steps[1].content] \u2014 failed (behavioral): AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\n- test_mutable_trajectories::test_append_step_not_object \u2014 failed (behavioral): AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\n- test_mutable_trajectories::test_append_invalid_steps_array[body0] \u2014 failed (behavioral): AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\n- test_mutable_trajectories::test_append_invalid_steps_array[body1] \u2014 failed (behavioral): AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\n- test_mutable_trajectories::test_append_invalid_steps_array[body2] \u2014 failed (behavioral): AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\n- test_mutable_trajectories::test_append_invalid_steps_array[body3] \u2014 failed (behavioral): AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\n- test_mutable_trajectories::test_append_100_steps_ok \u2014 failed (behavioral): AssertionError: b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}'\n- test_mutable_trajectories::test_append_failure_is_atomic_and_keeps_rev \u2014 failed (behavioral): assert 404 == 422\n- test_mutable_trajectories::test_append_not_found \u2014 passed\n- test_mutable_trajectories::test_append_missing_if_match \u2014 failed (behavioral): AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\n- test_mutable_trajectories::test_append_stale_if_match \u2014 failed (behavioral): AssertionError: assert 404 == 200\n- test_mutable_trajectories::test_append_future_if_match \u2014 failed (behavioral): AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\n- test_mutable_trajectories::test_append_to_finalized_part1_record \u2014 failed (behavioral): AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\n- test_mutable_trajectories::test_append_unsupported_media_type \u2014 failed (behavioral): AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\n- test_mutable_trajectories::test_append_payload_too_large \u2014 failed (behavioral): AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\n- test_mutable_trajectories::test_finalize_with_metrics_example \u2014 failed (behavioral): AssertionError: b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}'\n- test_mutable_trajectories::test_finalize_without_body_keeps_metrics \u2014 failed (behavioral): AssertionError: b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}'\n- test_mutable_trajectories::test_finalize_empty_object_keeps_metrics \u2014 failed (behavioral): AssertionError: b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}'\n- test_mutable_trajectories::test_finalize_metrics_replaced_entirely \u2014 failed (behavioral): AssertionError: b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}'\n- ... 19 more",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 10.97132679214701,
+    "exit_code": 1,
+    "finished_tests": 189,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_create_and_get::test_ready_line_format",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_ready_line_defaults_address",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_create_valid_example",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_create_unique_ids",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_create_no_assistant_steps_zero_totals",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_create_equal_running_totals_allowed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_metrics_echoed_exactly",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_get_returns_original_record_and_derived",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_get_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_totals_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_running_totals_example",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_running_totals_output_tokens",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_running_totals_cost",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_assistant_step_fields[bad_step0-trajectory[2].input_tokens]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_assistant_step_fields[bad_step1-trajectory[2].output_tokens]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_assistant_step_fields[bad_step2-trajectory[2].cost]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_assistant_step_fields[bad_step3-trajectory[2].input_tokens]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_assistant_step_fields[bad_step4-trajectory[2].output_tokens]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_assistant_step_fields[bad_step5-trajectory[2].cost]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_assistant_step_fields[bad_step6-trajectory[2].input_tokens]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_assistant_step_fields[bad_step7-trajectory[2].output_tokens]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_assistant_step_fields[bad_step8-trajectory[2].input_tokens]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_assistant_step_fields[bad_step9-trajectory[2].cost]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_assistant_step_fields[bad_step10-trajectory[2].input_tokens]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_assistant_step_fields[bad_step11-trajectory[2].content]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_assistant_step_fields[bad_step12-trajectory[2].role]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_assistant_step_fields[bad_step13-trajectory[2].role]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_non_assistant_step_fields[bad_step0-trajectory[1].input_tokens]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_non_assistant_step_fields[bad_step1-trajectory[1].output_tokens]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_non_assistant_step_fields[bad_step2-trajectory[1].cost]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_non_assistant_step_fields[bad_step3-trajectory[1].content]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_non_assistant_step_fields[bad_step4-trajectory[1].content]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_content_too_long",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_content_max_length_ok",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_empty_trajectory",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_trajectory_not_array",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_string_fields[-task]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_string_fields[-environment]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_string_fields[-model]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_string_fields[-framework]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_string_fields[None-task]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_string_fields[None-environment]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_string_fields[None-model]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_string_fields[None-framework]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_string_fields[5-task]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_string_fields[5-environment]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_string_fields[5-model]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_string_fields[5-framework]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_string_fields[xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx-task]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_string_fields[xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx-environment]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_string_fields[xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx-model]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_string_fields[xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx-framework]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_missing_required_field[task]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_missing_required_field[environment]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_missing_required_field[model]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_missing_required_field[framework]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_missing_required_field[date]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_missing_required_field[trajectory]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_string_field_max_length_ok",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_date[2025-10-12T00:00:00]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_date[2025-10-12T00:00:00+00:00]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_date[2025-10-12]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_date[not-a-date]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_date[2025-13-40T00:00:00Z]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_date[20251012]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_date[None]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_date[2999-01-01T00:00:00Z]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_metric_values[metrics0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_metric_values[metrics1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_metric_values[metrics2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_metrics_not_object[metrics0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_metrics_not_object[x]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_metrics_not_object[None]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_metrics_not_object[1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_metrics_empty_key",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_metrics_key_too_long",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_metrics_key_max_length_ok",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_metrics_too_many_entries",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_metrics_max_entries_ok",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_step_not_object",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_json_body",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_body_not_object",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_unsupported_media_type",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_json_with_charset_accepted",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_payload_too_large",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create_and_get::test_invalid_doc_not_stored",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_default_status_finalized_rev_1",
+        "kind": "behavioral",
+        "message": "AssertionError: status/rev not found in {'id': '7a7b006e-c35e-48d1-a481-028eac22294c', 'record': {'date': '2025-10-12T00:00:00Z', 'task': 'cot_math_gsm8k', 'environment': 'local-sim', 'model': 'gpt-x-pro', 'framework': 'my-agent-v2', 'metrics': {'pass': True, 'score': 0.87, 'notes': 'ok'}, 'trajecto",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_create_in_progress_status",
+        "kind": "behavioral",
+        "message": "AssertionError: status/rev not found in {'id': '8ba3fd13-9105-4726-8206-9cfc3702363f', 'record': {'date': '2025-10-12T00:00:00Z', 'task': 'cot_math_gsm8k', 'environment': 'local-sim', 'model': 'gpt-x-pro', 'framework': 'my-agent-v2', 'metrics': {'pass': True, 'score': 0.87, 'notes': 'ok'}, 'trajecto",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_append_success_example",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}'\nassert 404 == 200\n +  where 404 = <conftest.Response object at 0x10b78a930>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_append_reflected_in_get",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}'\nassert 404 == 200\n +  where 404 = <conftest.Response object at 0x10b78b7a0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_append_reflected_in_totals",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}'\nassert 404 == 200\n +  where 404 = <conftest.Response object at 0x10b790770>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_append_multiple_times_rev_increments",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}'\nassert 404 == 200\n +  where 404 = <conftest.Response object at 0x10b793290>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_append_non_assistant_only_keeps_totals",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}'\nassert 404 == 200\n +  where 404 = <conftest.Response object at 0x10b790170>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_append_to_trajectory_without_assistant",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}'\nassert 404 == 200\n +  where 404 = <conftest.Response object at 0x10b791280>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_append_equal_totals_allowed",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}'\nassert 404 == 200\n +  where 404 = <conftest.Response object at 0x10b792870>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_append_running_total_tokens_violation",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\nassert 404 == 422\n +  where 404 = <conftest.Response object at 0x10b8d2060>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_append_running_total_cost_violation",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\nassert 404 == 422\n +  where 404 = <conftest.Response object at 0x10b8d0bf0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_append_running_total_violation_within_batch",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\nassert 404 == 422\n +  where 404 = <conftest.Response object at 0x10b7933b0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_append_invalid_step_fields[bad_step0-steps[1].input_tokens]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\nassert 404 == 422\n +  where 404 = <conftest.Response object at 0x10b791e80>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_append_invalid_step_fields[bad_step1-steps[1].output_tokens]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\nassert 404 == 422\n +  where 404 = <conftest.Response object at 0x10b7911c0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_append_invalid_step_fields[bad_step2-steps[1].cost]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\nassert 404 == 422\n +  where 404 = <conftest.Response object at 0x104d013a0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_append_invalid_step_fields[bad_step3-steps[1].input_tokens]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\nassert 404 == 422\n +  where 404 = <conftest.Response object at 0x10b78b5c0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_append_invalid_step_fields[bad_step4-steps[1].cost]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\nassert 404 == 422\n +  where 404 = <conftest.Response object at 0x10b78a870>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_append_invalid_step_fields[bad_step5-steps[1].role]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\nassert 404 == 422\n +  where 404 = <conftest.Response object at 0x10b791cd0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_append_invalid_step_fields[bad_step6-steps[1].content]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\nassert 404 == 422\n +  where 404 = <conftest.Response object at 0x10b792ba0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_append_step_not_object",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\nassert 404 == 422\n +  where 404 = <conftest.Response object at 0x10b78bc50>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_append_invalid_steps_array[body0]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\nassert 404 == 422\n +  where 404 = <conftest.Response object at 0x10b78af90>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_append_invalid_steps_array[body1]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\nassert 404 == 422\n +  where 404 = <conftest.Response object at 0x10b8d1ac0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_append_invalid_steps_array[body2]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\nassert 404 == 422\n +  where 404 = <conftest.Response object at 0x10b8d2de0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_append_invalid_steps_array[body3]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\nassert 404 == 422\n +  where 404 = <conftest.Response object at 0x10b789a60>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_append_100_steps_ok",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}'\nassert 404 == 200\n +  where 404 = <conftest.Response object at 0x10b790950>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_append_failure_is_atomic_and_keeps_rev",
+        "kind": "behavioral",
+        "message": "assert 404 == 422\n +  where 404 = <conftest.Response object at 0x10b793020>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_append_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_append_missing_if_match",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\nassert 404 == 409\n +  where 404 = <conftest.Response object at 0x10b8d3320>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_append_stale_if_match",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 404 == 200\n +  where 404 = <conftest.Response object at 0x10b8d2090>.status\n +    where <conftest.Response object at 0x10b8d2090> = append(<conftest.Client object at 0x10b8d1580>, '970024cc-9cd2-49ac-8e27-dfc10c888b07', [{'content': 'u', 'cost': None, 'input_tokens': None, 'ou",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_append_future_if_match",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\nassert 404 == 409\n +  where 404 = <conftest.Response object at 0x10b8d3860>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_append_to_finalized_part1_record",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\nassert 404 == 409\n +  where 404 = <conftest.Response object at 0x10b9424b0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_append_unsupported_media_type",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\nassert 404 == 415\n +  where 404 = <conftest.Response object at 0x10b8d3230>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_append_payload_too_large",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\nassert 404 == 413\n +  where 404 = <conftest.Response object at 0x10b7915e0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_finalize_with_metrics_example",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}'\nassert 404 == 200\n +  where 404 = <conftest.Response object at 0x10b7924b0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_finalize_without_body_keeps_metrics",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}'\nassert 404 == 200\n +  where 404 = <conftest.Response object at 0x10b78b080>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_finalize_empty_object_keeps_metrics",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}'\nassert 404 == 200\n +  where 404 = <conftest.Response object at 0x10b940080>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_finalize_metrics_replaced_entirely",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}'\nassert 404 == 200\n +  where 404 = <conftest.Response object at 0x10b941910>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_finalize_shows_in_search",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 404 == 200\n +  where 404 = <conftest.Response object at 0x10b943020>.status\n +    where <conftest.Response object at 0x10b943020> = finalize(<conftest.Client object at 0x10b943e00>, '87420dc3-1b59-443f-8247-7513c943f5a3', 1)",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_finalize_invalid_metrics[metrics0]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\nassert 404 == 422\n +  where 404 = <conftest.Response object at 0x10b941a30>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_finalize_invalid_metrics[metrics1]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\nassert 404 == 422\n +  where 404 = <conftest.Response object at 0x10b9a4440>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_finalize_invalid_metrics[metrics2]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\nassert 404 == 422\n +  where 404 = <conftest.Response object at 0x10b940620>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_finalize_invalid_metrics[metrics3]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\nassert 404 == 422\n +  where 404 = <conftest.Response object at 0x10b940200>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_finalize_invalid_metrics[metrics4]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\nassert 404 == 422\n +  where 404 = <conftest.Response object at 0x10b789700>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_finalize_invalid_metrics[not-an-object]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\nassert 404 == 422\n +  where 404 = <conftest.Response object at 0x10b792e70>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_finalize_assistant_only_at_end_rejected",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\nassert 404 == 422\n +  where 404 = <conftest.Response object at 0x10b8d0290>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_create_in_progress_assistant_at_end_allowed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_append_assistant_at_end_allowed",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}'\nassert 404 == 200\n +  where 404 = <conftest.Response object at 0x10a6a83b0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_finalize_twice",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 404 == 200\n +  where 404 = <conftest.Response object at 0x10b8d2090>.status\n +    where <conftest.Response object at 0x10b8d2090> = finalize(<conftest.Client object at 0x10b8d1b50>, '332e34e1-9e92-4d55-8af7-a5c83cee95c1', 1)",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_finalize_part1_record",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\nassert 404 == 409\n +  where 404 = <conftest.Response object at 0x10b797d70>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_append_after_finalize",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 404 == 200\n +  where 404 = <conftest.Response object at 0x10b8d27b0>.status\n +    where <conftest.Response object at 0x10b8d27b0> = finalize(<conftest.Client object at 0x10b7956a0>, '8d5c3c2d-00b1-483d-82ad-c74389735b44', 1)",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_finalize_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_finalize_missing_if_match",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\nassert 404 == 409\n +  where 404 = <conftest.Response object at 0x10b8d1670>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_finalize_stale_if_match",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 404 == 200\n +  where 404 = <conftest.Response object at 0x10a767320>.status\n +    where <conftest.Response object at 0x10a767320> = append(<conftest.Client object at 0x10b8d18e0>, '17621d0c-4de7-495d-a309-eb9d2f1353af', [{'content': 'u', 'cost': None, 'input_tokens': None, 'ou",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_finalize_unsupported_media_type",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\": {\"code\": \"NOT_FOUND\", \"message\": \"resource not found\", \"field_path\": null}}')\nassert 404 == 415\n +  where 404 = <conftest.Response object at 0x10a767020>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_search_status_filter",
+        "kind": "behavioral",
+        "message": "AssertionError: assert ['9ff4fbfe-0d...61c90fdcb66b'] == ['9ff4fbfe-0d...810fa49032f4']\n  \n  Left contains one more item: 'a4d57838-af9a-4f55-b1c3-61c90fdcb66b'\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mutable_trajectories::test_search_items_reflect_appends",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 404 == 200\n +  where 404 = <conftest.Response object at 0x10a97e690>.status\n +    where <conftest.Response object at 0x10a97e690> = append(<conftest.Client object at 0x10a7668a0>, '598ba535-1a47-4a84-b274-7ae1e8590154', [{'content': 'more', 'cost': 0.005, 'input_tokens': 1, 'o",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_search_and_reports::test_list_empty",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_list_item_shape",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'date': '202...ens': 28, ...} == {'date': '202...ens': 28, ...}\n  \n  Omitting 10 identical items, use -vv to show\n  Right contains 2 more items:\n  {'rev': 1, 'status': 'finalized'}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_search_and_reports::test_sort_date_desc_then_id_asc",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_exact_filters[task]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_exact_filters[environment]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_exact_filters[model]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_exact_filters[framework]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_combined_filters",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_time_range_inclusive_start_exclusive_end",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_q_matches_content_case_insensitive",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_q_matches_non_assistant_content",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_q_matches_task",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_q_does_not_match_other_fields",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_pagination_walk",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_pagination_exact_page_has_null_cursor",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_pagination_with_filter",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_cursor_is_base64_offset_json",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_default_limit_50",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_limit_100_ok",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_invalid_query[params0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_invalid_query[params1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_invalid_query[params2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_invalid_query[params3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_invalid_query[params4]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_invalid_query[params5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_invalid_query[params6]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_invalid_query[params7]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_report_example",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_report_default_ungrouped",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_report_explicit_none",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_report_rounding_three_decimals",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_report_rounding_up",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_report_empty_store",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_report_group_by_dimension_sorted[task]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_report_group_by_dimension_sorted[model]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_report_group_by_dimension_sorted[environment]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_report_window_day",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_report_window_month",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_report_window_week_iso_monday",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_report_window_and_group_sorting",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_report_filters",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_report_sum_cost_full_precision",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_report_invalid_query[params0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_report_invalid_query[params1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_report_invalid_query[params2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_report_invalid_query[params3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search_and_reports::test_report_invalid_query[params4]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/test_create_and_get.py",
+      "tests/acceptance/test_mutable_trajectories.py",
+      "tests/acceptance/test_search_and_reports.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 132,
+    "existing_tests": 133,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 53,
+    "new_passed": 3,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_mutable_trajectories::test_append_100_steps_ok",
+      "test_mutable_trajectories::test_append_after_finalize",
+      "test_mutable_trajectories::test_append_assistant_at_end_allowed",
+      "test_mutable_trajectories::test_append_equal_totals_allowed",
+      "test_mutable_trajectories::test_append_failure_is_atomic_and_keeps_rev",
+      "test_mutable_trajectories::test_append_future_if_match",
+      "test_mutable_trajectories::test_append_invalid_step_fields[bad_step0-steps[1].input_tokens]",
+      "test_mutable_trajectories::test_append_invalid_step_fields[bad_step1-steps[1].output_tokens]",
+      "test_mutable_trajectories::test_append_invalid_step_fields[bad_step2-steps[1].cost]",
+      "test_mutable_trajectories::test_append_invalid_step_fields[bad_step3-steps[1].input_tokens]",
+      "test_mutable_trajectories::test_append_invalid_step_fields[bad_step4-steps[1].cost]",
+      "test_mutable_trajectories::test_append_invalid_step_fields[bad_step5-steps[1].role]",
+      "test_mutable_trajectories::test_append_invalid_step_fields[bad_step6-steps[1].content]",
+      "test_mutable_trajectories::test_append_invalid_steps_array[body0]",
+      "test_mutable_trajectories::test_append_invalid_steps_array[body1]",
+      "test_mutable_trajectories::test_append_invalid_steps_array[body2]",
+      "test_mutable_trajectories::test_append_invalid_steps_array[body3]",
+      "test_mutable_trajectories::test_append_missing_if_match",
+      "test_mutable_trajectories::test_append_multiple_times_rev_increments",
+      "test_mutable_trajectories::test_append_non_assistant_only_keeps_totals",
+      "test_mutable_trajectories::test_append_not_found",
+      "test_mutable_trajectories::test_append_payload_too_large",
+      "test_mutable_trajectories::test_append_reflected_in_get",
+      "test_mutable_trajectories::test_append_reflected_in_totals",
+      "test_mutable_trajectories::test_append_running_total_cost_violation",
+      "test_mutable_trajectories::test_append_running_total_tokens_violation",
+      "test_mutable_trajectories::test_append_running_total_violation_within_batch",
+      "test_mutable_trajectories::test_append_stale_if_match",
+      "test_mutable_trajectories::test_append_step_not_object",
+      "test_mutable_trajectories::test_append_success_example",
+      "test_mutable_trajectories::test_append_to_finalized_part1_record",
+      "test_mutable_trajectories::test_append_to_trajectory_without_assistant",
+      "test_mutable_trajectories::test_append_unsupported_media_type",
+      "test_mutable_trajectories::test_create_in_progress_assistant_at_end_allowed",
+      "test_mutable_trajectories::test_create_in_progress_status",
+      "test_mutable_trajectories::test_default_status_finalized_rev_1",
+      "test_mutable_trajectories::test_finalize_assistant_only_at_end_rejected",
+      "test_mutable_trajectories::test_finalize_empty_object_keeps_metrics",
+      "test_mutable_trajectories::test_finalize_invalid_metrics[metrics0]",
+      "test_mutable_trajectories::test_finalize_invalid_metrics[metrics1]",
+      "test_mutable_trajectories::test_finalize_invalid_metrics[metrics2]",
+      "test_mutable_trajectories::test_finalize_invalid_metrics[metrics3]",
+      "test_mutable_trajectories::test_finalize_invalid_metrics[metrics4]",
+      "test_mutable_trajectories::test_finalize_invalid_metrics[not-an-object]",
+      "test_mutable_trajectories::test_finalize_metrics_replaced_entirely",
+      "test_mutable_trajectories::test_finalize_missing_if_match",
+      "test_mutable_trajectories::test_finalize_not_found",
+      "test_mutable_trajectories::test_finalize_part1_record",
+      "test_mutable_trajectories::test_finalize_shows_in_search",
+      "test_mutable_trajectories::test_finalize_stale_if_match",
+      "test_mutable_trajectories::test_finalize_twice",
+      "test_mutable_trajectories::test_finalize_unsupported_media_type",
+      "test_mutable_trajectories::test_finalize_with_metrics_example",
+      "test_mutable_trajectories::test_finalize_without_body_keeps_metrics",
+      "test_mutable_trajectories::test_search_items_reflect_appends",
+      "test_mutable_trajectories::test_search_status_filter"
+    ],
+    "new_tests": 56,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

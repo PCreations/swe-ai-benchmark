@@ -175,6 +175,15 @@ def _workers(value: str) -> int:
     return n
 
 
+def cmd_tokens(args: argparse.Namespace) -> int:
+    from scb_atdd.report import token_report
+    cfg = _load(args.config)
+    out = token_report(cfg)
+    print((out / "tokens.md").read_text())
+    print(f"token breakdown written to {out} (token_breakdown.csv, token_summary.json, tokens.md; no model call made)")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="scb-atdd", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -219,6 +228,9 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     r.add_argument("--no-quality", action="store_true", help="skip the production-only scb-check pass")
     r.set_defaults(func=cmd_report)
+    tk = sub.add_parser("tokens", help="where tokens, cost and time go, per activity (no model call)")
+    tk.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    tk.set_defaults(func=cmd_tokens)
     return parser
 
 

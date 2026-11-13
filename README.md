@@ -45,7 +45,8 @@ Then pin the CLI version and model in `configs/pilot.yaml` (`claude.cli_version`
 | `uv run scb-atdd calibrate [--workers N]` | No. Runs each reference solution twice in the evaluator; `run` refuses non-deterministic or uncalibrated problems. |
 | `uv run scb-atdd eval` | No. Official evaluation of submitted-but-unevaluated snapshots. |
 | `uv run scb-atdd report` | No. Production-only scb-check, problem-paired statistics, `report.md`/CSV/SVG in `runs/<study>/report/`. |
-| `uv run pytest` | No. 314 model-free tests (fake `claude`; integration tests use the **real** official evaluator). |
+| `uv run scb-atdd tokens` | No. Where tokens, cost and time go, per activity (Read, Write, Edit, thinking, Bash split into test/run/edit/explore/install...), per phase and per checkpoint: `token_breakdown.csv`, `token_summary.json`, `tokens.md` in `runs/<study>/report/` (also produced by `report`). Per-call totals are exact; the split is an estimate. |
+| `uv run pytest` | No. 327 model-free tests (fake `claude`; integration tests use the **real** official evaluator). |
 
 The probes run only if every offline check passes. They use a separate ledger (`runs/_probes/ledger.json`, max 5 per day).
 
@@ -69,6 +70,7 @@ src/scb_atdd/official_eval.py official SCBench evaluator (out of process) + norm
 src/scb_atdd/experiments.py   counterbalanced, seeded schedule
 src/scb_atdd/trajectory.py    checkpoint state machine, resume policy, records
 src/scb_atdd/study.py         plan/dry-run, preflight, run/resume (parallel workers), evaluation-only pass
+src/scb_atdd/tokens.py        per-activity token/cost/time breakdown from the stream-json logs
 src/scb_atdd/qa.py            QA verdict and bug report from the official evaluation (protocol 0.4.0)
 src/scb_atdd/cancel.py        cooperative cancellation of running calls across workers
 src/scb_atdd/acceptance.py    ATDD: sandboxed agent-test runs, RED/GREEN verdicts, allowlist revert, anti-weakening

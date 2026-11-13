@@ -262,4 +262,17 @@ def write_report(cfg: StudyConfig, *, with_quality: bool = True, n_boot: int = 1
                                                      default=list))
     atomic_write_text(out / "strict_by_checkpoint.svg", strict_by_checkpoint_svg(rows))
     atomic_write_text(out / "report.md", render_markdown(cfg, rows, trajs, stats, manifest))
+    token_report(cfg, out)
     return out
+
+
+def token_report(cfg: StudyConfig, out: Path | None = None) -> Path:
+    """Per-activity token, cost and time breakdown (token_breakdown.csv, token_summary.json, tokens.md)."""
+    from scb_atdd import tokens
+    entry = {}
+    try:
+        from scb_atdd.upstream import list_problems
+        entry = {p.name: p.entry_file for p in list_problems(cfg.problems_dir)}
+    except (OSError, KeyError, ValueError):
+        pass
+    return tokens.write_report(study_dir(cfg), out or study_dir(cfg) / "report", entry)

@@ -638,6 +638,15 @@ export async function startCandidateService(input: StartCandidateServiceInput): 
   }
 }
 
+/** T94 (II.2.h) : l'environnement des tests du candidat lancés par le banc
+ *  (mesure de qualité du code) : celui de T78, plus PORT (de développement),
+ *  DATABASE_URL et KAFKA_BROKERS de la trajectoire -- jamais l'environnement
+ *  du banc. */
+export function candidateServiceTestEnv(service: TrajectoryService, source: Readonly<Record<string, string | undefined>> = process.env): NodeJS.ProcessEnv {
+  const s = asService(service)
+  return { ...buildCandidateSessionEnv({ ...source }), PORT: String(s.devPort), DATABASE_URL: s.databaseUrl, KAFKA_BROKERS: s.kafkaBrokers }
+}
+
 /* ═══════════════════════════════════════ 5. le fichier d'environnement */
 
 /** Texte exact de `<espace>/.env` (II.5). */

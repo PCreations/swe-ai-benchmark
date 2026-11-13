@@ -77,11 +77,14 @@ import { buildFLongPilotPrompt, F_LONG_SCENARIO_ID } from './f-long-pilot.js'
 import { restoreWorkspaceFromBase, withMethodInstruction } from './pilot-arms.js'
 import { materializeBackgroundDocs } from './f-platform-background.js'
 import {
+  buildFPlatformNetPilotPrompt,
   buildFPlatformPilotPrompt,
   F_PLATFORM_PERIOD_COUNT,
   F_PLATFORM_SCENARIO_ID,
+  materializeFPlatformNetPeriodDocs,
   materializeFPlatformPeriodDocs,
 } from './f-platform-pilot.js'
+import { prepareCandidateServiceSession, type TrajectoryService } from './candidate-service.js'
 import { PSQL_MAX_BUFFER } from './psql-buffer.js'
 import {
   buildTokenLedger,
@@ -129,6 +132,24 @@ export interface RunPeriodClaudeCliInput {
    *  installe pour la session (II.1 de acceptance/T91.spec.ts). Absent ou
    *  `false` : aucun hook. */
   readonly testHook?: boolean | undefined
+  /** T94 (ADR-027 decision 1) -- trajectoire F-PLATFORM conduite en
+   *  F-PLATFORM-NET (`net: true`) : documents NET de la periode, puis `.env`
+   *  et hook par `prepareCandidateServiceSession` (T93), et prompt NET.
+   *  Absent : F-PLATFORM inchange. */
+  readonly platformNet?: PlatformNetSession | undefined
+}
+
+/** T94 -- ce qu'une session F-PLATFORM-NET recoit du moteur. */
+export interface PlatformNetSession {
+  /** Service provisionne de la trajectoire (T93). */
+  readonly service: TrajectoryService
+}
+
+/** T94 (II.2.b) -- avant chaque session NET (livraison et correction) : les
+ *  documents de la periode, puis `.env` et le hook du bras (T93). */
+function preparePlatformNetSession(workspaceDir: string, periodIndex: number, net: PlatformNetSession, testHook: TestHookInstall | null): void {
+  materializeFPlatformNetPeriodDocs(workspaceDir, periodIndex)
+  prepareCandidateServiceSession({ workspaceDir, service: net.service, testHook })
 }
 
 export interface ClaudeCliCandidate {
@@ -666,8 +687,9 @@ export async function runPeriodOnceClaudeCli(input: RunPeriodClaudeCliInput): Pr
       failure_reason: `${REASON_F_PLATFORM_EXHAUSTED} (P${String(periodIndex)})`,
     }
   }
+  const net = fPlatform ? input.platformNet : undefined
   const prompt = fPlatform
-    ? fPlatformDeliveryPrompt(periodIndex, input.methodInstruction)
+    ? fPlatformDeliveryPrompt(periodIndex, input.methodInstruction, net !== undefined)
     : withMethodInstruction(
         fLong ? buildFLongPilotPrompt(periodIndex) : buildPrompt(await revealedRequirementsForPeriod(scenarioId, periodIndex), periodIndex),
         input.methodInstruction,
@@ -677,13 +699,16 @@ export async function runPeriodOnceClaudeCli(input: RunPeriodClaudeCliInput): Pr
   // est restaure depuis l'archive (et commis), PUIS le moteur ecrit ses
   // documents de la periode comme d'habitude.
   if (firstSession && input.baseArchive !== undefined) restoreWorkspaceFromBase(workspaceDir, input.baseArchive)
-  if (fPlatform) {
+  const testHook = testHookOf(input.candidateWorkspaceRoot, campaignId, input.testHook)
+  if (net !== undefined) {
+    // T94 (II.2.b) : docs NET de la periode, `.env` et hook du bras.
+    preparePlatformNetSession(workspaceDir, periodIndex, net, testHook)
+  } else if (fPlatform) {
     materializeFPlatformPeriodDocs(workspaceDir, periodIndex)
     // T83 (ADR-024 decision 2) : docs/modules/ reecrit et renvoi de docs/spec.md.
     if (input.backgroundBundle !== undefined) materializeBackgroundDocs(workspaceDir, input.backgroundBundle)
   } else if (!fLong) writeProtocolFormVerificationScript(workspaceDir)
   const claudeConfigDir = ensureClaudeConfigDir(input.candidateWorkspaceRoot, campaignId)
-  const testHook = testHookOf(input.candidateWorkspaceRoot, campaignId, input.testHook)
 
   // T78 : `process.env` n'est que la SOURCE des variables admises par la
   // liste blanche de `@bench/agents` ; CLAUDE_CONFIG_DIR est celui de la
@@ -747,8 +772,9 @@ export async function runPeriodOnceClaudeCli(input: RunPeriodClaudeCliInput): Pr
  * methode du bras (T76). UNE seule fonction pour la livraison et pour les
  * sessions de correction de la porte de QA, qui le reprennent octet pour octet.
  */
-export function fPlatformDeliveryPrompt(periodIndex: number, methodInstruction: string | null | undefined): string {
-  return withMethodInstruction(buildFPlatformPilotPrompt(periodIndex), methodInstruction)
+export function fPlatformDeliveryPrompt(periodIndex: number, methodInstruction: string | null | undefined, net = false): string {
+  // T94 : une trajectoire F-PLATFORM-NET recoit le prompt NET de la periode.
+  return withMethodInstruction(net ? buildFPlatformNetPilotPrompt(periodIndex) : buildFPlatformPilotPrompt(periodIndex), methodInstruction)
 }
 
 export interface FPlatformCorrectionSessionInput {
@@ -766,6 +792,9 @@ export interface FPlatformCorrectionSessionInput {
   readonly postgresDatabase?: string | undefined
   /** T91 -- bras `test_hook: true` : le hook est installe pour la correction aussi. */
   readonly testHook?: boolean | undefined
+  /** T94 -- correction d'une periode F-PLATFORM-NET : documents NET, `.env`
+   *  et hook retablis avant la session (II.2.b). */
+  readonly platformNet?: (PlatformNetSession & { readonly periodIndex: number }) | undefined
 }
 
 export interface FPlatformCorrectionSessionOutcome {
@@ -792,6 +821,7 @@ export async function runFPlatformCorrectionSession(input: FPlatformCorrectionSe
   // T89 : meme dossier temporaire propre a la session que la livraison.
   const db = input.postgresDatabase
   const testHook = testHookOf(input.candidateWorkspaceRoot, input.campaignId, input.testHook)
+  if (input.platformNet !== undefined) preparePlatformNetSession(workspaceDir, input.platformNet.periodIndex, input.platformNet, testHook)
   const session = await withSessionTmpDir(workspaceDir, (sessionTmpDir) => {
     const options = { workspaceDir, model: input.model, prompt: input.prompt, effort: input.effort, env: process.env, sessionTmpDir }
     // T90 : meme lanceur que la livraison (stream-json, telemetrie, grand livre).

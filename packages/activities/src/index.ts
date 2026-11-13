@@ -849,3 +849,28 @@ export type {
   StartCandidateServiceInput,
   TrajectoryService,
 } from './candidate-service.js'
+
+/* ── T94 (ADR-027 decision 2) : la porte et la note de controle F-PLATFORM-NET
+   en boite noire, par HTTP et par les topics, avec redemarrages imposes. */
+export {
+  PLATFORM_NET_QA_REPORT_SCHEMA,
+  PLATFORM_NET_RESTARTS_MAX,
+  PLATFORM_NET_SERVICE_START_CLAUSE,
+  controlPlatformNetPeriod,
+  platformNetControlPlan,
+  platformNetControlScores,
+  platformNetQaReportText,
+  platformNetRestartPoints,
+  playPlatformNetControl,
+} from './f-platform-net-gate.js'
+export type {
+  ControlPlatformNetPeriodInput,
+  PlatformNetControlDetail,
+  PlatformNetPlan,
+  PlatformNetQaReportEntry,
+  PlatformNetReportStep,
+  PlatformNetRestartPoint,
+} from './f-platform-net-gate.js'
+export { buildFPlatformNetPilotPrompt, platformNetApiDoc, renderFPlatformNetPeriodDocs } from './f-platform-pilot.js'
+export { platformNetEventsOf } from './f-platform-net-service.js'
+export { candidateServiceTestEnv } from './candidate-service.js'

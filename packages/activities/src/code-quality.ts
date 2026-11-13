@@ -50,6 +50,11 @@ export interface MeasureCodeQualityInput {
   readonly commitSha: string
   /** Délai maximal de `node --test` (ms, défaut 300 s). */
   readonly testTimeoutMs?: number
+  /** T94 (F-PLATFORM-NET, II.2.h de acceptance/T94.spec.ts) : environnement
+   *  EXACT de `node --test` -- les tests du candidat écrivent alors dans SA base
+   *  et SES topics, jamais avec l'environnement du banc. Absent : celui du
+   *  banc, comme avant. */
+  readonly testEnv?: Readonly<Record<string, string | undefined>> | undefined
 }
 
 const SOURCE_EXTENSION = /\.(?:[cm]?js|jsx|[cm]?ts|tsx)$/
@@ -357,7 +362,7 @@ interface TestRun {
 }
 
 /** `node --test` à la racine d'une copie de l'arbre du commit, avec couverture lcov. */
-function runCandidateTests(workspaceDir: string, commitSha: string, timeoutMs: number): TestRun {
+function runCandidateTests(workspaceDir: string, commitSha: string, timeoutMs: number, testEnv?: Readonly<Record<string, string | undefined>>): TestRun {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-quality-'))
   try {
     const tree = path.join(root, 'tree')
@@ -369,7 +374,7 @@ function runCandidateTests(workspaceDir: string, commitSha: string, timeoutMs: n
     })
     execFileSync('tar', ['-x', '-C', tree], { input: archive, stdio: ['pipe', 'ignore', 'pipe'] })
     const lcovFile = path.join(root, 'coverage.lcov')
-    const env: NodeJS.ProcessEnv = { ...process.env }
+    const env: NodeJS.ProcessEnv = { ...(testEnv ?? process.env) }
     delete env['NODE_OPTIONS']
     delete env['NODE_V8_COVERAGE']
     delete env['NODE_TEST_CONTEXT']
@@ -429,7 +434,7 @@ export function measureCodeQuality(input: MeasureCodeQualityInput): CodeQualityM
     }
     if (f.topLevelDecisions > 0) complexities.push(1 + f.topLevelDecisions)
   }
-  const run = runCandidateTests(input.workspaceDir, input.commitSha, input.testTimeoutMs ?? 300_000)
+  const run = runCandidateTests(input.workspaceDir, input.commitSha, input.testTimeoutMs ?? 300_000, input.testEnv)
   let executable = 0
   let executed = 0
   for (const f of analysed) {

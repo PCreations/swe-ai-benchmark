@@ -81,6 +81,7 @@ import { fPlatformXlReport, parseXlCells, type XlCells } from './f-platform-xl-r
 import { lastQaGateTurnCommit, runFPlatformQaGate, type QaGateDelivery } from './f-platform-qa-gate.js'
 import { fPlatformQaReport } from './f-platform-qa-report.js'
 import { fPlatformXlQaReport } from './f-platform-xl-qa-report.js'
+import { provisionTrajectoryService, type TrajectoryService } from './candidate-service.js'
 
 type Json = Record<string, unknown>
 
@@ -137,6 +138,20 @@ interface ConductManifest {
    *  de QA bloquante de chaque periode F-PLATFORM (`./f-platform-qa-gate.ts`).
    *  Absent ou `false` : une session par periode, comportement inchange. */
   readonly qa_gate?: unknown
+  /** AJOUTE par T94 (ADR-027 decision 1) -- optionnel, additif : `true`
+   *  conduit les trajectoires F-PLATFORM en F-PLATFORM-NET (service REST,
+   *  PostgreSQL, Kafka ; porte et note en boite noire). Exige `qa_gate: true`,
+   *  `--provider claude-cli` et un espace vierge a P1. */
+  readonly net?: unknown
+}
+
+/** T94 : `net` valide AVANT toute ecriture et toute session (booleen, ou absent). */
+function parseNet(raw: unknown): boolean {
+  if (raw === undefined || raw === null) return false
+  if (typeof raw !== 'boolean') {
+    throw new Error(`bench pilot-conduct refusé : net=${JSON.stringify(raw)} doit etre un booleen (ADR-027)`)
+  }
+  return raw
 }
 
 /** T86 : `qa_gate` valide AVANT toute ecriture et toute session (booleen, ou absent). */
@@ -153,6 +168,16 @@ interface QaGateContext {
   readonly model: string
   readonly effort: string | undefined
   readonly candidateWorkspaceRoot: string
+  /** T94 : service provisionne de chaque trajectoire F-PLATFORM-NET (null hors `net`). */
+  readonly netServices: ReadonlyMap<string, TrajectoryService> | null
+}
+
+/** T94 : le service F-PLATFORM-NET d'une trajectoire, ou undefined hors `net`. */
+function netServiceOf(ctx: QaGateContext | null, trajectoryKey: string): TrajectoryService | undefined {
+  if (ctx === null || ctx.netServices === null) return undefined
+  const s = ctx.netServices.get(trajectoryKey)
+  if (s === undefined) throw new Error(`bench pilot-conduct : trajectoire F-PLATFORM-NET ${trajectoryKey} sans service provisionne`)
+  return s
 }
 
 /** T83 : le fond d'une campagne -- paquet et racine gelee (chemins absolus). */
@@ -693,6 +718,7 @@ async function scorePersistedUnscoredFPlatformSessions(
         continue
       }
       resetWorkspaceToCommit(session.workspace_dir, session.commit_sha)
+      // Hors porte de QA : jamais F-PLATFORM-NET (`net` exige `qa_gate`).
       await controlFPlatformPilotPeriod({
         postgresDatabase: db,
         trajectoryKey: plan.trajectory_key,
@@ -752,7 +778,11 @@ async function gateAndScoreFPlatformPeriod(
   startPeriod: number,
   background: ConductBackground | null,
 ): Promise<void> {
+  // T94 : trajectoire F-PLATFORM-NET -- porte et note en boite noire.
+  const netService = netServiceOf(ctx, plan.trajectory_key)
+  const net = netService === undefined ? {} : { net: { service: netService } }
   const turns = await runFPlatformQaGate({
+    ...net,
     postgresDatabase: db,
     trajectoryKey: plan.trajectory_key,
     periodIndex,
@@ -782,6 +812,7 @@ async function gateAndScoreFPlatformPeriod(
     usage: turns.flatMap((t) => t.usage),
     rawOutput: green.raw_output,
     rawOutputs: turns.map((t) => t.raw_output),
+    ...net,
     sessionWallMs: walls.length === 0 ? undefined : walls.reduce((a, b) => a + b, 0),
     pairingKey: plan.pairing_key,
     base: baseOfArm(arm, startPeriod),
@@ -810,6 +841,7 @@ async function conductPilotClaudeCli(
   background: ConductBackground | null,
   xlCells: XlCells | null,
   qaGateOn: boolean,
+  netOn = false,
 ): Promise<Readonly<Json>> {
   if (input.live !== true) {
     throw new Error(
@@ -841,7 +873,17 @@ async function conductPilotClaudeCli(
   }
   const candidateWorkspaceRoot = input.candidateWorkspaceRoot
   // T86 (ADR-025) : la porte de QA de chaque periode F-PLATFORM.
-  const qaGate: QaGateContext | null = qaGateOn ? { model: modelName, effort, candidateWorkspaceRoot } : null
+  // T94 (II.2.a) : au demarrage de chaque trajectoire F-PLATFORM-NET, avant sa
+  // premiere session (idempotent a la reprise), sa base et ses topics.
+  let netServices: Map<string, TrajectoryService> | null = null
+  if (netOn) {
+    netServices = new Map()
+    for (const p of plans) {
+      if (p.scenario_id !== F_PLATFORM_SCENARIO_ID) continue
+      netServices.set(p.trajectory_key, await provisionTrajectoryService({ trajectoryId: p.trajectory_key }))
+    }
+  }
+  const qaGate: QaGateContext | null = qaGateOn ? { model: modelName, effort, candidateWorkspaceRoot, netServices } : null
   let interrupted = false
   let totalSoFar = plans.reduce((sum, p) => sum + countClaudeCliPeriods(db, p.trajectory_key), 0)
 
@@ -880,6 +922,8 @@ async function conductPilotClaudeCli(
         methodInstruction: arm?.method_instruction ?? null,
         // T91 (ADR-027 decision 4) : le hook de tests du bras `test_hook`.
         testHook: arm?.test_hook === true,
+        // T94 : F-PLATFORM-NET -- documents NET, `.env`, hook et prompt NET.
+        ...(plan.scenario_id === F_PLATFORM_SCENARIO_ID && netServices !== null ? { platformNet: { service: netServiceOf(qaGate, plan.trajectory_key) as TrajectoryService } } : {}),
         // T82 : premiere periode, et base du bras restauree dans l espace
         // d une trajectoire sans session persistee (jamais a la reprise).
         startPeriod,
@@ -1165,6 +1209,19 @@ export async function conductPilot(input: ConductPilotInput): Promise<Readonly<J
     throw new Error('bench pilot-conduct refusé : qa_gate exige --provider claude-cli')
   }
 
+  // T94 (II.1) : `net` valide AVANT toute ecriture et toute session : porte de
+  // QA, fournisseur claude-cli, espace VIERGE a P1 (ni base de bras, ni
+  // start_period au-dela de 1), et pas de fond (ses flux parlent a candidate.mjs).
+  const net = parseNet(manifest.net)
+  if (net) {
+    if (!qaGate) throw new Error('bench pilot-conduct refusé : net exige qa_gate: true (ADR-027)')
+    if (input.provider !== 'claude-cli') throw new Error('bench pilot-conduct refusé : net exige --provider claude-cli')
+    if (startPeriod !== 1) throw new Error(`bench pilot-conduct refusé : net exige un espace vierge a P1 (start_period=${String(startPeriod)})`)
+    const avecBase = arms.filter((a) => a.base !== undefined).map((a) => a.arm)
+    if (avecBase.length > 0) throw new Error(`bench pilot-conduct refusé : net exige un espace vierge a P1 (base declaree pour ${JSON.stringify(avecBase)})`)
+    if (background !== null) throw new Error('bench pilot-conduct refusé : net est incompatible avec background (flux de fond du protocole candidate.mjs)')
+  }
+
   // T77 (ADR-021 decision 6) : une campagne F-PLATFORM `--live` ne demarre
   // pas sans calibration REUSSIE de l'empreinte de la source de clauses en
   // vigueur dans le registre (BENCH_CALIBRATION_DIR, sinon le registre
@@ -1190,7 +1247,7 @@ export async function conductPilot(input: ConductPilotInput): Promise<Readonly<J
   // reel ci-dessous (voir l'en-tete de ./run-period-claude-cli.ts) — c'est ce
   // qui rend A5 (fournisseur factice inchange) vrai PAR CONSTRUCTION.
   if (input.provider === 'claude-cli') {
-    return conductPilotClaudeCli(input, manifest, plans, effort, arms, startPeriod, background, xlCells, qaGate)
+    return conductPilotClaudeCli(input, manifest, plans, effort, arms, startPeriod, background, xlCells, qaGate, net)
   }
 
   const dsn = dsnFor(db)

@@ -161,6 +161,19 @@ function evenements(op: PlatformNetOperation, tenant: string, step: PlatformStep
   throw new Error(`F-PLATFORM-NET : événement ${op.evenement} de ${op.operation} sans forme connue`)
 }
 
+/** T94 : les événements qu'une opération réussie publie (suffixe du topic,
+ *  clé, en-têtes, valeur), tels que le modèle servi les publie. La porte NET
+ *  s'en sert comme messages attendus. */
+export function platformNetEventsOf(
+  op: PlatformNetOperation,
+  tenant: string,
+  step: PlatformStep,
+  reponse: Json,
+  correlation: string,
+): Array<{ readonly topic: string; readonly key: string; readonly headers: Readonly<Record<string, string>>; readonly value: unknown }> {
+  return evenements(op, tenant, step, reponse, correlation).map((m) => ({ topic: m.topic, key: m.key, headers: m.headers, value: m.value }))
+}
+
 function correspondreChemin(modele: string, chemin: string): Record<string, string> | null {
   const a = modele.split('/')
   const b = chemin.split('/')

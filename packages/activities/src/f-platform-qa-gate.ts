@@ -37,6 +37,11 @@
 //   REPRISE     (T79) les tours persistés sont gardés ; l'espace est remis sur
 //               le commit du dernier tour persisté, et la boucle reprend au
 //               premier tour non persisté.
+//   NET         (T94) avec `net`, le contrôle est celui de F-PLATFORM-NET, en
+//               boîte noire par HTTP et par les topics, avec redémarrages
+//               (`./f-platform-net-gate.ts`), même graine de QA ; le rapport
+//               est `bench.platform-net.qa_report/1` ; la correction reçoit le
+//               prompt NET, les documents NET, `.env` et le hook.
 // ─────────────────────────────────────────────────────────────────────────────
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
@@ -59,6 +64,8 @@ import {
 import { fPlatformTokensOf } from './f-platform-pilot-run.js'
 import { readFrozenBackgroundFlows, replayBackgroundFlows, type BackgroundDivergence } from './f-platform-background.js'
 import { fPlatformDeliveryPrompt, runFPlatformCorrectionSession } from './run-period-claude-cli.js'
+import type { TrajectoryService } from './candidate-service.js'
+import { controlPlatformNetPeriod, platformNetQaReportText } from './f-platform-net-gate.js'
 
 type Json = Record<string, unknown>
 
@@ -415,6 +422,8 @@ export interface RunFPlatformQaGateInput {
   readonly deliveryWallMs?: number | undefined
   /** Reprise (T79) : l'espace est d'abord remis sur le commit du dernier tour persisté. */
   readonly resume: boolean
+  /** T94 -- trajectoire F-PLATFORM-NET : le service provisionné de la trajectoire. */
+  readonly net?: { readonly service: TrajectoryService } | undefined
 }
 
 /**
@@ -450,14 +459,25 @@ export async function runFPlatformQaGate(input: RunFPlatformQaGateInput): Promis
   let last = turns[turns.length - 1] as QaGateTurn
   if (input.resume) resetWorkspaceToCommit(workspaceDir, last.commit_sha)
 
+  const net = input.net
   for (;;) {
     removeReport(workspaceDir)
-    const control = await controlFPlatformQaGate({
-      workspaceDir,
-      periodIndex: n,
-      seed,
-      ...(input.backgroundFlowsRoot !== undefined ? { backgroundFlowsRoot: input.backgroundFlowsRoot } : {}),
-    })
+    // T94 : F-PLATFORM-NET -- contrôle par HTTP et par les topics, avec redémarrages.
+    const control: { readonly red: readonly string[]; readonly write: (turn: number) => void } =
+      net !== undefined
+        ? await controlPlatformNetPeriod({ workspaceDir, service: net.service, periodIndex: n, seed }).then((c) => ({
+            red: c.red,
+            write: (turn: number): void => {
+              excludeReportFromGit(workspaceDir)
+              fs.writeFileSync(path.join(workspaceDir, QA_REPORT_FILENAME), platformNetQaReportText(n, turn, c.entries))
+            },
+          }))
+        : await controlFPlatformQaGate({
+            workspaceDir,
+            periodIndex: n,
+            seed,
+            ...(input.backgroundFlowsRoot !== undefined ? { backgroundFlowsRoot: input.backgroundFlowsRoot } : {}),
+          }).then((c) => ({ red: c.red, write: (turn: number): void => writeReport(workspaceDir, n, turn, c) }))
     if (control.red.length === 0) {
       removeReport(workspaceDir)
       return turns
@@ -468,17 +488,18 @@ export async function runFPlatformQaGate(input: RunFPlatformQaGateInput): Promis
         `bench pilot-conduct : porte de QA — ${input.trajectoryKey} P${nn(n)} : correction ${String(turn)} (au-delà de ${String(QA_GATE_WATCH_THRESHOLD)}), clauses rouges ${JSON.stringify(control.red)}\n`,
       )
     }
-    writeReport(workspaceDir, n, turn, control)
+    control.write(turn)
     const startedAt = Date.now()
     const session = await runFPlatformCorrectionSession({
       campaignId: input.trajectoryKey,
       candidateWorkspaceRoot: input.candidateWorkspaceRoot,
       model: input.model,
       effort: input.effort,
-      prompt: `${fPlatformDeliveryPrompt(n, input.methodInstruction)}${QA_CORRECTION_PROMPT_SUFFIX}`,
+      prompt: `${fPlatformDeliveryPrompt(n, input.methodInstruction, net !== undefined)}${QA_CORRECTION_PROMPT_SUFFIX}`,
       commitMessage: `claude-cli period ${String(n)} qa turn ${String(turn)}`,
       postgresDatabase: db,
       testHook: input.testHook === true,
+      ...(net !== undefined ? { platformNet: { service: net.service, periodIndex: n } } : {}),
     })
     if (!session.ok) {
       throw new Error(

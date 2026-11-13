@@ -49,6 +49,8 @@ import { F_PLATFORM_SCENARIO_ID } from './f-platform-pilot.js'
 import { empiricalInverseQuantileInterval, pairedDraws, ratioOfMeans } from './paired-resampling.js'
 import { comparedArms, extractBaseArchive, sha256OfFile, type PilotArm } from './pilot-arms.js'
 import { readFrozenBackgroundFlows, replayBackgroundFlows, type BackgroundScore } from './f-platform-background.js'
+import { candidateServiceTestEnv, resetTrajectoryService, type TrajectoryService } from './candidate-service.js'
+import { platformNetControlScores, playPlatformNetControl } from './f-platform-net-gate.js'
 
 type Json = Record<string, unknown>
 
@@ -268,6 +270,11 @@ export interface ControlFPlatformPilotPeriodInput {
    *  Presente, chaque flux est rejoue contre le candidat du commit apres la
    *  notation F-PLATFORM et la note de fond est persistee. */
   readonly backgroundFlowsRoot?: string | undefined
+  /** T94 (II.2.g) -- trajectoire F-PLATFORM-NET : la note est le controle en
+   *  boite noire (HTTP et topics, redemarrages) du plan de la graine de
+   *  controle contre le service de la trajectoire ; apres la note, base et
+   *  topics sont remis a zero et le service est arrete. */
+  readonly net?: { readonly service: TrajectoryService } | undefined
 }
 
 /** T82 : ligne de base de chaque trajectoire partie d'une base -- jamais une
@@ -352,23 +359,36 @@ export async function controlFPlatformPilotPeriod(input: ControlFPlatformPilotPe
   const seed = fPlatformSeedOf(input.pairingKey)
   const candidateCommand = [process.execPath, path.join(input.workspaceDir, CANDIDATE_ENTRYPOINT_FILENAME)]
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-f-platform-pilot-'))
+  const net = input.net
   try {
-    const targeted = await scorePlatformTargeted({
-      period: n,
-      seed,
-      candidateCommand,
-      benchDataDir: path.join(scratch, 'targeted'),
-      postgresDatabase: db,
-      cwd: input.workspaceDir,
-    })
-    const differential = await scorePlatformDifferential({
-      period: n,
-      seed,
-      candidateCommand,
-      benchDataDir: path.join(scratch, 'differential'),
-      postgresDatabase: db,
-      cwd: input.workspaceDir,
-    })
+    // T94 (II.2.g) : F-PLATFORM-NET -- le plan de la graine de controle, joue
+    // en boite noire contre le commit du dernier tour ; puis remise a zero.
+    // La remise a zero suit aussi la mesure de qualite du code, dont les tests
+    // du candidat ecrivent dans sa base (finally, plus bas).
+    const netScores =
+      net === undefined ? null : platformNetControlScores(await playPlatformNetControl({ workspaceDir: input.workspaceDir, service: net.service, periodIndex: n, seed }))
+    const targeted =
+      netScores !== null
+        ? { clauses: netScores.targeted }
+        : await scorePlatformTargeted({
+            period: n,
+            seed,
+            candidateCommand,
+            benchDataDir: path.join(scratch, 'targeted'),
+            postgresDatabase: db,
+            cwd: input.workspaceDir,
+          })
+    const differential =
+      netScores !== null
+        ? netScores.differential
+        : await scorePlatformDifferential({
+            period: n,
+            seed,
+            candidateCommand,
+            benchDataDir: path.join(scratch, 'differential'),
+            postgresDatabase: db,
+            cwd: input.workspaceDir,
+          })
     const satisfiedBefore = new Set<string>()
     // T82 : pour une trajectoire partie d'une base, ce que la base satisfait
     // a la periode precedant son depart compte comme satisfait auparavant --
@@ -415,11 +435,19 @@ export async function controlFPlatformPilotPeriod(input: ControlFPlatformPilotPe
       turns: counts.turns,
       duration_ms: counts.duration_ms ?? input.sessionWallMs ?? null,
       cost_usd: counts.cost_usd,
-      code_quality: measureCodeQuality({ workspaceDir: input.workspaceDir, commitSha: input.commitSha }),
+      code_quality: measureCodeQuality({
+        workspaceDir: input.workspaceDir,
+        commitSha: input.commitSha,
+        // T94 (II.2.h) : les tests du candidat recoivent sa base et ses topics.
+        ...(net !== undefined ? { testEnv: candidateServiceTestEnv(net.service) } : {}),
+      }),
       background,
     })
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true })
+    // T94 (II.2.g) : apres la note, base et topics de la trajectoire remis a
+    // zero (le service est deja arrete par le controle).
+    if (net !== undefined) await resetTrajectoryService(net.service)
   }
 }
 

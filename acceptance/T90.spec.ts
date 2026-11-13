@@ -60,7 +60,8 @@
  * 1. LANCEMENT. Chaque session `claude -p` du candidat recoit, a la place de
  *    `--output-format json`, `--output-format stream-json` et `--verbose` (une
  *    fois chacun, n'importe ou apres le prompt) ; rien d'autre ne change dans
- *    l'argv.
+ *    l'argv, hors l'ajout de `Task` a la valeur de `--allowedTools` par T91
+ *    (ADR-027 decision 5, evolution tracee : III.A3).
  *    ENVIRONNEMENT : celui de la session reste EXACTEMENT celui qu'elle recoit
  *    sans T90 (liste blanche de T78, TMPDIR/TMP/TEMP et CLAUDE_CONFIG_DIR de
  *    T78/T89) : AUCUNE variable en plus, en moins ou changee, OTEL compris —
@@ -234,7 +235,12 @@
  *        tables ; les trois codes sont distincts. Puis, pour TOUTES les
  *        sessions (E1, E2, P1-P3) : argv = argv enregistre sans T90 pour sa
  *        periode, a la valeur de `--output-format` et a `--verbose` pres,
- *        avec `stream-json` et un seul `--verbose` ; environnement = EXACTEMENT
+ *        avec `stream-json` et un seul `--verbose` (EVOLUTION TRACEE PAR
+ *        ADR-027 decision 5 / T91 : la valeur de `--allowedTools` est comparee
+ *        apres retrait d'UNE occurrence de `Task`, que T91 ajoute a la liste
+ *        explicite des outils de toute session ; c'est la seule difference
+ *        admise en plus, un second `Task` ou tout autre outil reste un ecart) ;
+ *        environnement = EXACTEMENT
  *        celui de la liste blanche de T78 sur l'environnement de `bench
  *        pilot-conduct` (noms ET empreintes des valeurs), plus TMPDIR, TMP,
  *        TEMP et CLAUDE_CONFIG_DIR (valeurs propres a la session, T78/T89), et
@@ -1142,6 +1148,15 @@ describe('T90 — le grand livre des jetons de chaque session du candidat', () =
           out.push(a);
           if (a === '--output-format') {
             out.push('<format>');
+            i += 1;
+          } else if (a === '--allowedTools' && i + 1 < argv.length) {
+            // EVOLUTION TRACEE (ADR-027 decision 5, T91 II.7) : l'ajout EXACT de
+            // `Task` (une occurrence) a la liste d'outils est la seule difference
+            // admise ; toute autre difference de la valeur reste un ecart.
+            const outils = (argv[i + 1] as string).split(',');
+            const k = outils.indexOf('Task');
+            if (k >= 0) outils.splice(k, 1);
+            out.push(outils.join(','));
             i += 1;
           }
         }

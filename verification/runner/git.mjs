@@ -84,6 +84,11 @@ function branchNameFromDetachedHead() {
   if (locals.length === 1) return locals[0]
   const remotes = stripped('refs/remotes/origin/').filter((r) => r !== 'HEAD')
   if (locals.length === 0 && remotes.length === 1) return remotes[0]
+  // Plusieurs branches locales au meme commit — typiquement la branche d'un
+  // worktree d'agent (`worktree-agent-*`, jamais poussee) a cote de la branche
+  // de travail. Est univoque la seule locale qui existe aussi sur origin.
+  const pushed = locals.filter((l) => remotes.includes(l))
+  if (locals.length > 1 && pushed.length === 1) return pushed[0]
   throw new Error(
     `HEAD detachee a ${sha.slice(0, 12)} sans branche de travail univoque ` +
       `(locales=${JSON.stringify(locals)} distantes=${JSON.stringify(remotes)}) — ` +

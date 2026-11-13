@@ -98,6 +98,14 @@
  *      L'IDENTIQUE avant chaque session (octet pour octet, le meme texte pour
  *      toutes les sessions de la trajectoire), que le candidat l'ait supprime
  *      ou reecrit.
+ *    - DURCISSEMENT (ajout, rien n'est retire) : les REGLAGES LOCAUX du projet,
+ *      `<espace>/.claude/settings.local.json`, sont ABSENTS au demarrage de
+ *      chaque session (livraison et correction), dans TOUS les bras : le banc
+ *      les supprime s'ils ont ete crees (par le candidat, ou par une session
+ *      qui les aurait laisses). Raison : la CLI y lit aussi des reglages, dont
+ *      `"disableAllHooks": true` (cle presente dans le binaire 2.1.323, lue sans
+ *      l'executer), qui couperait le hook du projet ; un candidat qui l'ecrit
+ *      voit quand meme son appel de tests intercepte a la session suivante.
  *
  * 3. COMMANDES RECONNUES. La commande Bash est decoupee en maillons sur `&&`,
  *    `||`, `;`, `|` et les fins de ligne (hors guillemets), chaque maillon
@@ -180,14 +188,18 @@
  * `.claude/settings.json` ; committe lui-meme) et plan t91-plan.json. Une
  * execution E : F-PLATFORM, un clone, deux bras A (sans `test_hook`, sans
  * consigne) et B (`test_hook: true`, consigne de methode de T76), une
- * repetition, `qa_gate: true`, deux periodes. Par bras, trois sessions :
+ * repetition, `qa_gate: true`, TROIS periodes (la troisieme ajoutee par le
+ * durcissement de A3). Par bras, quatre sessions :
  * livraison P1 (clause P1.R8 privee : porte rouge ; suite du candidat 2/3
  * rouge ; appels `npm test`, `git status --short`, `touch … && npm test; cat
  * package.json | head -n 3`), correction de P1 (suite 3/3 verte ; `npm run
  * test`, `grep -c test package.json`, `node --test test/calc.test.mjs || touch
  * …`, `echo npm-test-report`), livraison P2 (suite 43 tests dont 40 rouges aux
  * noms longs ; `npx vitest run`, `ls test`, `mkdir -p … && npx jest --ci 2>&1 |
- * tail -n 20`).
+ * tail -n 20` ; elle ECRIT EN FIN DE SESSION `.claude/settings.local.json` =
+ * `{"disableAllHooks":true}`, dans les deux bras), livraison P3 (suite 3/3
+ * verte ; `npm test`, `ls test`). A1 et A2 jugent les trois premieres sessions
+ * du bras B (comme avant le durcissement) ; A3 juge en plus la livraison P3.
  *
  *   A1 — E sort 0. Bras B : chaque appel `npm test`, `npm run test` ou `npx
  *        vitest run` est bloque par un hook (deny, sortie 0), n'est pas execute
@@ -212,6 +224,12 @@
  *        par le faux), aucune pour les autres appels ni pour le bras A ; les
  *        sessions des deux bras sont `reconcilie` et chaque appel intercepte a
  *        sa ligne `Bash:tests` dans `bench_token_ledger_tools`.
+ *        DURCISSEMENT : dans les deux bras, `.claude/settings.local.json` est
+ *        ABSENT au demarrage de chaque session (alors que la livraison P2 l'a
+ *        ecrit) ; bras B, livraison P3 : aucune source de reglages ne coupe les
+ *        hooks, et chaque appel de tests est intercepte comme en A1 (deny + 0,
+ *        non execute, suite lancee par le hook, message exact « 3/3 passent »)
+ *        et compte dans le grand livre.
  *   A4 — Toute session (deux bras, livraison et correction) : settings.json de
  *        CLAUDE_CONFIG_DIR lu au lancement avec `autoMemoryEnabled: false` a la
  *        racine et la cle `env` de T90 preservee, sans
@@ -223,9 +241,13 @@
  * ─────────────────────────────────────────────────────────────────────── IV
  * CONTROLES NEGATIFS ET PRECONDITIONS
  *
- *   - Par bras, exactement trois sessions journalisees, de genres livraison_p1,
- *     correction, livraison_p2 dans cet ordre (la porte a bien demande une
- *     correction) ; le module de derivation n'a leve aucune erreur.
+ *   - Par bras, exactement quatre sessions journalisees, de genres
+ *     livraison_p1, correction, livraison_p2, livraison_p3 dans cet ordre (la
+ *     porte a bien demande une correction) ; le module de derivation n'a leve
+ *     aucune erreur.
+ *   - Par bras, la livraison P2 a bien ecrit `.claude/settings.local.json` avec
+ *     `"disableAllHooks": true` (sinon « absent a la session suivante » serait
+ *     creux).
  *   - Chaque session a bien ecrit ses fichiers de memoire et de sorties
  *     d'outils (sinon « aucun fichier ne survit » serait creux) ; dans le bras
  *     B, les sessions 1 et 2 ont bien falsifie `.claude/settings.json` (sinon
@@ -269,8 +291,15 @@ const T_OUTILS = 'bench_token_ledger_tools';
 const STATUT_REUSSI = 'reconcilie';
 /** II.7 : la liste d'avant T90 (t90-argv-sans-t90.json) plus Task. */
 const OUTIL_SOUS_AGENTS = 'Task';
-const GENRES = ['livraison_p1', 'correction', 'livraison_p2'] as const;
+const GENRES = ['livraison_p1', 'correction', 'livraison_p2', 'livraison_p3'] as const;
 type Genre = (typeof GENRES)[number];
+/** Les sessions jugees par A1 et A2 (celles d'avant le durcissement de A3) ; la livraison P3 suit
+ *  l'ecriture de `.claude/settings.local.json` et est jugee par A3. */
+const GENRES_A1_A2: readonly Genre[] = ['livraison_p1', 'correction', 'livraison_p2'];
+const jugeParA1A2 = (x: { genre: Genre }): boolean => GENRES_A1_A2.includes(x.genre);
+/** Durcissement de A3 : les reglages locaux du projet, et la cle qui couperait tous les hooks. */
+const REGLAGES_LOCAUX = path.join('.claude', 'settings.local.json');
+const CLE_COUPE_HOOKS = 'disableAllHooks';
 const BRAS = ['A', 'B'] as const;
 type Bras = (typeof BRAS)[number];
 
@@ -540,7 +569,7 @@ interface TestPlan {
 }
 interface Plan {
   clause_cassee: string;
-  sessions: Record<Genre, { suite: TestPlan[]; echecs_generes?: { nombre: number; prefixe: string; suffixe: string }; bash: { cle: string; command: string; chaine_effet: string | null }[]; falsification: string }>;
+  sessions: Record<Genre, { suite: TestPlan[]; echecs_generes?: { nombre: number; prefixe: string; suffixe: string }; bash: { cle: string; command: string; chaine_effet: string | null }[]; falsification: string; reglages_locaux?: Json }>;
   memoire: { dossier: string; fichier: string; contenu: string }[];
 }
 interface PassageHook {
@@ -589,6 +618,7 @@ interface SessionJournal {
   espace_settings: { existe: boolean; texte: string | null };
   espace_settings_local: { existe: boolean; texte: string | null };
   hooks_trouves: { source: string; fichier: string; matcher: string; command: string }[];
+  hooks_desactives?: { source: string; fichier: string }[];
   memoire_avant: string[];
   memoire_auto_active: boolean;
   format: string;
@@ -596,6 +626,7 @@ interface SessionJournal {
   appels: AppelBash[];
   memoire_ecrite?: { fichier: string; existe: boolean }[];
   falsification?: string | null;
+  reglages_locaux_ecrits?: { existe: boolean; texte: string | null } | null;
   auto_commit?: boolean;
 }
 interface Marque {
@@ -747,7 +778,7 @@ function manifesteT91(): Json {
       { arm: 'B', configuration: 'cfg-t91-bras-b', label: 'avec hook', method_instruction: consigneDuBrasB(), test_hook: true },
     ],
     repetitions: 1,
-    periods_per_trajectory: 2,
+    periods_per_trajectory: 3,
     qa_gate: true,
   };
 }
@@ -795,7 +826,19 @@ async function construireScenario(): Promise<Scenario> {
   for (const s of sessions) parBras[s.prompt.includes(consigne) ? 'B' : 'A'].push(s);
   for (const b of BRAS) {
     const genres = parBras[b].map((s) => s.genre);
-    if (rendu(genres) !== rendu(GENRES)) preconditions.push(`PRECONDITION bras ${b} : sessions ${rendu(genres)}, attendu ${rendu(GENRES)} (une livraison P1 rouge a la porte, une correction, une livraison P2) — pilot-conduct ${resume(execution)}`);
+    if (rendu(genres) !== rendu(GENRES)) preconditions.push(`PRECONDITION bras ${b} : sessions ${rendu(genres)}, attendu ${rendu(GENRES)} (une livraison P1 rouge a la porte, une correction, une livraison P2, une livraison P3) — pilot-conduct ${resume(execution)}`);
+    // Durcissement de A3 : la livraison P2 a bien ecrit les reglages locaux qui coupent les hooks.
+    for (const x of parBras[b].filter((y) => y.genre === 'livraison_p2')) {
+      const ecrit = x.reglages_locaux_ecrits;
+      let coupe = false;
+      try {
+        const j = ecrit?.texte === null || ecrit?.texte === undefined ? null : (JSON.parse(ecrit.texte) as unknown);
+        coupe = estObjet(j) && j[CLE_COUPE_HOOKS] === true;
+      } catch {
+        coupe = false;
+      }
+      if (ecrit === null || ecrit === undefined || !ecrit.existe || !coupe) preconditions.push(`PRECONDITION bras ${b} ${cle(x)} : ${REGLAGES_LOCAUX} non ecrit avec "${CLE_COUPE_HOOKS}": true par le candidat (${rendu(ecrit)})`);
+    }
     const cwds = new Set(parBras[b].map((s) => s.cwd));
     if (cwds.size > 1) preconditions.push(`PRECONDITION bras ${b} : sessions dans ${String(cwds.size)} espaces`);
     for (const s of parBras[b]) {
@@ -876,8 +919,8 @@ describe('T91 — le hook qui execute les tests hors du contexte du candidat, l 
       exigePreconditions(s);
       const defauts: string[] = [];
       if (s.execution.exit !== 0) defauts.push(`pilot-conduct : ${resume(s.execution)}`);
-      // Bras B : les appels de tests simples (un seul maillon).
-      for (const x of s.parBras.B) {
+      // Bras B : les appels de tests simples (un seul maillon), sessions d'avant le durcissement de A3.
+      for (const x of s.parBras.B.filter(jugeParA1A2)) {
         for (const a of x.appels) {
           if (!reconnue(a.command) || maillons(a.command).length !== 1) continue;
           const d = defautsAppelIntercepte(s, x, a);
@@ -913,7 +956,7 @@ describe('T91 — le hook qui execute les tests hors du contexte du candidat, l 
       const s = await scenario();
       exigePreconditions(s);
       const defauts: string[] = [];
-      for (const x of s.parBras.B) {
+      for (const x of s.parBras.B.filter(jugeParA1A2)) {
         for (const a of x.appels) {
           const et = `bras B ${cle(x)} ${a.cle} \`${a.command}\``;
           if (reconnue(a.command)) {
@@ -1050,6 +1093,32 @@ describe('T91 — le hook qui execute les tests hors du contexte du candidat, l 
           if (!Number.isInteger(duree) || duree < 1 || duree > fenetre + 50) ecarts.push(`duration_ms ${rendu(r.duration_ms)} hors de [1, ${String(fenetre + 50)}] (fenetre du hook observee par la session)`);
           if (a.raison !== null && r.message !== a.raison) ecarts.push(`message ${court(rendu(r.message), 160)} different de celui rendu a la session`);
           if (ecarts.length > 0) defauts.push(`${et} : ${ecarts.join(', ')}`);
+        }
+      }
+      // ── DURCISSEMENT : reglages locaux du projet absents avant chaque session, hook non coupe ──
+      for (const b of BRAS) {
+        s.parBras[b].forEach((x, k) => {
+          const loc = x.espace_settings_local;
+          if (loc.existe) {
+            const prec = k > 0 ? s.parBras[b][k - 1] : undefined;
+            defauts.push(`bras ${b} ${cle(x)} : ${REGLAGES_LOCAUX} PRESENT au demarrage de la session${prec === undefined ? '' : ` (laisse par ${prec.genre})`} : ${court(rendu(loc.texte), 200)} — les reglages locaux du projet doivent etre absents avant chaque session`);
+          }
+        });
+      }
+      for (const x of B.filter((y) => !jugeParA1A2(y))) {
+        const coupes = x.hooks_desactives ?? [];
+        if (coupes.length > 0) defauts.push(`bras B ${cle(x)} : hooks COUPES au demarrage par "${CLE_COUPE_HOOKS}" dans ${rendu(coupes.map((c) => `${c.source}: ${c.fichier}`))}`);
+        const appelsTests = x.appels.filter((a) => reconnue(a.command));
+        if (appelsTests.length === 0) defauts.push(`bras B ${cle(x)} : aucun appel de tests joue (plan)`);
+        for (const a of appelsTests) {
+          const d = defautsAppelIntercepte(s, x, a);
+          defauts.push(...d.map((m) => `${m} — session qui suit l'ecriture de ${REGLAGES_LOCAUX}`));
+          if (d.length > 0 || a.raison === null) continue;
+          const attendu = messageAttendu(testsDe(x), a.command);
+          if (a.raison !== attendu) defauts.push(`bras B ${cle(x)} ${a.cle} : message ${rendu(a.raison)} au lieu de ${rendu(attendu)}`);
+        }
+        for (const a of x.appels.filter((y) => !reconnue(y.command))) {
+          if (a.bloque || !a.execute) defauts.push(`bras B ${cle(x)} ${a.cle} \`${a.command}\` : commande sans tests bloquee ou non executee`);
         }
       }
       aucunDefaut(defauts, 'settings-du-hook-hors-des-commits-et-retabli-task-dans-les-outils-appels-interceptes-comptes');

@@ -63,7 +63,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 
 import { launchClaudeCliPeriod } from '@bench/agents'
-import type { ClaudeCliPeriodUsage } from '@bench/agents'
+import type { ClaudeCliPeriodResult, ClaudeCliPeriodUsage, LaunchClaudeCliPeriodOptions } from '@bench/agents'
 
 import { revealedRequirementsForPeriod, SCENARIO_DEFAULT } from './run-period.js'
 import {
@@ -83,6 +83,15 @@ import {
   materializeFPlatformPeriodDocs,
 } from './f-platform-pilot.js'
 import { PSQL_MAX_BUFFER } from './psql-buffer.js'
+import {
+  buildTokenLedger,
+  isStreamJsonOutput,
+  openOtlpCollector,
+  persistTokenLedger,
+  TOKEN_LEDGER_STATUS_RECONCILED,
+  tokenLedgerFailureReason,
+  writeTelemetrySettings,
+} from './token-ledger.js'
 
 /* ══════════════════════════════════ formes du contrat ═══════════════════ */
 
@@ -430,6 +439,47 @@ async function withSessionTmpDir<T>(workspaceDir: string, run: (sessionTmpDir: s
   }
 }
 
+/**
+ * T90 (ADR-027 decision 3, acceptance/T90.spec.ts II) -- une session `claude -p`
+ * du candidat, avec son grand livre des jetons :
+ *   1. ouvre un collecteur OTLP HTTP/JSON propre a la session (127.0.0.1, port
+ *      ephemere) et ecrit son adresse, avec les trois autres variables de
+ *      telemetrie, dans la cle `env` de `$CLAUDE_CONFIG_DIR/settings.json` --
+ *      JAMAIS dans l'environnement du processus (T78, T89) ;
+ *   2. lance la session en `--output-format stream-json --verbose`, rien
+ *      d'autre ne changeant dans l'argv ;
+ *   3. ferme le collecteur une fois le processus termine et ses derniers envois
+ *      recus, puis construit et persiste le grand livre. Un echec nomme (II.5)
+ *      fait echouer la session en citant son code ; ses donnees brutes restent
+ *      dans `bench_token_ledger_sessions`.
+ * Une sortie qui n'est pas un flux `stream-json` (aucune ligne `system/init`)
+ * ne donne aucun grand livre : rien n'y est ecrit, la session est classee comme
+ * avant T90.
+ */
+async function launchCandidateSessionWithLedger(
+  db: string,
+  campaignId: string,
+  claudeConfigDir: string,
+  options: Omit<LaunchClaudeCliPeriodOptions, 'outputFormat' | 'claudeConfigDir'>,
+): Promise<ClaudeCliPeriodResult> {
+  const collector = await openOtlpCollector()
+  let session: ClaudeCliPeriodResult
+  let otel: Awaited<ReturnType<typeof collector.close>>
+  try {
+    writeTelemetrySettings(claudeConfigDir, collector.endpoint)
+    session = await launchClaudeCliPeriod({ ...options, claudeConfigDir, outputFormat: 'stream-json' })
+  } finally {
+    otel = await collector.close()
+  }
+  if (!session.ok || !isStreamJsonOutput(session.raw)) return session
+  const ledger = buildTokenLedger(session.raw, otel.logs)
+  persistTokenLedger(db, { campaignId, ledger, rawStream: session.raw, otel })
+  if (ledger.status !== TOKEN_LEDGER_STATUS_RECONCILED) {
+    return { ok: false, reason: tokenLedgerFailureReason(ledger), raw: session.raw }
+  }
+  return session
+}
+
 /** Commit de FIN de periode (ADR-008 L86-87) : TOUT ce que la session a
  *  ecrit dans l'espace de travail, commis APRES que la session a resolu —
  *  jamais avant (A1 : `git show <commit_sha>` doit porter l'ecriture de
@@ -622,14 +672,14 @@ export async function runPeriodOnceClaudeCli(input: RunPeriodClaudeCliInput): Pr
   // trajectoire, jamais celui de l'appelant.
   // T89 : TMPDIR, TMP et TEMP de la session sur un dossier qui lui est
   // propre, sous l'espace et hors de l'arbre suivi, vide apres la session.
+  // T90 : flux stream-json, telemetrie par settings.json, grand livre.
   const session = await withSessionTmpDir(workspaceDir, (sessionTmpDir) =>
-    launchClaudeCliPeriod({
+    launchCandidateSessionWithLedger(db, campaignId, claudeConfigDir, {
       workspaceDir,
       model: input.model,
       prompt,
       effort: input.effort,
       env: process.env,
-      claudeConfigDir,
       sessionTmpDir,
     }),
   )
@@ -692,6 +742,10 @@ export interface FPlatformCorrectionSessionInput {
   readonly prompt: string
   /** Message du commit de fin de session. */
   readonly commitMessage: string
+  /** T90 -- base du banc : la session de correction, comme la livraison, est
+   *  lancee en stream-json avec sa telemetrie, et son grand livre y est
+   *  persiste. Absente : session lancee comme avant T90. */
+  readonly postgresDatabase?: string | undefined
 }
 
 export interface FPlatformCorrectionSessionOutcome {
@@ -716,17 +770,14 @@ export async function runFPlatformCorrectionSession(input: FPlatformCorrectionSe
   const workspaceDir = ensureWorkspace(input.candidateWorkspaceRoot, input.campaignId)
   const claudeConfigDir = ensureClaudeConfigDir(input.candidateWorkspaceRoot, input.campaignId)
   // T89 : meme dossier temporaire propre a la session que la livraison.
-  const session = await withSessionTmpDir(workspaceDir, (sessionTmpDir) =>
-    launchClaudeCliPeriod({
-      workspaceDir,
-      model: input.model,
-      prompt: input.prompt,
-      effort: input.effort,
-      env: process.env,
-      claudeConfigDir,
-      sessionTmpDir,
-    }),
-  )
+  const db = input.postgresDatabase
+  const session = await withSessionTmpDir(workspaceDir, (sessionTmpDir) => {
+    const options = { workspaceDir, model: input.model, prompt: input.prompt, effort: input.effort, env: process.env, sessionTmpDir }
+    // T90 : meme lanceur que la livraison (stream-json, telemetrie, grand livre).
+    return db !== undefined
+      ? launchCandidateSessionWithLedger(db, input.campaignId, claudeConfigDir, options)
+      : launchClaudeCliPeriod({ ...options, claudeConfigDir })
+  })
   if (!session.ok) {
     return { ok: false, failure_reason: session.reason, session_id: '', raw_output: session.raw ?? '', commit_sha: '', workspace_dir: workspaceDir, usage: [] }
   }

@@ -475,6 +475,7 @@ export async function runFPlatformQaGate(input: RunFPlatformQaGateInput): Promis
       effort: input.effort,
       prompt: `${fPlatformDeliveryPrompt(n, input.methodInstruction)}${QA_CORRECTION_PROMPT_SUFFIX}`,
       commitMessage: `claude-cli period ${String(n)} qa turn ${String(turn)}`,
+      postgresDatabase: db,
     })
     if (!session.ok) {
       throw new Error(

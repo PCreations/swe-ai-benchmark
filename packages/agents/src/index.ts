@@ -1271,6 +1271,11 @@ const ENV_KEY_CLAUDE_CONFIG_DIR = 'CLAUDE_CONFIG_DIR'
 const CLAUDE_FLAG_PRINT = '-p'
 const CLAUDE_FLAG_OUTPUT_FORMAT = '--output-format'
 const CLAUDE_VALUE_OUTPUT_FORMAT_JSON = 'json'
+/** T90 (ADR-027 decision 3, acceptance/T90.spec.ts II.1) -- flux d'evenements
+ *  de la session : `--output-format stream-json`, que la CLI n'accepte en `-p`
+ *  qu'avec `--verbose`. Rien d'autre ne change dans l'argv. */
+const CLAUDE_VALUE_OUTPUT_FORMAT_STREAM_JSON = 'stream-json'
+const CLAUDE_FLAG_VERBOSE = '--verbose'
 const CLAUDE_FLAG_NO_SESSION_PERSISTENCE = '--no-session-persistence'
 const CLAUDE_FLAG_MODEL = '--model'
 
@@ -1577,7 +1582,35 @@ function usageFromModelUsage(
  * un motif different -- dans cet ordre, parce que (d) de A4 fournit une
  * sortie par ailleurs parfaitement valide dont seul le code de sortie doit
  * suffire a refuser. */
-function interpretClaudeSessionResult(result: ClaudeProcessResult): ClaudeCliPeriodResult {
+/** T90 -- l'objet resultat d'une sortie `stream-json` : la DERNIERE ligne
+ *  `type: "result"` du flux (une ligne JSON par evenement), qui porte ce que
+ *  portait l'unique objet de `--output-format json`. Une sortie qui est a elle
+ *  seule un document JSON (un seul objet, eventuellement sur plusieurs lignes)
+ *  est cet objet. `undefined` si une ligne du flux n'est pas du JSON
+ *  (sortie illisible) ; `null` si aucune ligne n'est un resultat. */
+function streamJsonResultObject(stdout: string): unknown {
+  try {
+    return JSON.parse(stdout) as unknown
+  } catch {
+    /* pas un document unique : un flux, une ligne par evenement */
+  }
+  let result: unknown = null
+  let lines = 0
+  for (const line of stdout.split('\n')) {
+    if (line.trim() === '') continue
+    lines += 1
+    let v: unknown
+    try {
+      v = JSON.parse(line) as unknown
+    } catch {
+      return undefined
+    }
+    if (v !== null && typeof v === 'object' && !Array.isArray(v) && (v as Record<string, unknown>)['type'] === 'result') result = v
+  }
+  return lines === 0 ? undefined : result
+}
+
+function interpretClaudeSessionResult(result: ClaudeProcessResult, streamJson = false): ClaudeCliPeriodResult {
   const { stdout, exitCode } = result
 
   if (exitCode !== 0) {
@@ -1585,10 +1618,15 @@ function interpretClaudeSessionResult(result: ClaudeProcessResult): ClaudeCliPer
   }
 
   let parsed: unknown
-  try {
-    parsed = JSON.parse(stdout)
-  } catch {
-    return { ok: false, reason: REASON_UNREADABLE_OUTPUT, raw: stdout }
+  if (streamJson) {
+    parsed = streamJsonResultObject(stdout)
+    if (parsed === undefined) return { ok: false, reason: REASON_UNREADABLE_OUTPUT, raw: stdout }
+  } else {
+    try {
+      parsed = JSON.parse(stdout)
+    } catch {
+      return { ok: false, reason: REASON_UNREADABLE_OUTPUT, raw: stdout }
+    }
   }
 
   if (!hasKnownClaudeResultShape(parsed)) {
@@ -1634,6 +1672,13 @@ export interface LaunchClaudeCliPeriodOptions {
    *  `claude auth status` n'est pas une session du candidat et n'en recoit
    *  rien. */
   readonly sessionTmpDir?: string | undefined
+  /** T90 (ADR-027 decision 3, acceptance/T90.spec.ts II.1) -- `'stream-json'` :
+   *  la session recoit `--output-format stream-json --verbose` a la place de
+   *  `--output-format json` (rien d'autre ne change dans l'argv ni dans
+   *  l'environnement) et son resultat est lu sur la ligne `type: "result"` du
+   *  flux ; `raw` est alors le flux complet. Absent ou `'json'` : argv de
+   *  T47/T50 inchange. */
+  readonly outputFormat?: 'json' | 'stream-json' | undefined
 }
 
 /** Usage par modele declare par `modelUsage` (acceptance/T47.spec.ts, section III.1). */
@@ -1678,6 +1723,7 @@ export async function launchClaudeCliPeriod(
   options: LaunchClaudeCliPeriodOptions,
 ): Promise<ClaudeCliPeriodResult> {
   const { workspaceDir, model, prompt, effort, sessionTmpDir } = options
+  const streamJson = options.outputFormat === 'stream-json'
   // T78 : environnement CONSTRUIT depuis la liste blanche declaree, jamais
   // par soustraction de l'environnement ambiant (`options.env`).
   const env = buildCandidateSessionEnv(options.env, options.claudeConfigDir)
@@ -1702,7 +1748,7 @@ export async function launchClaudeCliPeriod(
       CLAUDE_FLAG_PRINT,
       ...(prompt !== undefined ? [prompt] : []),
       CLAUDE_FLAG_OUTPUT_FORMAT,
-      CLAUDE_VALUE_OUTPUT_FORMAT_JSON,
+      ...(streamJson ? [CLAUDE_VALUE_OUTPUT_FORMAT_STREAM_JSON, CLAUDE_FLAG_VERBOSE] : [CLAUDE_VALUE_OUTPUT_FORMAT_JSON]),
       CLAUDE_FLAG_NO_SESSION_PERSISTENCE,
       CLAUDE_FLAG_PERMISSION_MODE,
       CLAUDE_VALUE_PERMISSION_MODE_NON_INTERACTIVE,
@@ -1716,5 +1762,5 @@ export async function launchClaudeCliPeriod(
     sessionEnv,
   )
 
-  return interpretClaudeSessionResult(session)
+  return interpretClaudeSessionResult(session, streamJson)
 }

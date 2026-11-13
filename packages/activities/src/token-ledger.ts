@@ -1,0 +1,846 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// @bench/activities — T90 : le grand livre des jetons de chaque session du
+// candidat (ADR-027 decision 3 et bloc T90 ; contrat fixe par la section II de
+// acceptance/T90.spec.ts).
+//
+// CE QUE CE FICHIER FAIT, POUR UNE SESSION `claude -p` DU CANDIDAT :
+//
+//   TELEMETRIE (II.1). Un collecteur OTLP HTTP/JSON PROPRE a la session est
+//   ouvert sur 127.0.0.1 (port ephemere) ; il accepte `POST /v1/logs` et
+//   `POST /v1/metrics` (2xx) et conserve chaque corps tel que recu. Avant la
+//   session, la cle `env` de `$CLAUDE_CONFIG_DIR/settings.json` (dossier de
+//   configuration de la trajectoire, T78/T89) recoit EXACTEMENT les quatre
+//   variables de telemetrie, les autres cles du fichier etant preservees.
+//   L'environnement du PROCESSUS n'est jamais touche : T78 et T89 l'egalent a
+//   leur liste blanche, et la CLI fusionne d'elle-meme la cle `env` de son
+//   settings.json. Le collecteur n'est ferme qu'apres la fin du processus,
+//   une fois ses derniers envois recus.
+//
+//   GRAND LIVRE (II.2 a II.5). Depuis le flux `stream-json` (stdout complet) et
+//   les evenements OTEL `api_request`, `tool_decision` et `tool_result` :
+//   une ligne par appel au modele (comptes d'`api_request`, jamais ceux du
+//   flux, dont la sortie est sous-comptee), une ligne par outil rattachee a son
+//   appel EMETTEUR par `request_id`, la ventilation par categorie en cout
+//   direct et en cout de persistance, et la reconciliation exacte avec
+//   `modelUsage`. Un `api_request` manquant, un outil inconnu ou une somme
+//   differente de `modelUsage` sont des ECHECS NOMMES : la session garde ses
+//   donnees brutes, n'a aucune ligne dans les trois autres tables, et la
+//   periode echoue en citant le code.
+// ─────────────────────────────────────────────────────────────────────────────
+import { execFileSync } from 'node:child_process'
+import * as fs from 'node:fs'
+import * as http from 'node:http'
+import type { AddressInfo } from 'node:net'
+import * as os from 'node:os'
+import * as path from 'node:path'
+import * as zlib from 'node:zlib'
+
+import { PSQL_MAX_BUFFER } from './psql-buffer.js'
+
+/* ══════════════════════════════════════════ noms fixes par II ═══════════ */
+
+export const TOKEN_LEDGER_SESSIONS_TABLE = 'bench_token_ledger_sessions'
+export const TOKEN_LEDGER_TABLE = 'bench_token_ledger'
+export const TOKEN_LEDGER_TOOLS_TABLE = 'bench_token_ledger_tools'
+export const TOKEN_LEDGER_COSTS_TABLE = 'bench_token_ledger_costs'
+
+export const TOKEN_LEDGER_STATUS_RECONCILED = 'reconcilie'
+/** II.5, dans l'ordre de priorite. */
+export const TOKEN_LEDGER_FAILURE_CODES = [
+  'api_request_manquant',
+  'outil_inconnu',
+  'somme_differente_de_model_usage',
+] as const
+export type TokenLedgerFailureCode = (typeof TOKEN_LEDGER_FAILURE_CODES)[number]
+export type TokenLedgerStatus = typeof TOKEN_LEDGER_STATUS_RECONCILED | TokenLedgerFailureCode
+
+export const TOKEN_LEDGER_CATEGORIES = [
+  'Read',
+  'Grep',
+  'Glob',
+  'Edit',
+  'Write',
+  'Bash:tests',
+  'Bash:serveur',
+  'Bash:autre',
+  'Task:Explore',
+  'Task:autre',
+  'texte',
+] as const
+export type TokenLedgerCategory = (typeof TOKEN_LEDGER_CATEGORIES)[number]
+
+const KNOWN_TOOLS = new Set(['Read', 'Grep', 'Glob', 'Edit', 'Write', 'Bash', 'Task'])
+/** II.3 -- commandes de tests, puis commandes de serveur. */
+const BASH_TESTS = /\bnpm (run )?test\b|\bnode --test\b|\bnpx (vitest|jest)\b/
+const BASH_SERVER = /\bnpm (run )?start\b|\bnode server\b|\b(kill|pkill|killall)\b/
+
+/** II.1 -- les quatre variables de telemetrie, ecrites dans la cle `env` de settings.json. */
+export function telemetrySettingsEnv(endpoint: string): Record<string, string> {
+  return {
+    CLAUDE_CODE_ENABLE_TELEMETRY: '1',
+    OTEL_LOGS_EXPORTER: 'otlp',
+    OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',
+    OTEL_EXPORTER_OTLP_ENDPOINT: endpoint,
+  }
+}
+
+/* ══════════════════════════════════════ collecteur OTLP de la session ═══ */
+
+export interface OtlpCollected {
+  /** Corps recus sur /v1/logs, dans l'ordre de reception, tels que recus (JSON). */
+  readonly logs: unknown[]
+  readonly metrics: unknown[]
+}
+
+export interface OtlpCollector {
+  readonly endpoint: string
+  /** Attend la fin des envois en cours, puis ferme le collecteur. */
+  close(): Promise<OtlpCollected>
+}
+
+function decodeBody(raw: Buffer, encoding: string | undefined): unknown {
+  let buf = raw
+  try {
+    if (encoding === 'gzip') buf = zlib.gunzipSync(raw)
+    else if (encoding === 'deflate') buf = zlib.inflateSync(raw)
+  } catch {
+    buf = raw
+  }
+  const text = buf.toString('utf8')
+  try {
+    return JSON.parse(text) as unknown
+  } catch {
+    return { corps_illisible: text }
+  }
+}
+
+/** Collecteur OTLP HTTP/JSON sur la boucle locale, port ephemere (II.1). */
+export function openOtlpCollector(): Promise<OtlpCollector> {
+  const logs: unknown[] = []
+  const metrics: unknown[] = []
+  let inFlight = 0
+  let lastActivity = Date.now()
+  const server = http.createServer((req, res) => {
+    inFlight += 1
+    lastActivity = Date.now()
+    const chunks: Buffer[] = []
+    req.on('data', (c: Buffer) => chunks.push(c))
+    req.on('error', () => {
+      inFlight -= 1
+    })
+    req.on('end', () => {
+      const route = (req.url ?? '').split('?')[0]
+      const enc = req.headers['content-encoding']
+      if (req.method === 'POST' && (route === '/v1/logs' || route === '/v1/metrics')) {
+        const body = decodeBody(Buffer.concat(chunks), typeof enc === 'string' ? enc.toLowerCase() : undefined)
+        if (route === '/v1/logs') logs.push(body)
+        else metrics.push(body)
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end('{}')
+      } else {
+        res.writeHead(404, { 'content-type': 'application/json' })
+        res.end('{}')
+      }
+      lastActivity = Date.now()
+      inFlight -= 1
+    })
+  })
+  return new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const port = (server.address() as AddressInfo).port
+      resolve({
+        endpoint: `http://127.0.0.1:${String(port)}`,
+        close: async () => {
+          // Les derniers envois de la CLI partent a sa sortie : on attend que
+          // ceux en cours soient recus et que le collecteur soit au repos.
+          const deadline = Date.now() + 5_000
+          while (Date.now() < deadline && (inFlight > 0 || Date.now() - lastActivity < 150)) {
+            await new Promise((r) => setTimeout(r, 25))
+          }
+          await new Promise<void>((r) => {
+            server.close(() => r())
+            server.closeAllConnections()
+          })
+          return { logs: [...logs], metrics: [...metrics] }
+        },
+      })
+    })
+  })
+}
+
+/** II.1 -- la cle `env` de `$CLAUDE_CONFIG_DIR/settings.json` recoit la
+ *  telemetrie de la session ; les autres cles du fichier sont preservees. */
+export function writeTelemetrySettings(claudeConfigDir: string, endpoint: string): void {
+  const file = path.join(claudeConfigDir, 'settings.json')
+  let settings: Record<string, unknown> = {}
+  if (fs.existsSync(file)) {
+    try {
+      const v = JSON.parse(fs.readFileSync(file, 'utf8')) as unknown
+      if (v !== null && typeof v === 'object' && !Array.isArray(v)) settings = v as Record<string, unknown>
+    } catch {
+      /* illisible : remplace par un objet neuf */
+    }
+  }
+  settings['env'] = telemetrySettingsEnv(endpoint)
+  fs.mkdirSync(claudeConfigDir, { recursive: true })
+  fs.writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`)
+}
+
+/* ══════════════════════════════════════════════ lecture OTEL ═══════════ */
+
+interface OtelEvent {
+  readonly name: string
+  readonly seq: number
+  readonly order: number
+  readonly attrs: Record<string, string | number | boolean | null>
+}
+
+function attrValue(v: unknown): string | number | boolean | null {
+  if (v === null || typeof v !== 'object') return null
+  const o = v as Record<string, unknown>
+  if (typeof o['stringValue'] === 'string') return o['stringValue']
+  if ('intValue' in o) {
+    const n = typeof o['intValue'] === 'number' ? o['intValue'] : Number(o['intValue'])
+    return Number.isFinite(n) ? n : null
+  }
+  if ('doubleValue' in o) {
+    const n = Number(o['doubleValue'])
+    return Number.isFinite(n) ? n : null
+  }
+  if (typeof o['boolValue'] === 'boolean') return o['boolValue']
+  return null
+}
+
+const asArray = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
+const asObject = (v: unknown): Record<string, unknown> =>
+  v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {}
+
+function otelEvents(bodies: readonly unknown[]): OtelEvent[] {
+  const out: OtelEvent[] = []
+  let order = 0
+  for (const body of bodies) {
+    for (const rl of asArray(asObject(body)['resourceLogs'])) {
+      for (const sl of asArray(asObject(rl)['scopeLogs'])) {
+        for (const rec of asArray(asObject(sl)['logRecords'])) {
+          const r = asObject(rec)
+          const attrs: Record<string, string | number | boolean | null> = {}
+          for (const a of asArray(r['attributes'])) {
+            const ao = asObject(a)
+            if (typeof ao['key'] === 'string') attrs[ao['key']] = attrValue(ao['value'])
+          }
+          const bodyName = attrValue(r['body'])
+          let name = typeof attrs['event.name'] === 'string' ? attrs['event.name'] : typeof bodyName === 'string' ? bodyName : ''
+          if (name.startsWith('claude_code.')) name = name.slice('claude_code.'.length)
+          const seq = typeof attrs['event.sequence'] === 'number' ? attrs['event.sequence'] : Number.NaN
+          out.push({ name, seq, order, attrs })
+          order += 1
+        }
+      }
+    }
+  }
+  // Ordre `event.sequence` quand il est present, sinon ordre de reception.
+  return out.sort((a, b) => {
+    if (Number.isFinite(a.seq) && Number.isFinite(b.seq) && a.seq !== b.seq) return a.seq - b.seq
+    return a.order - b.order
+  })
+}
+
+const str = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null)
+const int = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? Math.trunc(v) : 0)
+const intOrNull = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? Math.trunc(v) : null)
+
+/* ════════════════════════════════════════════ lecture du flux ═══════════ */
+
+interface StreamToolUse {
+  readonly id: string
+  readonly name: string
+  readonly input: unknown
+}
+
+interface StreamMessage {
+  readonly id: string
+  /** `parent_tool_use_id` du flux : null pour l'agent principal. */
+  readonly parent: string | null
+  readonly usage: { input: number; cacheRead: number; cacheCreation: number }
+  readonly tools: StreamToolUse[]
+}
+
+interface ParsedStream {
+  readonly sessionId: string | null
+  readonly messages: StreamMessage[]
+  readonly modelUsage: Record<string, unknown> | null
+}
+
+/** Le flux est-il un flux `stream-json` (une ligne `system/init`) ? */
+export function isStreamJsonOutput(stdout: string): boolean {
+  for (const line of stdout.split('\n')) {
+    if (line.trim() === '') continue
+    try {
+      const v = asObject(JSON.parse(line) as unknown)
+      if (v['type'] === 'system' && v['subtype'] === 'init') return true
+    } catch {
+      /* ligne illisible */
+    }
+  }
+  return false
+}
+
+function parseStream(stdout: string): ParsedStream {
+  let sessionId: string | null = null
+  let modelUsage: Record<string, unknown> | null = null
+  const messages: StreamMessage[] = []
+  const byId = new Map<string, StreamMessage>()
+  for (const line of stdout.split('\n')) {
+    if (line.trim() === '') continue
+    let v: Record<string, unknown>
+    try {
+      v = asObject(JSON.parse(line) as unknown)
+    } catch {
+      continue
+    }
+    const type = v['type']
+    if (type === 'system' && v['subtype'] === 'init' && sessionId === null) sessionId = str(v['session_id'])
+    else if (type === 'result') {
+      const mu = v['modelUsage']
+      if (mu !== null && typeof mu === 'object' && !Array.isArray(mu)) modelUsage = mu as Record<string, unknown>
+      if (sessionId === null) sessionId = str(v['session_id'])
+    } else if (type === 'assistant') {
+      const msg = asObject(v['message'])
+      const id = str(msg['id'])
+      if (id === null) continue
+      let m = byId.get(id)
+      if (m === undefined) {
+        const u = asObject(msg['usage'])
+        m = {
+          id,
+          parent: str(v['parent_tool_use_id']),
+          usage: { input: int(u['input_tokens']), cacheRead: int(u['cache_read_input_tokens']), cacheCreation: int(u['cache_creation_input_tokens']) },
+          tools: [],
+        }
+        byId.set(id, m)
+        messages.push(m)
+      }
+      for (const b of asArray(msg['content'])) {
+        const bo = asObject(b)
+        if (bo['type'] !== 'tool_use') continue
+        const tid = str(bo['id'])
+        if (tid === null || m.tools.some((t) => t.id === tid)) continue
+        m.tools.push({ id: tid, name: typeof bo['name'] === 'string' ? bo['name'] : '', input: bo['input'] ?? {} })
+      }
+    }
+  }
+  return { sessionId, messages, modelUsage }
+}
+
+/* ═══════════════════════════════════════════════ categories (II.3) ══════ */
+
+export function toolCategory(name: string, input: unknown): TokenLedgerCategory | null {
+  const i = asObject(input)
+  switch (name) {
+    case 'Read':
+    case 'Grep':
+    case 'Glob':
+    case 'Edit':
+    case 'Write':
+      return name
+    case 'Bash': {
+      const cmd = typeof i['command'] === 'string' ? i['command'] : ''
+      if (BASH_TESTS.test(cmd)) return 'Bash:tests'
+      if (BASH_SERVER.test(cmd)) return 'Bash:serveur'
+      return 'Bash:autre'
+    }
+    case 'Task':
+      return i['subagent_type'] === 'Explore' ? 'Task:Explore' : 'Task:autre'
+    default:
+      return null
+  }
+}
+
+const inputSizeBytes = (input: unknown): number => Buffer.byteLength(JSON.stringify(input ?? {}) ?? '', 'utf8')
+
+/** II.4 -- N jetons sur des poids w_i : floor(N.w_i/W), puis un jeton de plus
+ *  aux plus grands restes (N.w_i mod W), a egalite dans l'ordre d'apparition. */
+export function apportion(n: number, weights: readonly number[]): number[] {
+  const W = weights.reduce((a, w) => a + w, 0)
+  if (W <= 0 || n <= 0) return weights.map(() => 0)
+  const N = BigInt(n)
+  const WB = BigInt(W)
+  const parts = weights.map((w) => N * BigInt(w) / WB)
+  const rests = weights.map((w, i) => ({ i, r: (N * BigInt(w)) % WB }))
+  let left = n - parts.reduce((a, p) => a + Number(p), 0)
+  rests.sort((a, b) => (a.r === b.r ? a.i - b.i : a.r > b.r ? -1 : 1))
+  const out = parts.map(Number)
+  for (const { i } of rests) {
+    if (left <= 0) break
+    out[i] = (out[i] ?? 0) + 1
+    left -= 1
+  }
+  return out
+}
+
+/* ═════════════════════════════════════════════ construction (II.2-5) ════ */
+
+export interface TokenLedgerCall {
+  readonly rank: number
+  readonly request_id: string
+  readonly message_id: string | null
+  readonly agent_id: string | null
+  readonly parent_tool_use_id: string | null
+  readonly model: string
+  readonly input_tokens: number
+  readonly output_tokens: number
+  readonly cache_read_tokens: number
+  readonly cache_creation_tokens: number
+}
+
+export interface TokenLedgerTool {
+  readonly tool_use_id: string
+  readonly request_id: string | null
+  readonly tool_name: string
+  readonly category: TokenLedgerCategory
+  readonly input_size_bytes: number
+  readonly result_size_bytes: number | null
+  readonly duration_ms: number | null
+  readonly success: boolean | null
+}
+
+export interface TokenLedgerCost {
+  readonly category: TokenLedgerCategory
+  readonly input_tokens: number
+  readonly direct_output_tokens: number
+  readonly direct_cache_creation_tokens: number
+  readonly persistence_cache_read_tokens: number
+}
+
+export interface TokenLedger {
+  readonly sessionId: string
+  readonly status: TokenLedgerStatus
+  /** Detail lisible de l'echec (vide si reconcilie). */
+  readonly detail: string
+  readonly calls: TokenLedgerCall[]
+  readonly tools: TokenLedgerTool[]
+  readonly costs: TokenLedgerCost[]
+}
+
+interface ApiRequest {
+  readonly requestId: string
+  readonly agentId: string | null
+  readonly model: string
+  readonly input: number
+  readonly output: number
+  readonly cacheRead: number
+  readonly cacheCreation: number
+}
+
+const MAIN = '\u0000principal'
+const agentKey = (agentId: string | null): string => agentId ?? MAIN
+
+export function buildTokenLedger(stdout: string, otlpLogs: readonly unknown[]): TokenLedger {
+  const stream = parseStream(stdout)
+  const sessionId = stream.sessionId ?? ''
+  const events = otelEvents(otlpLogs)
+  const fail = (status: TokenLedgerFailureCode, detail: string): TokenLedger => ({ sessionId, status, detail, calls: [], tools: [], costs: [] })
+
+  // ── api_request, dans l'ordre `event.sequence` (rang, sous-agents compris) ──
+  const apiRequests: ApiRequest[] = []
+  for (const e of events) {
+    if (e.name !== 'api_request') continue
+    const requestId = str(e.attrs['request_id'])
+    if (requestId === null) continue
+    apiRequests.push({
+      requestId,
+      agentId: str(e.attrs['agent_id']),
+      model: typeof e.attrs['model'] === 'string' ? e.attrs['model'] : '',
+      input: int(e.attrs['input_tokens']),
+      output: int(e.attrs['output_tokens']),
+      cacheRead: int(e.attrs['cache_read_tokens']),
+      cacheCreation: int(e.attrs['cache_creation_tokens']),
+    })
+  }
+  const apiByRequest = new Map(apiRequests.map((a) => [a.requestId, a]))
+
+  // ── outils vus par OTEL : appel emetteur (request_id), resultat ──
+  const toolRequest = new Map<string, string>()
+  const toolResult = new Map<string, { size: number | null; duration: number | null; success: boolean | null; requestId: string | null }>()
+  for (const e of events) {
+    if (e.name !== 'tool_decision' && e.name !== 'tool_result') continue
+    const tid = str(e.attrs['tool_use_id'])
+    if (tid === null) continue
+    const rid = str(e.attrs['request_id'])
+    if (rid !== null && !toolRequest.has(tid)) toolRequest.set(tid, rid)
+    if (e.name === 'tool_result') {
+      const s = e.attrs['success']
+      toolResult.set(tid, {
+        size: intOrNull(e.attrs['tool_result_size_bytes']),
+        duration: intOrNull(e.attrs['duration_ms']),
+        success: typeof s === 'boolean' ? s : s === 'true' ? true : s === 'false' ? false : null,
+        requestId: rid,
+      })
+    }
+  }
+
+  // ── agents : `parent_tool_use_id` du flux <-> `agent_id` OTEL ──
+  const parentToAgent = new Map<string, string>()
+  for (const m of stream.messages) {
+    if (m.parent === null || parentToAgent.has(m.parent)) continue
+    for (const t of m.tools) {
+      const rid = toolRequest.get(t.id)
+      const a = rid === undefined ? undefined : apiByRequest.get(rid)
+      if (a !== undefined && a.agentId !== null) {
+        parentToAgent.set(m.parent, a.agentId)
+        break
+      }
+    }
+  }
+  {
+    // Repli : ordre de premiere apparition, pour les agents sans outil.
+    const parents: string[] = []
+    for (const m of stream.messages) if (m.parent !== null && !parents.includes(m.parent)) parents.push(m.parent)
+    const agents: string[] = []
+    for (const a of apiRequests) if (a.agentId !== null && !agents.includes(a.agentId)) agents.push(a.agentId)
+    const usedAgents = new Set(parentToAgent.values())
+    const freeAgents = agents.filter((a) => !usedAgents.has(a))
+    for (const p of parents) {
+      if (parentToAgent.has(p)) continue
+      const a = freeAgents.shift()
+      if (a !== undefined) parentToAgent.set(p, a)
+    }
+  }
+
+  // ── appariement : par agent, k-ieme message.id <-> k-ieme api_request concordant ──
+  const apisByAgent = new Map<string, ApiRequest[]>()
+  for (const a of apiRequests) {
+    const k = agentKey(a.agentId)
+    const l = apisByAgent.get(k) ?? []
+    l.push(a)
+    apisByAgent.set(k, l)
+  }
+  const cursor = new Map<string, number>()
+  const messageOfRequest = new Map<string, StreamMessage>()
+  const requestOfMessage = new Map<string, ApiRequest>()
+  const missing: string[] = []
+  for (const m of stream.messages) {
+    const agentId = m.parent === null ? null : parentToAgent.get(m.parent) ?? null
+    if (m.parent !== null && agentId === null) {
+      missing.push(m.id)
+      continue
+    }
+    const k = agentKey(agentId)
+    const list = apisByAgent.get(k) ?? []
+    let i = cursor.get(k) ?? 0
+    let found: ApiRequest | undefined
+    for (; i < list.length; i += 1) {
+      const a = list[i] as ApiRequest
+      if (a.input === m.usage.input && a.cacheRead === m.usage.cacheRead && a.cacheCreation === m.usage.cacheCreation) {
+        found = a
+        i += 1
+        break
+      }
+    }
+    if (found === undefined) {
+      missing.push(m.id)
+      continue
+    }
+    cursor.set(k, i)
+    messageOfRequest.set(found.requestId, m)
+    requestOfMessage.set(m.id, found)
+  }
+  if (missing.length > 0) {
+    return fail('api_request_manquant', `message.id sans api_request : ${missing.slice(0, 5).join(', ')}`)
+  }
+
+  // ── outils (un par tool_use du flux) ──
+  const unknown: string[] = []
+  const tools: (TokenLedgerTool & { agent: string; inputSize: number })[] = []
+  for (const m of stream.messages) {
+    const emitter = requestOfMessage.get(m.id)
+    for (const t of m.tools) {
+      const category = toolCategory(t.name, t.input)
+      if (category === null) {
+        unknown.push(`${t.name} (${t.id})`)
+        continue
+      }
+      const requestId = toolRequest.get(t.id) ?? emitter?.requestId ?? null
+      const res = toolResult.get(t.id)
+      const owner = requestId === null ? undefined : apiByRequest.get(requestId)
+      const inputSize = inputSizeBytes(t.input)
+      tools.push({
+        tool_use_id: t.id,
+        request_id: requestId,
+        tool_name: t.name,
+        category,
+        input_size_bytes: inputSize,
+        result_size_bytes: res?.size ?? null,
+        duration_ms: res?.duration ?? null,
+        success: res?.success ?? null,
+        agent: agentKey(owner?.agentId ?? emitter?.agentId ?? null),
+        inputSize,
+      })
+    }
+  }
+  if (unknown.length > 0) return fail('outil_inconnu', `outil(s) hors ${[...KNOWN_TOOLS].join(', ')} : ${unknown.slice(0, 5).join(', ')}`)
+
+  // ── reconciliation avec modelUsage (par modele, quatre comptes) ──
+  const sums = new Map<string, [number, number, number, number]>()
+  for (const a of apiRequests) {
+    const s = sums.get(a.model) ?? [0, 0, 0, 0]
+    s[0] += a.input
+    s[1] += a.output
+    s[2] += a.cacheRead
+    s[3] += a.cacheCreation
+    sums.set(a.model, s)
+  }
+  const mu = stream.modelUsage ?? {}
+  const ecarts: string[] = []
+  for (const model of new Set([...sums.keys(), ...Object.keys(mu)])) {
+    const s = sums.get(model) ?? [0, 0, 0, 0]
+    const u = asObject(mu[model])
+    const expected: [string, number][] = [
+      ['inputTokens', int(u['inputTokens'])],
+      ['outputTokens', int(u['outputTokens'])],
+      ['cacheReadInputTokens', int(u['cacheReadInputTokens'])],
+      ['cacheCreationInputTokens', int(u['cacheCreationInputTokens'])],
+    ]
+    expected.forEach(([k, v], i) => {
+      if (s[i] !== v) ecarts.push(`${model} ${k} : api_request ${String(s[i])} != modelUsage ${String(v)}`)
+    })
+  }
+  if (stream.modelUsage === null) ecarts.push('aucun modelUsage dans le flux')
+  if (ecarts.length > 0) return fail('somme_differente_de_model_usage', ecarts.slice(0, 5).join(' ; '))
+
+  // ── lignes du grand livre ──
+  const calls: TokenLedgerCall[] = apiRequests.map((a, i) => {
+    const m = messageOfRequest.get(a.requestId)
+    return {
+      rank: i + 1,
+      request_id: a.requestId,
+      message_id: m?.id ?? null,
+      agent_id: a.agentId,
+      parent_tool_use_id: m?.parent ?? null,
+      model: a.model,
+      input_tokens: a.input,
+      output_tokens: a.output,
+      cache_read_tokens: a.cacheRead,
+      cache_creation_tokens: a.cacheCreation,
+    }
+  })
+
+  // ── ventilation (II.4), dans l'ordre chronologique des evenements OTEL ──
+  const cost = new Map<TokenLedgerCategory, { i: number; o: number; w: number; r: number }>()
+  for (const c of TOKEN_LEDGER_CATEGORIES) cost.set(c, { i: 0, o: 0, w: 0, r: 0 })
+  const add = (c: TokenLedgerCategory, k: 'i' | 'o' | 'w' | 'r', n: number): void => {
+    const e = cost.get(c) as { i: number; o: number; w: number; r: number }
+    e[k] += n
+  }
+  const toolById = new Map(tools.map((t) => [t.tool_use_id, t]))
+  const toolsOfRequest = new Map<string, typeof tools>()
+  for (const t of tools) {
+    if (t.request_id === null) continue
+    const l = toolsOfRequest.get(t.request_id) ?? []
+    l.push(t)
+    toolsOfRequest.set(t.request_id, l)
+  }
+  /** Resultats recus par chaque agent depuis son dernier appel. */
+  const pending = new Map<string, { category: TokenLedgerCategory; size: number }[]>()
+  /** Resultats ecrits (presents dans le contexte), avec leur taille en jetons t(r). */
+  const written = new Map<string, { category: TokenLedgerCategory; tokens: number }[]>()
+  const seenResults = new Set<string>()
+  for (const e of events) {
+    if (e.name === 'tool_result') {
+      const tid = str(e.attrs['tool_use_id'])
+      if (tid === null || seenResults.has(tid)) continue
+      const t = toolById.get(tid)
+      if (t === undefined) continue
+      seenResults.add(tid)
+      const l = pending.get(t.agent) ?? []
+      l.push({ category: t.category, size: t.result_size_bytes ?? 0 })
+      pending.set(t.agent, l)
+      continue
+    }
+    if (e.name !== 'api_request') continue
+    const rid = str(e.attrs['request_id'])
+    const a = rid === null ? undefined : apiByRequest.get(rid)
+    if (a === undefined) continue
+    const k = agentKey(a.agentId)
+    // Entree non cachee : texte.
+    add('texte', 'i', a.input)
+    // Sortie : entre les outils de l'appel, au prorata de la taille de leurs appels.
+    const own = toolsOfRequest.get(a.requestId) ?? []
+    if (own.length === 0) add('texte', 'o', a.output)
+    else apportion(a.output, own.map((t) => t.inputSize)).forEach((n, i) => add((own[i] as (typeof own)[number]).category, 'o', n))
+    // Cache lu : entre les resultats encore presents (ecrits par un appel anterieur) et texte.
+    const present = written.get(k) ?? []
+    const S = present.reduce((s, r) => s + r.tokens, 0)
+    const T = Math.max(a.cacheRead, S)
+    const readParts = apportion(a.cacheRead, [...present.map((r) => r.tokens), T - S])
+    present.forEach((r, i) => add(r.category, 'r', readParts[i] ?? 0))
+    add('texte', 'r', readParts[present.length] ?? (present.length === 0 ? a.cacheRead : 0))
+    // Cache ecrit : entre les resultats recus depuis l'appel precedent de l'agent.
+    const received = pending.get(k) ?? []
+    pending.set(k, [])
+    if (received.length === 0 || received.every((r) => r.size === 0)) {
+      add('texte', 'w', a.cacheCreation)
+      for (const r of received) present.push({ category: r.category, tokens: 0 })
+    } else {
+      const parts = apportion(a.cacheCreation, received.map((r) => r.size))
+      received.forEach((r, i) => {
+        const n = parts[i] ?? 0
+        add(r.category, 'w', n)
+        present.push({ category: r.category, tokens: n })
+      })
+    }
+    written.set(k, present)
+  }
+  const costs: TokenLedgerCost[] = TOKEN_LEDGER_CATEGORIES.map((c) => {
+    const e = cost.get(c) as { i: number; o: number; w: number; r: number }
+    return { category: c, input_tokens: e.i, direct_output_tokens: e.o, direct_cache_creation_tokens: e.w, persistence_cache_read_tokens: e.r }
+  })
+
+  // Garde : la ventilation epuise exactement les quatre comptes de modelUsage.
+  type Four = [number, number, number, number]
+  const tot = costs.reduce<Four>(
+    (s, c) => [s[0] + c.input_tokens, s[1] + c.direct_output_tokens, s[2] + c.persistence_cache_read_tokens, s[3] + c.direct_cache_creation_tokens],
+    [0, 0, 0, 0],
+  )
+  const all = [...sums.values()].reduce<Four>((s, v) => [s[0] + v[0], s[1] + v[1], s[2] + v[2], s[3] + v[3]], [0, 0, 0, 0])
+  if (tot.some((v, i) => v !== all[i])) {
+    return fail('somme_differente_de_model_usage', `ventilation ${JSON.stringify(tot)} != modelUsage ${JSON.stringify(all)}`)
+  }
+
+  return {
+    sessionId,
+    status: TOKEN_LEDGER_STATUS_RECONCILED,
+    detail: '',
+    calls,
+    tools: tools.map(({ agent: _a, inputSize: _s, ...t }) => t),
+    costs,
+  }
+}
+
+/* ══════════════════════════════════════════════ persistance ═════════════ */
+
+function socketDir(): string {
+  const h = process.env['PGHOST']
+  if (h !== undefined && h.startsWith('/') && fs.existsSync(h)) return h
+  return '/var/run/postgresql'
+}
+
+function dsnFor(db: string): string {
+  const user = process.env['PGUSER'] ?? os.userInfo().username
+  return `postgresql://${encodeURIComponent(user)}@/${encodeURIComponent(db)}?host=${encodeURIComponent(socketDir())}`
+}
+
+/** SQL par l'entree standard (le flux brut d'une session depasse la taille d'un argument). */
+function runPsqlScript(db: string, sql: string): void {
+  try {
+    execFileSync('psql', ['-tAqX', '-v', 'ON_ERROR_STOP=1', '-d', dsnFor(db), '-f', '-'], {
+      input: sql,
+      encoding: 'utf8',
+      maxBuffer: PSQL_MAX_BUFFER,
+      timeout: 120_000,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+  } catch (e) {
+    const err = e as { stdout?: string; stderr?: string; message?: string }
+    throw new Error(`token-ledger.psql(${db}) a échoué : ${(err.stdout ?? '') + (err.stderr ?? '') + (err.message ?? '')}`.slice(0, 800))
+  }
+}
+
+const lit = (s: string | null): string => (s === null ? 'NULL' : `'${s.replace(/'/g, "''")}'`)
+const num = (n: number | null): string => (n === null ? 'NULL' : String(Math.trunc(n)))
+
+const SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS ${TOKEN_LEDGER_SESSIONS_TABLE} (
+  session_id text NOT NULL,
+  campaign_id text,
+  status text NOT NULL,
+  detail text NOT NULL DEFAULT '',
+  raw_stream text NOT NULL,
+  raw_otel jsonb NOT NULL,
+  raw_otel_metrics jsonb NOT NULL DEFAULT '[]'::jsonb,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS ${TOKEN_LEDGER_TABLE} (
+  session_id text NOT NULL,
+  rank integer NOT NULL,
+  request_id text NOT NULL,
+  message_id text,
+  agent_id text,
+  parent_tool_use_id text,
+  model text NOT NULL,
+  input_tokens bigint NOT NULL,
+  output_tokens bigint NOT NULL,
+  cache_read_tokens bigint NOT NULL,
+  cache_creation_tokens bigint NOT NULL,
+  PRIMARY KEY (session_id, rank)
+);
+CREATE TABLE IF NOT EXISTS ${TOKEN_LEDGER_TOOLS_TABLE} (
+  session_id text NOT NULL,
+  tool_use_id text NOT NULL,
+  request_id text,
+  tool_name text NOT NULL,
+  category text NOT NULL,
+  input_size_bytes bigint NOT NULL,
+  result_size_bytes bigint,
+  duration_ms bigint,
+  success boolean,
+  PRIMARY KEY (session_id, tool_use_id)
+);
+CREATE TABLE IF NOT EXISTS ${TOKEN_LEDGER_COSTS_TABLE} (
+  session_id text NOT NULL,
+  category text NOT NULL,
+  input_tokens bigint NOT NULL,
+  direct_output_tokens bigint NOT NULL,
+  direct_cache_creation_tokens bigint NOT NULL,
+  persistence_cache_read_tokens bigint NOT NULL,
+  PRIMARY KEY (session_id, category)
+);
+`
+
+export function ensureTokenLedgerTables(db: string): void {
+  runPsqlScript(db, SCHEMA_SQL)
+}
+
+/** Persiste la session (donnees brutes toujours) et, si elle est reconciliee
+ *  seulement, ses lignes d'appels, d'outils et de couts -- en une transaction. */
+export function persistTokenLedger(
+  db: string,
+  input: { readonly campaignId: string; readonly ledger: TokenLedger; readonly rawStream: string; readonly otel: OtlpCollected },
+): void {
+  const { ledger } = input
+  const sid = ledger.sessionId
+  const parts: string[] = [SCHEMA_SQL, 'BEGIN;']
+  parts.push(
+    `INSERT INTO ${TOKEN_LEDGER_SESSIONS_TABLE}(session_id, campaign_id, status, detail, raw_stream, raw_otel, raw_otel_metrics) VALUES (` +
+      `${lit(sid)}, ${lit(input.campaignId)}, ${lit(ledger.status)}, ${lit(ledger.detail)}, ${lit(input.rawStream)}, ` +
+      `${lit(JSON.stringify(input.otel.logs))}::jsonb, ${lit(JSON.stringify(input.otel.metrics))}::jsonb);`,
+  )
+  if (ledger.status === TOKEN_LEDGER_STATUS_RECONCILED) {
+    for (const c of ledger.calls) {
+      parts.push(
+        `INSERT INTO ${TOKEN_LEDGER_TABLE} VALUES (${lit(sid)}, ${num(c.rank)}, ${lit(c.request_id)}, ${lit(c.message_id)}, ${lit(c.agent_id)}, ` +
+          `${lit(c.parent_tool_use_id)}, ${lit(c.model)}, ${num(c.input_tokens)}, ${num(c.output_tokens)}, ${num(c.cache_read_tokens)}, ${num(c.cache_creation_tokens)});`,
+      )
+    }
+    for (const t of ledger.tools) {
+      parts.push(
+        `INSERT INTO ${TOKEN_LEDGER_TOOLS_TABLE} VALUES (${lit(sid)}, ${lit(t.tool_use_id)}, ${lit(t.request_id)}, ${lit(t.tool_name)}, ${lit(t.category)}, ` +
+          `${num(t.input_size_bytes)}, ${num(t.result_size_bytes)}, ${num(t.duration_ms)}, ${t.success === null ? 'NULL' : t.success ? 'true' : 'false'});`,
+      )
+    }
+    for (const c of ledger.costs) {
+      parts.push(
+        `INSERT INTO ${TOKEN_LEDGER_COSTS_TABLE} VALUES (${lit(sid)}, ${lit(c.category)}, ${num(c.input_tokens)}, ${num(c.direct_output_tokens)}, ` +
+          `${num(c.direct_cache_creation_tokens)}, ${num(c.persistence_cache_read_tokens)});`,
+      )
+    }
+  }
+  parts.push('COMMIT;')
+  runPsqlScript(db, parts.join('\n'))
+}
+
+/** Motif d'echec de la periode, qui CITE le code (II.5). */
+export function tokenLedgerFailureReason(ledger: TokenLedger): string {
+  return `echec : grand livre des jetons ${ledger.status} pour la session ${ledger.sessionId || '(sans session_id)'} (${ledger.detail})`
+}

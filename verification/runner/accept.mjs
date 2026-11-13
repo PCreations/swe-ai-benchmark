@@ -44,6 +44,7 @@
 // réévaluation, jamais le fichier, qui fait qu'une tâche est `[H]`.
 // ─────────────────────────────────────────────────────────────────────────────
 import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { repoRoot, git, gitOrNull, headSha, branchName, isClean, isAncestor, pushState, oidAt } from './git.mjs'
 import { loadRegistry, attestability } from './registry.mjs'
 import { inputDigest } from './input-digest.mjs'
@@ -100,6 +101,24 @@ export function redGate(taskId) {
  * commit est lu dans son trailer `Bench-Role`; un commit sans trailer est
  * REFUSÉ, pas ignoré — c'est la différence entre une garde et une formalité.
  */
+const ERRATA_PATH = `${R}/verification/role-errata.json`
+let errataCache = null
+function roleErrata() {
+  if (errataCache) return errataCache
+  try {
+    const doc = JSON.parse(readFileSync(ERRATA_PATH, 'utf8'))
+    errataCache = Array.isArray(doc.errata) ? doc.errata : []
+  } catch {
+    errataCache = []
+  }
+  return errataCache
+}
+let rolesCache = null
+function declaredRoles() {
+  if (!rolesCache) rolesCache = new Set(Object.keys(JSON.parse(readFileSync(`${R}/verification/ownership.json`, 'utf8')).roles ?? {}))
+  return rolesCache
+}
+
 export function twoKeyAudit(fromCommit) {
   const range = `${fromCommit}..HEAD`
   const shas = (gitOrNull(['rev-list', '--reverse', range]) ?? '').split('\n').filter(Boolean)
@@ -112,6 +131,18 @@ export function twoKeyAudit(fromCommit) {
       .split('\n')
       .filter(Boolean)
     const entry = { sha: sha.slice(0, 12), role, phase, files: files.length, problems: [] }
+
+    // ERRATUM DE TRAILER (SC-009). Un trailer qui ne nomme AUCUN role declare
+    // peut etre relu sous un role declare, si et seulement si l'erratum nomme ce
+    // commit par son sha COMPLET et le trailer exact lu. Un role valide n'est
+    // jamais reinterprete, et les fichiers restent controles contre le role
+    // corrige : l'erratum corrige une faute de frappe, il n'ouvre aucune zone.
+    const fix = roleErrata().find((e) => e.sha === sha && e.trailer_lu === role)
+    if (fix && role && !declaredRoles().has(role) && declaredRoles().has(fix.role_corrige)) {
+      entry.problems.push(`ERRATUM: trailer « ${role} » relu comme ${fix.role_corrige} (${fix.trace})`)
+      entry.role = fix.role_corrige
+    }
+    const effectiveRole = entry.role
 
     if (phase === 'bootstrap') {
       entry.problems.push('SKIPPED: commit de base declare')
@@ -128,7 +159,7 @@ export function twoKeyAudit(fromCommit) {
       continue
     }
     try {
-      execFileSync('node', ['verification/runner/guard-paths.mjs', role, ...files], {
+      execFileSync('node', ['verification/runner/guard-paths.mjs', effectiveRole, ...files], {
         cwd: R,
         stdio: ['ignore', 'pipe', 'pipe'],
       })
@@ -137,7 +168,7 @@ export function twoKeyAudit(fromCommit) {
     }
     commits.push(entry)
   }
-  const tainted = commits.filter((c) => c.problems.some((p) => !p.startsWith('SKIPPED')))
+  const tainted = commits.filter((c) => c.problems.some((p) => !p.startsWith('SKIPPED') && !p.startsWith('ERRATUM')))
   return { range, commits, tainted }
 }
 

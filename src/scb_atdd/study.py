@@ -56,7 +56,7 @@ def invariants(cfg: StudyConfig) -> dict:
     """Everything that must be identical across all trajectories of a study."""
     lock = load_lock(cfg.upstream_lock)
     frozen = {k: asdict(getattr(cfg, k)) for k in ("design", "evaluation", "claude", "limits", "sandbox", "atdd",
-                                                    "waivers")}
+                                                    "qa", "waivers")}
     env_yaml = cfg.eval_environment
     return {
         "study_id": cfg.study_id,
@@ -96,8 +96,10 @@ def plan(cfg: StudyConfig) -> dict:
         n_cp = len(problems[key.problem].checkpoints[:limit] if limit else problems[key.problem].checkpoints)
         calls = n_cp * CALLS_PER_CHECKPOINT[key.arm]
         planned += calls
-        # ATDD gate: up to max_repair_rounds extra IMPLEMENT calls per checkpoint
-        with_repairs += calls + (n_cp * cfg.atdd.max_repair_rounds if key.arm == "atdd" else 0)
+        # ATDD gate: up to max_repair_rounds extra IMPLEMENT calls per delivery; with QA, every
+        # checkpoint can be delivered again up to qa.max_rounds times.
+        deliveries = 1 + (cfg.qa.max_rounds if cfg.qa.enabled else 0)
+        with_repairs += deliveries * (calls + (n_cp * cfg.atdd.max_repair_rounds if key.arm == "atdd" else 0))
         rows.append({"order": i + 1, **key.as_dict(), "checkpoints": n_cp, "planned_calls": calls,
                      "status": trajectory_status(cfg, key, n_cp)})
     ledger_path = study_dir(cfg) / "ledger.json"
@@ -145,7 +147,7 @@ def format_plan(p: dict) -> str:
         lines.append(f"{r['order']:>5}  {r['problem']:<30} {r['arm']:<9} {r['repetition']:>3}  "
                      f"{r['checkpoints']:>11}  {r['planned_calls']:>5}  {r['status']}")
     lines += ["", f"claude -p calls: {p['planned_calls']} without any ATDD repair; at most "
-                  f"{p.get('max_calls_with_repairs', p['planned_calls'])} with every repair round; at most "
+                  f"{p.get('max_calls_with_repairs', p['planned_calls'])} with every repair and QA round; at most "
                   f"{p['max_calls_including_retries']} with infrastructure retries. Already used: "
                   f"{p['calls_already_used']}",
               f"recommended safeguards.max_total_calls: {p.get('max_calls_with_repairs', p['planned_calls'])} "
@@ -412,6 +414,8 @@ def evaluate_pending(cfg: StudyConfig, evaluator: OfficialEvaluator | None = Non
                 runner._evaluation_phase(index, name)
                 done += 1
             if runner.state.cp(name)["state"] == METRICS_RECORDED:
+                if runner.qa_wants_fix(index, name):
+                    break  # QA rejected the delivery: the fix round needs the agent
                 runner._record(index, name)
                 continue
             break  # a pre-submission checkpoint needs the agent: stop here

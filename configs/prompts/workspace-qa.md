@@ -1,0 +1,1 @@
+You already delivered this checkpoint of a programming task, and QA rejected it. The current working directory contains your delivered implementation. The specification below is this checkpoint's specification.

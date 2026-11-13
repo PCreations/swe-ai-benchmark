@@ -234,6 +234,24 @@ uv run scb-atdd run --config configs/main.yaml --workers 3 --yes
 uv run scb-atdd resume --config configs/main.yaml --workers 3 --yes
 ```
 
+## 12. QA study (protocol 0.4.0, `configs/qa.yaml`)
+
+Same machine, login and problems as the main study. Reuse its calibration (same environment and pinned problems):
+
+```bash
+mkdir -p runs/scb-atdd-qa-01 && cp -R runs/scb-atdd-main-01/calibration runs/scb-atdd-qa-01/
+```
+
+```bash
+uv run scb-atdd run --config configs/qa.yaml --dry-run
+```
+
+The dry-run's upper bound counts every repair and QA round and is far above what a run uses; set `safeguards.max_total_calls` in `configs/qa.yaml` to a cap you accept (the run stops cleanly at it and `resume` continues once raised), then:
+
+```bash
+uv run scb-atdd run --config configs/qa.yaml --workers 3 --yes
+```
+
 ## Keep `runs/` private
 
 `runs/` is git-ignored on purpose: it contains hidden-test names and expected outputs from the evaluator, the agents' code, and transcripts. Back it up to private storage only; never push it to a public repository. The SCBench data carries a "never in training corpora" canary.

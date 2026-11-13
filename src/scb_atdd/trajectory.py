@@ -23,8 +23,13 @@ Deterministic resume policy:
 * within one uninterrupted run the live workspace (``.venv`` included) carries
   over between checkpoints, as in upstream SlopCodeBench.
 
-Hidden-evaluator output is written only under ``runs/`` and is never an input
-of prompt rendering (``prompts.render`` takes no evaluation argument).
+Hidden-evaluator output is written only under ``runs/``. Up to protocol 0.3.0 it is never an input
+of prompt rendering. With ``qa.enabled`` (protocol 0.4.0) the official evaluation acts as QA: a
+rejected delivery goes back to the agent with a bounded bug report (``scb_atdd.qa``), never the test
+code, and the checkpoint loops ``SUBMITTED -> OFFICIAL_EVALUATING -> METRICS_RECORDED -> QA_PENDING
+-> QA_RUNNING -> SUBMITTED ...`` until QA accepts it or ``qa.max_rounds`` fix rounds are used. Each
+round has its own ``attempt-N/qa-R/`` directory; an interrupted round is retried alone, from the
+previous round's snapshot.
 """
 
 from __future__ import annotations
@@ -44,6 +49,7 @@ import yaml
 from scb_atdd import acceptance as acc
 from scb_atdd import claude_print as cp
 from scb_atdd import prompts
+from scb_atdd import qa as qa_mod
 from scb_atdd.auth import AuthError, build_child_env
 from scb_atdd.config import ConfigError, StudyConfig
 from scb_atdd.experiments import TrajectoryKey
@@ -69,11 +75,13 @@ COMPLETE = "COMPLETE"
 INTERRUPTED_INFRA = "INTERRUPTED_INFRA"
 INTERRUPTED_QUOTA = "INTERRUPTED_QUOTA"
 INVALID_RUN = "INVALID_RUN"
+QA_PENDING = "QA_PENDING"  # protocol 0.4.0: QA rejected the delivery, a fix round is due
+QA_RUNNING = "QA_RUNNING"
 
 # Any interruption in these states retries the WHOLE checkpoint from the previous
 # snapshot as a new attempt (B's TEST and IMPLEMENT are never split across attempts).
 _PRE_SUBMISSION = {QUEUED, WORKSPACE_READY, BASELINE_RUNNING, TEST_RUNNING, TEST_DIFF_VALIDATED, RED_VERIFIED,
-                   IMPLEMENT_RUNNING, REPAIR_RUNNING, GREEN_RECORDED}
+                   IMPLEMENT_RUNNING, REPAIR_RUNNING, GREEN_RECORDED, QA_PENDING, QA_RUNNING}
 _QUOTA_LIKE = {cp.QUOTA_EXHAUSTED, cp.PAID_CREDIT_OFFERED}
 
 
@@ -114,6 +122,7 @@ _PROGRESS_LABELS = {
     SUBMITTED: "submitted", OFFICIAL_EVALUATING: "official evaluation", COMPLETE: "checkpoint complete",
     INTERRUPTED_INFRA: "INTERRUPTED (infrastructure)", INTERRUPTED_QUOTA: "STOPPED (quota/usage limit)",
     INVALID_RUN: "INVALID (censored)",
+    QA_PENDING: "QA rejected: fix round due", QA_RUNNING: "agent fixing QA findings",
 }
 
 
@@ -134,7 +143,8 @@ class StateStore:
         entry["history"].append({"state": state, "at": _now(), "attempt": entry["attempt"], **info})
         self.save()
         if PROGRESS is not None and state in _PROGRESS_LABELS:
-            extra = info.get("red_status") or info.get("green_status") or info.get("error_kind") or ""
+            extra = (info.get("red_status") or info.get("green_status") or info.get("error_kind")
+                     or (f"QA round {info['qa_round']}" if info.get("qa_round") else ""))
             PROGRESS(f"{dt.datetime.now().strftime('%H:%M:%S')}  {self.label:<32} {name:<14} "
                      f"{_PROGRESS_LABELS[state]}{'  [' + extra + ']' if extra else ''}")
 
@@ -255,11 +265,20 @@ class TrajectoryRunner:
     def cp_dir(self, index: int) -> Path:
         return self.dir / f"checkpoint-{index + 1:02d}"
 
+    def round_dir(self, index: int, entry: dict, qa_round: int | None = None) -> Path:
+        """Artifacts of one delivery: ``attempt-N/`` (first delivery) or ``attempt-N/qa-R/`` (QA fix R)."""
+        base = self.cp_dir(index) / f"attempt-{entry['submitted_attempt']}"
+        r = entry.get("qa_round", 0) if qa_round is None else qa_round
+        return base / f"qa-{r}" if r else base
+
+    def final_dir(self, index: int) -> Path:
+        entry = self.state.cp(self.checkpoints[index])
+        return self.round_dir(index, entry, entry.get("final_qa_round", 0))
+
     def _prev_snapshot(self, index: int) -> Path | None:
         if index == 0:
             return None
-        prev = self.state.cp(self.checkpoints[index - 1])
-        return self.cp_dir(index - 1) / f"attempt-{prev['submitted_attempt']}" / "snapshot"
+        return self.final_dir(index - 1) / "snapshot"
 
     # -- main loop ----------------------------------------------------------
     def run(self) -> str:
@@ -291,13 +310,96 @@ class TrajectoryRunner:
     def _run_checkpoint(self, index: int, name: str) -> bool:
         entry = self.state.cp(name)
         if entry["state"] in _PRE_SUBMISSION or entry.get("resume_from") == "agent" or entry["state"] == INTERRUPTED_QUOTA:
-            if not self._agent_phase(index, name):
+            phase = self._qa_phase if entry.get("qa_round", 0) else self._agent_phase
+            if not phase(index, name):
                 return False
-        entry = self.state.cp(name)
-        if entry["state"] in (SUBMITTED, OFFICIAL_EVALUATING) or entry.get("resume_from") == "evaluation":
-            self._evaluation_phase(index, name)
+        while True:  # deliver -> QA -> (fix -> QA)* until accepted or out of QA rounds
+            entry = self.state.cp(name)
+            if entry["state"] in (SUBMITTED, OFFICIAL_EVALUATING) or entry.get("resume_from") == "evaluation":
+                self._evaluation_phase(index, name)
+            if self.state.cp(name)["state"] == METRICS_RECORDED and self.qa_wants_fix(index, name):
+                if not self._qa_phase(index, name):
+                    return False
+                continue
+            break
         if self.state.cp(name)["state"] == METRICS_RECORDED:
             self._record(index, name)
+        return True
+
+    # -- QA loop (protocol 0.4.0) ---------------------------------------------------
+    def qa_wants_fix(self, index: int, name: str) -> bool:
+        """After an evaluation: record QA's verdict; schedule a fix round if rejected and rounds remain.
+        Idempotent (re-running it on the same evaluated round gives the same decision)."""
+        q = self.cfg.qa
+        entry = self.state.cp(name)
+        r = entry.get("qa_round", 0)
+        if not q.enabled:
+            entry["final_qa_round"] = r
+            return False
+        rdir = self.round_dir(index, entry)
+        ref = qa_mod.reference_failing(study_dir(self.cfg) / "calibration" / self.ctx.problem.name / f"{name}.json")
+        v = qa_mod.verdict(rdir / "official-eval" / "evaluation.json", ref)
+        atomic_write_text(rdir / "qa-verdict.json", json.dumps(v, indent=2, sort_keys=True))
+        if v["accepted"] or r >= q.max_rounds:
+            entry["final_qa_round"] = r
+            self.state.save()
+            return False
+        report = qa_mod.report(rdir / "official-eval", v, name, max_failures=q.max_reported_failures,
+                               message_chars=q.message_chars)
+        atomic_write_text(rdir / "qa-report.txt", report + "\n")
+        entry["qa_round"] = r + 1
+        self.state.transition(name, QA_PENDING, qa_round=r + 1, qa_passed=v["passed"], qa_required=v["required"])
+        return True
+
+    def _qa_phase(self, index: int, name: str) -> bool:
+        """One QA fix round: the agent gets the bug report and the same per-round budget in both arms."""
+        entry = self.state.cp(name)
+        r = entry["qa_round"]
+        if entry["infra_attempts"] >= self.cfg.design.max_attempts_per_checkpoint:
+            self.state.transition(name, INVALID_RUN, error_kind="censored_infra",
+                                  detail=f"{entry['infra_attempts']} infrastructure-interrupted attempts")
+            return False
+        rdir = self.round_dir(index, entry)
+        if rdir.exists():  # an interrupted try of this round: keep it aside, start the round again
+            k = 1
+            while rdir.with_name(f"{rdir.name}.interrupted-{k}").exists():
+                k += 1
+            rdir.rename(rdir.with_name(f"{rdir.name}.interrupted-{k}"))
+        rdir.mkdir(parents=True)
+        prev = self.round_dir(index, entry, r - 1)
+        info: dict = {}
+        if not self._live:
+            restore_snapshot(prev / "snapshot", self.workspace, self.assets)
+            env = build_child_env(self.ctx.parent_env, self.cfg.claude.env_passthrough)
+            info["resume_commands"] = run_resume_commands(self.cfg, self.workspace, env)
+            info["workspace_restored"] = True
+        self._live = False
+        self._assert_no_leak(name, f"before QA round {r}")
+        before_sha = tree_digest(self.workspace, ignore_globs=self.ignore_globs)
+        report = (prev / "qa-report.txt").read_text()
+        raw_spec = (self.ctx.problem.path / f"{name}.md").read_text()
+        spec = prompts.prepare_spec(raw_spec, self.ctx.entry.entry_file, self.ctx.entry.entry_command)
+        cctx = prompts.CheckpointContext(spec=spec, entry=self.ctx.entry, is_first_checkpoint=index == 0,
+                                         checkpoint_turn_budget=self.cfg.limits.max_turns, qa_round=r)
+        identity = {**{k: str(v) for k, v in self.ctx.key.as_dict().items()}, "study": self.cfg.study_id,
+                    "checkpoint": name, "attempt": str(entry["submitted_attempt"]), "qa_round": str(r)}
+        self.state.transition(name, QA_RUNNING, qa_round=r, workspace_sha256=before_sha, resume_from=None, **info)
+        if self.ctx.key.arm == "baseline":
+            rendered = prompts.render(self.cfg.prompts_dir, prompts.QA_FIX, cctx,
+                                      phase_turn_budget=self.cfg.limits.max_turns, qa_report=report,
+                                      qa_max_rounds=self.cfg.qa.max_rounds)
+            atomic_write_text(rdir / "prompt.sha256", rendered.prompt_sha256 + "\n")
+            result = self._invoke(name, entry, rendered, rdir / "implementation",
+                                  {**identity, "phase": f"qa-{r}"})
+        else:
+            prev_ids = (json.loads((prev / "green-evidence.json").read_text())["verdict"]["all_ids"]
+                        if (prev / "green-evidence.json").exists() else [])
+            result = self._atdd(index, name, entry, cctx, rdir, identity, qa_report=report, previous_ids=prev_ids)
+        self._assert_no_leak(name, f"after QA round {r}")
+        snap_sha, skipped = take_snapshot(self.workspace, rdir / "snapshot", self.ignore_globs)
+        self.state.transition(name, SUBMITTED, snapshot_sha256=snap_sha, agent_status=result.status,
+                              skipped_symlinks=skipped, qa_round=r)
+        self._live = True
         return True
 
     # -- agent phase ----------------------------------------------------------
@@ -369,11 +471,13 @@ class TrajectoryRunner:
             self.state.transition(name, state, error_kind=status, phase=identity["phase"], resume_from="agent")
             raise StopRun(f"{self.ctx.key} {name}: {status}") from exc
         except BudgetExceeded as exc:  # raised before any call
-            entry["attempt"] -= 1
+            if not entry.get("qa_round"):
+                entry["attempt"] -= 1
             self.state.transition(name, QUEUED, error_kind="harness_budget", detail=str(exc), resume_from="agent")
             raise StopRun(str(exc)) from exc
         except (AuthError, cp.CliVersionMismatch, ConfigError, IsolationError, FileNotFoundError) as exc:
-            entry["attempt"] -= 1  # preflight refused: no model call was made
+            if not entry.get("qa_round"):
+                entry["attempt"] -= 1  # preflight refused: no model call was made
             self.state.transition(name, INTERRUPTED_INFRA, error_kind=type(exc).__name__, detail=str(exc),
                                   resume_from="agent")
             raise StopRun(f"preflight refused: {exc}") from exc
@@ -406,14 +510,14 @@ class TrajectoryRunner:
     def _previous_suite_ids(self, index: int) -> list[str]:
         if index == 0:
             return []
-        prev = self.state.cp(self.checkpoints[index - 1])
-        path = self.cp_dir(index - 1) / f"attempt-{prev['submitted_attempt']}" / "green-evidence.json"
+        path = self.final_dir(index - 1) / "green-evidence.json"
         return json.loads(path.read_text())["verdict"]["all_ids"] if path.exists() else []
 
     def _production_files(self) -> dict[str, str]:
         return acc.production_files(self.workspace, self.cfg.atdd.acceptance_dir)
 
-    def _atdd(self, index, name, entry, cctx, adir, identity) -> cp.ClaudeRunResult:
+    def _atdd(self, index, name, entry, cctx, adir, identity, *, qa_report: str | None = None,
+              previous_ids: list[str] | None = None) -> cp.ClaudeRunResult:
         adir_ = self.cfg.atdd.acceptance_dir
         runner = self.ctx.acceptance
         if runner is None:
@@ -429,11 +533,16 @@ class TrajectoryRunner:
         a = self.cfg.atdd
         common = dict(gate_runs=a.gate_runs, python_version=a.python_version,
                       test_time_limit=a.per_test_timeout_seconds, suite_time_limit=a.test_run_timeout_seconds)
-        test_prompt = prompts.render(self.cfg.prompts_dir, prompts.ATDD_TEST, cctx, phase_turn_budget=test_turns,
-                                     **common)
+        if qa_report is not None:
+            common.update(qa_report=qa_report, qa_max_rounds=self.cfg.qa.max_rounds)
+        test_kind = prompts.ATDD_QA_TEST if qa_report is not None else prompts.ATDD_TEST
+        impl_kind = prompts.ATDD_QA_IMPLEMENT if qa_report is not None else prompts.ATDD_IMPLEMENT
+        phase_tag = f"qa-{cctx.qa_round}-" if qa_report is not None else ""
+        test_prompt = prompts.render(self.cfg.prompts_dir, test_kind, cctx, phase_turn_budget=test_turns, **common)
         self.state.transition(name, TEST_RUNNING, test_prompt_sha256=test_prompt.prompt_sha256,
                               phase_turn_budget=test_turns)
-        test_result = self._invoke(name, entry, test_prompt, adir / "test-phase", {**identity, "phase": "atdd-test"},
+        test_result = self._invoke(name, entry, test_prompt, adir / "test-phase",
+                                   {**identity, "phase": f"{phase_tag}atdd-test"},
                                    max_turns=test_turns, timeout_seconds=test_timeout)
 
         # ---- allowlist: everything outside tests/acceptance is reverted, whatever the model claims
@@ -456,7 +565,8 @@ class TrajectoryRunner:
         red_run = acc.representative_run(red_runs)  # a timed-out run is the one to describe
         if any(r.status == "runner_error" for r in red_runs):
             self._acceptance_infra(name, entry, red_runs)
-        verdict = acc.red_determinism(acc.red_verdict(red_run, self._previous_suite_ids(index)), red_runs)
+        prev_ids = previous_ids if previous_ids is not None else self._previous_suite_ids(index)
+        verdict = acc.red_determinism(acc.red_verdict(red_run, prev_ids), red_runs)
         summary = acc.red_summary(verdict, red_run)
         red_evidence = {
             "verdict": verdict, "run": red_run.to_dict(), "test_phase_diff": diff,
@@ -475,13 +585,13 @@ class TrajectoryRunner:
         used_wall = min(test_result.wall_seconds or test_timeout, test_timeout)
         impl_turns = max(1, total_turns - used_turns)
         impl_timeout = max(1.0, total_timeout - used_wall)
-        impl_prompt = prompts.render(self.cfg.prompts_dir, prompts.ATDD_IMPLEMENT, cctx,
+        impl_prompt = prompts.render(self.cfg.prompts_dir, impl_kind, cctx,
                                      phase_turn_budget=impl_turns, red_summary=summary, **common)
         self._assert_no_leak(name, "before implement phase")
         self.state.transition(name, IMPLEMENT_RUNNING, prompt_sha256=impl_prompt.prompt_sha256,
                               phase_turn_budget=impl_turns)
         last = self._invoke(name, entry, impl_prompt, adir / "implementation",
-                            {**identity, "phase": "atdd-implement"},
+                            {**identity, "phase": f"{phase_tag}atdd-implement"},
                             max_turns=impl_turns, timeout_seconds=impl_timeout)
         cap_turns, cap_wall = impl_turns, impl_timeout
 
@@ -514,12 +624,13 @@ class TrajectoryRunner:
             report = acc.gate_report(gate, acc.representative_run(runs),
                                      command=prompts.DEFAULT_ACCEPTANCE_TEST_COMMAND)
             repair_prompt = prompts.render(self.cfg.prompts_dir, prompts.ATDD_REPAIR, cctx,
-                                           phase_turn_budget=remaining_turns, gate_report=report, **common)
+                                           phase_turn_budget=remaining_turns, gate_report=report,
+                                           **{k: v for k, v in common.items() if not k.startswith("qa_")})
             self.state.transition(name, REPAIR_RUNNING, prompt_sha256=repair_prompt.prompt_sha256, round=rounds,
                                   gate=gate["gate"], phase_turn_budget=remaining_turns)
             cap_turns, cap_wall = remaining_turns, remaining_wall
             last = self._invoke(name, entry, repair_prompt, adir / f"repair-{rounds}",
-                                {**identity, "phase": f"atdd-repair-{rounds}"},
+                                {**identity, "phase": f"{phase_tag}atdd-repair-{rounds}"},
                                 max_turns=remaining_turns, timeout_seconds=remaining_wall)
 
         tests_final = acc.analyze_tests(self.workspace, adir_)
@@ -548,7 +659,7 @@ class TrajectoryRunner:
     # -- evaluation phase ---------------------------------------------------------
     def _evaluation_phase(self, index: int, name: str) -> None:
         entry = self.state.cp(name)
-        adir = self.cp_dir(index) / f"attempt-{entry['submitted_attempt']}"
+        adir = self.round_dir(index, entry)
         self.state.transition(name, OFFICIAL_EVALUATING, resume_from=None)
         result = self.ctx.evaluator.evaluate(adir / "snapshot", self.ctx.problem.name, name, adir / "official-eval")
         atomic_write_text(adir / "official-eval.json", json.dumps(result.to_dict(), indent=2, sort_keys=True))
@@ -559,28 +670,56 @@ class TrajectoryRunner:
         self.state.transition(name, METRICS_RECORDED)
 
     # -- records ------------------------------------------------------------------
+    def _round_invocations(self, rdir: Path) -> list[dict]:
+        """Every model call of one delivery (B: TEST, IMPLEMENT and each gate repair)."""
+        if self.ctx.key.arm != "atdd":
+            return [json.loads((rdir / "implementation" / "invocation.json").read_text())]
+        repairs = sorted(rdir.glob("repair-*/invocation.json"), key=lambda p: int(p.parent.name.split("-")[1]))
+        return [json.loads((rdir / "test-phase" / "invocation.json").read_text()),
+                json.loads((rdir / "implementation" / "invocation.json").read_text()),
+                *(json.loads(p.read_text()) for p in repairs)]
+
     def _record(self, index: int, name: str) -> None:
         entry = self.state.cp(name)
         cdir = self.cp_dir(index)
         adir = cdir / f"attempt-{entry['submitted_attempt']}"
+        final_round = entry.get("final_qa_round", entry.get("qa_round", 0))
+        rounds = [self.round_dir(index, entry, r) for r in range(final_round + 1)]
         inv = json.loads((adir / "implementation" / "invocation.json").read_text())
-        ev = OfficialResult(**json.loads((adir / "official-eval.json").read_text()))
-        hist = {h["state"]: h for h in entry["history"]}
+        first_ev = OfficialResult(**json.loads((adir / "official-eval.json").read_text()))
+        ev = OfficialResult(**json.loads((rounds[-1] / "official-eval.json").read_text()))
+        hist: dict = {}
+        for h in entry["history"]:  # the FIRST delivery's transitions (QA rounds repeat some states)
+            hist.setdefault(h["state"], h)
+        last_submit = [h for h in entry["history"] if h["state"] == SUBMITTED][-1]
         atdd = self.ctx.key.arm == "atdd"
-        invocations = [inv]
-        if atdd:  # B's cost includes EVERY invocation (plan §2.4)
-            repairs = sorted(adir.glob("repair-*/invocation.json"), key=lambda p: int(p.parent.name.split("-")[1]))
-            invocations = [json.loads((adir / "test-phase" / "invocation.json").read_text()),
-                           json.loads((adir / "implementation" / "invocation.json").read_text()),
-                           *(json.loads(p.read_text()) for p in repairs)]
-        total = lambda k: (None if any(i.get(k) is None for i in invocations)  # noqa: E731
-                           else sum(i[k] for i in invocations))
+        per_round = [self._round_invocations(r) for r in rounds]
+        invocations = [i for group in per_round for i in group]  # cost includes EVERY call (plan §2.4)
+        sum_of = lambda invs, k: (None if any(i.get(k) is None for i in invs)  # noqa: E731
+                                  else sum(i[k] for i in invs))
+        total = lambda k: sum_of(invocations, k)  # noqa: E731
+        verdicts = [json.loads((r / "qa-verdict.json").read_text()) if (r / "qa-verdict.json").exists() else None
+                    for r in rounds]
+        accepted = verdicts[-1]["accepted"] if self.cfg.qa.enabled and verdicts[-1] is not None else None
+        qa_fields = {
+            "qa_enabled": self.cfg.qa.enabled, "qa_rounds": final_round, "qa_accepted": accepted,
+            "qa_accepted_round": final_round if accepted else None,
+            "qa_required_tests": verdicts[-1]["required"] if verdicts[-1] else None,
+            "qa_passed_tests": verdicts[-1]["passed"] if verdicts[-1] else None,
+            "first_pass_strict": first_ev.official_strict_pass,
+            "first_pass_strict_pass_rate": first_ev.strict_pass_rate,
+            "first_pass_accepted": verdicts[0]["accepted"] if verdicts[0] else None,
+            "cost_by_round_usd": [sum_of(g, "estimated_api_equivalent_usd") for g in per_round],
+            "turns_by_round": [sum_of(g, "num_turns") for g in per_round],
+            "final_artifacts_dir": rounds[-1].relative_to(cdir).as_posix(),
+        }
+        inv_first = per_round[0]
         atdd_fields = {"red_status": None, "green_status": None, "atdd_protocol_violation": None}
         if atdd:
             red = json.loads((adir / "red-evidence.json").read_text())
             green = json.loads((adir / "green-evidence.json").read_text())
-            test_inv = invocations[0]
-            turns = total("num_turns")
+            test_inv = inv_first[0]
+            turns = sum_of(inv_first, "num_turns")
             atdd_fields = {
                 "red_status": red["verdict"]["red_status"], "red_valid": red["verdict"]["red_valid"],
                 "green_status": green["verdict"]["green_status"],
@@ -588,8 +727,8 @@ class TrajectoryRunner:
                 "repair_rounds": green["verdict"].get("repair_rounds"),
                 "gate_stop_reason": green["verdict"].get("stop_reason"),
                 "red_deterministic": red["verdict"].get("red_deterministic"),
-                "atdd_protocol_violation": bool(red["test_phase_diff"]["changed_production"]
-                                                or any(i.get("protected_path_references") for i in invocations)),
+                "atdd_protocol_violation": bool(red["test_phase_diff"]["changed_production"]),
+                "denied_protected_reads": sum(len(i.get("protected_path_references") or []) for i in invocations),
                 "test_phase_changed_production": red["test_phase_diff"]["changed_production"],
                 "tests_weakened": bool(green["weakening_flags"] or red["test_phase_modified_existing"]),
                 "weakening_flags": len(green["weakening_flags"]),
@@ -619,9 +758,11 @@ class TrajectoryRunner:
             "prompt_set_sha256": self.ctx.invariants["prompt_set_sha256"],
             "specification_sha256": (cdir / "specification.sha256").read_text().strip(),
             "before_snapshot_sha256": hist[WORKSPACE_READY]["workspace_sha256"],
-            "after_snapshot_sha256": hist[SUBMITTED]["snapshot_sha256"],
+            "after_snapshot_sha256": last_submit["snapshot_sha256"],
+            "first_snapshot_sha256": hist[SUBMITTED]["snapshot_sha256"],
             "attempts": entry["attempt"], "agent_status": hist[SUBMITTED]["agent_status"],
             **atdd_fields,
+            **qa_fields,
             "official_core_pass": ev.official_core_pass, "official_isolated_pass": ev.official_isolated_pass,
             "official_strict_pass": ev.official_strict_pass, "regression_failures": ev.regression_failures,
             "strict_pass_rate": ev.strict_pass_rate, "isolated_pass_rate": ev.isolated_pass_rate,

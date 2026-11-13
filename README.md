@@ -45,7 +45,7 @@ Then pin the CLI version and model in `configs/pilot.yaml` (`claude.cli_version`
 | `uv run scb-atdd calibrate [--workers N]` | No. Runs each reference solution twice in the evaluator; `run` refuses non-deterministic or uncalibrated problems. |
 | `uv run scb-atdd eval` | No. Official evaluation of submitted-but-unevaluated snapshots. |
 | `uv run scb-atdd report` | No. Production-only scb-check, problem-paired statistics, `report.md`/CSV/SVG in `runs/<study>/report/`. |
-| `uv run pytest` | No. 302 model-free tests (fake `claude`; integration tests use the **real** official evaluator). |
+| `uv run pytest` | No. 314 model-free tests (fake `claude`; integration tests use the **real** official evaluator). |
 
 The probes run only if every offline check passes. They use a separate ledger (`runs/_probes/ledger.json`, max 5 per day).
 
@@ -53,7 +53,8 @@ The probes run only if every offline check passes. They use a separate ledger (`
 
 ```text
 configs/pilot.yaml            pilot config (max_total_calls: 0 by default)
-configs/main.yaml             main study: 36 problems, protocol 0.3.0 (max_total_calls: 0 by default)
+configs/main.yaml             main study: 35 problems, protocol 0.3.0 (max_total_calls: 0 by default)
+configs/qa.yaml               QA study: protocol 0.4.0, hidden tests as QA with fix rounds
 configs/upstream.lock.yaml    pinned runner/problems commits
 configs/prompts/              preregistered templates + prompts.lock.json
 src/scb_atdd/prompts.py       upstream-faithful spec preparation, rendering, hash lock
@@ -68,6 +69,7 @@ src/scb_atdd/official_eval.py official SCBench evaluator (out of process) + norm
 src/scb_atdd/experiments.py   counterbalanced, seeded schedule
 src/scb_atdd/trajectory.py    checkpoint state machine, resume policy, records
 src/scb_atdd/study.py         plan/dry-run, preflight, run/resume (parallel workers), evaluation-only pass
+src/scb_atdd/qa.py            QA verdict and bug report from the official evaluation (protocol 0.4.0)
 src/scb_atdd/cancel.py        cooperative cancellation of running calls across workers
 src/scb_atdd/acceptance.py    ATDD: sandboxed agent-test runs, RED/GREEN verdicts, allowlist revert, anti-weakening
 src/scb_atdd/metrics.py       production-only scb-check metrics (test files stripped, both arms)

@@ -131,6 +131,20 @@ class Design:
     # Refuse to run unless every scheduled checkpoint was calibrated (`scb-atdd calibrate`) and
     # its hidden tests gave identical results across repeated reference runs.
     require_deterministic_problems: bool = True
+    # Preregistered primary outcome (a trajectory metric of scb_atdd.statistics).
+    primary_outcome: str = "strict_rate_itt"
+
+
+@dataclass
+class Qa:
+    """Protocol 0.4.0: the hidden tests act as QA. A rejected checkpoint goes back to the agent with a
+    bug report (scenario names + short expected/actual messages, never the test code), until QA accepts
+    it or ``max_rounds`` fix rounds are used. Same per-round budget for both arms."""
+
+    enabled: bool = False
+    max_rounds: int = 3
+    max_reported_failures: int = 20
+    message_chars: int = 200
 
 
 # Parent-environment variables that may be TOLERATED under an explicit waiver.
@@ -200,6 +214,7 @@ class StudyConfig:
     design: Design = field(default_factory=Design)
     evaluation: Evaluation = field(default_factory=Evaluation)
     atdd: Atdd = field(default_factory=Atdd)
+    qa: Qa = field(default_factory=Qa)
     waivers: Waivers = field(default_factory=Waivers)
     claude: ClaudeSettings = field(default_factory=ClaudeSettings)
     limits: Limits = field(default_factory=Limits)
@@ -327,6 +342,12 @@ def validate(cfg: StudyConfig) -> None:
         raise ConfigError("evaluation.calibration_repeats must be >= 2")
     if not 0 < a.per_test_timeout_seconds < a.test_run_timeout_seconds:
         raise ConfigError("atdd.per_test_timeout_seconds must be > 0 and below atdd.test_run_timeout_seconds")
+    q = cfg.qa
+    if q.max_rounds < 0 or q.max_reported_failures < 1 or q.message_chars < 40:
+        raise ConfigError("qa.max_rounds must be >= 0, qa.max_reported_failures >= 1, qa.message_chars >= 40")
+    from scb_atdd.statistics import PRIMARY_CHOICES
+    if cfg.design.primary_outcome not in PRIMARY_CHOICES:
+        raise ConfigError(f"design.primary_outcome must be one of {sorted(PRIMARY_CHOICES)}")
     if a.gate_runs < 2:
         raise ConfigError("atdd.gate_runs must be >= 2 (determinism is checked by repetition)")
     if a.max_repair_rounds < 0 or a.min_repair_seconds <= 0:

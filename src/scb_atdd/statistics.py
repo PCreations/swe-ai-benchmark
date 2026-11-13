@@ -79,6 +79,15 @@ def trajectory_outcomes(rows: Sequence[Mapping], planned: Mapping[tuple, int],
             "total_turns": _sum(r.get("total_turns") for r in rs),
             "wall_seconds": _sum(r.get("wall_seconds") for r in rs),
             "cost_slope_per_checkpoint": ols_slope(idx, cost),
+            "turns_slope_per_checkpoint": ols_slope(idx, [r.get("total_turns") for r in rs]),
+            "mean_cost_per_checkpoint": _mean(cost),
+            # Protocol 0.4.0 (QA loop). None when QA was not enabled.
+            "qa_acceptance_rate_itt": (sum(1 for r in rs if r.get("qa_accepted")) / n_planned
+                                       if n_planned and rs and any(r.get("qa_enabled") for r in rs) else None),
+            "mean_qa_rounds": (_mean(r.get("qa_rounds") for r in rs)
+                               if rs and any(r.get("qa_enabled") for r in rs) else None),
+            "first_pass_strict_rate_itt": (sum(1 for r in rs if r.get("first_pass_strict")) / n_planned
+                                           if n_planned and rs and any(r.get("qa_enabled") for r in rs) else None),
             "mean_erosion": _mean(r.get("erosion") for r in rs),
             "mean_verbosity": _mean(r.get("verbosity") for r in rs),
             "final_erosion": rs[-1].get("erosion") if rs else None,
@@ -135,15 +144,24 @@ def paired_comparison(trajs: Sequence[Mapping], metric: str, **kw) -> dict:
 
 
 PRIMARY = "strict_rate_itt"
+QA_METRICS = ("qa_acceptance_rate_itt", "mean_qa_rounds", "first_pass_strict_rate_itt", "mean_cost_per_checkpoint",
+              "turns_slope_per_checkpoint")
 SECONDARY = ("strict_vs_reference_itt", "strict_rate_evaluated", "isolated_rate_itt", "core_rate_itt", "regression_failures",
              "regression_breakages",
              "estimated_api_equivalent_usd", "output_tokens", "total_turns", "wall_seconds",
              "cost_slope_per_checkpoint", "mean_erosion", "mean_verbosity", "final_erosion", "final_verbosity")
 
 
-def analyze(trajs: Sequence[Mapping], **kw) -> dict:
-    return {"primary": paired_comparison(trajs, PRIMARY, **kw),
-            "secondary": {m: paired_comparison(trajs, m, **kw) for m in SECONDARY},
+PRIMARY_CHOICES = frozenset({PRIMARY, *SECONDARY, *QA_METRICS})
+
+
+def analyze(trajs: Sequence[Mapping], *, primary: str = PRIMARY, **kw) -> dict:
+    """``primary`` is the preregistered outcome (``design.primary_outcome``); every other metric is
+    secondary. QA metrics are reported only when some trajectory has them."""
+    qa = [m for m in QA_METRICS if any(t.get(m) is not None for t in trajs)]
+    secondary = [m for m in (PRIMARY, *SECONDARY, *qa) if m != primary]
+    return {"primary": paired_comparison(trajs, primary, **kw),
+            "secondary": {m: paired_comparison(trajs, m, **kw) for m in secondary},
             "trajectories": len(trajs),
             "censored_or_unreached_checkpoints": {arm: sum(t["censored_or_unreached"] for t in trajs if t["arm"] == arm)
                                                   for arm in sorted({t["arm"] for t in trajs})}}

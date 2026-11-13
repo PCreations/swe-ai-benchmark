@@ -35,11 +35,17 @@ TEMPLATE_FILES = (
     "atdd-test.md",
     "atdd-implement.md",
     "atdd-repair.md",
+    "workspace-qa.md",
+    "qa-fix.md",
+    "atdd-qa-test.md",
+    "atdd-qa-implement.md",
 )
 LOCK_FILE = "prompts.lock.json"
 
 BASELINE, ATDD_TEST, ATDD_IMPLEMENT, ATDD_REPAIR = "baseline", "atdd-test", "atdd-implement", "atdd-repair"
-KINDS = (BASELINE, ATDD_TEST, ATDD_IMPLEMENT, ATDD_REPAIR)
+QA_FIX, ATDD_QA_TEST, ATDD_QA_IMPLEMENT = "qa-fix", "atdd-qa-test", "atdd-qa-implement"
+KINDS = (BASELINE, ATDD_TEST, ATDD_IMPLEMENT, ATDD_REPAIR, QA_FIX, ATDD_QA_TEST, ATDD_QA_IMPLEMENT)
+QA_KINDS = (QA_FIX, ATDD_QA_TEST, ATDD_QA_IMPLEMENT)
 DEFAULT_GATE_RUNS = 2
 
 
@@ -133,6 +139,7 @@ class CheckpointContext:
     entry: EntryPoint
     is_first_checkpoint: bool
     checkpoint_turn_budget: int
+    qa_round: int = 0  # > 0: a QA fix round of an already delivered checkpoint
 
 
 def _load(prompts_dir: Path, name: str) -> Template:
@@ -140,9 +147,10 @@ def _load(prompts_dir: Path, name: str) -> Template:
 
 
 def render_shared(prompts_dir: Path, ctx: CheckpointContext) -> str:
-    suffix = "first" if ctx.is_first_checkpoint else "continuation"
+    suffix = "first" if ctx.is_first_checkpoint and not ctx.qa_round else "continuation"
+    workspace = "workspace-qa.md" if ctx.qa_round else f"workspace-{suffix}.md"
     return _load(prompts_dir, "shared-context.md").substitute(
-        workspace_state=(prompts_dir / f"workspace-{suffix}.md").read_text().rstrip("\n"),
+        workspace_state=(prompts_dir / workspace).read_text().rstrip("\n"),
         conventions=(prompts_dir / f"conventions-{suffix}.md").read_text(),
         checkpoint_turn_budget=ctx.checkpoint_turn_budget,
         entry_file=ctx.entry.entry_file,
@@ -164,6 +172,8 @@ def render(
     python_version: str = "3.12",
     test_time_limit: float = 60,
     suite_time_limit: float = 600,
+    qa_report: str | None = None,
+    qa_max_rounds: int = 3,
 ) -> RenderedPrompt:
     if kind not in KINDS:
         raise PromptError(f"unknown prompt kind {kind!r}")
@@ -177,11 +187,15 @@ def render(
     values["acceptance_environment"] = acceptance_environment(python_version)
     values["test_time_limit"] = f"{test_time_limit:g}"
     values["suite_time_limit"] = f"{suite_time_limit:g}"
-    if kind in (ATDD_TEST, ATDD_IMPLEMENT, ATDD_REPAIR):
+    if kind in QA_KINDS:
+        if not qa_report or not qa_report.strip() or ctx.qa_round < 1:
+            raise PromptError(f"{kind} requires the harness-generated qa_report and a QA round >= 1")
+        values.update(qa_report=qa_report.strip(), qa_round=ctx.qa_round, qa_max_rounds=qa_max_rounds)
+    if kind in (ATDD_TEST, ATDD_IMPLEMENT, ATDD_REPAIR, QA_FIX, ATDD_QA_TEST, ATDD_QA_IMPLEMENT):
         if phase_turn_budget is None or phase_turn_budget <= 0:
             raise PromptError(f"{kind} requires a positive phase_turn_budget")
         values["phase_turn_budget"] = phase_turn_budget
-    if kind == ATDD_IMPLEMENT:
+    if kind in (ATDD_IMPLEMENT, ATDD_QA_IMPLEMENT):
         if not red_summary or not red_summary.strip():
             raise PromptError("atdd-implement requires the harness-generated red_summary")
         values["red_summary"] = red_summary.strip()

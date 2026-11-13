@@ -153,6 +153,21 @@ The report adds `strict_vs_reference`: a checkpoint counts as passed when the ag
 - **Excluded: test_translator.** Its reference solution is non-deterministic at checkpoint 8 sequentially, and fails 25–459 hidden tests per checkpoint in this environment. The rule is the preregistered one: only non-deterministic (or non-evaluable) problems are removed.
 - Reference failures kept (deterministic, handled by `strict_vs_reference`): dynamic_buffer checkpoints 2–4, env_manager checkpoint 3.
 
+## QA loop (protocol 0.4.0, decided 2026-11-13 after the main study)
+
+Closer to real delivery: the official hidden tests act as **QA**. Study `scb-atdd-qa-01`, `configs/qa.yaml`; same 35 problems, model, CLI and budgets as the main study.
+
+- **Acceptance.** After each delivery the checkpoint is evaluated. QA accepts it when the agent fails no hidden test that the reference solution passes (`reference_failing` from `calibrate`), for this checkpoint and the earlier ones.
+- **Bug report.** A rejected delivery goes back to the agent with a report: how many required scenarios pass, then up to `qa.max_reported_failures` (20) failing scenarios, current checkpoint and core tests first. Each line gives where the scenario comes from (this checkpoint or an earlier one, and its group), the test's name made readable, and its failure message cleaned of paths and line numbers and cut to `qa.message_chars` (200). The test code is never shown.
+- **Fix rounds.** At most `qa.max_rounds` (3) after the first delivery, each with the full per-checkpoint budget (60 turns, 1 h), the same for both arms.
+  - A gets `qa-fix.md`: fix the reported problems, faithful to the specification.
+  - B follows ATDD: `atdd-qa-test.md` (acceptance tests that reproduce each reported problem and must fail on the delivered code, RED checked twice, allowlist revert), then `atdd-qa-implement.md` with the deterministic GREEN gate and repair loop, as in a checkpoint.
+  - A checkpoint still rejected after the last round is submitted as is; the next checkpoint starts from the last delivery.
+- **Primary outcome (preregistered before any call of this study):** `cost_slope_per_checkpoint`, the per-trajectory OLS slope of a checkpoint's API-equivalent cost (every call of every delivery and repair, until acceptance or the last round) against the checkpoint index. It measures how the cost of a feature evolves as the code base grows. Cost of a never-accepted checkpoint is what was spent (a lower bound); the acceptance rate is reported next to it.
+- **Secondary:** QA acceptance rate (ITT), mean QA rounds, first-pass strict rate (the 0.3.0 primary, on the first delivery), mean cost per checkpoint, turns slope, strict/core/isolated rates after QA, true regressions, erosion, verbosity.
+- **What changes in meaning.** The hidden tests are now a feedback loop, not an independent judge: final pass rates measure convergence under QA, not first-time correctness. The first-delivery outcomes stay comparable with 0.3.0.
+- `atdd_protocol_violation` now means TEST-phase production edits only; denied reads of protected paths are counted separately (`denied_protected_reads`).
+
 ## Still open
 
 - Optional "A-upstream" sanity control (`just-solve.jinja` verbatim), outside the primary analysis, only if quota allows.

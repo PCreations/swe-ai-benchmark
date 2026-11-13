@@ -24,6 +24,9 @@ def _record_paths(cfg: StudyConfig):
         traj = rec.parent.parent
         state = json.loads((traj / "state.json").read_text())
         cp = json.loads(rec.read_text())
+        if cp.get("final_artifacts_dir"):  # protocol 0.4.0: the delivery QA saw last
+            yield rec, rec.parent / cp["final_artifacts_dir"]
+            continue
         attempt = state["checkpoints"][cp["checkpoint_name"]]["submitted_attempt"]
         yield rec, rec.parent / f"attempt-{attempt}"
 
@@ -171,6 +174,7 @@ def strict_by_checkpoint_svg(rows: list[dict]) -> str:
 
 def render_markdown(cfg: StudyConfig, rows, trajs, stats, manifest: dict) -> str:
     p = stats["primary"]
+    rate = p["metric"].endswith("_itt") or p["metric"].endswith("_rate")
     lines = [f"# scb-atdd report — `{cfg.study_id}`", ""]
     waivers = manifest.get("waivers") or {}
     if waivers.get("allow_nested_claude_session") or waivers.get("tolerated_parent_env_vars"):
@@ -182,22 +186,22 @@ def render_markdown(cfg: StudyConfig, rows, trajs, stats, manifest: dict) -> str
         f"CLI {manifest.get('claude_cli_version')}, effort {manifest.get('effort')}, subscription-only `claude -p`.",
         f"- Runner `{manifest.get('runner_git_sha', '')[:12]}`, problems `{manifest.get('problems_git_sha', '')[:12]}`, "
         f"prompt set `{manifest.get('prompt_set_sha256', '')[:12]}`, config `{manifest.get('config_sha256', '')[:12]}`.",
-        "- Unit = trajectory (problem, arm, repetition). Primary outcome: strict-pass rate over **planned** "
-        "checkpoints (censored/unreached = not passed).", "",
+        f"- Unit = trajectory (problem, arm, repetition). Primary outcome (preregistered): `{p['metric']}`. "
+        "Rates are over **planned** checkpoints (censored/unreached = not passed).", "",
         "## Flow",
         f"- Trajectories: {len(trajs)}; evaluated checkpoints: {len(rows)}; censored or unreached checkpoints: "
         f"{stats['censored_or_unreached_checkpoints']}.",
         f"- Trajectory status: " + ", ".join(f"{t['problem_id']}/{t['arm']}/rep-{t['repetition_id']:02d}={t['status']}"
                                              for t in trajs), "",
-        "## Primary result (B − A, strict-pass rate, ITT)",
-        f"- Δ_global = **{_fmt(p['delta_global'], pct=True)}** over {p['problems_with_both_arms']} problem(s) "
+        f"## Primary result (B − A, `{p['metric']}`)",
+        f"- Δ_global = **{_fmt(p['delta_global'], pct=rate)}** over {p['problems_with_both_arms']} problem(s) "
         f"with both arms; 95% problem-bootstrap CI: "
-        + (f"[{_fmt(p['ci95_problem_bootstrap'][0], pct=True)}, {_fmt(p['ci95_problem_bootstrap'][1], pct=True)}]"
+        + (f"[{_fmt(p['ci95_problem_bootstrap'][0], pct=rate)}, {_fmt(p['ci95_problem_bootstrap'][1], pct=rate)}]"
            if p["ci95_problem_bootstrap"] else "not estimable (fewer than 2 problems)") + ".",
         "- No statistical significance claim is made; a non-significant difference does not show equivalence.", "",
-        "| problem | Δ strict (ITT) |", "|---|---|",
+        f"| problem | Δ `{p['metric']}` |", "|---|---|",
     ]
-    lines += [f"| {k} | {_fmt(v, pct=True)} |" for k, v in p["per_problem_delta"].items()]
+    lines += [f"| {k} | {_fmt(v, pct=rate)} |" for k, v in p["per_problem_delta"].items()]
     lines += ["", "## Trajectories", "",
               "| problem | arm | rep | strict ITT | all strict | earlier-test failures | breakages | "
               "est. API-equiv. USD | turns | mean erosion | mean verbosity | RED valid | GREEN | violations | weakened |",
@@ -246,7 +250,7 @@ def write_report(cfg: StudyConfig, *, with_quality: bool = True, n_boot: int = 1
         quality_pass(cfg)
     rows, planned, status = collect(cfg)
     trajs = S.trajectory_outcomes(rows, planned, status)
-    stats = S.analyze(trajs, n_boot=n_boot, seed=cfg.design.run_order_seed)
+    stats = S.analyze(trajs, primary=cfg.design.primary_outcome, n_boot=n_boot, seed=cfg.design.run_order_seed)
     out = study_dir(cfg) / "report"
     out.mkdir(parents=True, exist_ok=True)
     manifest_path = study_dir(cfg) / "study-manifest.json"

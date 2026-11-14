@@ -11,7 +11,15 @@
 //     `resetTrajectoryService`, `npm start`). Attendu : la réponse du modèle
 //     F-PLATFORM (`expect` des séquences ciblées, modèle neuf rejoué pas à pas
 //     pour les flux), traduite par la correspondance gelée (statut HTTP), plus
-//     les messages des topics d'événement (forme du modèle servi de T92).
+//     les messages des topics d'événement (forme du modèle servi de T92). Un
+//     pas dont le verbe et le chemin traduits ne sont pas une route du contrat
+//     de la période (opération pas encore introduite ou inconnue) attend 404,
+//     corps libre (convention route_absente, révision SC-010).
+//   TRADUCTION (révision du 14/11/2026, SC-010) : celle des flows de la racine
+//     NET -- identifiant dans le chemin sous le nom de la version du pas,
+//     forme collection sans identifiant naturel (P24), en-têtes
+//     X-Request-Time, X-Actor, X-Api-Version, X-Correlation-Id et AUCUN autre
+//     (ni période, ni X-Bench-*) ; commande sur topic sans période.
 //   REDÉMARRAGES. De 1 à 3 points (scénario r, pas p), fonction de la SEULE
 //     graine et de la période, au plus un par scénario, tirés parmi les points
 //     DISCRIMINANTS : 1 <= p < longueur, et rejouer les pas p.. sur un modèle
@@ -55,7 +63,14 @@ import {
   type CandidateService,
   type TrajectoryService,
 } from './candidate-service.js'
-import { loadPlatformNetSource, platformNetFrozenRootDir, type PlatformNetOperation, type PlatformNetSource } from './f-platform-net.js'
+import {
+  loadPlatformNetSource,
+  matchPlatformNetRoute,
+  platformNetFrozenRootDir,
+  platformNetIdentifierName,
+  type PlatformNetOperation,
+  type PlatformNetSource,
+} from './f-platform-net.js'
 import { PLATFORM_NET_DEFAULT_TENANT, PLATFORM_NET_KAFKA_CORRELATION_HEADER, platformNetEventsOf } from './f-platform-net-service.js'
 import { KafkaWireClient, type KafkaRecordIn } from './kafka-wire.js'
 
@@ -235,6 +250,8 @@ export type PlatformNetReportStep =
 
 interface Traduit {
   readonly op: PlatformNetOperation | undefined
+  /** HTTP : la requête désigne-t-elle une route du contrat de la période ? (sinon 404 attendu) */
+  readonly routePresente: boolean
   readonly tenant: string
   readonly step: PlatformNetReportStep
   readonly correlation: string
@@ -249,12 +266,14 @@ function traduire(n: number, s: PlatformCheckStep, topicPrefix: string): Traduit
   const tenant = s.tenant ?? PLATFORM_NET_DEFAULT_TENANT
   const correlation = randomUUID()
   if (op !== undefined && op.transport === 'topic') {
-    const valeur: Json = { period: `P${String(n)}`, at: s.at, tenant }
+    // Aucune période dans la commande (révision SC-010).
+    const valeur: Json = { at: s.at, tenant }
     if (s.actor !== undefined) valeur['actor'] = s.actor
     if (s.version !== undefined) valeur['version'] = s.version
     valeur['args'] = s.args
     return {
       op,
+      routePresente: op.entre <= n,
       tenant,
       correlation,
       resultat: `${topicPrefix}.${op.topicResultat ?? ''}`,
@@ -262,13 +281,34 @@ function traduire(n: number, s: PlatformCheckStep, topicPrefix: string): Traduit
     }
   }
   const methode = op?.methode ?? 'POST'
-  const chemin = (op?.chemin ?? `/tenants/{tenant}/${s.op}`).replace('{tenant}', encodeURIComponent(tenant))
-  const requete: Array<readonly [string, string]> = methode === 'GET' ? Object.entries(s.args).map(([k, v]) => [k, typeof v === 'string' ? v : String(v)] as const) : []
-  const en_tetes: Record<string, string> = { 'X-Bench-Period': `P${String(n)}`, 'X-Bench-At': s.at }
+  let gabarit = op?.chemin ?? `/tenants/{tenant}/${s.op}`
+  const args: Json = { ...s.args }
+  const id = op?.identifiant ?? null
+  if (op !== undefined && id !== null) {
+    // Identifiant dans le chemin, sous le nom de la version du pas ; sans lui,
+    // la forme collection (à partir de P24), tous les arguments tels quels ;
+    // sans forme collection à cette période, un segment vide : route absente.
+    const nom = platformNetIdentifierName(id, n, s.version)
+    const v = args[nom]
+    const fc = op.formeCollection
+    if (typeof v === 'string' && v !== '') {
+      gabarit = gabarit.replace(`{${id.parametre}}`, encodeURIComponent(v))
+      delete args[nom]
+    } else if (fc !== null && fc.entre <= n) {
+      gabarit = fc.chemin
+    } else {
+      gabarit = gabarit.replace(`{${id.parametre}}`, '')
+    }
+  }
+  const chemin = gabarit.replace('{tenant}', encodeURIComponent(tenant))
+  const sansCorps = methode === 'GET' || methode === 'DELETE'
+  const requete: Array<readonly [string, string]> = sansCorps ? Object.entries(args).map(([k, v]) => [k, typeof v === 'string' ? v : String(v)] as const) : []
+  const en_tetes: Record<string, string> = { 'X-Request-Time': s.at }
   if (s.actor !== undefined) en_tetes['X-Actor'] = s.actor
   if (s.version !== undefined) en_tetes['X-Api-Version'] = s.version
   en_tetes['X-Correlation-Id'] = correlation
-  return { op, tenant, correlation, resultat: null, step: { http: { methode, chemin, requete, en_tetes, corps: methode === 'GET' ? null : s.args } } }
+  const routePresente = matchPlatformNetRoute(netSource().source, n, methode, chemin) !== null
+  return { op, routePresente, tenant, correlation, resultat: null, step: { http: { methode, chemin, requete, en_tetes, corps: sansCorps ? null : args } } }
 }
 
 /* ═══════════════════════════════════════════════════════════ le jeu */
@@ -538,8 +578,15 @@ async function jouerScenario(partie: Partie, n: number, sc: PlatformNetScenario,
     const t = traduire(n, s, partie.service.topicPrefix)
     joues.push(t.step)
     const reponse = sc.expected[j] as Json
-    const attendu: Recu = 'topic' in t.step ? { statut: null, corps: reponse } : { statut: statutHttp(source, reponse, t.op?.succes ?? 200), corps: reponse }
-    const evenement = t.op !== undefined && t.op.transport === 'http' ? t.op.evenement : null
+    // Route absente du contrat de la période : 404, sans effet, corps libre.
+    const absente = 'http' in t.step && !t.routePresente
+    const attendu: Recu =
+      'topic' in t.step
+        ? { statut: null, corps: reponse }
+        : absente
+          ? { statut: source.statutRouteAbsente, corps: null }
+          : { statut: statutHttp(source, reponse, t.op?.succes ?? 200), corps: reponse }
+    const evenement = !absente && t.op !== undefined && t.op.transport === 'http' ? t.op.evenement : null
     const attendus: PlatformNetMessage[] | null =
       evenement === null || t.op === undefined
         ? null
@@ -549,7 +596,7 @@ async function jouerScenario(partie: Partie, n: number, sc: PlatformNetScenario,
             valeur: m.value,
           }))
     const { recu, recus } = await partie.envoyer(t, attendus, evenement)
-    const reponseOk = recu.statut === attendu.statut && canon(recu.corps) === canon(attendu.corps)
+    const reponseOk = recu.statut === attendu.statut && (absente || canon(recu.corps) === canon(attendu.corps))
     const messagesOk = attendus === null || (recus !== null && memesMessages(attendus, recus))
     if (echec === null && (!reponseOk || !messagesOk)) {
       echec = {

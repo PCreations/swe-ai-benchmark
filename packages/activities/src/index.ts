@@ -816,23 +816,39 @@ export {
   PLATFORM_NET_API_PATH,
   PLATFORM_NET_CORRESPONDENCE_SCHEMA,
   PLATFORM_NET_FROZEN_ROOT,
+  PLATFORM_NET_COLLECTION_SUFFIX,
   PLATFORM_NET_PERIOD_COUNT,
+  PLATFORM_NET_ROUTE_ABSENT_STATUS,
   PLATFORM_NET_SERVICE_DOC,
   PLATFORM_NET_SERVICE_DOC_PATH,
+  PLATFORM_NET_V2_PERIOD,
   PlatformNetSourceError,
   loadPlatformNetSource,
+  matchPlatformNetPath,
+  matchPlatformNetRoute,
   platformNetFrozenRootDir,
+  platformNetIdentifierName,
   renderPlatformNetPeriodDocs,
   writePlatformNetPeriodDocs,
 } from './f-platform-net.js'
-export type { PlatformNetDocsOptions, PlatformNetOperation, PlatformNetSource } from './f-platform-net.js'
+export type {
+  PlatformNetCollectionForm,
+  PlatformNetDocsOptions,
+  PlatformNetIdentifier,
+  PlatformNetOperation,
+  PlatformNetRouteMatch,
+  PlatformNetSource,
+} from './f-platform-net.js'
 export {
   PLATFORM_NET_DEFAULT_TENANT,
   PLATFORM_NET_KAFKA_CORRELATION_HEADER,
+  parsePlatformNetPeriod,
   platformNetDatabaseName,
+  platformNetRequestClock,
+  platformNetSystemClock,
   servePlatformNet,
 } from './f-platform-net-service.js'
-export type { PlatformNetServeOptions, PlatformNetServer } from './f-platform-net-service.js'
+export type { PlatformNetClock, PlatformNetServeOptions, PlatformNetServer } from './f-platform-net-service.js'
 export { KafkaBrokerError, KafkaProtocolError, KafkaWireClient, crc32c, decodeRecordBatches, encodeRecordBatch } from './kafka-wire.js'
 export type { FetchResult, KafkaClientOptions, KafkaRecordIn, KafkaRecordOut } from './kafka-wire.js'
 

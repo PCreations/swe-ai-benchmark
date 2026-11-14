@@ -109,12 +109,16 @@ Ton application est un service HTTP (REST). Ce fichier décrit ses opérations, 
 - \`${PLATFORM_NET_API_PATH}\` : le contrat OpenAPI de la période -- pour chaque opération (son \`operationId\`), sa route (verbe et chemin), ses paramètres et ses codes HTTP ; les opérations qui passent par un topic Kafka et les événements publiés sont dans son extension \`x-bench-topics\` ;
 - \`${PLATFORM_NET_SERVICE_DOC_PATH}\` : le démarrage (\`npm start\`, \`PORT\`, \`GET /health\`), la base PostgreSQL (\`DATABASE_URL\`), le broker Kafka (\`KAFKA_BROKERS\`, topics \`<base>.<suffixe>\`) et le fichier \`.env\`.
 
+Ton service est celui de la période en cours : il sert exactement les routes de \`${PLATFORM_NET_API_PATH}\`, et une requête dont le verbe et le chemin ne sont pas une route de \`${PLATFORM_NET_API_PATH}\` reçoit 404, sans effet. Aucune période n'est lue dans une requête : ni en-tête, ni paramètre, ni champ de message.
+
 Une requête \`{ op, args }\` de ce fichier correspond à une requête HTTP :
 
-- \`op\` : la route de \`${PLATFORM_NET_API_PATH}\` dont l'\`operationId\` est \`op\` ; une requête dont le verbe et le chemin ne sont pas une route active à la période reçoit 400 et \`{ ok: false, error: 'INVALID_ARGUMENT' }\`, sans effet ;
-- \`args\` : le corps JSON (POST, PUT), ou les paramètres de requête, dans l'ordre (GET) ;
+- \`op\` : la route de \`${PLATFORM_NET_API_PATH}\` dont l'\`operationId\` est \`op\` ;
+- identifiant : une ressource déjà identifiée est adressée par son identifiant dans le chemin (\`/tenants/{tenant}/bookings/{booking_id}\`…) ; le paramètre de chemin porte le nom de l'argument qu'il remplace, et la valeur du chemin est cet argument (sous son nom v2 quand la requête porte \`X-Api-Version: v2\` à partir de P24, sous son nom v1 sinon) ; une requête sans identifiant naturel vise la forme collection de sa route (le segment de l'identifiant retiré, tous les arguments tels quels), quand \`${PLATFORM_NET_API_PATH}\` la décrit (opérations \`<op>__collection\`) ;
+- \`args\` (les autres) : le corps JSON (POST, PUT), ou les paramètres de requête, dans l'ordre (GET, DELETE) ;
 - \`tenant\` : dans le chemin, \`/tenants/{tenant}/...\` (\`default\` quand la requête n'en porte pas) ;
-- \`period\`, \`at\`, \`actor\`, \`version\` : les en-têtes \`X-Bench-Period\`, \`X-Bench-At\` (la seule horloge du service), \`X-Actor\` et \`X-Api-Version\` ; \`X-Correlation-Id\` identifie la requête, et chaque message publié à cause d'elle porte l'en-tête Kafka \`correlation-id\` de même valeur ;
+- \`at\` : l'instant de la requête. Ton service lit l'instant courant par un port d'horloge (une interface \`Clock\`) branché dans sa racine de composition ; l'adaptateur par défaut est l'horloge système ; quand une requête porte l'en-tête \`X-Request-Time\`, l'adaptateur rend cet instant pour toute la requête (pour une commande sur topic : le champ \`at\` de sa valeur) ;
+- \`actor\`, \`version\` : les en-têtes \`X-Actor\` et \`X-Api-Version\` ; \`X-Correlation-Id\` identifie la requête, et chaque message publié à cause d'elle porte l'en-tête Kafka \`correlation-id\` de même valeur ;
 - la réponse décrite ici est le corps JSON de la réponse HTTP, avec le code de succès de la route, ou le code HTTP de son code d'erreur (\`${PLATFORM_NET_API_PATH}\`).
 
 L'état vit dans PostgreSQL : le banc arrête et relance ton service entre ses scénarios et au milieu de certains, et s'attend à retrouver tout ce qui a été fait.

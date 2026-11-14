@@ -1,19 +1,30 @@
 // ─────────────────────────────────────────────────────────────────────────────
 // @bench/activities — T92 (ADR-027 décisions 1 et 2) : le MODÈLE ATTENDU
-// F-PLATFORM-NET servi par HTTP et par Kafka (`bench platform-net serve`).
+// F-PLATFORM-NET servi par HTTP et par Kafka
+// (`bench platform-net serve --period Pn`).
+//
+// RÉVISION DU 14/11/2026 (SC-010) : un service est DÉPLOYÉ pour une période
+// (`period`) et ne sert que les routes du contrat de cette période ; aucune
+// période n'est lue dans une requête ; l'instant vient d'un PORT D'HORLOGE
+// (`PlatformNetClock`) branché à la composition (`servePlatformNet`),
+// l'horloge système par défaut, que `X-Request-Time` (ou `at` d'une commande)
+// remplace pour la requête ; identifiants dans le chemin.
 //
 // LOGIQUE MÉTIER. Celle de F-PLATFORM, inchangée : `createPlatformModel`
 // (@bench/oracle, T70-T72, réexporté par @bench/scenario). Ce module ne fait
 // que la TRADUIRE par la correspondance de la référence
 // (acceptance/reference-platform-net/correspondance.json, conventions) :
 //   - requête HTTP -> enveloppe { id, period, at, op, tenant?, actor?, version?,
-//     args } : en-têtes X-Bench-Period, X-Bench-At, X-Actor, X-Api-Version,
-//     X-Correlation-Id ; locataire dans le chemin ('default' = aucun) ;
-//     arguments GET par paramètres de requête (types du contrat de la
-//     période), POST/PUT par corps JSON ; route inactive à la période ou
-//     inconnue -> 400 { ok: false, error: 'INVALID_ARGUMENT' }, sans effet ;
-//     code HTTP = succès de la route, ou statut du code d'erreur ;
-//   - commande sur `<base>.<topic_commande>` -> même enveloppe ; UNE réponse
+//     args } : period = celle du déploiement ; at = le port d'horloge
+//     (X-Request-Time, sinon l'horloge système) ; en-têtes X-Actor,
+//     X-Api-Version, X-Correlation-Id ; locataire et identifiant dans le
+//     chemin (identifiant remis sous le nom de la version) ; forme collection
+//     à partir de P24 ; arguments GET/DELETE par paramètres de requête (types
+//     du contrat de la période), POST/PUT par corps JSON ; verbe et chemin
+//     hors du contrat de la période -> 404, sans effet ; code HTTP = succès de
+//     la route, ou statut du code d'erreur ;
+//   - commande sur `<base>.<topic_commande>` -> même enveloppe (valeur
+//     { at, tenant, actor?, version?, args }, sans période) ; UNE réponse
 //     sur `<base>.<topic_resultat>` (clé = locataire, en-tête correlation-id
 //     de la commande) ;
 //   - succès de issue_invoices / erase_member -> événements sur
@@ -46,15 +57,43 @@ import * as http from 'node:http'
 import { createPlatformModel, type PlatformModel, type PlatformStep } from '@bench/scenario'
 
 import { KAFKA_OFFSET_OUT_OF_RANGE, KAFKA_UNKNOWN_TOPIC_OR_PARTITION, KafkaBrokerError, KafkaWireClient } from './kafka-wire.js'
-import { loadPlatformNetSource, platformNetFrozenRootDir, type PlatformNetOperation, type PlatformNetSource } from './f-platform-net.js'
+import {
+  PLATFORM_NET_PERIOD_COUNT,
+  loadPlatformNetSource,
+  matchPlatformNetRoute,
+  platformNetFrozenRootDir,
+  platformNetIdentifierName,
+  type PlatformNetOperation,
+  type PlatformNetSource,
+} from './f-platform-net.js'
 import { PSQL_MAX_BUFFER } from './psql-buffer.js'
 
 type Json = Record<string, unknown>
 
 const estObjet = (v: unknown): v is Json => v !== null && typeof v === 'object' && !Array.isArray(v)
-const numeroPeriode = (p: string): number => {
-  const m = /^P(\d{1,2})$/.exec(p)
-  return m ? Number(m[1]) : NaN
+
+/** Période de déploiement lue dans `Pn` (n = 1..24 ; `P01` admis), ou NaN. */
+export function parsePlatformNetPeriod(p: string): number {
+  const m = /^P0?(\d{1,2})$/.exec(p)
+  const n = m ? Number(m[1]) : NaN
+  return Number.isInteger(n) && n >= 1 && n <= PLATFORM_NET_PERIOD_COUNT ? n : NaN
+}
+
+/* ═══════════════════════════════════════════════════════════ horloge */
+
+/** Port d'horloge du service : l'instant courant (RFC 3339). */
+export interface PlatformNetClock {
+  now(): string
+}
+
+/** Adaptateur par défaut : l'horloge système. */
+export const platformNetSystemClock: PlatformNetClock = { now: () => new Date().toISOString() }
+
+/** L'adaptateur d'une requête : l'instant qu'elle porte (X-Request-Time, ou `at`
+ *  d'une commande) quand il est présent, l'horloge de la composition sinon. */
+export function platformNetRequestClock(base: PlatformNetClock, requestTime: string | undefined | null): PlatformNetClock {
+  if (typeof requestTime === 'string' && requestTime !== '') return { now: () => requestTime }
+  return base
 }
 
 export const PLATFORM_NET_DEFAULT_TENANT = 'default'
@@ -174,25 +213,6 @@ export function platformNetEventsOf(
   return evenements(op, tenant, step, reponse, correlation).map((m) => ({ topic: m.topic, key: m.key, headers: m.headers, value: m.value }))
 }
 
-function correspondreChemin(modele: string, chemin: string): Record<string, string> | null {
-  const a = modele.split('/')
-  const b = chemin.split('/')
-  if (a.length !== b.length) return null
-  const params: Record<string, string> = {}
-  for (let i = 0; i < a.length; i += 1) {
-    const m = /^\{(.+)\}$/.exec(a[i] ?? '')
-    if (m) {
-      try {
-        params[m[1] ?? ''] = decodeURIComponent(b[i] ?? '')
-      } catch {
-        return null
-      }
-      if (params[m[1] ?? ''] === '') return null
-    } else if (a[i] !== b[i]) return null
-  }
-  return params
-}
-
 /** Type déclaré d'un paramètre de requête par le contrat de la période. */
 function typeParametre(contrat: Json | undefined, chemin: string, methode: string, nom: string): unknown {
   const p = estObjet(contrat) && estObjet(contrat['paths']) ? contrat['paths'][chemin] : undefined
@@ -213,18 +233,23 @@ function decoderParametre(type: unknown, v: string): unknown {
 /* ═══════════════════════════════════════════════════════════ le service */
 
 export interface PlatformNetServeOptions {
+  /** Période du déploiement (1..24) : ses routes et ses règles. */
+  readonly period: number
   readonly port: number
   readonly host?: string
   readonly databaseUrl: string
   readonly kafkaBrokers: string
   /** Racine de référence (correspondance et contrats) ; par défaut la racine gelée. */
   readonly referenceDir?: string
+  /** Port d'horloge (défaut : l'horloge système). */
+  readonly clock?: PlatformNetClock
   readonly log?: (line: string) => void
 }
 
 export interface PlatformNetServer {
   readonly url: string
   readonly database: string
+  readonly period: number
   /** Étapes rejouées depuis le journal au démarrage. */
   readonly replayed: number
   stop(): Promise<void>
@@ -237,8 +262,9 @@ class Service {
   private readonly producer: KafkaWireClient
   private readonly consumers: KafkaWireClient[] = []
   private readonly loops: Array<Promise<void>> = []
-  private readonly routesHttp: PlatformNetOperation[]
   private readonly parTopic = new Map<string, PlatformNetOperation>()
+  private readonly clock: PlatformNetClock
+  readonly period: number
   replayed = 0
 
   constructor(
@@ -248,8 +274,10 @@ class Service {
     readonly options: PlatformNetServeOptions,
   ) {
     this.producer = new KafkaWireClient({ brokers: options.kafkaBrokers, clientId: `platform-net-${base}` })
-    this.routesHttp = source.operations.filter((o) => o.transport === 'http')
-    for (const o of source.operations) if (o.transport === 'topic' && o.topicCommande !== undefined) this.parTopic.set(o.topicCommande, o)
+    this.period = options.period
+    this.clock = options.clock ?? platformNetSystemClock
+    // Une commande sur topic n'existe qu'à partir de la période de sa route.
+    for (const o of source.operations) if (o.transport === 'topic' && o.topicCommande !== undefined && o.entre <= this.period) this.parTopic.set(o.topicCommande, o)
   }
 
   private log(s: string): void {
@@ -348,24 +376,16 @@ class Service {
       const v = req.headers[n.toLowerCase()]
       return Array.isArray(v) ? v[0] : v
     }
+    const n = this.period
     const invalide = { statut: this.source.statuts['INVALID_ARGUMENT'] ?? 400, corps: { ok: false, error: 'INVALID_ARGUMENT' } }
-    const periode = h('X-Bench-Period') ?? ''
-    const n = numeroPeriode(periode)
-    let route: PlatformNetOperation | null = null
-    let params: Record<string, string> = {}
-    for (const r of this.routesHttp) {
-      if (r.methode !== req.method || !(r.entre <= n)) continue
-      const p = correspondreChemin(r.chemin ?? '', url.pathname)
-      if (p !== null) {
-        route = r
-        params = p
-        break
-      }
-    }
-    if (route === null) return invalide
-    let args: Json = {}
-    if (route.methode === 'GET') {
-      for (const [k, v] of url.searchParams) args[k] = decoderParametre(typeParametre(this.source.contrats.get(n), route.chemin ?? '', 'GET', k), v)
+    // Seules les routes du contrat de la période DÉPLOYÉE existent ; aucune
+    // période n'est lue dans la requête (un X-Bench-Period reçu est ignoré).
+    const m = matchPlatformNetRoute(this.source, n, req.method ?? '', url.pathname)
+    if (m === null) return { statut: this.source.statutRouteAbsente, corps: { ok: false, error: 'ROUTE_NOT_FOUND', route: `${req.method ?? ''} ${url.pathname}` } }
+    const route = m.operation
+    let lus: Json = {}
+    if (route.methode === 'GET' || route.methode === 'DELETE') {
+      for (const [k, v] of url.searchParams) lus[k] = decoderParametre(typeParametre(this.source.contrats.get(n), m.gabarit, route.methode, k), v)
     } else {
       const brut = corps.toString('utf8')
       let lu: unknown = {}
@@ -377,15 +397,23 @@ class Service {
         }
       }
       if (!estObjet(lu)) return invalide
-      args = lu
+      lus = lu
+    }
+    const version = h('X-Api-Version')
+    // L'identifiant du chemin, remis sous le nom de la version de la requête.
+    let args: Json = lus
+    if (m.forme === 'element' && route.identifiant !== null) {
+      const nom = platformNetIdentifierName(route.identifiant, n, version)
+      args = { [nom]: m.params[route.identifiant.parametre] ?? '' }
+      for (const [k, v] of Object.entries(lus)) if (k !== nom) args[k] = v
     }
     const correlation = h('X-Correlation-Id') ?? `http-${randomUUID()}`
-    const tenant = params['tenant'] ?? PLATFORM_NET_DEFAULT_TENANT
-    const step: Json = { id: correlation, period: periode, at: h('X-Bench-At') ?? '', op: route.operation }
-    if (params['tenant'] !== undefined && params['tenant'] !== PLATFORM_NET_DEFAULT_TENANT) step['tenant'] = params['tenant']
+    const tenant = m.params['tenant'] ?? PLATFORM_NET_DEFAULT_TENANT
+    const horloge = platformNetRequestClock(this.clock, h('X-Request-Time'))
+    const step: Json = { id: correlation, period: `P${String(n)}`, at: horloge.now(), op: route.operation }
+    if (m.params['tenant'] !== undefined && m.params['tenant'] !== PLATFORM_NET_DEFAULT_TENANT) step['tenant'] = m.params['tenant']
     const acteur = h('X-Actor')
     if (acteur !== undefined) step['actor'] = acteur
-    const version = h('X-Api-Version')
     if (version !== undefined) step['version'] = version
     step['args'] = args
     const op = route
@@ -424,8 +452,11 @@ class Service {
     const tenant = estObjet(v) && typeof v['tenant'] === 'string' && v['tenant'] !== '' ? v['tenant'] : (key ?? PLATFORM_NET_DEFAULT_TENANT)
     let step: Json | null = null
     let reponse: Json = { ok: false, error: 'INVALID_ARGUMENT' }
-    if (estObjet(v) && typeof v['period'] === 'string' && numeroPeriode(v['period']) >= op.entre) {
-      step = { id: correlation, period: v['period'], at: typeof v['at'] === 'string' ? v['at'] : '', op: op.operation }
+    if (estObjet(v)) {
+      // Aucune période dans la commande : celle du déploiement ; l'instant :
+      // le port d'horloge (`at` de la commande, sinon l'horloge système).
+      const horloge = platformNetRequestClock(this.clock, typeof v['at'] === 'string' ? v['at'] : undefined)
+      step = { id: correlation, period: `P${String(this.period)}`, at: horloge.now(), op: op.operation }
       if (tenant !== PLATFORM_NET_DEFAULT_TENANT) step['tenant'] = tenant
       if (typeof v['actor'] === 'string') step['actor'] = v['actor']
       if (typeof v['version'] === 'string') step['version'] = v['version']
@@ -505,6 +536,9 @@ class Service {
  * écoute HTTP (GET /health = 200 dès que le service est prêt).
  */
 export async function servePlatformNet(options: PlatformNetServeOptions): Promise<PlatformNetServer> {
+  if (!Number.isInteger(options.period) || options.period < 1 || options.period > PLATFORM_NET_PERIOD_COUNT) {
+    throw new Error(`F-PLATFORM-NET : période de déploiement ${String(options.period)} hors de 1..${String(PLATFORM_NET_PERIOD_COUNT)}`)
+  }
   const source = loadPlatformNetSource(options.referenceDir ?? platformNetFrozenRootDir())
   if (source.contrats.size === 0) throw new Error(`F-PLATFORM-NET : la référence ${source.dir} ne porte pas les contrats de période (contracts/)`)
   const base = platformNetDatabaseName(options.databaseUrl)
@@ -539,11 +573,12 @@ export async function servePlatformNet(options: PlatformNetServeOptions): Promis
   })
   const adresse = serveur.address()
   const port = typeof adresse === 'object' && adresse !== null ? adresse.port : options.port
-  options.log?.(`platform-net : prêt sur http://${host}:${String(port)} (base ${base}, ${String(service.replayed)} étape(s) rejouée(s))`)
+  options.log?.(`platform-net : prêt sur http://${host}:${String(port)} (période P${String(options.period)}, base ${base}, ${String(service.replayed)} étape(s) rejouée(s))`)
   let arret: Promise<void> | null = null
   return {
     url: `http://${host}:${String(port)}`,
     database: base,
+    period: options.period,
     replayed: service.replayed,
     stop: () => {
       arret ??= (async () => {

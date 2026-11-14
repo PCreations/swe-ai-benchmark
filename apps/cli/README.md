@@ -323,12 +323,24 @@ implementee a l'issue de T41 : leve `NOT_IMPLEMENTED`.
 Construit le rapport final a partir d'un resultat d'analyse. Pas encore
 implementee a l'issue de T41 : leve `NOT_IMPLEMENTED`.
 
-### `bench platform-net serve [--reference]`
+### `bench platform-net serve --period <Pn> [--reference]`
 
 Sert le modele attendu F-PLATFORM-NET (T92, ADR-027) en HTTP, avec son etat
 dans PostgreSQL et ses evenements sur Kafka. Lit `PORT`, `DATABASE_URL` et
 `KAFKA_BROKERS` ; pret quand `GET /health` repond 200. Les topics
 `<base>.<suffixe>` doivent exister ; le service n'en cree aucun.
+
+`--period Pn` (obligatoire, `P1` a `P24`) : la periode du DEPLOIEMENT
+(revision du 14/11/2026, SC-010). Le service ne sert que les routes du
+contrat de cette periode, identifiants dans le chemin et formes collection
+de P24 comprises ; toute autre route repond 404, sans effet. Aucune periode
+n'est lue dans une requete (un en-tete `X-Bench-Period` est ignore). L'instant
+vient du port d'horloge du service : `X-Request-Time` (ou `at` d'une commande
+sur topic) quand il est present, l'horloge systeme sinon. Passer a la periode
+suivante, c'est relancer le service avec `--period P(n+1)` sur la meme base.
+
+`--reference <dossier>` : racine de reference a la place de
+`acceptance/reference-platform-net`.
 
 ### `bench net-analysis --campaign-id <id> --postgres-database <db> --s3-bucket <bucket>`
 

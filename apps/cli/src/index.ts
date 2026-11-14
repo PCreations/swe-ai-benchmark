@@ -80,6 +80,7 @@ import {
   runPeriodOnce,
   runPeriodOnceClaudeCli,
   runPilot,
+  parsePlatformNetPeriod,
   servePlatformNet,
 } from '@bench/activities'
 import { NotImplemented } from '@bench/contracts'
@@ -510,13 +511,17 @@ const USAGE = `bench — commandes de campagne
         --live-receipts     fichier JSON de recus { model, date,
                              budget_micro_usd, invoice_id } (optionnel)
 
-  platform-net serve [--reference <dossier>]
-        Sert le modele attendu F-PLATFORM-NET (T92, ADR-027) : HTTP sur PORT
-        (127.0.0.1), etat entierement dans la base de DATABASE_URL, commandes
-        et evenements sur les topics <base>.<suffixe> du broker KAFKA_BROKERS
-        (crees par l'appelant). Pret quand GET /health repond 200 ; arret
-        propre sur SIGTERM ou SIGINT.
+  platform-net serve --period <Pn> [--reference <dossier>]
+        Sert le modele attendu F-PLATFORM-NET (T92, ADR-027) DEPLOYE pour la
+        periode Pn : HTTP sur PORT (127.0.0.1), routes du seul contrat de
+        cette periode (toute autre route : 404), aucune periode lue dans une
+        requete, instant = X-Request-Time (horloge systeme sinon), etat
+        entierement dans la base de DATABASE_URL, commandes et evenements sur
+        les topics <base>.<suffixe> du broker KAFKA_BROKERS (crees par
+        l'appelant). Pret quand GET /health repond 200 ; arret propre sur
+        SIGTERM ou SIGINT.
 
+        --period      periode du deploiement, P1..P24 (obligatoire)
         --reference   racine de reference (defaut :
                       acceptance/reference-platform-net)
 
@@ -1892,13 +1897,21 @@ async function commandPlatformNet(argv: readonly string[]): Promise<number> {
     process.stderr.write('bench platform-net serve exige PORT, DATABASE_URL et KAFKA_BROKERS dans l\'environnement\n')
     return 1
   }
+  // Revision du 14/11/2026 (SC-010) : le service est DEPLOYE pour une periode ;
+  // aucune periode n'est lue dans une requete.
+  const periodFlag = flags.get('period')
+  const period = periodFlag === undefined ? Number.NaN : parsePlatformNetPeriod(periodFlag)
+  if (!Number.isInteger(period)) {
+    process.stderr.write(`bench platform-net serve exige --period Pn (n = 1..24), recu ${JSON.stringify(periodFlag ?? null)}\n`)
+    return 1
+  }
   const reference = flags.get('reference')
   const log = (l: string): void => {
     process.stderr.write(`${l}\n`)
   }
   let serveur: Awaited<ReturnType<typeof servePlatformNet>>
   try {
-    serveur = await servePlatformNet({ port, databaseUrl, kafkaBrokers, log, ...(reference === undefined ? {} : { referenceDir: path.resolve(reference) }) })
+    serveur = await servePlatformNet({ period, port, databaseUrl, kafkaBrokers, log, ...(reference === undefined ? {} : { referenceDir: path.resolve(reference) }) })
   } catch (e) {
     process.stderr.write(`bench platform-net serve : ${e instanceof Error ? e.message : String(e)}\n`)
     return 1

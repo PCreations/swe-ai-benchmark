@@ -3,14 +3,19 @@
 // sa source (correspondance opération ↔ route) et les documents de période.
 //
 //   loadPlatformNetSource(dir)          A1 — lit `dir/correspondance.json`
-//                                       (schéma bench.platform-net.correspondance/1)
+//                                       (schéma bench.platform-net.correspondance/2,
+//                                       révision SC-010 : identifiant dans le
+//                                       chemin, forme collection à partir de P24)
 //                                       et la REFUSE, en nommant l'opération ou
 //                                       la route fautive, si la correspondance
 //                                       n'est pas une bijection À CHAQUE
 //                                       PÉRIODE P1..P24 entre les opérations
 //                                       F-PLATFORM actives (source de clauses,
 //                                       `platformActiveOperations`) et les routes
-//                                       entrées à cette période. Les autres
+//                                       entrées à cette période ; une forme
+//                                       collection compte comme une route pour
+//                                       l'unicité (elle est la route de son
+//                                       opération, identifiant omis). Les autres
 //                                       fichiers de la racine sont facultatifs ;
 //                                       présents, les contrats `contracts/Pnn`
 //                                       sont lus et confrontés aux routes HTTP
@@ -25,6 +30,11 @@
 //   writePlatformNetPeriodDocs(dir, n)  A3 — écrit ces fichiers dans l'espace du
 //                                       candidat, en remplaçant ceux qu'il a
 //                                       modifiés, sans toucher aux autres.
+//   matchPlatformNetRoute(src, n, …)    la route (ou la forme collection) du
+//                                       contrat de la période n que désignent un
+//                                       verbe et un chemin concrets, ou null
+//                                       (route absente : 404). Partagé par le
+//                                       modèle servi (T92) et la porte (T94).
 //
 // Le service qui sert le modèle attendu par HTTP et par Kafka est dans
 // f-platform-net-service.ts (`bench platform-net serve`).
@@ -39,7 +49,9 @@ import { benchRootDir } from './f-platform-background.js'
 
 type Json = Record<string, unknown>
 
-export const PLATFORM_NET_CORRESPONDENCE_SCHEMA = 'bench.platform-net.correspondance/1'
+export const PLATFORM_NET_CORRESPONDENCE_SCHEMA = 'bench.platform-net.correspondance/2'
+/** Statut d'une requête dont le verbe et le chemin ne sont pas une route du contrat de la période (convention route_absente). */
+export const PLATFORM_NET_ROUTE_ABSENT_STATUS = 404
 /** Racine gelée de F-PLATFORM-NET, relative à la racine du banc. */
 export const PLATFORM_NET_FROZEN_ROOT = 'acceptance/reference-platform-net'
 /** Contrat OpenAPI de la période dans l'espace du candidat. */
@@ -70,8 +82,26 @@ export interface PlatformNetOperation {
   readonly succes?: number
   readonly topicCommande?: string
   readonly topicResultat?: string
+  /** Identifiant de ressource du chemin : paramètre du gabarit et nom de l'argument en v1 et en v2 ; null sans identifiant. */
+  readonly identifiant: PlatformNetIdentifier | null
+  /** Forme collection (route identifiant omis), à partir de sa période d'entrée ; null s'il n'y en a pas. */
+  readonly formeCollection: PlatformNetCollectionForm | null
   /** Suffixe du topic d'événement publié après un succès, ou null. */
   readonly evenement: string | null
+}
+
+export interface PlatformNetIdentifier {
+  readonly parametre: string
+  readonly v1: string
+  readonly v2: string
+}
+
+export interface PlatformNetCollectionForm {
+  /** 'VERBE /chemin' de la forme collection. */
+  readonly route: string
+  readonly chemin: string
+  /** Période d'entrée, 1..24. */
+  readonly entre: number
 }
 
 export interface PlatformNetSource {
@@ -82,6 +112,8 @@ export interface PlatformNetSource {
   /** Code HTTP de chaque code d'erreur F-PLATFORM. */
   readonly statuts: Readonly<Record<string, number>>
   readonly conventions: Json
+  /** Statut d'une route absente du contrat de la période (404). */
+  readonly statutRouteAbsente: number
   /** Contrats OpenAPI par période, quand la source les porte (sinon vide). */
   readonly contrats: ReadonlyMap<number, Json>
 }
@@ -125,6 +157,29 @@ function routesDuContrat(doc: Json): Map<string, string> {
   return out
 }
 
+function lireIdentifiant(v: unknown, nom: string, chemin: string, defauts: string[]): PlatformNetIdentifier | null {
+  if (v === undefined || v === null) return null
+  if (!estObjet(v) || typeof v['parametre'] !== 'string' || typeof v['v1'] !== 'string' || typeof v['v2'] !== 'string' || v['parametre'] === '' || v['v1'] === '' || v['v2'] === '') {
+    defauts.push(`opération ${nom} : identifiant ${JSON.stringify(v)} invalide ({ parametre, v1, v2 } attendu)`)
+    return null
+  }
+  if (!chemin.includes(`{${v['parametre']}}`)) defauts.push(`opération ${nom} : identifiant {${v['parametre']}} absent du chemin ${chemin}`)
+  return { parametre: v['parametre'], v1: v['v1'], v2: v['v2'] }
+}
+
+function lireFormeCollection(v: unknown, nom: string, methode: string, defauts: string[]): PlatformNetCollectionForm | null {
+  if (v === undefined || v === null) return null
+  const m = estObjet(v) && typeof v['entre'] === 'string' ? /^P(\d{1,2})$/.exec(v['entre']) : null
+  const entre = m ? Number(m[1]) : NaN
+  if (!estObjet(v) || typeof v['route'] !== 'string' || typeof v['chemin'] !== 'string' || !v['chemin'].startsWith('/') || !(entre >= 1 && entre <= PLATFORM_NET_PERIOD_COUNT)) {
+    defauts.push(`opération ${nom} : forme collection ${JSON.stringify(v)} invalide ({ route, chemin, entre } attendu)`)
+    return null
+  }
+  const route = v['route']
+  if (route !== `${methode} ${v['chemin']}`) defauts.push(`opération ${nom} : forme collection ${route} incohérente avec la méthode de la route et son chemin (${methode} ${v['chemin']})`)
+  return { route, chemin: v['chemin'], entre }
+}
+
 function lireEntree(o: unknown, i: number, defauts: string[]): PlatformNetOperation | null {
   if (!estObjet(o)) {
     defauts.push(`entrée operations[${String(i)}] : pas un objet`)
@@ -148,14 +203,17 @@ function lireEntree(o: unknown, i: number, defauts: string[]): PlatformNetOperat
     if (!chemin.startsWith('/')) defauts.push(`opération ${nom} : chemin ${JSON.stringify(o['chemin'])} invalide`)
     if (typeof succes !== 'number' || !Number.isInteger(succes) || succes < 200 || succes > 299) defauts.push(`opération ${nom} : code de succès ${JSON.stringify(succes)} invalide`)
     if (route !== '' && route !== `${methode} ${chemin}`) defauts.push(`opération ${nom} : route incohérente avec sa méthode et son chemin (${methode} ${chemin})`)
-    return { operation, entre, route, transport, methode, chemin, succes: Number(succes), evenement }
+    const identifiant = lireIdentifiant(o['identifiant'], nom, chemin, defauts)
+    const formeCollection = lireFormeCollection(o['forme_collection'], nom, methode, defauts)
+    if (formeCollection !== null && identifiant === null) defauts.push(`opération ${nom} : forme collection ${formeCollection.route} sans identifiant de chemin`)
+    return { operation, entre, route, transport, methode, chemin, succes: Number(succes), identifiant, formeCollection, evenement }
   }
   if (transport === 'topic') {
     const topicCommande = typeof o['topic_commande'] === 'string' ? o['topic_commande'] : ''
     const topicResultat = typeof o['topic_resultat'] === 'string' ? o['topic_resultat'] : ''
     if (topicCommande === '' || topicResultat === '') defauts.push(`opération ${nom} : topic_commande et topic_resultat requis`)
     if (route !== '' && route !== `TOPIC ${topicCommande}`) defauts.push(`opération ${nom} : route incohérente avec son topic de commande (TOPIC ${topicCommande})`)
-    return { operation, entre, route, transport, topicCommande, topicResultat, evenement }
+    return { operation, entre, route, transport, topicCommande, topicResultat, identifiant: null, formeCollection: null, evenement }
   }
   defauts.push(`opération ${nom} : transport ${JSON.stringify(transport)} invalide ('http' ou 'topic')`)
   return null
@@ -215,10 +273,19 @@ export function loadPlatformNetSource(dir: string): PlatformNetSource {
       if (siennes.length === 0) constater(`opération ${op} sans route active`, n)
       else if (siennes.length > 1) constater(`opération ${op} a ${String(siennes.length)} routes (${siennes.map((o) => o.route).join(' | ')})`, n)
     }
-    const parRoute = new Map<string, PlatformNetOperation[]>()
-    for (const o of routesActives) parRoute.set(o.route, [...(parRoute.get(o.route) ?? []), o])
+    // Unicité des routes, formes collection comprises : une forme collection
+    // est la route de son opération, identifiant omis ; partagée avec une autre
+    // forme ou égale à la route d'une autre opération, la bijection est rompue.
+    const parRoute = new Map<string, string[]>()
+    const inscrire = (route: string, qui: string): void => {
+      parRoute.set(route, [...(parRoute.get(route) ?? []), qui])
+    }
+    for (const o of routesActives) {
+      inscrire(o.route, o.operation)
+      if (o.formeCollection !== null && o.formeCollection.entre <= n) inscrire(o.formeCollection.route, `${o.operation} (forme collection)`)
+    }
     for (const [route, l] of parRoute) {
-      if (l.length > 1) constater(`route ${route} partagée par ${String(l.length)} entrées (${l.map((o) => o.operation).join(', ')})`, n)
+      if (l.length > 1) constater(`route ${route} partagée par ${String(l.length)} entrées (${l.join(', ')})`, n)
     }
     // Une route dont l'opération F-PLATFORM n'est pas encore introduite ; une
     // opération inconnue de F-PLATFORM est signalée une fois, plus bas.
@@ -254,7 +321,12 @@ export function loadPlatformNetSource(dir: string): PlatformNetSource {
       }
       contrats.set(n, doc)
       const decrites = routesDuContrat(doc)
-      const actives = new Map(operations.filter((o) => o.transport === 'http' && o.entre <= n).map((o) => [o.route, o.operation]))
+      const actives = new Map<string, string>()
+      for (const o of operations) {
+        if (o.transport !== 'http' || !(o.entre <= n)) continue
+        actives.set(o.route, o.operation)
+        if (o.formeCollection !== null && o.formeCollection.entre <= n) actives.set(o.formeCollection.route, `${o.operation}${PLATFORM_NET_COLLECTION_SUFFIX}`)
+      }
       for (const [r, op] of decrites) {
         if (!actives.has(r)) defauts.push(`contrat ${pnn(n)} : route ${r} (${op}) non active à cette période`)
         else if (actives.get(r) !== op) defauts.push(`contrat ${pnn(n)} : route ${r} décrite pour ${op} au lieu de ${String(actives.get(r))}`)
@@ -263,6 +335,10 @@ export function loadPlatformNetSource(dir: string): PlatformNetSource {
     }
   }
 
+  const absente = brut['statut_route_absente']
+  const statutRouteAbsente = absente === undefined ? PLATFORM_NET_ROUTE_ABSENT_STATUS : Number(absente)
+  if (!Number.isInteger(statutRouteAbsente) || statutRouteAbsente < 400 || statutRouteAbsente > 499) defauts.push(`statut_route_absente ${JSON.stringify(absente)} invalide`)
+
   if (defauts.length > 0) throw new PlatformNetSourceError(fichier, defauts)
   return {
     ok: true,
@@ -270,9 +346,73 @@ export function loadPlatformNetSource(dir: string): PlatformNetSource {
     dir,
     operations,
     statuts,
+    statutRouteAbsente,
     conventions: estObjet(brut['conventions']) ? brut['conventions'] : {},
     contrats,
   }
+}
+
+/* ══════════════════════════════════════════ routes servies à une période */
+
+/** Suffixe de l'operationId d'une forme collection dans les contrats. */
+export const PLATFORM_NET_COLLECTION_SUFFIX = '__collection'
+/** Période à partir de laquelle une requête peut porter la version v2 (P24.R1). */
+export const PLATFORM_NET_V2_PERIOD = 24
+
+export interface PlatformNetRouteMatch {
+  readonly operation: PlatformNetOperation
+  /** 'element' : identifiant dans le chemin ; 'collection' : forme collection ; 'simple' : route sans identifiant. */
+  readonly forme: 'element' | 'collection' | 'simple'
+  /** Gabarit du chemin désigné (celui du contrat de la période). */
+  readonly gabarit: string
+  /** Paramètres de chemin, décodés (locataire compris). */
+  readonly params: Readonly<Record<string, string>>
+}
+
+/** Paramètres d'un chemin concret selon un gabarit (segments non vides), ou null. */
+export function matchPlatformNetPath(gabarit: string, chemin: string): Record<string, string> | null {
+  const a = gabarit.split('/')
+  const b = chemin.split('/')
+  if (a.length !== b.length) return null
+  const params: Record<string, string> = {}
+  for (let i = 0; i < a.length; i += 1) {
+    const m = /^\{(.+)\}$/.exec(a[i] ?? '')
+    if (m) {
+      let v = ''
+      try {
+        v = decodeURIComponent(b[i] ?? '')
+      } catch {
+        return null
+      }
+      if (v === '') return null
+      params[m[1] ?? ''] = v
+    } else if (a[i] !== b[i]) return null
+  }
+  return params
+}
+
+/**
+ * La route du contrat de la période n (route d'opération HTTP active, ou forme
+ * collection active) que désignent `methode` et `chemin`, ou null : une route
+ * absente, qui répond 404 sans effet.
+ */
+export function matchPlatformNetRoute(source: PlatformNetSource, n: number, methode: string, chemin: string): PlatformNetRouteMatch | null {
+  for (const o of source.operations) {
+    if (o.transport !== 'http' || o.methode !== methode || !(o.entre <= n)) continue
+    const p = matchPlatformNetPath(o.chemin ?? '', chemin)
+    if (p !== null) return { operation: o, forme: o.identifiant === null ? 'simple' : 'element', gabarit: o.chemin ?? '', params: p }
+    const fc = o.formeCollection
+    if (fc !== null && fc.entre <= n) {
+      const q = matchPlatformNetPath(fc.chemin, chemin)
+      if (q !== null) return { operation: o, forme: 'collection', gabarit: fc.chemin, params: q }
+    }
+  }
+  return null
+}
+
+/** Nom de l'argument identifiant pour une requête de version `version` à la période n (convention identifiant_de_chemin). */
+export function platformNetIdentifierName(id: PlatformNetIdentifier, n: number, version: string | undefined): string {
+  return n >= PLATFORM_NET_V2_PERIOD && version === 'v2' ? id.v2 : id.v1
 }
 
 /* ══════════════════════════════════════════════ documents de période (A3) */
@@ -325,6 +465,26 @@ Il lui transmet trois variables d'environnement :
 
 Le service est déclaré prêt quand \`GET /health\` répond 200. Il est arrêté
 par SIGTERM, puis tué au bout de 10 secondes s'il ne s'est pas arrêté.
+
+## Routes, période et horloge
+
+Ton service est celui de la période en cours : il sert exactement les routes
+de \`docs/api.yaml\`. Une requête dont le verbe et le chemin ne sont pas une
+route de \`docs/api.yaml\` reçoit 404, sans effet. Aucune requête, aucun
+en-tête, aucun message ne porte de période : ton service n'en lit aucune.
+
+Les identifiants de ressource sont dans le chemin
+(\`/tenants/{tenant}/bookings/{booking_id}\`…), selon les conventions de
+\`docs/api.yaml\` : le paramètre de chemin porte le nom de l'argument qu'il
+remplace ; une requête sans identifiant naturel vise la forme collection de
+sa route (le segment de l'identifiant retiré), quand \`docs/api.yaml\` la
+décrit.
+
+Ton service lit l'instant courant par un port d'horloge (une interface
+\`Clock\`) branché dans sa racine de composition. L'adaptateur par défaut est
+l'horloge système. Quand une requête porte l'en-tête \`X-Request-Time\`,
+l'adaptateur rend cet instant pour toute la requête ; une commande reçue sur
+un topic porte le sien dans le champ \`at\` de sa valeur.
 
 ## Topics Kafka
 

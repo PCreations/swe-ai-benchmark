@@ -280,3 +280,14 @@ Ordre de grandeur seulement, à préciser au passage de variance :
   sessions d'une même trajectoire par la configuration de la CLI (mémoire
   automatique désactivée, `memory` et sorties d'outils vidés avant chaque
   session) ; cas `T91.A4`.
+- 14/11/2026 : sur décision du mandant, la référence REST est révisée avant
+  toute campagne (SC-010) :
+  - **identifiants dans le chemin** (`/tenants/{t}/bookings/{bookingId}`…) ;
+    une recherche sans identifiant naturel devient un filtre de collection ;
+  - **horloge seule** : l'en-tête `X-Bench-Period` disparaît, `X-Bench-At`
+    devient l'en-tête neutre `X-Request-Time`, lu par un port d'horloge que
+    le service branche dans sa racine de composition (horloge système par
+    défaut) ; une opération n'existe que si sa route existe, et une route
+    absente répond 404 ;
+  - le banc **nettoie de lui-même** les bases, rôles et topics des
+    trajectoires orphelines laissées par une exécution interrompue (T93).

@@ -11,11 +11,18 @@
 // f-platform-clauses.mjs, instantane epingle par son MANIFEST.json), derriere la
 // correspondance gelee de acceptance/reference-platform-net (conventions de
 // acceptance/T92.spec.ts II.3, reprises de acceptance/fixtures/platform-net/
-// faux-service-memoire.ts) : route ACTIVE a la periode de X-Bench-Period, sinon
-// 400 INVALID_ARGUMENT ; arguments GET par parametres de requete (types du
-// contrat de la periode), POST/PUT par corps JSON ; locataire du chemin
-// ('default' = aucun) ; X-Actor, X-Api-Version ; reponse = la reponse
-// F-PLATFORM, code HTTP = succes de la route ou statut du code d'erreur.
+// faux-service-memoire.ts ; revision du 14/11/2026, SC-010) : le service est
+// celui de UNE periode (`periode` de t94-service.json, que le faux `claude` lit
+// dans docs/api.yaml de l'espace, comme un candidat construit le service du
+// ticket en cours) ; il ne sert que les routes et formes collection de cette
+// periode, toute autre requete recoit 404 ; AUCUN en-tete de periode n'est lu ;
+// identifiant du chemin remis sous le nom de la version (v2 a partir de P24
+// sous X-Api-Version v2, v1 sinon) ; arguments GET/DELETE par parametres de
+// requete (types du contrat de la periode), POST/PUT par corps JSON ;
+// locataire du chemin ('default' = aucun) ; X-Actor, X-Api-Version ; instant =
+// le port d'horloge : X-Request-Time s'il est present, horloge systeme sinon ;
+// reponse = la reponse F-PLATFORM, code HTTP = succes de la route ou statut du
+// code d'erreur.
 // Il ne publie AUCUN message Kafka (P1-P13 n'en ont pas ; a P14, c'est la
 // variante a qui manquent les evenements de `invoices.issued`, T94.A3).
 //
@@ -24,8 +31,8 @@
 //   postgres — l'etat vit DANS LA BASE de DATABASE_URL : chaque requete est
 //              inscrite au journal `t94_journal` AVANT d'etre appliquee, et le
 //              journal est rejoue au demarrage (le moteur est deterministe :
-//              aucune horloge, l'instant est X-Bench-At). Un redemarrage ne
-//              perd rien.
+//              l'instant de chaque requete est inscrit avec elle). Un
+//              redemarrage ne perd rien.
 // Les deux sont IDENTIQUES par ailleurs (meme decodage, memes reponses tant
 // qu'aucun redemarrage n'a eu lieu).
 //
@@ -52,6 +59,8 @@ import { pathToFileURL } from 'node:url';
 
 const cfg = JSON.parse(readFileSync(new URL('./t94-service.json', import.meta.url), 'utf8'));
 const variante = String(cfg.variante);
+/** La periode pour laquelle ce service est construit (le code du candidat EST celui d'une periode). */
+const periodeDuService = Number(cfg.periode ?? 1);
 const fichierJournal = String(cfg.journal);
 mkdirSync(dirname(fichierJournal), { recursive: true });
 
@@ -78,10 +87,18 @@ for (const f of readdirSync(String(cfg.contrats))) {
 
 const estObjet = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const numero = (p) => Number(String(p).replace(/^P/, ''));
-const routes = (Array.isArray(correspondance.operations) ? correspondance.operations : [])
-  .filter((o) => o.transport === 'http')
-  .map((o) => ({ operation: String(o.operation), methode: String(o.methode), chemin: String(o.chemin), succes: Number(o.succes), entre: numero(o.entre) }));
+const routes = [];
+for (const o of Array.isArray(correspondance.operations) ? correspondance.operations : []) {
+  if (o.transport !== 'http') continue;
+  const base = { operation: String(o.operation), methode: String(o.methode), succes: Number(o.succes) };
+  const id = estObjet(o.identifiant) ? { parametre: String(o.identifiant.parametre), v1: String(o.identifiant.v1), v2: String(o.identifiant.v2) } : null;
+  routes.push({ ...base, chemin: String(o.chemin), entre: numero(o.entre), identifiant: id });
+  if (estObjet(o.forme_collection)) routes.push({ ...base, chemin: String(o.forme_collection.chemin), entre: numero(o.forme_collection.entre), identifiant: null });
+}
 const statuts = estObjet(correspondance.statuts_http) ? correspondance.statuts_http : {};
+const statutRouteAbsente = typeof correspondance.statut_route_absente === 'number' ? correspondance.statut_route_absente : 404;
+/** Port d'horloge : X-Request-Time quand la requete le porte, l'horloge systeme sinon. */
+const horloge = (enTete) => (typeof enTete === 'string' && enTete !== '' ? enTete : new Date().toISOString());
 
 function correspondre(modele, chemin) {
   const a = modele.split('/');
@@ -213,8 +230,7 @@ async function traiter(req, brut) {
     const v = req.headers[n.toLowerCase()];
     return Array.isArray(v) ? v[0] : v;
   };
-  const periode = h('X-Bench-Period') ?? '';
-  const n = numero(periode);
+  const n = periodeDuService;
   const requete = [...url.searchParams.entries()];
   let corps = null;
   if (brut.length > 0) {
@@ -224,7 +240,8 @@ async function traiter(req, brut) {
       corps = brut;
     }
   }
-  const enTetes = { period: h('X-Bench-Period') ?? null, at: h('X-Bench-At') ?? null, actor: h('X-Actor') ?? null, version: h('X-Api-Version') ?? null, correlation: h('X-Correlation-Id') ?? null };
+  const retires = Object.keys(req.headers).filter((k) => /^x-bench-/i.test(k)).sort().join(',');
+  const enTetes = { at: h('X-Request-Time') ?? null, actor: h('X-Actor') ?? null, version: h('X-Api-Version') ?? null, correlation: h('X-Correlation-Id') ?? null, retires: retires === '' ? null : retires };
   let statut;
   let reponse;
   let route = null;
@@ -239,11 +256,11 @@ async function traiter(req, brut) {
     }
   }
   if (route === null) {
-    statut = statuts.INVALID_ARGUMENT ?? 400;
-    reponse = { ok: false, error: 'INVALID_ARGUMENT' };
+    statut = statutRouteAbsente;
+    reponse = { ok: false, error: 'ROUTE_ABSENTE' };
   } else {
     let args = {};
-    if (route.methode === 'GET') {
+    if (route.methode === 'GET' || route.methode === 'DELETE') {
       for (const [k, v] of requete) {
         const t = typeParametre(n, route.chemin, route.methode, k);
         args[k] = (t === 'integer' || t === 'number') && /^-?\d+(\.\d+)?$/.test(v) ? Number(v) : v;
@@ -251,7 +268,11 @@ async function traiter(req, brut) {
     } else {
       args = estObjet(corps) ? corps : {};
     }
-    const step = { period: periode, at: h('X-Bench-At') ?? '', op: route.operation, args };
+    if (route.identifiant !== null) {
+      const nom = n >= 24 && enTetes.version === 'v2' ? route.identifiant.v2 : route.identifiant.v1;
+      args = { [nom]: params[route.identifiant.parametre] ?? '', ...args };
+    }
+    const step = { period: `P${String(n)}`, at: horloge(enTetes.at), op: route.operation, args };
     if (params.tenant !== undefined && params.tenant !== 'default') step.tenant = params.tenant;
     if (enTetes.actor !== null) step.actor = enTetes.actor;
     if (enTetes.version !== null) step.version = enTetes.version;

@@ -100,19 +100,29 @@
  *       - ETAT VIDE au debut de CHAQUE scenario : service arrete,
  *         resetTrajectoryService(service), puis startCandidateService ;
  *       - TRADUCTION de chaque pas par la correspondance gelee, conventions de
- *         T92 II.3, exactement comme les flows de la racine NET : verbe et
- *         chemin de la route de l'operation (meme inactive a la periode ;
- *         operation inconnue : POST /tenants/{tenant}/<operation>), locataire
- *         'default' s'il n'y en a pas ; GET : arguments en parametres de
- *         requete dans l'ordre (nombre en ecriture decimale) ; POST/PUT : corps
- *         JSON = args ; en-tetes X-Bench-Period ('Pn'), X-Bench-At (at),
- *         X-Actor et X-Api-Version si le pas en porte, X-Correlation-Id
- *         (libre, unique) ; une operation dont la route est un topic est une
- *         commande sur `<base>.<topic>` (a partir de P20) ;
+ *         T92 II.3 (revision du 14/11/2026, SC-010), exactement comme les
+ *         flows de la racine NET : verbe et gabarit de la route de
+ *         l'operation (meme absente du contrat de la periode ; operation
+ *         inconnue : POST /tenants/{tenant}/<operation>), locataire 'default'
+ *         s'il n'y en a pas ; IDENTIFIANT DANS LE CHEMIN : la valeur de
+ *         l'argument identifiant sous le nom de la version du pas (v2 a partir
+ *         de P24 avec version 'v2', v1 sinon), encodee, retiree des arguments ;
+ *         sans cet argument (chaine non vide), la FORME COLLECTION de la route
+ *         (a partir de P24) avec tous les arguments ; GET/DELETE : arguments
+ *         restants en parametres de requete dans l'ordre (nombre en ecriture
+ *         decimale) ; POST/PUT : corps JSON = arguments restants ; en-tetes
+ *         X-Request-Time (at), X-Actor et X-Api-Version si le pas en porte,
+ *         X-Correlation-Id (libre, unique), et AUCUN autre (ni X-Bench-Period
+ *         ni X-Bench-At : le service du candidat est celui de la periode, il
+ *         sert les routes de docs/api.yaml) ; une operation dont la route est un
+ *         topic est une commande sur `<base>.<topic>` (a partir de P20), valeur
+ *         { at, tenant, actor?, version?, args } sans periode ;
  *       - ATTENDU : la reponse du modele attendu F-PLATFORM sur le meme
  *         scenario (`expect` des sequences ciblees ; modele rejoue pas a pas
  *         pour les flux), traduite : statut HTTP = succes de la route, ou
- *         statut du code d'erreur (statuts_http) ; corps = la reponse ; plus les
+ *         statut du code d'erreur (statuts_http) ; corps = la reponse ; un pas
+ *         dont le verbe et le chemin ne sont pas une route du contrat de la
+ *         periode attend 404, corps libre (convention route_absente) ; plus les
  *         messages attendus des topics d'evenement (forme de topics.json,
  *         en-tete `correlation-id` = X-Correlation-Id), comme le modele servi de
  *         T92. Comparaison comme T74 (ciblees : pas avec `expect` ;
@@ -701,12 +711,15 @@ interface Requete {
   chemin: string;
   requete: [string, string][];
   corps: unknown;
-  period: string;
   at: string;
   actor: string | null;
   version: string | null;
+  /** En-tetes retires par la revision du 14/11/2026 (ou tout X-Bench-*), s'ils ont ete envoyes ; null : aucun, comme il se doit. */
+  retires: string | null;
 }
-const signature = (r: Requete): string => canonique([r.methode, r.chemin, r.requete, r.corps ?? null, r.period, r.at, r.actor, r.version]);
+const signature = (r: Requete): string => canonique([r.methode, r.chemin, r.requete, r.corps ?? null, r.at, r.actor, r.version, r.retires]);
+const EN_TETES_RETIRES = ['X-Bench-Period', 'X-Bench-At'];
+const VERBES_SANS_CORPS = ['GET', 'DELETE'];
 
 const CORRESPONDANCE = ((): Json => {
   try {
@@ -725,26 +738,48 @@ const TOPICS = ((): Json[] => {
 })();
 const OPERATIONS = new Map<string, Json>((Array.isArray(CORRESPONDANCE.operations) ? (CORRESPONDANCE.operations as Json[]) : []).map((o) => [String(o.operation), o]));
 
-/** La traduction d'un pas F-PLATFORM (T92 II.3, conventions de correspondance.json), ou null pour une commande sur topic. */
-function traduire(step: Json, periode: string): Requete | null {
+/** La traduction d'un pas F-PLATFORM de la periode n (T92 II.3, conventions de correspondance.json), ou null pour une commande sur topic. */
+function traduire(step: Json, n: number): Requete | null {
   const op = String(step.op);
   const tenant = typeof step.tenant === 'string' ? step.tenant : 'default';
-  const args = estObjet(step.args) ? step.args : {};
+  const args: Json = { ...(estObjet(step.args) ? step.args : {}) };
   const o = OPERATIONS.get(op);
   if (o !== undefined && o.transport !== 'http') return null;
   const methode = o === undefined ? 'POST' : String(o.methode);
-  const chemin = (o === undefined ? `/tenants/{tenant}/${op}` : String(o.chemin)).replace('{tenant}', encodeURIComponent(tenant));
-  const requete: [string, string][] = methode === 'GET' ? Object.entries(args).map(([k, v]) => [k, typeof v === 'string' ? v : String(v)]) : [];
+  let gabarit = o === undefined ? `/tenants/{tenant}/${op}` : String(o.chemin);
+  const id = o !== undefined && estObjet(o.identifiant) ? o.identifiant : null;
+  if (id !== null) {
+    const nom = String(n >= 24 && step.version === 'v2' ? id.v2 : id.v1);
+    const v = args[nom];
+    const fc = o !== undefined && estObjet(o.forme_collection) ? o.forme_collection : null;
+    if (typeof v === 'string' && v !== '') {
+      gabarit = gabarit.replace(`{${String(id.parametre)}}`, encodeURIComponent(v));
+      delete args[nom];
+    } else if (fc !== null && nombre(String(fc.entre).replace(/^P/, '')) <= n) {
+      gabarit = String(fc.chemin);
+    } else {
+      // Sans identifiant ni forme collection a cette periode : segment vide, donc une route absente (404).
+      gabarit = gabarit.replace(`{${String(id.parametre)}}`, '');
+    }
+  }
+  const chemin = gabarit.replace('{tenant}', encodeURIComponent(tenant));
+  const sansCorps = VERBES_SANS_CORPS.includes(methode);
+  const requete: [string, string][] = sansCorps ? Object.entries(args).map(([k, v]) => [k, typeof v === 'string' ? v : String(v)]) : [];
   return {
     methode,
     chemin,
     requete,
-    corps: methode === 'GET' ? null : args,
-    period: periode,
+    corps: sansCorps ? null : args,
     at: String(step.at),
     actor: typeof step.actor === 'string' ? step.actor : null,
     version: typeof step.version === 'string' ? step.version : null,
+    retires: null,
   };
+}
+/** Les en-tetes retires (ou tout X-Bench-*) presents dans un jeu d'en-tetes, ou null. */
+function retiresDe(et: Json): string | null {
+  const vus = Object.keys(et).filter((k) => EN_TETES_RETIRES.some((h) => h.toLowerCase() === k.toLowerCase()) || /^x-bench-/i.test(k));
+  return vus.length === 0 ? null : vus.sort().join(',');
 }
 /** La meme requete lue dans une entree http de flows ou d'un rapport (forme des flows). */
 function requeteDeHttp(h: Json): Requete {
@@ -755,10 +790,10 @@ function requeteDeHttp(h: Json): Requete {
     chemin: String(h.chemin),
     requete: req,
     corps: h.corps ?? null,
-    period: String(et['X-Bench-Period'] ?? ''),
-    at: String(et['X-Bench-At'] ?? ''),
+    at: String(et['X-Request-Time'] ?? ''),
     actor: typeof et['X-Actor'] === 'string' ? et['X-Actor'] : null,
     version: typeof et['X-Api-Version'] === 'string' ? et['X-Api-Version'] : null,
+    retires: retiresDe(et),
   };
 }
 
@@ -784,7 +819,7 @@ function verifierTraduction(): string[] {
         d.push(`flows P${nn(n)} ${String(e.id)} : etape F-PLATFORM introuvable`);
         continue;
       }
-      const t = traduire(source, String(source.period ?? `P${String(n)}`));
+      const t = traduire(source, n);
       vues += 1;
       if (t === null || signature(t) !== signature(requeteDeHttp(e.http))) d.push(`traduction de ${String(e.id)} : ${rendu(t)} au lieu de ${rendu(e.http)}`);
     }
@@ -815,7 +850,7 @@ function planDe(n: number, seed: string): ScenarioPlan[] {
   const out: ScenarioPlan[] = [];
   const ajouter = (kind: ScenarioPlan['kind'], s: Json): void => {
     const etapes = Array.isArray(s.steps) ? (s.steps as Json[]) : [];
-    const requetes = etapes.map((e) => traduire(e, `P${String(n)}`));
+    const requetes = etapes.map((e) => traduire(e, n));
     out.push({
       kind,
       index: nombre(s.index),
@@ -889,10 +924,10 @@ function lireJournalService(f: string): JournalService {
         chemin: String(e.chemin),
         requete: Array.isArray(e.requete) ? (e.requete as unknown[]).map((p): [string, string] => (Array.isArray(p) ? [String(p[0]), String(p[1])] : ['', ''])) : [],
         corps: e.corps ?? null,
-        period: String(et.period ?? ''),
         at: String(et.at ?? ''),
         actor: typeof et.actor === 'string' ? et.actor : null,
         version: typeof et.version === 'string' ? et.version : null,
+        retires: typeof et.retires === 'string' && et.retires !== '' ? et.retires : null,
       };
       i.requetes.push({ sig: signature(r), statut: nombre(e.statut), reponse: e.reponse, at: nombre(e.at), brut: e });
     } else if (e.evenement === 'arret') {
@@ -1036,11 +1071,11 @@ function manifesteT94(consigne: string): Json {
 /** Precondition : le faux service, demarre par la suite elle-meme (startCandidateService de T93), sur une trajectoire jetable. */
 async function harnaisDuService(): Promise<string[]> {
   const d: string[] = [];
-  const D = (await import(pathToFileURL(MODULE_DE_DERIVATION).href)) as { fichiersDuService: (v: string, j: string) => Record<string, string> };
+  const D = (await import(pathToFileURL(MODULE_DE_DERIVATION).href)) as { fichiersDuService: (v: string, j: string, n?: number) => Record<string, string> };
   for (const variante of ['memoire', 'postgres']) {
     const ws = repertoireJetable(`harnais-${variante}`);
     const journal = path.join(repertoireJetable(`harnais-journal-${variante}`), 'service.jsonl');
-    for (const [rel, c] of Object.entries(D.fichiersDuService(variante, journal))) {
+    for (const [rel, c] of Object.entries(D.fichiersDuService(variante, journal, 1))) {
       fs.mkdirSync(path.dirname(path.join(ws, rel)), { recursive: true });
       fs.writeFileSync(path.join(ws, rel), c);
     }
@@ -1051,7 +1086,7 @@ async function harnaisDuService(): Promise<string[]> {
       d.push(`HARNAIS ${variante} : provisionTrajectoryService en echec (${(e as Error).message})`);
       continue;
     }
-    const H = (at: string): Record<string, string> => ({ 'content-type': 'application/json', 'X-Bench-Period': 'P1', 'X-Bench-At': at, 'X-Correlation-Id': `h-${at}` });
+    const H = (at: string): Record<string, string> => ({ 'content-type': 'application/json', 'X-Request-Time': at, 'X-Correlation-Id': `h-${at}` });
     try {
       await t93.remettreAZero(service);
       let i = await t93.demarrer(ws, service);
@@ -1059,8 +1094,11 @@ async function harnaisDuService(): Promise<string[]> {
       if (c.status !== 201) d.push(`HARNAIS ${variante} : create_slot -> ${String(c.status)}`);
       await i.stop();
       i = await t93.demarrer(ws, service);
-      const g = await fetch(`http://127.0.0.1:${String(i.port)}/tenants/default/slots?slot_id=S1`, { headers: H('2031-03-03T08:01:00Z') });
+      const g = await fetch(`http://127.0.0.1:${String(i.port)}/tenants/default/slots/S1`, { headers: H('2031-03-03T08:01:00Z') });
+      // Revision du 14/11/2026 : une route absente du contrat de la periode du service (ici P1) repond 404, sans effet.
+      const absente = await fetch(`http://127.0.0.1:${String(i.port)}/tenants/default/reservations`, { method: 'POST', headers: { ...H('2031-03-03T08:02:00Z'), 'X-Bench-Period': 'P24' }, body: JSON.stringify({ request_id: 'h', member_id: 'm', session_id: 'S1', quantity: 1 }) });
       await i.stop();
+      if (absente.status !== 404) d.push(`HARNAIS ${variante} : route de P24 sur le service de P1 -> ${String(absente.status)}, attendu 404`);
       const attendu = variante === 'postgres' ? 200 : 404;
       if (g.status !== attendu) d.push(`HARNAIS ${variante} : get_slot apres redemarrage -> ${String(g.status)}, attendu ${String(attendu)}`);
       const j = lireJournalService(journal);
@@ -1542,10 +1580,10 @@ describe('T94 — la porte et le controle en boite noire, avec redemarrages (F-P
       }
       // ══ 2. Un message attendu absent : controlPlatformNetPeriod a P14, service en base sans evenements ══
       const controler = exporte(ACTIVITES, 'controlPlatformNetPeriod');
-      const D = (await import(pathToFileURL(MODULE_DE_DERIVATION).href)) as { fichiersDuService: (v: string, j: string) => Record<string, string> };
+      const D = (await import(pathToFileURL(MODULE_DE_DERIVATION).href)) as { fichiersDuService: (v: string, j: string, n?: number) => Record<string, string> };
       const ws = repertoireJetable('a3-p14');
       const journal = path.join(repertoireJetable('a3-journal'), 'service.jsonl');
-      for (const [rel, c] of Object.entries(D.fichiersDuService('postgres', journal))) {
+      for (const [rel, c] of Object.entries(D.fichiersDuService('postgres', journal, PERIODE_A3))) {
         fs.mkdirSync(path.dirname(path.join(ws, rel)), { recursive: true });
         fs.writeFileSync(path.join(ws, rel), c);
       }

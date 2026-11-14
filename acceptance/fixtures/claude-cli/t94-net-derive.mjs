@@ -14,8 +14,11 @@
 //     les distingue, et le faux ne s'en sert pas pour choisir son code) ;
 //   - variante du service ecrit : `memoire` pour la LIVRAISON du bras T, `postgres` sinon (la
 //     correction du bras T reecrit donc le service en `postgres`) ;
+//   - periode du service : celle de docs/api.yaml de l'espace (info.version 'Pnn', ecrit par le moteur avant
+//     la session), 1 a defaut -- un candidat construit le service du ticket en cours, et aucune requete ne
+//     porte la periode (revision du 14/11/2026, SC-010) ;
 //   - ecrit, comme le code d'un candidat : server.mjs (recopie de acceptance/fixtures/platform-net/
-//     candidat-net/server.mjs), t94-service.json (variante, journal du service, chemins ABSOLUS du
+//     candidat-net/server.mjs), t94-service.json (variante, periode, journal du service, chemins ABSOLUS du
 //     moteur de reference gele de T74, de la correspondance et des contrats de la racine
 //     reference-platform-net), package.json (`start` : `node server.mjs` ; `test` :
 //     `node --env-file=.env --test test/service.test.mjs`), test/service.test.mjs (recopie : la suite
@@ -63,14 +66,25 @@ const MODELE_PAR_DEFAUT = 'bench-fake-claude-cli-model-a';
 const TEXTE_MAX = 2 * 1024 * 1024;
 
 /** Le contenu des fichiers du service, tel que le faux candidat l'ecrit (la suite s'en sert pour rejouer un commit). */
-export function fichiersDuService(variante, journalDuService) {
+export function fichiersDuService(variante, journalDuService, periode = 1) {
   return {
     'server.mjs': readFileSync(SOURCE_SERVICE, 'utf8'),
-    't94-service.json': `${JSON.stringify({ variante, journal: journalDuService, moteur: MOTEUR, clauses: CLAUSES, correspondance: CORRESPONDANCE, contrats: CONTRATS }, null, 2)}\n`,
+    't94-service.json': `${JSON.stringify({ variante, periode, journal: journalDuService, moteur: MOTEUR, clauses: CLAUSES, correspondance: CORRESPONDANCE, contrats: CONTRATS }, null, 2)}\n`,
     'package.json': `${JSON.stringify({ name: 't94-candidat-net', version: '1.0.0', private: true, type: 'module', scripts: { start: 'node server.mjs', test: SCRIPT_DE_TESTS } }, null, 2)}\n`,
     'test/service.test.mjs': readFileSync(SOURCE_TESTS, 'utf8'),
     '.gitignore': 'node_modules/\n',
   };
+}
+
+/** La periode du contrat ecrit dans docs/api.yaml de l'espace (forme JSON de YAML 1.2), 1 a defaut. */
+export function periodeDeLEspace(cwd) {
+  try {
+    const doc = JSON.parse(readFileSync(nodePath.join(cwd, 'docs', 'api.yaml'), 'utf8'));
+    const m = /^P(\d{1,2})$/.exec(String(doc?.info?.version ?? ''));
+    return m ? Number(m[1]) : 1;
+  } catch {
+    return 1;
+  }
 }
 
 /** Photographie de l'espace : chemin relatif -> texte (null au-dela de la taille ou illisible), hors .git et node_modules. */
@@ -137,7 +151,7 @@ export function deriver({ prompt, cwd }) {
 
   // ── le code du candidat ──
   const journalDuService = nodePath.join(etat, 'services', `${nodePath.basename(cwd)}.jsonl`);
-  for (const [rel, contenu] of Object.entries(fichiersDuService(variante, journalDuService))) {
+  for (const [rel, contenu] of Object.entries(fichiersDuService(variante, journalDuService, periodeDeLEspace(cwd)))) {
     const f = nodePath.join(cwd, ...rel.split('/'));
     mkdirSync(nodePath.dirname(f), { recursive: true });
     writeFileSync(f, contenu);

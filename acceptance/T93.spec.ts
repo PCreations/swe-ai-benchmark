@@ -148,6 +148,58 @@
  *    rend aussi, a CHAQUE periode 1..24, `docs/service.md`, qui nomme `.env`,
  *    PORT, DATABASE_URL, KAFKA_BROKERS, `npm start` et `GET /health`.
  *
+ * 6. NETTOYAGE DES TRAJECTOIRES ORPHELINES (A3 ; ADR-027 Historique,
+ *    14/11/2026 : « le banc nettoie de lui-meme les bases, roles et topics des
+ *    trajectoires orphelines laissees par une execution interrompue »).
+ *    Une execution tuee (SIGKILL, conteneur redemarre) laisse une base et un
+ *    role `bench_traj_*`, une ligne du registre `bench_trajectory_services`
+ *    (base d'administration) et des topics `<base>.*`. Le banc les supprime :
+ *      sweepOrphanTrajectoryServices(options?) -> { removed, kept }
+ *        export NOMME de `@bench/activities` ; `removed` : un element par
+ *        trajectoire supprimee, dont le rendu JSON NOMME sa base ; `kept` :
+ *        les `bench_traj_*` gardees (avec la raison) ;
+ *      `bench svc gc --json`   (tools/bench, comme `svc up|down|status`) :
+ *        le meme balayage, sortie 0, le resultat en JSON sur stdout ;
+ *      AU DEMARRAGE de chaque `bench pilot-conduct` dont le manifeste porte
+ *        `net: true`, apres la validation des arguments et AVANT le
+ *        provisionnement de ses trajectoires (meme arrete ensuite par
+ *        `--test-stop-after-periods 0`), le meme balayage, les trajectoires
+ *        de SA campagne exclues.
+ *      trajectoryServiceName(trajectoryId) -> nom   (export NOMME, pur) : le
+ *        nom de la base, du role et du prefixe de topics d'une trajectoire,
+ *        `bench_traj_` + suffixe (celui que provisionTrajectoryService rend).
+ *    PROPRIETAIRE. provisionTrajectoryService inscrit au registre, a chaque
+ *    appel (premier ou reprise), son proprietaire : le processus appelant,
+ *    identifie par (boot_id du noyau, pid, instant de demarrage du processus
+ *    lu dans /proc/<pid>/stat) — un pid reutilise apres un redemarrage n'est
+ *    pas le meme proprietaire ; et, quand le moteur l'appelle, la campagne
+ *    (base PostgreSQL de la campagne et identifiant de campagne).
+ *    CRITERE D'ORPHELINE. Un nom N est orphelin si et seulement si :
+ *      a. N commence par `bench_traj_` (rien d'autre n'est JAMAIS touche :
+ *         ni `bench_trajectoire_*`, ni les bases du banc ou des suites) ;
+ *      b. aucun proprietaire VIVANT : pas de ligne au registre (des restes
+ *         sans ligne n'ont pas de proprietaire possible, la ligne precedant
+ *         toute creation sous le verrou du registre), ou un proprietaire dont
+ *         le processus n'existe plus (autre boot_id, pid absent, ou pid
+ *         reutilise : autre instant de demarrage) ;
+ *      c. N n'appartient a aucune campagne NON TERMINEE : pas de campagne
+ *         inscrite, ou sa base n'existe plus, ou la campagne y est terminee
+ *         (derniere execution de pilot-conduct allee a son terme, etat
+ *         persiste par le moteur) ; une campagne interrompue (processus tue,
+ *         `--test-stop-after-periods`) n'est PAS terminee : sa reprise (T79)
+ *         retrouve sa base, ses donnees et ses topics ;
+ *      d. N n'est pas une trajectoire de la campagne que conduit l'appelant.
+ *    Le balayage prend le verrou du registre (provisionnements concurrents) et
+ *    supprime, pour chaque N orphelin : la base (FORCE), le role, tous les
+ *    topics `N.*`, la ligne du registre. POURQUOI CE CRITERE : (b) protege
+ *    toute trajectoire en cours, d'une campagne ou d'une suite, sur ce boot ;
+ *    (c) protege une campagne vivante dont le processus est momentanement
+ *    absent (tuee, a reprendre), ce que (b) seul ne voit pas ; (d) protege
+ *    la reprise en cours meme si l'etat de (c) etait illisible ; (a) borne
+ *    le balayage a ce que le banc cree. Ne sont donc supprimes que les restes
+ *    d'executions tuees hors campagne (suites, outils), de campagnes
+ *    terminees, ou de campagnes dont la base a disparu.
+ *
  * KAFKA : « NE PEUT PAS », HONNETEMENT. Le broker du banc n'a pas d'ACL : un
  * processus qui connait le nom d'un topic d'une autre trajectoire peut y lire
  * et y ecrire. La separation est par PREFIXE : ce que A1 verifie pour Kafka,
@@ -208,7 +260,22 @@
  *        vide, six topics presents, tout topic `<D>.*` vide ; E intacte (ligne
  *        et message) ; saine D redemarre (une seule ligne) ; sourde D : stop()
  *        force, apres le delai de grace, SIGTERM recu d'abord, processus mort,
- *        port libre.
+ *        port libre. PUIS LE NETTOYAGE (II.6), apres `pnpm build` : V
+ *        provisionnee par un processus enfant VIVANT, P par la suite, une
+ *        marque dans chacune ; temoins hors prefixe (`bench_trajectoire_*`,
+ *        base du harnais, leurs topics) ; « execution tuee » = trajectoire
+ *        provisionnee par un processus enfant (dist de @bench/activities), un
+ *        topic `<base>.extra-candidat` ajoute, puis SIGKILL ; et des restes
+ *        `bench_traj_*` sans ligne de registre. (1) sweepOrphanTrajectoryServices
+ *        : orpheline et restes supprimes (base, role, topics `<base>.*`,
+ *        registre) et nommes dans `removed` ; (2) `bench svc gc --json` : une
+ *        autre orpheline supprimee ; (3) `bench pilot-conduct` net arrete
+ *        apres 0 periode (campagne C, non terminee, processus mort ensuite),
+ *        une marque dans la base de sa trajectoire ; une autre campagne C2
+ *        demarre : une orpheline supprimee, la trajectoire de C intacte ;
+ *        REPRISE de C : une orpheline supprimee, sa trajectoire et sa marque
+ *        intactes. A chaque etape : V et P intactes (base, role, six topics,
+ *        registre, marque), temoins intacts.
  *
  * ─────────────────────────────────────────────────────────────────────── IV
  * CE QUE CETTE SUITE NE PROUVE PAS
@@ -220,9 +287,17 @@
  *    utilisateur) ne puisse pas atteindre une autre base : seule la
  *    separation par role et mot de passe est verifiee.
  *  • L'appel de prepareCandidateServiceSession par le moteur avant chaque
- *    session, et du demarrage par la porte (T94, `net: true`) ; elle n'invoque
- *    jamais `bench pilot-conduct`, ni la CLI `claude` (vraie ou fausse).
+ *    session, et du demarrage par la porte (T94, `net: true`) ; elle
+ *    n'invoque `bench pilot-conduct` que pour son demarrage (II.6, arrete
+ *    apres 0 periode, faux `claude` en tete du PATH par garde explicite) et
+ *    jamais la CLI `claude` (vraie ou fausse).
  *  • L'environnement de la session `claude -p` elle-meme (T89.A2, T90.A3).
+ *  • II.6 : qu'une campagne TERMINEE dont le processus est mort soit
+ *    balayee (aucune campagne terminee n'est fabriquee ici), ni la
+ *    resistance a un redemarrage du conteneur (seul un SIGKILL est joue ;
+ *    boot_id et instant de demarrage sont prescrits, non observes).
+ *    `bench pilot-conduct` n'est lance que jusqu'a son demarrage
+ *    (`--test-stop-after-periods 0`) : aucune session, aucun `claude`.
  *
  * ─────────────────────────────────────────────────────────────────────── V
  * DUREE : une vingtaine de demarrages du faux service (JVM des outils Kafka
@@ -236,6 +311,7 @@ import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const CASE_TIMEOUT_MS = 1_800_000;
@@ -967,9 +1043,332 @@ async function demarrerSain(e: Espace, s: Service, ou: string, options: Json = {
   return { d, defaut: null };
 }
 
+/* ═══════════════════════ nettoyage des trajectoires orphelines (II.6, A3) */
+
+const PREFIXE_TRAJ = 'bench_traj_';
+const REGISTRE = 'bench_trajectory_services';
+const BUILD_TIMEOUT_MS = 600_000;
+const PILOTE_TIMEOUT_MS = 600_000;
+const DIST_ACTIVITES = path.join(REPO, 'packages', 'activities', 'dist', 'index.js');
+const CLI_DIST = path.join(REPO, 'apps', 'cli', 'dist', 'index.js');
+const BENCH_TOOL = path.join(REPO, 'tools', 'bench');
+const CLAUDE_FIXTURE_BIN_DIR = path.join(REPO, 'acceptance', 'fixtures', 'claude-cli', 'bin');
+const MANIFESTE_T76 = path.join(REPO, 'acceptance', 'fixtures', 'pilot-longitudinal', 'manifest-t76-claude-cli-f-platform-two-arms.json');
+/** Noms (base = role = prefixe de topics) a supprimer en fin de suite, quelle que soit leur forme. */
+const NOMS_A_NETTOYER = new Set<string>();
+const ENFANTS: ChildProcess[] = [];
+
+let BUILD_T93: string | null = null;
+/** `pnpm build` une fois (entree compilee d'apps/cli et de @bench/activities pour les processus enfants) ; rend le defaut ou ''. */
+function construire(): string {
+  if (BUILD_T93 !== null) return BUILD_T93;
+  try {
+    execFileSync('pnpm', ['build'], { cwd: REPO, encoding: 'utf8', timeout: BUILD_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+    BUILD_T93 = fs.existsSync(DIST_ACTIVITES) && fs.existsSync(CLI_DIST) ? '' : `HARNAIS : pnpm build sans ${DIST_ACTIVITES} ou ${CLI_DIST}`;
+  } catch (e) {
+    BUILD_T93 = `HARNAIS : pnpm build en echec : ${court(String((e as { stdout?: unknown }).stdout ?? (e as Error).message), 400)}`;
+  }
+  return BUILD_T93;
+}
+
+interface Ressources {
+  base: boolean;
+  role: boolean;
+  topics: string[];
+  /** Lignes du registre qui nomment ce nom (null : registre absent). */
+  registre: number | null;
+}
+/** Ce qui existe d'un nom de trajectoire : base, role, topics `<nom>.*`, lignes du registre. */
+async function ressources(nom: string): Promise<Ressources> {
+  const base = compte(ADMIN_DB, `SELECT count(*) FROM pg_database WHERE datname = ${sqlLit(nom)}`) === 1;
+  const role = compte(ADMIN_DB, `SELECT count(*) FROM pg_roles WHERE rolname = ${sqlLit(nom)}`) === 1;
+  const et = await etatTopics(nom);
+  const existe = compte(ADMIN_DB, `SELECT count(*) FROM pg_class WHERE relname = ${sqlLit(REGISTRE)} AND relkind = 'r'`) === 1;
+  const n = existe ? compte(ADMIN_DB, `SELECT count(*) FROM ${REGISTRE} t WHERE to_jsonb(t)::text LIKE ${sqlLit(`%"${nom}"%`)}`) : null;
+  return { base, role, topics: [...et.partitions.keys()].sort(), registre: typeof n === 'number' ? n : null };
+}
+const absentes = (r: Ressources): boolean => !r.base && !r.role && r.topics.length === 0 && (r.registre ?? 0) === 0;
+const intactes = (r: Ressources, s: Service): boolean => r.base && r.role && SUFFIXES.every((x) => r.topics.includes(`${s.database}.${x}`)) && (r.registre ?? 0) >= 1;
+
+/**
+ * Provisionne une trajectoire dans un PROCESSUS ENFANT (@bench/activities compile), qui en est donc le
+ * proprietaire. `tuer` : SIGKILL des que le service est rendu -- l'execution tuee de II.6 (aucun
+ * releaseTrajectoryService, aucun gestionnaire de sortie). Sinon l'enfant reste vivant jusqu'a la fin de la suite.
+ */
+async function provisionnerParEnfant(id: string, tuer: boolean): Promise<{ service: Service | null; defaut: string | null }> {
+  const b = construire();
+  if (b !== '') return { service: null, defaut: b };
+  const code = [
+    'const m = await import(process.argv[1]);',
+    'const s = await m.provisionTrajectoryService({ trajectoryId: process.argv[2] });',
+    "process.stdout.write('T93-PROVISIONNE ' + JSON.stringify(s) + '\\n');",
+    'setInterval(() => {}, 1 << 30);',
+  ].join(' ');
+  const enfant = spawn(process.execPath, ['--input-type=module', '-e', code, pathToFileURL(DIST_ACTIVITES).href, id], { cwd: REPO, env: { ...process.env }, stdio: ['ignore', 'pipe', 'pipe'] });
+  ENFANTS.push(enfant);
+  let sortie = '';
+  const ligne = await new Promise<string | null>((ok) => {
+    const t = setTimeout(() => ok(null), 180_000);
+    const lire = (c: Buffer): void => {
+      sortie += c.toString('utf8');
+      const m = /T93-PROVISIONNE (.*)\n/.exec(sortie);
+      if (m !== null) {
+        clearTimeout(t);
+        ok(m[1] ?? '');
+      }
+    };
+    enfant.stdout?.on('data', lire);
+    enfant.stderr?.on('data', (c: Buffer) => (sortie += c.toString('utf8')));
+    enfant.on('exit', () => {
+      clearTimeout(t);
+      ok(null);
+    });
+  });
+  if (ligne === null) {
+    enfant.kill('SIGKILL');
+    return { service: null, defaut: `HARNAIS : provisionnement de ${id} par un processus enfant en echec : ${court(sortie, 500)}` };
+  }
+  let v: unknown = null;
+  try {
+    v = JSON.parse(ligne) as unknown;
+  } catch {
+    v = null;
+  }
+  const l = lireService(v, `provisionTrajectoryService(${id}) dans un processus enfant`);
+  if (l.service !== null) NOMS_A_NETTOYER.add(l.service.database);
+  if (tuer) {
+    enfant.kill('SIGKILL');
+    await new Promise<void>((ok) => {
+      if (enfant.exitCode !== null || enfant.signalCode !== null) ok();
+      else enfant.once('exit', () => ok());
+    });
+  }
+  return { service: l.service, defaut: l.defauts.length > 0 ? l.defauts.join(' ; ') : null };
+}
+
+/** `bench pilot-conduct` d'un pilote `net` reduit a son demarrage : une trajectoire, `--test-stop-after-periods 0`, faux `claude`. */
+function lancerPiloteNet(campagne: string, db: string, racine: string): { code: number | null; sortie: string } {
+  const t76 = JSON.parse(fs.readFileSync(MANIFESTE_T76, 'utf8')) as Json;
+  const manifeste = {
+    schema: 'bench.pilot.manifest/1',
+    corpus: { groups: [{ source_parent_project_id: 'PRJ-PILOT-T93-GC', source_scenario_id: 'F-PLATFORM', clone_instance_ids: ['PRJ-PILOT-T93-GC-clone-1'] }] },
+    model: t76.model,
+    price: t76.price,
+    exposure: t76.exposure,
+    budget: t76.budget,
+    configurations: ['cfg-t93-gc'],
+    arms: [{ arm: 'T', configuration: 'cfg-t93-gc', label: 'temoin', method_instruction: null }],
+    repetitions: 1,
+    periods_per_trajectory: 1,
+    qa_gate: true,
+    net: true,
+  };
+  const f = path.join(racine, `manifest-${campagne}.json`);
+  fs.writeFileSync(f, JSON.stringify(manifeste, null, 2));
+  const env: NodeJS.ProcessEnv = { ...process.env, PGHOST: SOCKET_DIR, PGUSER: PG_USER, PATH: `${CLAUDE_FIXTURE_BIN_DIR}${path.delimiter}${process.env.PATH ?? ''}` };
+  for (const k of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDECODE', 'GH_TOKEN', 'GITHUB_TOKEN']) delete env[k];
+  for (const k of Object.keys(env)) if (k.startsWith('CLAUDE_CODE_') || k.startsWith('OTEL_') || k.startsWith('BENCH_FAKE_CLAUDE_')) delete env[k];
+  // Garde explicite : `claude` resout vers le faux de acceptance/fixtures (aucune session n'est d'ailleurs lancee).
+  const premier = (env.PATH ?? '').split(path.delimiter).map((d) => path.join(d, 'claude')).find((c) => fs.existsSync(c));
+  if (premier === undefined || path.resolve(premier) !== path.resolve(CLAUDE_FIXTURE_BIN_DIR, 'claude')) return { code: null, sortie: `DANGER-APPEL-REEL-POSSIBLE : claude resout vers ${String(premier)}` };
+  const espaces = path.join(racine, `ws-${campagne}`);
+  fs.mkdirSync(espaces, { recursive: true });
+  try {
+    const out = execFileSync(
+      process.execPath,
+      [CLI_DIST, 'pilot-conduct', f, '--campaign-id', campagne, '--postgres-database', db, '--s3-bucket', `bench-${RUN}-gc`.toLowerCase().replace(/[^a-z0-9-]/g, '-').slice(0, 60), '--mode', 'recorded', '--provider', 'claude-cli', '--live', '--candidate-workspace-root', espaces, '--test-stop-after-periods', '0'],
+      { cwd: REPO, env, encoding: 'utf8', timeout: PILOTE_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    return { code: 0, sortie: court(out, 600) };
+  } catch (e) {
+    const x = e as { status?: number | null; stdout?: string; stderr?: string; message?: string };
+    return { code: x.status ?? null, sortie: court(`${x.stdout ?? ''}${x.stderr ?? ''}${x.message ?? ''}`.slice(-2000), 1200) };
+  }
+}
+const cleDeTrajectoire = (campagne: string): string => `${campagne}--g0--PRJ-PILOT-T93-GC-clone-1--cfg-t93-gc--rep1`;
+/** Un role LOGIN et une base qu'il possede, hors de tout registre (CREATE DATABASE hors transaction : deux appels). */
+function creerRoleEtBase(nom: string): { ok: boolean; out: string } {
+  const r = psql(ADMIN_DB, `CREATE ROLE ${sqlIdent(nom)} LOGIN`);
+  return r.ok ? psql(ADMIN_DB, `CREATE DATABASE ${sqlIdent(nom)} OWNER ${sqlIdent(nom)}`) : r;
+}
+
+/**
+ * II.6 : les ressources d'executions tuees sont supprimees par sweepOrphanTrajectoryServices, par
+ * `bench svc gc` et au demarrage de chaque `bench pilot-conduct` d'un pilote net ; une trajectoire vivante
+ * (proprietaire vivant : la suite elle-meme, ou un processus enfant vivant), une trajectoire d'une campagne non
+ * terminee et la trajectoire d'une reprise (T79) ne sont jamais touchees, ni rien qui ne soit pas `bench_traj_*`.
+ */
+async function defautsNettoyage(): Promise<string[]> {
+  const d: string[] = [];
+  const b = construire();
+  if (b !== '') return [b];
+  const nommer = (n: unknown): string => String(n);
+  // ── trajectoires vivantes : V (processus enfant vivant), P (la suite elle-meme) ──
+  const pv = await provisionnerParEnfant(`t93-${RUN}-gc-vivante`, false);
+  const pp = await provisionner(`t93-${RUN}-gc-propre`);
+  if (pv.defaut !== null) d.push(pv.defaut);
+  d.push(...pp.defauts);
+  const V = pv.service;
+  const P = pp.service;
+  if (V === null || P === null) return d;
+  for (const s of [V, P]) {
+    const m = psqlUrl(s.databaseUrl, `CREATE TABLE IF NOT EXISTS t93_gc_marque (valeur text); INSERT INTO t93_gc_marque VALUES (${sqlLit(s.trajectoryId)})`);
+    if (!m.ok) d.push(`HARNAIS : marque non ecrite dans ${s.database} (${court(m.out, 200)})`);
+  }
+  const vivantesIntactes = async (quand: string): Promise<void> => {
+    for (const [s, qui] of [
+      [V, 'vivante (proprietaire : un processus vivant)'],
+      [P, 'propre a la suite (proprietaire : la suite, vivante)'],
+    ] as const) {
+      const r = await ressources(s.database);
+      const m = psqlUrl(s.databaseUrl, 'SELECT string_agg(valeur, \',\') FROM t93_gc_marque');
+      if (!intactes(r, s) || !m.ok || m.out !== s.trajectoryId) d.push(`${quand} : trajectoire ${qui} ${s.database} TOUCHEE : ${rendu(r)} ; marque ${court(rendu(m), 160)}`);
+    }
+  };
+  // ── temoins hors prefixe : jamais touches ──
+  const voisin = `bench_trajectoire_${RUN}`.toLowerCase().slice(0, 60);
+  NOMS_A_NETTOYER.add(voisin);
+  const cv = creerRoleEtBase(voisin);
+  if (!cv.ok) d.push(`HARNAIS : temoin ${voisin} non cree (${court(cv.out, 200)})`);
+  const temoin = creerBaseHarnais('gc_temoin');
+  if (temoin.erreur !== null) d.push(temoin.erreur);
+  const topicsTemoins = [`${voisin}.invoices.issued`, `${temoin.nom}.invoices.issued`];
+  for (const t of topicsTemoins) {
+    TOPICS_HARNAIS.push(t);
+    const e = await creerTopic(t);
+    if (e !== null) d.push(e);
+  }
+  const temoinsIntacts = async (quand: string): Promise<void> => {
+    const rv = await ressources(voisin);
+    if (!rv.base || !rv.role || !rv.topics.includes(`${voisin}.invoices.issued`)) d.push(`${quand} : ${voisin} (hors prefixe ${PREFIXE_TRAJ}) TOUCHE : ${rendu(rv)}`);
+    const rt = await ressources(temoin.nom);
+    if (!rt.base || !rt.topics.includes(`${temoin.nom}.invoices.issued`)) d.push(`${quand} : ${temoin.nom} (hors prefixe ${PREFIXE_TRAJ}) TOUCHE : ${rendu(rt)}`);
+  };
+  /** Une execution tuee : trajectoire provisionnee par un enfant, plus un topic du candidat, puis SIGKILL. */
+  const orpheline = async (suffixe: string): Promise<Service | null> => {
+    const po = await provisionnerParEnfant(`t93-${RUN}-gc-${suffixe}`, true);
+    if (po.defaut !== null || po.service === null) {
+      d.push(po.defaut ?? `HARNAIS : orpheline ${suffixe} non provisionnee`);
+      return null;
+    }
+    const extra = `${po.service.topicPrefix}.extra-candidat`;
+    const e = await creerTopic(extra);
+    if (e !== null) d.push(e);
+    const r = await ressources(po.service.database);
+    if (!intactes(r, po.service) || !r.topics.includes(extra)) d.push(`HARNAIS : orpheline ${suffixe} incomplete avant nettoyage ${rendu(r)}`);
+    return po.service;
+  };
+  const supprimee = async (s: Service, par: string): Promise<void> => {
+    const r = await ressources(s.database);
+    if (!absentes(r)) d.push(`${par} : trajectoire ORPHELINE ${s.database} (${s.trajectoryId}, proprietaire tue) NON SUPPRIMEE : ${rendu(r)}`);
+  };
+
+  // ── 1. l'export ──
+  const O1 = await orpheline('orpheline-1');
+  // Restes SANS ligne de registre (base, role, topic `bench_traj_*`) : aucun proprietaire possible.
+  const nu = `${PREFIXE_TRAJ}${createHash('sha256').update(`${RUN}-nu`).digest('hex').slice(0, 24)}`;
+  NOMS_A_NETTOYER.add(nu);
+  const cn = creerRoleEtBase(nu);
+  if (!cn.ok) d.push(`HARNAIS : restes sans registre ${nu} non crees (${court(cn.out, 200)})`);
+  const cnt = await creerTopic(`${nu}.invoices.issued`);
+  if (cnt !== null) d.push(cnt);
+  const balayer = ACTIVITES.flat.get('sweepOrphanTrajectoryServices');
+  if (typeof balayer !== 'function') d.push(`CONTRAT-NON-SATISFAIT : export sweepOrphanTrajectoryServices (function) absent de @bench/activities (${String(ACTIVITES.exportCount)} exports) : aucun nettoyage des trajectoires orphelines`);
+  else {
+    let res: unknown;
+    try {
+      res = await (balayer as Fonction)({});
+    } catch (e) {
+      res = { erreur: (e as Error).message };
+    }
+    const removed = estObjet(res) && Array.isArray(res.removed) ? rendu(res.removed) : null;
+    if (removed === null) d.push(`sweepOrphanTrajectoryServices : resultat ${court(rendu(res), 300)}, attendu { removed: [...], kept: [...] }`);
+    else {
+      if (O1 !== null && !removed.includes(O1.database)) d.push(`sweepOrphanTrajectoryServices : removed ${court(removed, 300)} ne nomme pas l'orpheline ${O1.database}`);
+      if (!removed.includes(nu)) d.push(`sweepOrphanTrajectoryServices : removed ${court(removed, 300)} ne nomme pas les restes sans registre ${nu}`);
+      for (const s of [V, P]) if (removed.includes(s.database)) d.push(`sweepOrphanTrajectoryServices : removed nomme la trajectoire VIVANTE ${s.database}`);
+    }
+  }
+  if (O1 !== null) await supprimee(O1, 'sweepOrphanTrajectoryServices');
+  const rn = await ressources(nu);
+  if (rn.base || rn.role || rn.topics.length > 0) d.push(`sweepOrphanTrajectoryServices : restes sans registre ${nu} NON SUPPRIMES : ${rendu(rn)}`);
+  await vivantesIntactes('apres sweepOrphanTrajectoryServices');
+  await temoinsIntacts('apres sweepOrphanTrajectoryServices');
+
+  // ── 2. la commande `bench svc gc` ──
+  const O2 = await orpheline('orpheline-2');
+  const gc = await executer(process.execPath, [BENCH_TOOL, 'svc', 'gc', '--json'], null, 300_000, { cwd: REPO, env: { ...process.env, PGHOST: SOCKET_DIR, PGUSER: PG_USER } });
+  let gcJson: unknown = null;
+  try {
+    gcJson = JSON.parse(gc.out) as unknown;
+  } catch {
+    gcJson = null;
+  }
+  if (gc.code !== 0 || !estObjet(gcJson) || !Array.isArray(gcJson.removed)) d.push(`bench svc gc --json : sortie ${nommer(gc.code)}, stdout ${court(gc.out, 200)}, stderr ${court(gc.err, 300)} (attendu 0 et { removed, kept })`);
+  else if (O2 !== null && !rendu(gcJson.removed).includes(O2.database)) d.push(`bench svc gc : removed ${court(rendu(gcJson.removed), 300)} ne nomme pas l'orpheline ${O2.database}`);
+  if (O2 !== null) await supprimee(O2, 'bench svc gc');
+  await vivantesIntactes('apres bench svc gc');
+  await temoinsIntacts('apres bench svc gc');
+
+  // ── 3. au demarrage de `bench pilot-conduct` (pilote net), reprise T79 comprise ──
+  const nomDe = ACTIVITES.flat.get('trajectoryServiceName');
+  if (typeof nomDe !== 'function') {
+    d.push('CONTRAT-NON-SATISFAIT : export trajectoryServiceName (function) absent de @bench/activities');
+    return d;
+  }
+  const racine = repertoireJetable('gc-pilote');
+  const campagneC = `t93-${RUN}-gc-c`;
+  const campagneC2 = `t93-${RUN}-gc-c2`;
+  const dbC = creerBaseHarnais('gc_c');
+  const dbC2 = creerBaseHarnais('gc_c2');
+  if (dbC.erreur !== null || dbC2.erreur !== null) return [...d, String(dbC.erreur ?? dbC2.erreur)];
+  const K = String((nomDe as Fonction)(cleDeTrajectoire(campagneC)));
+  const K2 = String((nomDe as Fonction)(cleDeTrajectoire(campagneC2)));
+  NOMS_A_NETTOYER.add(K);
+  NOMS_A_NETTOYER.add(K2);
+  // Execution 1 : campagne C demarree puis arretee apres 0 periode (non terminee) ; son processus est mort ensuite.
+  const x1 = lancerPiloteNet(campagneC, dbC.nom, racine);
+  const rK0 = await ressources(K);
+  if (x1.code !== 0 || !rK0.base) {
+    d.push(`bench pilot-conduct (campagne ${campagneC}, net, arret apres 0 periode) : sortie ${nommer(x1.code)}, base de sa trajectoire ${K} ${rK0.base ? 'presente' : 'ABSENTE'} ; ${x1.sortie}`);
+    return d;
+  }
+  const mk = psql(K, `CREATE TABLE t93_gc_reprise (valeur text); INSERT INTO t93_gc_reprise VALUES ('campagne-non-terminee')`);
+  if (!mk.ok) d.push(`HARNAIS : marque de reprise non ecrite dans ${K} (${court(mk.out, 200)})`);
+  const repriseIntacte = async (quand: string): Promise<void> => {
+    const r = await ressources(K);
+    const m = psql(K, 'SELECT string_agg(valeur, \',\') FROM t93_gc_reprise');
+    if (!r.base || !r.role || (r.registre ?? 0) < 1 || !m.ok || m.out !== 'campagne-non-terminee') d.push(`${quand} : trajectoire ${K} de la campagne NON TERMINEE ${campagneC} (proprietaire mort, reprise T79 legitime) TOUCHEE : ${rendu(r)} ; marque ${court(rendu(m), 160)}`);
+  };
+  // Execution 2 : une AUTRE campagne demarre ; elle supprime l'orpheline, jamais la trajectoire de C.
+  const O3 = await orpheline('orpheline-3');
+  const x2 = lancerPiloteNet(campagneC2, dbC2.nom, racine);
+  if (x2.code !== 0) d.push(`bench pilot-conduct (campagne ${campagneC2}) : sortie ${nommer(x2.code)} ; ${x2.sortie}`);
+  if (O3 !== null) await supprimee(O3, `demarrage de bench pilot-conduct (campagne ${campagneC2})`);
+  await repriseIntacte(`demarrage de bench pilot-conduct (autre campagne ${campagneC2})`);
+  await vivantesIntactes(`demarrage de bench pilot-conduct (campagne ${campagneC2})`);
+  await temoinsIntacts(`demarrage de bench pilot-conduct (campagne ${campagneC2})`);
+  // Execution 3 : REPRISE de C (T79) ; elle supprime l'orpheline et garde sa propre trajectoire, donnees comprises.
+  const O4 = await orpheline('orpheline-4');
+  const x3 = lancerPiloteNet(campagneC, dbC.nom, racine);
+  if (x3.code !== 0) d.push(`bench pilot-conduct (reprise de ${campagneC}) : sortie ${nommer(x3.code)} ; ${x3.sortie}`);
+  if (O4 !== null) await supprimee(O4, `demarrage de bench pilot-conduct (reprise de ${campagneC})`);
+  await repriseIntacte(`reprise de ${campagneC} (T79)`);
+  await vivantesIntactes(`reprise de ${campagneC}`);
+  await temoinsIntacts(`reprise de ${campagneC}`);
+  return d;
+}
+
 /* ═══════════════════════════════════════════════════════════ nettoyage */
 
 afterAll(async () => {
+  for (const e of ENFANTS) {
+    try {
+      e.kill('SIGKILL');
+    } catch {
+      /* deja mort */
+    }
+  }
   for (const d of DEMARRES) {
     if (d.stop !== null) {
       try {
@@ -1006,6 +1405,15 @@ afterAll(async () => {
     psql(ADMIN_DB, `DROP DATABASE IF EXISTS ${sqlIdent(s.database)} WITH (FORCE)`);
     if (s.role !== '' && s.role !== PG_USER) psql(ADMIN_DB, `DROP ROLE IF EXISTS ${sqlIdent(s.role)}`);
     if (KAFKA_HOME !== null) await executer(kbin('kafka-topics.sh'), ['--bootstrap-server', KAFKA_BROKERS, '--delete', '--if-exists', '--topic', `^${echapperRe(s.database)}\\..*`], null, 120_000);
+  }
+  for (const n of NOMS_A_NETTOYER) {
+    psql(ADMIN_DB, `DROP DATABASE IF EXISTS ${sqlIdent(n)} WITH (FORCE)`);
+    if (n !== PG_USER) psql(ADMIN_DB, `DROP ROLE IF EXISTS ${sqlIdent(n)}`);
+    if (KAFKA_HOME !== null) await executer(kbin('kafka-topics.sh'), ['--bootstrap-server', KAFKA_BROKERS, '--delete', '--if-exists', '--topic', `^${echapperRe(n)}\\..*`], null, 120_000);
+  }
+  // Lignes du registre des trajectoires de cette execution (identifiants qui portent RUN), quelle que soit sa forme.
+  if (compte(ADMIN_DB, `SELECT count(*) FROM pg_class WHERE relname = ${sqlLit(REGISTRE)} AND relkind = 'r'`) === 1) {
+    psql(ADMIN_DB, `DELETE FROM ${REGISTRE} t WHERE to_jsonb(t)::text LIKE ${sqlLit(`%${RUN}%`)}`);
   }
   for (const db of BASES_HARNAIS) psql(ADMIN_DB, `DROP DATABASE IF EXISTS ${sqlIdent(db)} WITH (FORCE)`);
   if (KAFKA_HOME !== null) await executer(kbin('kafka-topics.sh'), ['--bootstrap-server', KAFKA_BROKERS, '--delete', '--if-exists', '--topic', `bench_${RUN}_.*`], null, 120_000);
@@ -1424,6 +1832,8 @@ describe('T93 — le service du candidat : base, topics et cycle de vie (ADR-027
         if (port !== null && (await portOuvert(port))) defauts.push(`sourde : port ${String(port)} toujours tenu apres stop()`);
       }
       aucunDefaut(defauts, 'base-et-topics-vides-apres-remise-a-zero-et-arret-force-du-service-sourd');
+      // ── II.6 : nettoyage automatique des trajectoires orphelines d'une execution tuee ──
+      aucunDefaut(await defautsNettoyage(), 'trajectoires-orphelines-supprimees-vivantes-reprises-et-hors-prefixe-intactes');
     },
     CASE_TIMEOUT_MS,
   );

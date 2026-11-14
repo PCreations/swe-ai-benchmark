@@ -47,6 +47,21 @@
 //    que soit le `.env` que le candidat a laissé. L'environnement de la
 //    session `claude -p` elle-même n'est pas touché (T78, T89, T90).
 //
+// 6. NETTOYAGE DES TRAJECTOIRES ORPHELINES (sweepOrphanTrajectoryServices ;
+//    ADR-027 Historique du 14/11/2026). Chaque provisionnement inscrit au
+//    registre son PROPRIÉTAIRE (boot_id du noyau, pid, instant de démarrage du
+//    processus lu dans /proc/<pid>/stat) et, quand le moteur l'appelle, sa
+//    campagne (base et identifiant). Un nom `bench_traj_*` est orphelin si et
+//    seulement si aucun propriétaire n'est vivant (pas de ligne, ou processus
+//    disparu : autre boot, pid absent ou réutilisé), qu'il n'appartient à
+//    aucune campagne non terminée (état persisté par pilot-conduct dans la base
+//    de la campagne, `bench_pilot_conduct_runs`) et qu'il n'est pas de la
+//    campagne de l'appelant. Le balayage tient le verrou du registre (session
+//    PostgreSQL dédiée) pendant toute sa durée, et supprime base (FORCE), rôle,
+//    tous les topics `<nom>.*` et lignes du registre. Une ligne dont le
+//    propriétaire n'est pas inscrit (registre antérieur à cette révision) est
+//    GARDÉE : rien ne prouve que son processus est mort.
+//
 // POSTGRESQL par `psql` (comme le reste du paquet) en superutilisateur du banc
 // par le socket ; KAFKA par le client de kafka-wire.ts.
 // ─────────────────────────────────────────────────────────────────────────────
@@ -103,6 +118,14 @@ export interface ProvisionTrajectoryServiceInput {
   readonly trajectoryId: string
   /** KAFKA_BROKERS transmis au service ; défaut : celui du banc, sinon 127.0.0.1:9092. */
   readonly kafkaBrokers?: string | undefined
+  /** II.6 : la campagne qui conduit la trajectoire (inscrite au registre par le moteur). */
+  readonly campaign?: TrajectoryServiceCampaign | undefined
+}
+
+/** II.6 : la campagne d'une trajectoire : base PostgreSQL de la campagne et identifiant. */
+export interface TrajectoryServiceCampaign {
+  readonly database: string
+  readonly campaignId: string
 }
 
 export interface StartCandidateServiceInput {
@@ -213,7 +236,67 @@ CREATE TABLE IF NOT EXISTS ${TRAJECTORY_SERVICE_REGISTRY_TABLE} (
   dev_port      integer NOT NULL UNIQUE,
   created_at    timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE ${TRAJECTORY_SERVICE_REGISTRY_TABLE}
+  ADD COLUMN IF NOT EXISTS owner_boot_id     text,
+  ADD COLUMN IF NOT EXISTS owner_pid         integer,
+  ADD COLUMN IF NOT EXISTS owner_start_ticks text,
+  ADD COLUMN IF NOT EXISTS owner_seen_at     timestamptz,
+  ADD COLUMN IF NOT EXISTS campaign_database text,
+  ADD COLUMN IF NOT EXISTS campaign_id       text;
 REVOKE ALL ON ${TRAJECTORY_SERVICE_REGISTRY_TABLE} FROM PUBLIC;`
+
+/* ═══════════════════════════════════════ II.6 : propriétaire d'une trajectoire */
+
+/** Identité d'un processus qui survit à la réutilisation de son pid : boot du noyau et instant de démarrage. */
+export interface TrajectoryServiceOwner {
+  readonly bootId: string
+  readonly pid: number
+  /** Champ 22 de /proc/<pid>/stat (tops d'horloge depuis le boot). */
+  readonly startTicks: string
+}
+
+function readBootId(): string | null {
+  try {
+    const v = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim()
+    return v === '' ? null : v
+  } catch {
+    return null
+  }
+}
+
+/** Instant de démarrage d'un processus vivant (champ 22 de /proc/<pid>/stat), ou null s'il n'existe pas. */
+function processStartTicks(pid: number): string | null {
+  if (!Number.isInteger(pid) || pid <= 0) return null
+  let stat: string
+  try {
+    stat = fs.readFileSync(`/proc/${String(pid)}/stat`, 'utf8')
+  } catch {
+    return null
+  }
+  // pid (comm) state ppid ... ; comm peut contenir espaces et parenthèses.
+  const champs = stat.slice(stat.lastIndexOf(')') + 2).split(' ')
+  const etat = champs[0]
+  if (etat === 'Z' || etat === 'X') return null
+  const v = champs[19]
+  return v === undefined || v === '' ? null : v
+}
+
+/** Le propriétaire que ce processus inscrit au registre, ou null si /proc est illisible. */
+export function currentTrajectoryServiceOwner(): TrajectoryServiceOwner | null {
+  const bootId = readBootId()
+  const startTicks = processStartTicks(process.pid)
+  return bootId === null || startTicks === null ? null : { bootId, pid: process.pid, startTicks }
+}
+
+/** 'vivant' | 'mort' | 'inconnu' (propriétaire non inscrit ou /proc illisible). */
+function ownerStatus(o: { boot: string | null; pid: number | null; start: string | null }): 'vivant' | 'mort' | 'inconnu' {
+  if (o.boot === null || o.pid === null || o.start === null) return 'inconnu'
+  const boot = readBootId()
+  if (boot === null) return 'inconnu'
+  if (boot !== o.boot) return 'mort'
+  const start = processStartTicks(o.pid)
+  return start !== null && start === o.start ? 'vivant' : 'mort'
+}
 
 function readTopicSuffixes(): string[] {
   const f = path.join(platformNetFrozenRootDir(), 'topics.json')
@@ -305,6 +388,9 @@ export async function provisionTrajectoryService(input: ProvisionTrajectoryServi
   if (typeof trajectoryId !== 'string' || trajectoryId === '') throw new Error('provisionTrajectoryService : trajectoryId absent')
   const name = trajectoryServiceName(trajectoryId)
   const kafkaBrokers = input.kafkaBrokers ?? defaultKafkaBrokers()
+  const owner = currentTrajectoryServiceOwner()
+  const campaign = input.campaign
+  const nul = (v: string | null | undefined): string => (v === null || v === undefined ? 'NULL' : lit(v))
   const admin = await adminDatabase()
   const hash = parseInt(name.slice(NAME_PREFIX.length, NAME_PREFIX.length + 8), 16)
   const startPort = DEV_PORT_MIN + (hash % DEV_PORT_SPAN)
@@ -327,6 +413,10 @@ BEGIN
   END IF;
 END
 $bench$;
+UPDATE ${TRAJECTORY_SERVICE_REGISTRY_TABLE}
+   SET owner_boot_id = ${nul(owner?.bootId)}, owner_pid = ${owner === null ? 'NULL' : String(owner.pid)}, owner_start_ticks = ${nul(owner?.startTicks)}, owner_seen_at = now(),
+       campaign_database = COALESCE(${nul(campaign?.database)}, campaign_database), campaign_id = COALESCE(${nul(campaign?.campaignId)}, campaign_id)
+ WHERE trajectory_id = ${lit(trajectoryId)};
 SELECT json_build_object('name', name, 'password', password, 'dev_port', dev_port) FROM ${TRAJECTORY_SERVICE_REGISTRY_TABLE} WHERE trajectory_id = ${lit(trajectoryId)};
 COMMIT;`,
   )
@@ -391,6 +481,246 @@ export async function releaseTrajectoryService(service: TrajectoryService): Prom
   await withKafka(s.kafkaBrokers, async (k) => {
     const t = await prefixedTopics(k, s.topicPrefix)
     await k.deleteTopics(t.map((x) => x.name))
+  })
+}
+
+/* ═══════════════════════════════════════ 6. trajectoires orphelines */
+
+/** II.6.c : table, dans la base d'une campagne, de l'état de sa dernière exécution de pilot-conduct. */
+export const CAMPAIGN_RUN_STATE_TABLE = 'bench_pilot_conduct_runs'
+
+const CAMPAIGN_RUN_STATE_SQL = `CREATE TABLE IF NOT EXISTS ${CAMPAIGN_RUN_STATE_TABLE} (
+  campaign_id text PRIMARY KEY,
+  started_at  timestamptz NOT NULL DEFAULT now(),
+  finished_at timestamptz,
+  completed   boolean NOT NULL DEFAULT false
+);`
+
+/** SQL : une exécution de la campagne commence (elle n'est pas terminée tant qu'elle n'est pas allée à son terme). */
+export function campaignRunStartedSql(campaignId: string): string {
+  return `${CAMPAIGN_RUN_STATE_SQL}
+INSERT INTO ${CAMPAIGN_RUN_STATE_TABLE} (campaign_id) VALUES (${lit(campaignId)})
+  ON CONFLICT (campaign_id) DO UPDATE SET started_at = now(), finished_at = NULL, completed = false;`
+}
+
+/** SQL : la dernière exécution de la campagne est allée à son terme (campagne terminée). */
+export function campaignRunCompletedSql(campaignId: string): string {
+  return `${CAMPAIGN_RUN_STATE_SQL}
+UPDATE ${CAMPAIGN_RUN_STATE_TABLE} SET finished_at = now(), completed = true WHERE campaign_id = ${lit(campaignId)};`
+}
+
+export interface SweepOrphanTrajectoryServicesOptions {
+  /** II.6.d : la campagne de l'appelant ; ses trajectoires ne sont jamais balayées. */
+  readonly excludeCampaign?: TrajectoryServiceCampaign | undefined
+  /** Noms (`bench_traj_*`) exclus en plus (les trajectoires que l'appelant va provisionner). */
+  readonly excludeNames?: readonly string[] | undefined
+  /** Broker à balayer ; défaut : KAFKA_BROKERS du banc, sinon 127.0.0.1:9092. */
+  readonly kafkaBrokers?: string | undefined
+  /** Délai d'attente du verrou du registre (ms). */
+  readonly lockTimeoutMs?: number | undefined
+}
+
+export interface SweptTrajectoryService {
+  readonly name: string
+  readonly database: string | null
+  readonly role: string | null
+  readonly topics: readonly string[]
+  readonly registryRows: number
+  readonly trajectoryIds: readonly string[]
+  readonly reason: string
+}
+
+export interface KeptTrajectoryService {
+  readonly name: string
+  readonly reason: string
+}
+
+export interface SweepOrphanTrajectoryServicesResult {
+  readonly removed: readonly SweptTrajectoryService[]
+  readonly kept: readonly KeptTrajectoryService[]
+  /** Suppressions qui ont échoué (le reste du balayage a eu lieu). */
+  readonly errors: readonly string[]
+}
+
+const SWEEP_LOCK_TIMEOUT_MS = 120_000
+
+/**
+ * Tient le verrou consultatif du registre (le même que provisionTrajectoryService)
+ * dans une session PostgreSQL dédiée pendant `f` : aucun provisionnement ne peut
+ * inscrire de ligne pendant le balayage.
+ */
+async function withRegistryLock<T>(admin: string, timeoutMs: number, f: () => Promise<T>): Promise<T> {
+  const app = `bench_sweep_${String(process.pid)}_${randomBytes(6).toString('hex')}`
+  const dsn = `${dsnFor(admin)}&application_name=${app}`
+  const holder = spawn('psql', ['-w', '-tAqX', '-v', 'ON_ERROR_STOP=1', '-d', dsn, '-f', '-'], { stdio: ['pipe', 'ignore', 'pipe'] })
+  let err = ''
+  holder.stderr?.on('data', (c: Buffer) => (err += c.toString('utf8')))
+  let fini = false
+  const sortie = new Promise<void>((ok) => {
+    holder.on('error', (e) => {
+      err += e.message
+      fini = true
+      ok()
+    })
+    holder.on('close', () => {
+      fini = true
+      ok()
+    })
+  })
+  holder.stdin?.on('error', () => {
+    /* psql déjà terminé */
+  })
+  holder.stdin?.write(`SELECT pg_advisory_lock(hashtext(${lit(TRAJECTORY_SERVICE_REGISTRY_TABLE)}));
+`)
+  try {
+    const t0 = Date.now()
+    for (;;) {
+      if (fini) throw new Error(`sweepOrphanTrajectoryServices : verrou du registre non obtenu (psql terminé : ${err.trim().slice(0, 400)})`)
+      const n = await psql(
+        admin,
+        `SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE a.application_name = ${lit(app)} AND l.locktype = 'advisory' AND l.granted`,
+      )
+      if (Number(n) >= 1) break
+      if (Date.now() - t0 > timeoutMs) throw new Error(`sweepOrphanTrajectoryServices : verrou du registre non obtenu en ${String(timeoutMs)} ms`)
+      await pause(100)
+    }
+    return await f()
+  } finally {
+    holder.stdin?.end()
+    await Promise.race([sortie, pause(10_000)])
+    if (!fini) holder.kill('SIGKILL')
+  }
+}
+
+interface RegistryRow {
+  readonly trajectory_id: string
+  readonly name: string
+  readonly owner_boot_id: string | null
+  readonly owner_pid: number | null
+  readonly owner_start_ticks: string | null
+  readonly campaign_database: string | null
+  readonly campaign_id: string | null
+}
+
+/** II.6.c : la campagne est-elle terminée ? 'terminee' | 'non-terminee' | 'base-absente'. */
+async function campaignState(database: string, campaignId: string, bases: ReadonlySet<string>): Promise<'terminee' | 'non-terminee' | 'base-absente'> {
+  if (!bases.has(database)) return 'base-absente'
+  try {
+    const out = await psql(
+      database,
+      `SELECT CASE WHEN to_regclass(${lit(CAMPAIGN_RUN_STATE_TABLE)}) IS NULL THEN 'absent' ELSE (SELECT coalesce(max(CASE WHEN completed THEN 'oui' ELSE 'non' END), 'absent') FROM ${CAMPAIGN_RUN_STATE_TABLE} WHERE campaign_id = ${lit(campaignId)}) END`,
+    )
+    return out.trim() === 'oui' ? 'terminee' : 'non-terminee'
+  } catch {
+    // État illisible : la campagne est tenue pour non terminée (rien n'est supprimé).
+    return 'non-terminee'
+  }
+}
+
+/**
+ * II.6 : supprime les ressources (base, rôle, topics `<nom>.*`, lignes du
+ * registre) des trajectoires `bench_traj_*` orphelines, et rien d'autre.
+ */
+export async function sweepOrphanTrajectoryServices(options: SweepOrphanTrajectoryServicesOptions = {}): Promise<SweepOrphanTrajectoryServicesResult> {
+  const admin = await adminDatabase()
+  const kafkaBrokers = options.kafkaBrokers ?? defaultKafkaBrokers()
+  const exclusNoms = new Set(options.excludeNames ?? [])
+  const excl = options.excludeCampaign
+  const estDeLaTrajectoire = (n: string): boolean => n.startsWith(NAME_PREFIX) && n.length > NAME_PREFIX.length
+  return withRegistryLock(admin, options.lockTimeoutMs ?? SWEEP_LOCK_TIMEOUT_MS, async () => {
+    await psql(admin, REGISTRY_SQL)
+    const lignes = (
+      await psql(
+        admin,
+        `SELECT json_build_object('trajectory_id', trajectory_id, 'name', name, 'owner_boot_id', owner_boot_id, 'owner_pid', owner_pid, 'owner_start_ticks', owner_start_ticks, 'campaign_database', campaign_database, 'campaign_id', campaign_id) FROM ${TRAJECTORY_SERVICE_REGISTRY_TABLE} WHERE starts_with(name, ${lit(NAME_PREFIX)})`,
+      )
+    )
+      .split('\n')
+      .filter((l) => l.startsWith('{'))
+      .map((l) => JSON.parse(l) as RegistryRow)
+    const toutesBases = new Set((await psql(admin, 'SELECT datname FROM pg_database')).split('\n').map((x) => x.trim()).filter((x) => x !== ''))
+    const bases = new Set([...toutesBases].filter(estDeLaTrajectoire))
+    const roles = new Set(
+      (await psql(admin, `SELECT rolname FROM pg_roles WHERE starts_with(rolname, ${lit(NAME_PREFIX)})`))
+        .split('\n')
+        .map((x) => x.trim())
+        .filter(estDeLaTrajectoire),
+    )
+    const topicsParNom = new Map<string, string[]>()
+    await withKafka(kafkaBrokers, async (k) => {
+      for (const t of await k.listTopics()) {
+        const i = t.name.indexOf('.')
+        if (i <= 0) continue
+        const nom = t.name.slice(0, i)
+        if (!estDeLaTrajectoire(nom)) continue
+        topicsParNom.set(nom, [...(topicsParNom.get(nom) ?? []), t.name])
+      }
+    })
+    const lignesParNom = new Map<string, RegistryRow[]>()
+    for (const l of lignes) if (estDeLaTrajectoire(l.name)) lignesParNom.set(l.name, [...(lignesParNom.get(l.name) ?? []), l])
+    const noms = [...new Set([...bases, ...roles, ...topicsParNom.keys(), ...lignesParNom.keys()])].filter(estDeLaTrajectoire).sort()
+
+    const removed: SweptTrajectoryService[] = []
+    const kept: KeptTrajectoryService[] = []
+    const errors: string[] = []
+    for (const nom of noms) {
+      const ls = lignesParNom.get(nom) ?? []
+      // d. la campagne de l'appelant.
+      if (exclusNoms.has(nom) || (excl !== undefined && ls.some((l) => l.campaign_id === excl.campaignId && (l.campaign_database === null || l.campaign_database === excl.database)))) {
+        kept.push({ name: nom, reason: "trajectoire de la campagne de l'appelant" })
+        continue
+      }
+      let garde: string | null = null
+      let pourquoi = 'aucune ligne au registre (aucun propriétaire possible)'
+      for (const l of ls) {
+        const st = ownerStatus({ boot: l.owner_boot_id, pid: l.owner_pid, start: l.owner_start_ticks })
+        // b. un propriétaire vivant (ou non inscrit : rien ne prouve sa mort).
+        if (st === 'vivant') {
+          garde = `propriétaire vivant (pid ${String(l.owner_pid)})`
+          break
+        }
+        if (st === 'inconnu') {
+          garde = 'propriétaire non inscrit au registre, ou processus illisible'
+          break
+        }
+        // c. une campagne non terminée.
+        if (l.campaign_database !== null && l.campaign_id !== null) {
+          const c = await campaignState(l.campaign_database, l.campaign_id, toutesBases)
+          if (c === 'non-terminee') {
+            garde = `campagne non terminée ${l.campaign_id} (base ${l.campaign_database})`
+            break
+          }
+          pourquoi = c === 'terminee' ? `propriétaire mort, campagne ${l.campaign_id} terminée` : `propriétaire mort, base de campagne ${l.campaign_database} absente`
+        } else {
+          pourquoi = 'propriétaire mort, aucune campagne inscrite'
+        }
+      }
+      if (garde !== null) {
+        kept.push({ name: nom, reason: garde })
+        continue
+      }
+      // Orphelin : base, rôle, topics `<nom>.*`, lignes du registre.
+      const topics = (topicsParNom.get(nom) ?? []).sort()
+      try {
+        if (bases.has(nom)) await psql(admin, `DROP DATABASE IF EXISTS ${ident(nom)} WITH (FORCE)`)
+        if (roles.has(nom) && nom !== adminUser()) await psql(admin, `DROP ROLE IF EXISTS ${ident(nom)}`)
+        if (ls.length > 0) await psql(admin, `DELETE FROM ${TRAJECTORY_SERVICE_REGISTRY_TABLE} WHERE name = ${lit(nom)}`)
+        if (topics.length > 0) await withKafka(kafkaBrokers, (k) => k.deleteTopics(topics))
+      } catch (e) {
+        errors.push(`${nom} : ${e instanceof Error ? e.message : String(e)}`)
+        continue
+      }
+      removed.push({
+        name: nom,
+        database: bases.has(nom) ? nom : null,
+        role: roles.has(nom) ? nom : null,
+        topics,
+        registryRows: ls.length,
+        trajectoryIds: ls.map((l) => l.trajectory_id),
+        reason: pourquoi,
+      })
+    }
+    return { removed, kept, errors }
   })
 }
 

@@ -861,14 +861,19 @@ export {
   CANDIDATE_SERVICE_NOT_READY,
   CANDIDATE_SERVICE_READY_TIMEOUT_MS,
   CANDIDATE_SERVICE_STOP_GRACE_MS,
+  CAMPAIGN_RUN_STATE_TABLE,
   CandidateServiceNotReadyError,
   TRAJECTORY_SERVICE_REGISTRY_TABLE,
+  campaignRunCompletedSql,
+  campaignRunStartedSql,
   candidateServiceEnvText,
+  currentTrajectoryServiceOwner,
   prepareCandidateServiceSession,
   provisionTrajectoryService,
   releaseTrajectoryService,
   resetTrajectoryService,
   startCandidateService,
+  sweepOrphanTrajectoryServices,
   trajectoryServiceName,
 } from './candidate-service.js'
 export type {
@@ -877,7 +882,13 @@ export type {
   PrepareCandidateServiceSessionInput,
   ProvisionTrajectoryServiceInput,
   StartCandidateServiceInput,
+  KeptTrajectoryService,
+  SweepOrphanTrajectoryServicesOptions,
+  SweepOrphanTrajectoryServicesResult,
+  SweptTrajectoryService,
   TrajectoryService,
+  TrajectoryServiceCampaign,
+  TrajectoryServiceOwner,
 } from './candidate-service.js'
 
 /* ── T94 (ADR-027 decision 2) : la porte et la note de controle F-PLATFORM-NET

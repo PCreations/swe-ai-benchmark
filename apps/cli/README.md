@@ -342,6 +342,19 @@ suivante, c'est relancer le service avec `--period P(n+1)` sur la meme base.
 `--reference <dossier>` : racine de reference a la place de
 `acceptance/reference-platform-net`.
 
+### Nettoyage des trajectoires orphelines : `pnpm bench svc gc --json`
+
+Commande du socle (`tools/bench`, comme `svc up|down|status`), pas de cette
+CLI (T93, II.6). Supprime les bases, roles, topics `<base>.*` et lignes du
+registre `bench_trajectory_services` des trajectoires `bench_traj_*`
+ORPHELINES : sans proprietaire vivant (boot_id, pid et instant de demarrage
+du processus qui l'a provisionnee) et n'appartenant a aucune campagne non
+terminee. Rien d'autre que `bench_traj_*` n'est jamais touche. Sortie 0, le
+resultat `{ removed, kept }` en JSON sur stdout (sans `--json` : un resume
+texte). Le meme balayage s'execute au demarrage de chaque
+`bench pilot-conduct` dont le manifeste porte `net: true`, les trajectoires
+de sa propre campagne exclues.
+
 ### `bench net-analysis --campaign-id <id> --postgres-database <db> --s3-bucket <bucket>`
 
 Rapport `net_analysis` d'une campagne F-PLATFORM-NET a trois bras T, M, H

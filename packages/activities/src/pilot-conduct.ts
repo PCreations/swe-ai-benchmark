@@ -81,7 +81,14 @@ import { fPlatformXlReport, parseXlCells, type XlCells } from './f-platform-xl-r
 import { lastQaGateTurnCommit, runFPlatformQaGate, type QaGateDelivery } from './f-platform-qa-gate.js'
 import { fPlatformQaReport } from './f-platform-qa-report.js'
 import { fPlatformXlQaReport } from './f-platform-xl-qa-report.js'
-import { provisionTrajectoryService, type TrajectoryService } from './candidate-service.js'
+import {
+  campaignRunCompletedSql,
+  campaignRunStartedSql,
+  provisionTrajectoryService,
+  sweepOrphanTrajectoryServices,
+  trajectoryServiceName,
+  type TrajectoryService,
+} from './candidate-service.js'
 
 type Json = Record<string, unknown>
 
@@ -877,10 +884,24 @@ async function conductPilotClaudeCli(
   // premiere session (idempotent a la reprise), sa base et ses topics.
   let netServices: Map<string, TrajectoryService> | null = null
   if (netOn) {
+    // T93 (II.6) : cette execution de la campagne commence (elle ne sera
+    // terminee que si elle va a son terme) ; puis, AVANT le provisionnement de
+    // ses trajectoires, le balayage des trajectoires orphelines, celles de SA
+    // campagne exclues (la reprise T79 retrouve les siennes).
+    runPsql(db, campaignRunStartedSql(campaignId))
+    const sweep = await sweepOrphanTrajectoryServices({
+      excludeCampaign: { database: db, campaignId },
+      excludeNames: plans.map((p) => trajectoryServiceName(p.trajectory_key)),
+    })
+    if (sweep.removed.length > 0 || sweep.errors.length > 0) {
+      process.stderr.write(
+        `bench pilot-conduct : trajectoires orphelines supprimees : ${sweep.removed.map((r) => r.name).join(', ') || 'aucune'}${sweep.errors.length > 0 ? ` ; echecs : ${sweep.errors.join(' ; ')}` : ''}\n`,
+      )
+    }
     netServices = new Map()
     for (const p of plans) {
       if (p.scenario_id !== F_PLATFORM_SCENARIO_ID) continue
-      netServices.set(p.trajectory_key, await provisionTrajectoryService({ trajectoryId: p.trajectory_key }))
+      netServices.set(p.trajectory_key, await provisionTrajectoryService({ trajectoryId: p.trajectory_key, campaign: { database: db, campaignId } }))
     }
   }
   const qaGate: QaGateContext | null = qaGateOn ? { model: modelName, effort, candidateWorkspaceRoot, netServices } : null
@@ -1013,6 +1034,10 @@ async function conductPilotClaudeCli(
       }
     }
   }
+
+  // T93 (II.6.c) : l'execution est allee a son terme -- la campagne est
+  // terminee ; une execution interrompue (ou tuee) la laisse non terminee.
+  if (netOn && !interrupted) runPsql(db, campaignRunCompletedSql(campaignId))
 
   const persistedTrajectories = readPersistedTrajectories(db, campaignId)
   const periodsByTrajectory = new Map<string, number>()

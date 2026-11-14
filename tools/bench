@@ -47,6 +47,12 @@ const USAGE = `bench — socle de preuve du benchmark longitudinal
                          down   arrete ce qui tourne, et attend l'absence.
                          status n'ecrit rien.
                          sorties : 0 les 4 repondent · 1 au moins un absent
+  svc gc [--json]        supprime base, role, topics <nom>.* et ligne de
+                         registre des trajectoires bench_traj_* ORPHELINES
+                         (aucun proprietaire vivant, aucune campagne non
+                         terminee ; T93 II.6). Rien d'autre n'est touche.
+                         Exige \`pnpm build\`. Sortie 0 ; --json : { removed,
+                         kept, errors } sur stdout.
   registry lint          valide le registre : id inconnu, cycle, doublon,
                          dependance absente, status non fige, cas retires
   digest <Txx>           imprime l'input_digest d'une tache et ses composantes
@@ -136,6 +142,27 @@ switch (cmd) {
       const res = svc.down(log)
       if (json) out(JSON.stringify(res, null, 2), res.ok ? 0 : 1)
       out(svc.renderDown(res), res.ok ? 0 : 1)
+    }
+    if (sub === 'gc') {
+      // T93 (II.6) : le balayage des trajectoires orphelines de @bench/activities
+      // (compile : `pnpm build`), le meme qu'au demarrage de pilot-conduct net.
+      const { existsSync } = await import('node:fs')
+      const { pathToFileURL, fileURLToPath } = await import('node:url')
+      const dist = fileURLToPath(new URL('../packages/activities/dist/index.js', import.meta.url))
+      if (!existsSync(dist)) out(`svc gc : ${dist} absent -- lancer \`pnpm build\` d'abord`, 1)
+      let res
+      try {
+        const m = await import(pathToFileURL(dist).href)
+        res = await m.sweepOrphanTrajectoryServices({})
+      } catch (e) {
+        out(`svc gc : balayage en echec : ${e instanceof Error ? e.message : String(e)}`, 1)
+      }
+      if (json) out(JSON.stringify(res, null, 2), 0)
+      const L = [`SVC GC — ${res.removed.length} trajectoire(s) orpheline(s) supprimee(s), ${res.kept.length} gardee(s)`, '']
+      for (const r of res.removed) L.push(`  SUPPR  ${r.name}  (${r.reason})`)
+      for (const k of res.kept) L.push(`  GARDE  ${k.name}  (${k.reason})`)
+      for (const e of res.errors) L.push(`  ECHEC  ${e}`)
+      out(L.join('\n'), 0)
     }
     out(`sous-commande inconnue : ${sub}\n\n${USAGE}`, 1)
   }

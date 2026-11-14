@@ -10,15 +10,20 @@
  *
  * Il sert deux controles du harnais, avant que A2 juge le vrai modele :
  *   1. sans redemarrage, il reproduit chaque fait de P1-P3 traduit en HTTP :
- *      la traduction (routes, en-tetes, parametres, codes HTTP) et la
- *      comparaison de la suite sont saines ;
+ *      la traduction (routes, identifiants de chemin, en-tetes, parametres,
+ *      codes HTTP) et la comparaison de la suite sont saines ;
  *   2. un redemarrage lui fait perdre son etat, et le rejeu diverge : le
  *      controle de persistance de A2 mord sur un service qui ne persiste pas.
  *
- * Il decode une requete selon `correspondance.json` (conventions) : route
- * ACTIVE a la periode de X-Bench-Period, sinon 400 INVALID_ARGUMENT ; arguments
- * GET par parametres de requete (types des contrats de periode), POST/PUT par
- * corps JSON ; reponse = la reponse F-PLATFORM, code HTTP par la table.
+ * Il decode une requete selon `correspondance.json` (conventions, revision du
+ * 14/11/2026) : il est DEPLOYE pour une periode (`deployer(n)`, qui garde son
+ * etat : un temoin, pas un service) et ne sert que les routes et formes
+ * collection actives a cette periode, sinon 404 ; identifiant du chemin remis
+ * sous le nom de la version (v2 a partir de P24 sous X-Api-Version v2, v1
+ * sinon) ; arguments GET/DELETE par parametres de requete (types des contrats
+ * de periode), POST/PUT par corps JSON ; instant = X-Request-Time, sinon
+ * l'horloge systeme ; aucun en-tete de periode lu ; reponse = la reponse
+ * F-PLATFORM, code HTTP par la table.
  */
 import * as http from 'node:http';
 
@@ -32,31 +37,37 @@ export interface FauxService {
   readonly url: string;
   /** Perd tout l'etat : un nouveau modele neuf, comme un processus relance sans base. */
   redemarrer(): void;
+  /** Change la periode servie SANS perdre l'etat (temoin de traduction seulement). */
+  deployer(n: number): void;
   arreter(): Promise<void>;
 }
 
 interface Route {
   operation: string;
   methode: string;
-  chemin: string;
+  /** Gabarit de la route, ou de sa forme collection (c'est aussi la cle du contrat qui decrit ses parametres). */
+  gabarit: string;
   succes: number;
   entre: number;
+  identifiant: { parametre: string; v1: string; v2: string } | null;
 }
 
 const estObjet = (v: unknown): v is Json => v !== null && typeof v === 'object' && !Array.isArray(v);
 const numero = (p: string): number => Number(p.replace(/^P/, ''));
+const SANS_CORPS = ['GET', 'DELETE'];
 
 function routesHttp(correspondance: Json): Route[] {
   const ops = Array.isArray(correspondance.operations) ? (correspondance.operations as Json[]) : [];
-  return ops
-    .filter((o) => o.transport === 'http')
-    .map((o) => ({
-      operation: String(o.operation),
-      methode: String(o.methode),
-      chemin: String(o.chemin),
-      succes: Number(o.succes),
-      entre: numero(String(o.entre)),
-    }));
+  const out: Route[] = [];
+  for (const o of ops) {
+    if (o.transport !== 'http') continue;
+    const id = estObjet(o.identifiant) ? { parametre: String(o.identifiant.parametre), v1: String(o.identifiant.v1), v2: String(o.identifiant.v2) } : null;
+    const base = { operation: String(o.operation), methode: String(o.methode), succes: Number(o.succes) };
+    out.push({ ...base, gabarit: String(o.chemin), entre: numero(String(o.entre)), identifiant: id });
+    const fc = o.forme_collection;
+    if (estObjet(fc)) out.push({ ...base, gabarit: String(fc.chemin), entre: numero(String(fc.entre)), identifiant: null });
+  }
+  return out;
 }
 
 function correspondre(modele: string, chemin: string): Record<string, string> | null {
@@ -90,10 +101,13 @@ export async function demarrerFauxServiceMemoire(
   correspondance: Json,
   contrats: Map<number, Json>,
   fabriquerModele: () => ModeleMemoire,
+  periodeInitiale = 1,
 ): Promise<FauxService> {
   const routes = routesHttp(correspondance);
   const statuts = (estObjet(correspondance.statuts_http) ? correspondance.statuts_http : {}) as Record<string, number>;
+  const absente = typeof correspondance.statut_route_absente === 'number' ? correspondance.statut_route_absente : 404;
   let modele = fabriquerModele();
+  let n = periodeInitiale;
 
   const repondre = (res: http.ServerResponse, statut: number, corps: unknown): void => {
     const b = JSON.stringify(corps);
@@ -117,17 +131,15 @@ export async function demarrerFauxServiceMemoire(
           repondre(res, 200, { ok: true });
           return;
         }
-        const h = (n: string): string | undefined => {
-          const v = req.headers[n.toLowerCase()];
+        const h = (nom: string): string | undefined => {
+          const v = req.headers[nom.toLowerCase()];
           return Array.isArray(v) ? v[0] : v;
         };
-        const periode = h('X-Bench-Period') ?? '';
-        const n = numero(periode);
         let route: Route | null = null;
         let params: Record<string, string> = {};
         for (const r of routes) {
           if (r.methode !== req.method || r.entre > n) continue;
-          const p = correspondre(r.chemin, url.pathname);
+          const p = correspondre(r.gabarit, url.pathname);
           if (p !== null) {
             route = r;
             params = p;
@@ -135,13 +147,14 @@ export async function demarrerFauxServiceMemoire(
           }
         }
         if (route === null) {
-          repondre(res, statuts.INVALID_ARGUMENT ?? 400, { ok: false, error: 'INVALID_ARGUMENT' });
+          repondre(res, absente, { ok: false, error: 'ROUTE_ABSENTE' });
           return;
         }
+        const version = h('X-Api-Version');
         let args: Json = {};
-        if (route.methode === 'GET') {
+        if (SANS_CORPS.includes(route.methode)) {
           for (const [k, v] of url.searchParams) {
-            const t = typeParametre(contrats.get(n), route.chemin, route.methode, k);
+            const t = typeParametre(contrats.get(n), route.gabarit, route.methode, k);
             args[k] = (t === 'integer' || t === 'number') && /^-?\d+(\.\d+)?$/.test(v) ? Number(v) : v;
           }
         } else {
@@ -149,12 +162,15 @@ export async function demarrerFauxServiceMemoire(
           const corps = brut.length > 0 ? (JSON.parse(brut) as unknown) : {};
           args = estObjet(corps) ? corps : {};
         }
-        const step: Json = { id: h('X-Correlation-Id') ?? '', period: periode, at: h('X-Bench-At') ?? '', op: route.operation, args };
+        if (route.identifiant !== null) {
+          const nom = n >= 24 && version === 'v2' ? route.identifiant.v2 : route.identifiant.v1;
+          args = { [nom]: params[route.identifiant.parametre] ?? '', ...args };
+        }
+        const step: Json = { id: h('X-Correlation-Id') ?? '', period: `P${String(n)}`, at: h('X-Request-Time') ?? new Date().toISOString(), op: route.operation, args };
         const tenant = params.tenant;
         if (tenant !== undefined && tenant !== 'default') step.tenant = tenant;
         const acteur = h('X-Actor');
         if (acteur !== undefined) step.actor = acteur;
-        const version = h('X-Api-Version');
         if (version !== undefined) step.version = version;
         const reponse = modele.apply(step);
         repondre(res, statutDe(reponse, route.succes), reponse);
@@ -170,6 +186,9 @@ export async function demarrerFauxServiceMemoire(
     url: `http://127.0.0.1:${String(port)}`,
     redemarrer: () => {
       modele = fabriquerModele();
+    },
+    deployer: (k: number) => {
+      n = k;
     },
     arreter: () => new Promise<void>((ok) => serveur.close(() => ok())),
   };

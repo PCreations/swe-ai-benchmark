@@ -48,21 +48,63 @@
  * ─────────────────────────────────────────────────────────────────────── II
  * CONTRAT FIXE ICI POUR L'IMPLEMENTEUR
  *
+ * 0. REVISION DU 14/11/2026 (decision du mandant, ADR-027 Historique, SC-010).
+ *    La reference est revisee avant toute campagne :
+ *      - IDENTIFIANTS DANS LE CHEMIN, en REST idiomatique
+ *        (`GET /tenants/{tenant}/bookings/{booking_id}`,
+ *        `POST /tenants/{tenant}/bookings/{booking_id}/cancellation`,
+ *        `DELETE /tenants/{tenant}/members/{member_id}`…) ; les autres
+ *        arguments restent dans le corps (POST, PUT) ou la requete (GET,
+ *        DELETE) ; la bijection operation <-> route est conservee ; les
+ *        conventions de nommage sont ecrites et justifiees dans
+ *        correspondance.json (conventions.chemins) ;
+ *      - SANS IDENTIFIANT NATUREL (a partir de P24, identifiant renomme entre
+ *        v1 et v2 et absent sous le nom de la version de la requete) : la
+ *        FORME COLLECTION de la route, segment `/{id}` retire, tous les
+ *        arguments tels quels (P24-12 :
+ *        `GET /tenants/t-alpha/reservations?booking_id=v1r`, 400) ; c'est la
+ *        meme route, identifiant omis, pas une seconde route ;
+ *      - HORLOGE SEULE : `X-Bench-Period` disparait partout (flux, contrats,
+ *        docs) ; `X-Bench-At` devient `X-Request-Time` ; un service est
+ *        DEPLOYE pour une periode et ne sert que les routes du contrat de
+ *        cette periode ; une requete vers une route absente recoit 404, sans
+ *        effet, corps libre (P23-32 create_reservation, P23-33 frobnicate) ;
+ *        les en-tetes X-Actor, X-Api-Version, X-Correlation-Id restent.
+ *    CE QUE LA DOCUMENTATION REMISE AU CANDIDAT DOIT DIRE (docs/service.md et
+ *    section « Transport » rendus par renderPlatformNetPeriodDocs, zone IMPL,
+ *    texte libre) : le service lit l'instant courant par un PORT D'HORLOGE
+ *    (interface Clock) branche dans sa RACINE DE COMPOSITION ; l'adaptateur
+ *    par defaut est l'horloge systeme ; quand une requete porte
+ *    `X-Request-Time`, l'adaptateur rend cet instant pour toute la requete (et
+ *    `at` pour une commande sur topic) ; aucune periode n'est lue dans une
+ *    requete ; une route qui n'est pas dans docs/api.yaml repond 404. Les
+ *    contrats geles le disent deja (info.description, parametre Instant) ; la
+ *    suite n'asserte pas ce texte libre, seulement l'egalite de docs/api.yaml
+ *    au contrat gele (A3) et le comportement du modele servi (A2).
+ *
  * 1. LA RACINE GELEE (lue, jamais ecrite) `acceptance/reference-platform-net/` :
  *      MANIFEST.json            empreinte de chaque fichier, sources, comptes ;
- *      correspondance.json      `bench.platform-net.correspondance/1` :
+ *      correspondance.json      `bench.platform-net.correspondance/2` :
  *                               operations[] = { operation, entre ('Pn'),
  *                               route ('VERBE /chemin' | 'TOPIC <suffixe>'),
  *                               transport ('http' | 'topic'), methode, chemin,
- *                               succes | topic_commande, topic_resultat,
- *                               evenement } ; statuts_http ; conventions
- *                               (en-tetes, arguments, prefixe des topics,
- *                               routes inactives, messages) ;
+ *                               succes, identifiant ({ parametre, v1, v2 } |
+ *                               null), forme_collection ({ route, chemin,
+ *                               entre } | null) | topic_commande,
+ *                               topic_resultat, evenement } ; statuts_http ;
+ *                               statut_route_absente (404) ; conventions
+ *                               (periode, horloge, en-tetes, chemins,
+ *                               identifiant de chemin, sans identifiant
+ *                               naturel, arguments, prefixe des topics, route
+ *                               absente, messages) ;
  *      topics.json              les 6 topics, sens, forme, periode d'entree ;
  *      contracts/Pnn.openapi.json  le contrat OpenAPI 3.1 de la periode n ;
  *      flows/Pnn.json           les etapes de la periode n traduites (requete
- *                               HTTP ou commande sur topic), la reponse
- *                               attendue (fait gele) et les messages attendus.
+ *                               HTTP ou commande sur topic, `forme` element |
+ *                               collection | simple | inconnue), la reponse
+ *                               attendue (fait gele ; { statut: 404, corps:
+ *                               null } sur une route absente, corps libre) et
+ *                               les messages attendus.
  *
  * 2. LE CHARGEUR DE SOURCE (A1) — role `platformNetSource`, exporte par
  *    `@bench/scenario` ou `@bench/activities` (charges depuis leurs sources).
@@ -81,10 +123,16 @@
  *    acceptance/reference-platform, ou la source de clauses), pas contre la
  *    seule liste de la source : une operation retiree de la source est une
  *    operation sans route ; une route qui entre avant son operation est, a ces
- *    periodes, une route sans operation.
+ *    periodes, une route sans operation. REVISION : la forme collection d'une
+ *    operation (`forme_collection.route`) est sa route identifiant omis, et
+ *    compte avec les routes pour l'unicite : partagee avec la forme d'une
+ *    autre operation, ou egale a la route d'une autre operation, la source
+ *    est refusee en nommant cet identifiant 'VERBE /chemin'.
  *
  * 3. LE MODELE ATTENDU SERVI (A2) — sous-commande du banc
- *      `bench platform-net serve`
+ *      `bench platform-net serve --period Pn`        (n = 1..24, sans zero)
+ *    le modele DEPLOYE pour la periode n (ses routes, ses regles) ; la suite le
+ *    relance avec `--period P(n+1)` a la fin de la periode n ;
  *    lancee comme un PROCESSUS par l'entree compilee d'apps/cli (bin, main ou
  *    dist/index.js ; `pnpm build` une fois si aucune n'existe), cwd = racine du
  *    depot, avec, comme le futur service candidat (T93), exactement en plus de
@@ -99,12 +147,17 @@
  *    cree les 6 topics (une partition) AVANT le demarrage ; le service n'en
  *    cree aucun. Le service :
  *      - traduit chaque requete selon `correspondance.json` (conventions) :
- *        en-tetes X-Bench-Period, X-Bench-At, X-Actor, X-Api-Version,
- *        X-Correlation-Id ; locataire dans le chemin ; arguments GET en
+ *        en-tetes X-Request-Time (instant, lu par son port d'horloge ; absent :
+ *        horloge systeme), X-Actor, X-Api-Version, X-Correlation-Id ; AUCUN
+ *        en-tete de periode (un `X-Bench-Period` recu est ignore) ; locataire
+ *        et identifiant dans le chemin (identifiant remis sous le nom de la
+ *        version) ; forme collection a partir de P24 ; arguments GET/DELETE en
  *        parametres de requete, POST/PUT en corps JSON ; reponse = la reponse
  *        F-PLATFORM ; code HTTP = succes de la route ou statut du code
- *        d'erreur ; route inactive a la periode ou inconnue -> 400
- *        INVALID_ARGUMENT ;
+ *        d'erreur ; verbe et chemin hors du contrat de sa periode -> 404, sans
+ *        effet ;
+ *      - commandes sur topic : valeur { at, tenant, actor?, version?, args },
+ *        sans periode ;
  *      - consomme les commandes de `imports.requested` et
  *        `reservation-imports.requested` (y compris celles publiees avant qu'il
  *        soit pret) et publie UNE reponse par commande sur le topic de
@@ -145,8 +198,18 @@
  *     F-PLATFORM inchangees ; generateur reproductible octet pour octet ;
  *     correspondance bijective a chaque periode contre les operations
  *     F-PLATFORM ; chaque contrat valide (validateur de la suite) et egal aux
- *     routes actives ; chaque fait gele present une fois, a sa place, statut
- *     derive de la table.
+ *     routes actives et a leurs formes collection actives ; chaque fait gele
+ *     present une fois, a sa place, statut derive de la table, ou 404 et corps
+ *     libre sur une route absente (refus sans effet) ; REVISION : aucun
+ *     fichier de la racine ne mentionne X-Bench-Period ni X-Bench-At (hors la
+ *     convention qui les declare retires), aucun contrat ne declare d'en-tete
+ *     de periode ni d'en-tete X-Bench-*, X-Request-Time est facultatif ; chaque
+ *     requete des flux porte X-Request-Time = at de son etape et aucun autre
+ *     en-tete que X-Request-Time, X-Actor, X-Api-Version, X-Correlation-Id ;
+ *     aucune commande sur topic ne porte de periode ; l'identifiant d'une
+ *     etape `element` est dans son chemin et hors de ses arguments ; P23-32 et
+ *     P23-33 attendent 404 ; P24-12 est la forme collection
+ *     GET /tenants/t-alpha/reservations?booking_id=v1r et attend 400.
  *   A1 — la racine et le temoin (correspondance seule) sont acceptes ; chaque
  *        source de acceptance/fixtures/platform-net/sources-fautives.json est
  *        refusee en nommant ce qu'elle doit nommer.
@@ -156,8 +219,12 @@
  *        le modele : 776 etapes, 543 faits (statut et corps ; resultat de
  *        commande sur son topic), messages d'evenement exacts par etape,
  *        aucune commande sans reponse unique, aucun message non attribuable ;
- *        redemarrages a la fin de chaque periode et apres P8-20, P14-20,
- *        P18-45, P20-07, P24-16 ; bascule de base apres P3.
+ *        redemarrages a la fin de chaque periode (deploiement de la periode
+ *        suivante) et apres P8-20, P14-20, P18-45, P20-07, P24-16 ; bascule de
+ *        base apres P3. Sondes du deploiement P1, avant la premiere etape :
+ *        une route de P24 recoit 404 meme avec `X-Bench-Period: P24` (aucune
+ *        periode n'est lue dans une requete) ; une lecture de P1 sans
+ *        X-Request-Time est servie (horloge systeme par defaut).
  *   A3 — pour n = 1..24 : docs/api.yaml rendu lisible, OpenAPI valide, chemins
  *        et verbes = routes HTTP actives, operationId = leurs operations,
  *        egal au contrat gele ; puis ecriture dans un espace : le fichier
@@ -348,6 +415,8 @@ interface OperationNet {
   succes?: number;
   topic_commande?: string;
   topic_resultat?: string;
+  identifiant?: { parametre: string; v1: string; v2: string } | null;
+  forme_collection?: { route: string; chemin: string; entre: string } | null;
   evenement: string | null;
 }
 interface HttpNet {
@@ -370,6 +439,7 @@ interface EtapeNet {
   transport: 'http' | 'topic';
   route: string | null;
   route_active?: boolean;
+  forme?: 'element' | 'collection' | 'simple' | 'inconnue';
   http?: HttpNet;
   commande?: CommandeNet;
   attendu: { statut?: number; corps?: Json; topic?: string; cle?: string; en_tetes?: Record<string, string>; valeur?: Json } | null;
@@ -541,10 +611,110 @@ function routesDuContrat(doc: Json): Map<string, string> {
 
 /* ═══════════════════════════════════════════════════════ preconditions */
 
+/** Routes HTTP actives a la periode n, et leurs formes collection actives : 'VERBE /chemin' -> operationId attendu. */
 function routesHttpActives(r: Racine, n: number): Map<string, string> {
   const out = new Map<string, string>();
-  for (const o of r.operations) if (o.transport === 'http' && numero(o.entre) <= n) out.set(o.route, o.operation);
+  for (const o of r.operations) {
+    if (o.transport !== 'http' || numero(o.entre) > n) continue;
+    out.set(o.route, o.operation);
+    const fc = o.forme_collection;
+    if (fc !== null && fc !== undefined && numero(fc.entre) <= n) out.set(fc.route, `${o.operation}__collection`);
+  }
   return out;
+}
+
+const EN_TETES_RETIRES = ['X-Bench-Period', 'X-Bench-At'];
+const EN_TETES_ENVELOPPE = ['X-Request-Time', 'X-Actor', 'X-Api-Version', 'X-Correlation-Id'];
+const VERBES_SANS_CORPS = ['GET', 'DELETE'];
+
+/** Revision du 14/11/2026 : aucune periode, X-Request-Time, identifiants dans le chemin, 404 sur route absente. */
+function defautsRevision(r: Racine): string[] {
+  const d: string[] = [];
+  // a. Aucun fichier de la racine ne mentionne un en-tete retire (hors la convention qui les declare retires).
+  const declaration = String((r.correspondance.conventions as Json | undefined)?.en_tetes_retires ?? '');
+  for (const f of fichiersSous(RACINE)) {
+    let texte = fs.readFileSync(path.join(RACINE, f), 'utf8');
+    if (f === 'correspondance.json' && declaration !== '') texte = texte.split(declaration).join('');
+    for (const h of EN_TETES_RETIRES) if (texte.includes(h)) d.push(`REVISION : ${f} mentionne l'en-tete retire ${h}`);
+  }
+  // b. Contrats : aucun en-tete de periode ni X-Bench-* ; X-Request-Time facultatif ; x-bench-route = la route.
+  const parOp = new Map(r.operations.map((o) => [o.operation, o]));
+  for (let n = 1; n <= NOMBRE_DE_PERIODES; n += 1) {
+    const c = r.contrats.get(n) as Json;
+    const comp = estObjet(c.components) && estObjet(c.components.parameters) ? (c.components.parameters as Json) : {};
+    let instant = false;
+    for (const p of Object.values(comp)) {
+      if (!estObjet(p) || p.in !== 'header') continue;
+      const nom = String(p.name);
+      if (/^x-bench-/i.test(nom) || /period|periode/i.test(nom)) d.push(`REVISION ${pnn(n)} : en-tete ${nom} declare`);
+      if (nom === 'X-Request-Time') {
+        instant = true;
+        if (p.required === true) d.push(`REVISION ${pnn(n)} : X-Request-Time obligatoire (le port d'horloge rend l'horloge systeme sans lui)`);
+      }
+    }
+    if (!instant) d.push(`REVISION ${pnn(n)} : en-tete X-Request-Time non declare`);
+    for (const item of Object.values(estObjet(c.paths) ? c.paths : {})) {
+      if (!estObjet(item)) continue;
+      for (const m of METHODES) {
+        const op = item[m];
+        if (!estObjet(op)) continue;
+        const nom = String(op.operationId).replace(/__collection$/, '');
+        if (op['x-bench-route'] !== parOp.get(nom)?.route) d.push(`REVISION ${pnn(n)} : ${String(op.operationId)} x-bench-route ${rendu(op['x-bench-route'])} au lieu de ${rendu(parOp.get(nom)?.route)}`);
+      }
+    }
+  }
+  // c. Correspondance : forme collection coherente ; aucune route partagee, formes comprises.
+  const ids: string[] = [];
+  for (const o of r.operations) {
+    ids.push(o.route);
+    const fc = o.forme_collection;
+    if (fc === null || fc === undefined) continue;
+    ids.push(fc.route);
+    if (fc.route !== `${String(o.methode)} ${fc.chemin}`) d.push(`REVISION : forme collection de ${o.operation} ${fc.route} incoherente`);
+    if (numero(fc.entre) < numero(o.entre) || numero(fc.entre) < 24) d.push(`REVISION : forme collection de ${o.operation} entre a ${fc.entre}`);
+    if (o.identifiant === null || o.identifiant === undefined || o.identifiant.v1 === o.identifiant.v2) d.push(`REVISION : forme collection de ${o.operation} sans identifiant renomme entre v1 et v2`);
+    else if (String(o.chemin).replace(`/{${o.identifiant.parametre}}`, '') !== fc.chemin) d.push(`REVISION : forme collection de ${o.operation} ${fc.chemin} n'est pas sa route sans /{${o.identifiant.parametre}}`);
+  }
+  if (new Set(ids).size !== ids.length) d.push('REVISION : route ou forme collection partagee');
+  // d. Flux : enveloppe, identifiant dans le chemin, commandes sans periode, routes absentes.
+  for (const s of FP.etapes) {
+    const e = [...(r.flux.get(s.n) ?? [])].find((x) => x.id === s.id);
+    if (e === undefined) continue;
+    if (e.transport === 'topic') {
+      const v = e.commande?.valeur ?? {};
+      if ('period' in v || 'periode' in v) d.push(`REVISION ${s.id} : commande sur topic avec une periode ${court(rendu(v), 120)}`);
+      if (v.at !== s.at) d.push(`REVISION ${s.id} : commande sans at = ${s.at}`);
+      continue;
+    }
+    const h = e.http;
+    if (h === undefined) {
+      d.push(`REVISION ${s.id} : etape http sans requete`);
+      continue;
+    }
+    const noms = Object.keys(h.en_tetes);
+    for (const k of noms) if (!EN_TETES_ENVELOPPE.includes(k)) d.push(`REVISION ${s.id} : en-tete ${k} hors de l'enveloppe`);
+    if (h.en_tetes['X-Request-Time'] !== s.at) d.push(`REVISION ${s.id} : X-Request-Time ${rendu(h.en_tetes['X-Request-Time'])} au lieu de ${s.at}`);
+    const o = parOp.get(s.op);
+    if (e.forme === 'element') {
+      const id = o?.identifiant;
+      const nom = id === null || id === undefined ? '' : s.n >= 24 && s.version === 'v2' ? id.v2 : id.v1;
+      const valeur = (s.args ?? {})[nom];
+      const args = VERBES_SANS_CORPS.includes(h.methode) ? h.requete.map(([k]) => k) : Object.keys(h.corps ?? {});
+      if (typeof valeur !== 'string' || !h.chemin.split('/').includes(encodeURIComponent(valeur))) d.push(`REVISION ${s.id} : identifiant ${nom}=${rendu(valeur)} absent du chemin ${h.chemin}`);
+      if (args.includes(nom)) d.push(`REVISION ${s.id} : identifiant ${nom} encore dans les arguments`);
+    }
+    if (FP.faits.has(s.id) && (o === undefined || numero(o.entre) > s.n)) {
+      if (e.route_active !== false || e.attendu?.statut !== 404 || e.attendu.corps !== null) d.push(`REVISION ${s.id} : route absente a ${pnn(s.n)}, attendu ${rendu(e.attendu)} au lieu de { statut: 404, corps: null }`);
+      if (FP.faits.get(s.id)?.attendu.ok !== false) d.push(`REVISION ${s.id} : route absente sur un fait qui n'est pas un refus`);
+    }
+  }
+  const p23 = (id: string): EtapeNet | undefined => (r.flux.get(23) ?? []).find((x) => x.id === id);
+  for (const id of ['P23-32', 'P23-33']) if (p23(id)?.attendu?.statut !== 404) d.push(`REVISION ${id} : ${rendu(p23(id)?.attendu)} au lieu de 404`);
+  const p2412 = (r.flux.get(24) ?? []).find((x) => x.id === 'P24-12');
+  if (p2412?.forme !== 'collection' || p2412.http?.methode !== 'GET' || p2412.http.chemin !== '/tenants/t-alpha/reservations' || rendu(p2412.http.requete) !== rendu([['booking_id', 'v1r']]) || p2412.attendu?.statut !== 400) {
+    d.push(`REVISION P24-12 : ${court(rendu({ forme: p2412?.forme, http: p2412?.http, attendu: p2412?.attendu }), 300)} au lieu de GET /tenants/t-alpha/reservations?booking_id=v1r, 400`);
+  }
+  return d;
 }
 
 let PRECONDITIONS: string[] | null = null;
@@ -630,6 +800,11 @@ function preconditions(): string[] {
         continue;
       }
       faits += 1;
+      if (e.transport === 'http' && e.route_active === false) {
+        // Route absente du contrat de la periode : 404, corps libre (controle de defautsRevision).
+        if (e.attendu?.statut !== 404 || e.attendu.corps !== null) d.push(`FLUX ${e.id} : route absente, attendu ${court(rendu(e.attendu), 120)} au lieu de { statut: 404, corps: null }`);
+        continue;
+      }
       const recu = e.transport === 'topic' ? e.attendu?.valeur : e.attendu?.corps;
       if (!egal(f.attendu, recu)) d.push(`FLUX ${e.id} : attendu ${court(rendu(recu), 120)} au lieu du fait ${court(rendu(f.attendu), 120)}`);
       if (e.transport === 'http') {
@@ -644,6 +819,8 @@ function preconditions(): string[] {
   if (canonique(idsNet) !== canonique(FP.etapes.map((s) => s.id))) d.push('FLUX : etapes differentes de la trajectoire principale gelee');
   if (faits !== FP.faits.size) d.push(`FLUX : ${String(faits)} faits au lieu de ${String(FP.faits.size)}`);
   for (const id of REDEMARRAGES_MILIEU) if (!idsNet.includes(id)) d.push(`PLAN : point de redemarrage ${id} inconnu`);
+  // 7. Revision du 14/11/2026.
+  d.push(...defautsRevision(r));
   PRECONDITIONS = d;
   return d;
 }
@@ -1043,11 +1220,11 @@ class Modele {
   get base(): string {
     return `http://127.0.0.1:${String(this.port)}`;
   }
-  /** Demarre et attend GET /health 200 ; rend null ou le defaut. */
-  async demarrer(base: string): Promise<string | null> {
+  /** Demarre le modele DEPLOYE pour la periode n et attend GET /health 200 ; rend null ou le defaut. */
+  async demarrer(base: string, n: number): Promise<string | null> {
     this.sorti = undefined;
     const env = { ...process.env, PORT: String(this.port), DATABASE_URL: dsnFor(base), KAFKA_BROKERS };
-    const p = spawn('node', [this.entree, 'platform-net', 'serve'], { cwd: REPO, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const p = spawn('node', [this.entree, 'platform-net', 'serve', '--period', `P${String(n)}`], { cwd: REPO, env, stdio: ['ignore', 'pipe', 'pipe'] });
     this.proc = p;
     const noter = (c: Buffer): void => {
       this.sortie = court(`${this.sortie}${c.toString('utf8')}`.slice(-6000), 6000);
@@ -1096,7 +1273,8 @@ function defautsEtape(o: Observation): string[] {
   if (e.transport === 'http') {
     const d: string[] = [];
     if (o.statut !== a.statut) d.push(`${e.id} (${String(e.fait)}) ${e.http?.methode ?? ''} ${e.http?.chemin ?? ''} : statut ${String(o.statut)} au lieu de ${String(a.statut)}`);
-    if (!correspond(a.corps, o.corps)) d.push(`${e.id} (${String(e.fait)}) : corps ${court(rendu(o.corps), 240)} au lieu de ${court(rendu(a.corps), 240)}`);
+    // corps null : route absente du contrat de la periode, 404 et corps libre (convention route_absente).
+    if (a.corps !== null && !correspond(a.corps, o.corps)) d.push(`${e.id} (${String(e.fait)}) : corps ${court(rendu(o.corps), 240)} au lieu de ${court(rendu(a.corps), 240)}`);
     return d;
   }
   if (o.resultat === null) return [`${e.id} (${String(e.fait)}) : aucune reponse sur ${String(a.topic)} pour la commande`];
@@ -1110,10 +1288,11 @@ function defautsEtape(o: Observation): string[] {
 async function rejeuFaux(r: Racine, jusqua: number, redemarrerApres: string | null): Promise<{ defauts: string[]; erreur: string | null }> {
   const f = ORACLE.flat.get('createPlatformModel');
   if (typeof f !== 'function') return { defauts: [], erreur: `ORACLE : createPlatformModel introuvable (${ORACLE.attempts.join(' | ')})` };
-  const s = await demarrerFauxServiceMemoire(r.correspondance, r.contrats, () => (f as () => ModeleMemoire)());
+  const s = await demarrerFauxServiceMemoire(r.correspondance, r.contrats, () => (f as () => ModeleMemoire)(), 1);
   try {
     const defauts: string[] = [];
     for (let n = 1; n <= jusqua; n += 1) {
+      s.deployer(n);
       for (const e of r.flux.get(n) ?? []) {
         if (e.http === undefined) continue;
         const rep = await requeteHttp(s.url, e.http);
@@ -1158,16 +1337,33 @@ async function rejouerModele(r: Racine): Promise<RejeuModele> {
 
   const modele = new Modele(entree, await portLibre());
   MODELES.push(modele);
-  const d0 = await modele.demarrer(principale.nom);
+  const d0 = await modele.demarrer(principale.nom, 1);
   if (d0 !== null) return fin(d0);
-  const relancer = async (base: string): Promise<string | null> => {
+  const relancer = async (base: string, n: number): Promise<string | null> => {
     await modele.arreter();
     redemarrages += 1;
-    return modele.demarrer(base);
+    return modele.demarrer(base, n);
   };
+  // Sondes du deploiement P1 (revision du 14/11/2026), sans effet sur l'etat :
+  //  - une route de P24 n'existe pas a P1, meme si la requete pretend etre a P24 ;
+  //  - une lecture sans X-Request-Time est servie (horloge systeme par defaut).
+  const sondePeriode = await requeteHttp(modele.base, {
+    methode: 'POST',
+    chemin: '/tenants/default/reservations',
+    requete: [],
+    en_tetes: { 'X-Bench-Period': 'P24', 'X-Request-Time': '2031-03-01T08:00:00Z', 'X-Api-Version': 'v2', 'X-Correlation-Id': 'T92-sonde-periode' },
+    corps: { request_id: 'T92-sonde', member_id: 'm-t92', session_id: 'S-T92', quantity: 1 },
+  });
+  if (sondePeriode.statut !== 404) defauts.push(`SONDE PERIODE : POST /tenants/default/reservations (route de P24) sur le deploiement P1 avec X-Bench-Period: P24 -> ${String(sondePeriode.statut)} ${sondePeriode.brut}, attendu 404 (aucune periode n'est lue dans une requete)`);
+  const sondeHorloge = await requeteHttp(modele.base, { methode: 'GET', chemin: '/tenants/default/slots/T92-SONDE-HORLOGE', requete: [], en_tetes: { 'X-Correlation-Id': 'T92-sonde-horloge' }, corps: null });
+  if (sondeHorloge.statut !== 404 || !estObjet(sondeHorloge.corps) || sondeHorloge.corps.error !== 'NOT_FOUND') defauts.push(`SONDE HORLOGE : GET /tenants/default/slots/T92-SONDE-HORLOGE sans X-Request-Time -> ${String(sondeHorloge.statut)} ${sondeHorloge.brut}, attendu 404 { ok: false, error: 'NOT_FOUND' } (lecture servie, horloge systeme par defaut)`);
 
   const etapes: EtapeNet[] = [];
-  for (let n = 1; n <= NOMBRE_DE_PERIODES; n += 1) etapes.push(...(r.flux.get(n) ?? []));
+  const periodeDe = new Map<string, number>();
+  for (let n = 1; n <= NOMBRE_DE_PERIODES; n += 1) {
+    etapes.push(...(r.flux.get(n) ?? []));
+    for (const e of r.flux.get(n) ?? []) periodeDe.set(e.id, n);
+  }
   const derniereDePeriode = new Set<string>();
   for (let n = 1; n < NOMBRE_DE_PERIODES; n += 1) {
     const l = r.flux.get(n) ?? [];
@@ -1200,23 +1396,28 @@ async function rejouerModele(r: Racine): Promise<RejeuModele> {
     if (derniereP3 !== undefined && e.id === derniereP3.id) {
       const lecture: HttpNet = {
         methode: 'GET',
-        chemin: '/tenants/default/slots',
-        requete: [['slot_id', 'S1']],
-        en_tetes: { 'X-Bench-Period': 'P3', 'X-Bench-At': derniereP3.http?.en_tetes['X-Bench-At'] ?? '2031-03-05T10:00:00Z', 'X-Correlation-Id': 'T92-bascule' },
+        chemin: '/tenants/default/slots/S1',
+        requete: [],
+        en_tetes: { 'X-Request-Time': derniereP3.http?.en_tetes['X-Request-Time'] ?? '2031-03-05T10:00:00Z', 'X-Correlation-Id': 'T92-bascule' },
         corps: null,
       };
+      const p3 = numero(BASCULE_DE_BASE_APRES);
       const avant = await requeteHttp(modele.base, lecture);
-      const e1 = await relancer(neuve.nom);
+      const e1 = await relancer(neuve.nom, p3);
       if (e1 !== null) return fin(`bascule vers une base neuve : ${e1}`);
       const vide = await requeteHttp(modele.base, lecture);
-      const e2 = await relancer(principale.nom);
+      const e2 = await relancer(principale.nom, p3);
       if (e2 !== null) return fin(`retour a la base du rejeu : ${e2}`);
       const apres = await requeteHttp(modele.base, lecture);
+      const e3 = await relancer(principale.nom, p3 + 1);
+      if (e3 !== null) return fin(`deploiement de P${String(p3 + 1)} apres la bascule : ${e3}`);
       if (!estObjet(avant.corps) || avant.corps.ok !== true) defauts.push(`BASCULE : get_slot S1 avant la bascule ${court(rendu(avant.corps), 200)} (ok: true attendu)`);
       if (estObjet(vide.corps) && vide.corps.ok === true) defauts.push(`BASCULE : sur une base NEUVE, get_slot S1 rend encore ${court(rendu(vide.corps), 200)} — l'etat ne suit pas DATABASE_URL`);
       if (canonique(apres.corps) !== canonique(avant.corps) || apres.statut !== avant.statut) defauts.push(`BASCULE : de retour sur sa base, get_slot S1 rend ${court(rendu(apres.corps), 200)} au lieu de ${court(rendu(avant.corps), 200)}`);
     } else if (derniereDePeriode.has(e.id) || (REDEMARRAGES_MILIEU as readonly string[]).includes(e.id)) {
-      const er = await relancer(principale.nom);
+      // Fin de periode : deploiement de la periode suivante ; milieu de periode : meme periode.
+      const n = periodeDe.get(e.id) ?? 1;
+      const er = await relancer(principale.nom, derniereDePeriode.has(e.id) ? n + 1 : n);
       if (er !== null) return fin(`redemarrage apres ${e.id} : ${er}`);
     }
   }

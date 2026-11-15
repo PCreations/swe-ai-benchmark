@@ -32,6 +32,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import warnings
 import xml.etree.ElementTree as ET
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
@@ -727,7 +728,9 @@ def analyze_tests(root: Path, acceptance_dir: str = ACCEPTANCE_DIR) -> dict[str,
             continue
         rel = f.relative_to(root).as_posix()
         try:
-            tree = ast.parse(f.read_text())
+            with warnings.catch_warnings():  # agent code may hold e.g. "\s" in a plain string: not ours to report
+                warnings.simplefilter("ignore", SyntaxWarning)
+                tree = ast.parse(f.read_text())
         except (SyntaxError, UnicodeDecodeError):
             out[f"{rel}::<unparseable>"] = TestInfo(rel, 0, False, False, True)
             continue

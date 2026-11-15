@@ -49,6 +49,7 @@
 //     repetitions recoivent deux lots differents, une reprise retrouve le meme.
 // ─────────────────────────────────────────────────────────────────────────────
 import { execFileSync } from 'node:child_process'
+import { psqlArgsFor, psqlInputFor } from './psql-args.js'
 import { createHash } from 'node:crypto'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
@@ -551,11 +552,12 @@ function dsnFor(db: string): string {
 }
 function runPsql(db: string, sql: string): string {
   try {
-    return execFileSync('psql', ['-tAqX', '-v', 'ON_ERROR_STOP=1', '-d', dsnFor(db), '-c', sql], {
+    return execFileSync('psql', psqlArgsFor(['-tAqX', '-v', 'ON_ERROR_STOP=1', '-d', dsnFor(db)], sql), {
+      input: psqlInputFor(sql),
       encoding: 'utf8',
       maxBuffer: PSQL_MAX_BUFFER,
       timeout: 60_000,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: [psqlInputFor(sql) === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
     }).trim()
   } catch (e) {
     const err = e as { stdout?: string; stderr?: string; message?: string }

@@ -60,6 +60,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { execFileSync } from 'node:child_process'
+import { psqlArgsFor, psqlInputFor } from './psql-args.js'
 import * as crypto from 'node:crypto'
 import * as fs from 'node:fs'
 import * as http from 'node:http'
@@ -133,11 +134,12 @@ interface PsqlResult {
 
 function runPsql(dsn: string, sql: string): PsqlResult {
   try {
-    const out = execFileSync('psql', ['-tAqX', '-v', 'ON_ERROR_STOP=1', '-d', dsn, '-c', sql], {
+    const out = execFileSync('psql', psqlArgsFor(['-tAqX', '-v', 'ON_ERROR_STOP=1', '-d', dsn], sql), {
+      input: psqlInputFor(sql),
       encoding: 'utf8',
       maxBuffer: PSQL_MAX_BUFFER,
       timeout: 60_000,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: [psqlInputFor(sql) === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
     })
     return { ok: true, out: out.trim() }
   } catch (e) {

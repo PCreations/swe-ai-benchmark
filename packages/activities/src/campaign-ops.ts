@@ -42,6 +42,7 @@
 // qu'il faudrait respecter à chaque appel.
 // ─────────────────────────────────────────────────────────────────────────────
 import { execFileSync } from 'node:child_process'
+import { psqlArgsFor, psqlInputFor } from './psql-args.js'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
@@ -318,11 +319,12 @@ export interface CancelCampaignOpsInput {
 
 function runPsqlRead(dsn: string, sql: string): string {
   try {
-    return execFileSync('psql', ['-tAqX', '-v', 'ON_ERROR_STOP=1', '-d', dsn, '-c', sql], {
+    return execFileSync('psql', psqlArgsFor(['-tAqX', '-v', 'ON_ERROR_STOP=1', '-d', dsn], sql), {
+      input: psqlInputFor(sql),
       encoding: 'utf8',
       maxBuffer: PSQL_MAX_BUFFER,
       timeout: 30_000,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: [psqlInputFor(sql) === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
     }).trim()
   } catch (e) {
     const err = e as { stdout?: string; stderr?: string; message?: string }

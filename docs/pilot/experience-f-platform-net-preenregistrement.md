@@ -181,3 +181,12 @@ deux passages, sur le forfait du mandant.
 
 - 15/11/2026 : critères figés avant toute session, sur demande de lancement
   du mandant.
+- 15/11/2026, passage court (hors analyse) : `--allowedTools` pre-autorisait
+  les sept outils sans restreindre ceux que la CLI expose (environ 27, dont
+  Monitor et WebFetch). P1 a P19 du bras T ont tourne ainsi ; aucun outil hors
+  liste n'y a ete execute (Bash et Read seuls, plus deux `bash` rejetes par la
+  CLI). La session P20 a appele `Monitor` (rejete a la validation, non
+  execute) et le grand livre l'a refusee. Correction SC-011 (commit 27048af9) :
+  `--tools` porte la meme liste, et une session dont l'init expose un outil
+  hors liste echoue (`outils_exposes`). Le passage court reprend a P20 ; le
+  passage de variance et l'experience tournent avec la correction.

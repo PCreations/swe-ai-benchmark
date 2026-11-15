@@ -26,6 +26,12 @@
 //   differente de `modelUsage` sont des ECHECS NOMMES : la session garde ses
 //   donnees brutes, n'a aucune ligne dans les trois autres tables, et la
 //   periode echoue en citant le code.
+//
+//   APPELS REJETES (II.6). Un `tool_use` dont le `tool_result` du flux est en
+//   erreur et contient `No such tool available` n'a pas ete execute par la CLI :
+//   ce n'est pas un outil inconnu. Il est classe d'apres l'outil autorise de meme
+//   nom sans la casse (sinon `texte`), marque `rejected`, rattache a son appel
+//   emetteur, et ventile comme tout outil (son resultat est le message de la CLI).
 // ─────────────────────────────────────────────────────────────────────────────
 import { execFileSync } from 'node:child_process'
 import * as fs from 'node:fs'
@@ -70,6 +76,8 @@ export const TOKEN_LEDGER_CATEGORIES = [
 export type TokenLedgerCategory = (typeof TOKEN_LEDGER_CATEGORIES)[number]
 
 const KNOWN_TOOLS = new Set(['Read', 'Grep', 'Glob', 'Edit', 'Write', 'Bash', 'Task'])
+/** II.6 -- marque du tool_result que la CLI rend pour un outil inexistant. */
+const REJECTED_TOOL_MARK = 'No such tool available'
 /** II.3 -- commandes de tests, puis commandes de serveur. */
 const BASH_TESTS = /\bnpm (run )?test\b|\bnode --test\b|\bnpx (vitest|jest)\b/
 const BASH_SERVER = /\bnpm (run )?start\b|\bnode server\b|\b(kill|pkill|killall)\b/
@@ -266,9 +274,18 @@ interface StreamMessage {
   readonly tools: StreamToolUse[]
 }
 
+/** Bloc `tool_result` du flux (message `user`). */
+interface StreamToolResult {
+  readonly isError: boolean
+  /** Contenu textuel du resultat (chaine, ou textes concatenes d'un tableau). */
+  readonly content: string
+}
+
 interface ParsedStream {
   readonly sessionId: string | null
   readonly messages: StreamMessage[]
+  /** Premier bloc `tool_result` du flux pour chaque `tool_use_id`. */
+  readonly results: Map<string, StreamToolResult>
   readonly modelUsage: Record<string, unknown> | null
 }
 
@@ -291,6 +308,7 @@ function parseStream(stdout: string): ParsedStream {
   let modelUsage: Record<string, unknown> | null = null
   const messages: StreamMessage[] = []
   const byId = new Map<string, StreamMessage>()
+  const results = new Map<string, StreamToolResult>()
   for (const line of stdout.split('\n')) {
     if (line.trim() === '') continue
     let v: Record<string, unknown>
@@ -305,6 +323,14 @@ function parseStream(stdout: string): ParsedStream {
       const mu = v['modelUsage']
       if (mu !== null && typeof mu === 'object' && !Array.isArray(mu)) modelUsage = mu as Record<string, unknown>
       if (sessionId === null) sessionId = str(v['session_id'])
+    } else if (type === 'user') {
+      for (const b of asArray(asObject(v['message'])['content'])) {
+        const bo = asObject(b)
+        if (bo['type'] !== 'tool_result') continue
+        const tid = str(bo['tool_use_id'])
+        if (tid === null || results.has(tid)) continue
+        results.set(tid, { isError: bo['is_error'] === true, content: toolResultText(bo['content']) })
+      }
     } else if (type === 'assistant') {
       const msg = asObject(v['message'])
       const id = str(msg['id'])
@@ -330,7 +356,32 @@ function parseStream(stdout: string): ParsedStream {
       }
     }
   }
-  return { sessionId, messages, modelUsage }
+  return { sessionId, messages, results, modelUsage }
+}
+
+function toolResultText(content: unknown): string {
+  if (typeof content === 'string') return content
+  return asArray(content)
+    .map((c) => {
+      const co = asObject(c)
+      return typeof co['text'] === 'string' ? co['text'] : ''
+    })
+    .join('')
+}
+
+/** II.6 -- appel rejete par la CLI comme outil inexistant : son tool_result du
+ *  flux est en erreur ET porte le message de la CLI. */
+const isRejectedResult = (r: StreamToolResult | undefined): r is StreamToolResult =>
+  r !== undefined && r.isError && r.content.includes(REJECTED_TOOL_MARK)
+
+/** II.6 -- categorie d'un appel rejete : l'outil autorise de meme nom sans
+ *  tenir compte de la casse (avec son input), sinon `texte`. */
+export function rejectedToolCategory(name: string, input: unknown): TokenLedgerCategory {
+  const lower = name.toLowerCase()
+  for (const known of KNOWN_TOOLS) {
+    if (known.toLowerCase() === lower) return toolCategory(known, input) ?? 'texte'
+  }
+  return 'texte'
 }
 
 /* ═══════════════════════════════════════════════ categories (II.3) ══════ */
@@ -403,6 +454,8 @@ export interface TokenLedgerTool {
   readonly result_size_bytes: number | null
   readonly duration_ms: number | null
   readonly success: boolean | null
+  /** II.6 -- true pour un appel rejete par la CLI comme outil inexistant. */
+  readonly rejected: boolean
 }
 
 export interface TokenLedgerCost {
@@ -553,9 +606,33 @@ export function buildTokenLedger(stdout: string, otlpLogs: readonly unknown[]): 
   // ── outils (un par tool_use du flux) ──
   const unknown: string[] = []
   const tools: (TokenLedgerTool & { agent: string; inputSize: number })[] = []
+  /** II.6 -- appels rejetes, par request_id de leur appel emetteur (ordre du flux). */
+  const rejectedOfRequest = new Map<string, (typeof tools)[number][]>()
   for (const m of stream.messages) {
     const emitter = requestOfMessage.get(m.id)
     for (const t of m.tools) {
+      const streamResult = stream.results.get(t.id)
+      if (isRejectedResult(streamResult) && emitter !== undefined) {
+        const inputSize = inputSizeBytes(t.input)
+        const row = {
+          tool_use_id: t.id,
+          request_id: emitter.requestId,
+          tool_name: t.name,
+          category: rejectedToolCategory(t.name, t.input),
+          input_size_bytes: inputSize,
+          result_size_bytes: Buffer.byteLength(streamResult.content, 'utf8'),
+          duration_ms: null,
+          success: false,
+          rejected: true,
+          agent: agentKey(emitter.agentId),
+          inputSize,
+        }
+        tools.push(row)
+        const l = rejectedOfRequest.get(emitter.requestId) ?? []
+        l.push(row)
+        rejectedOfRequest.set(emitter.requestId, l)
+        continue
+      }
       const category = toolCategory(t.name, t.input)
       if (category === null) {
         unknown.push(`${t.name} (${t.id})`)
@@ -574,6 +651,7 @@ export function buildTokenLedger(stdout: string, otlpLogs: readonly unknown[]): 
         result_size_bytes: res?.size ?? null,
         duration_ms: res?.duration ?? null,
         success: res?.success ?? null,
+        rejected: false,
         agent: agentKey(owner?.agentId ?? emitter?.agentId ?? null),
         inputSize,
       })
@@ -651,7 +729,8 @@ export function buildTokenLedger(stdout: string, otlpLogs: readonly unknown[]): 
       const tid = str(e.attrs['tool_use_id'])
       if (tid === null || seenResults.has(tid)) continue
       const t = toolById.get(tid)
-      if (t === undefined) continue
+      // Un appel rejete (II.6) est recu par le flux, jamais par un evenement OTEL.
+      if (t === undefined || t.rejected) continue
       seenResults.add(tid)
       const l = pending.get(t.agent) ?? []
       l.push({ category: t.category, size: t.result_size_bytes ?? 0 })
@@ -691,6 +770,13 @@ export function buildTokenLedger(stdout: string, otlpLogs: readonly unknown[]): 
       })
     }
     written.set(k, present)
+    // II.6 : les resultats des appels rejetes emis par cet appel sont recus par
+    // son agent (a la place de leur tool_result du flux) avant son appel suivant.
+    for (const t of rejectedOfRequest.get(a.requestId) ?? []) {
+      const l = pending.get(t.agent) ?? []
+      l.push({ category: t.category, size: t.result_size_bytes ?? 0 })
+      pending.set(t.agent, l)
+    }
   }
   const costs: TokenLedgerCost[] = TOKEN_LEDGER_CATEGORIES.map((c) => {
     const e = cost.get(c) as { i: number; o: number; w: number; r: number }
@@ -785,8 +871,10 @@ CREATE TABLE IF NOT EXISTS ${TOKEN_LEDGER_TOOLS_TABLE} (
   result_size_bytes bigint,
   duration_ms bigint,
   success boolean,
+  rejected boolean NOT NULL DEFAULT false,
   PRIMARY KEY (session_id, tool_use_id)
 );
+ALTER TABLE ${TOKEN_LEDGER_TOOLS_TABLE} ADD COLUMN IF NOT EXISTS rejected boolean NOT NULL DEFAULT false;
 CREATE TABLE IF NOT EXISTS ${TOKEN_LEDGER_COSTS_TABLE} (
   session_id text NOT NULL,
   category text NOT NULL,
@@ -825,8 +913,9 @@ export function persistTokenLedger(
     }
     for (const t of ledger.tools) {
       parts.push(
-        `INSERT INTO ${TOKEN_LEDGER_TOOLS_TABLE} VALUES (${lit(sid)}, ${lit(t.tool_use_id)}, ${lit(t.request_id)}, ${lit(t.tool_name)}, ${lit(t.category)}, ` +
-          `${num(t.input_size_bytes)}, ${num(t.result_size_bytes)}, ${num(t.duration_ms)}, ${t.success === null ? 'NULL' : t.success ? 'true' : 'false'});`,
+        `INSERT INTO ${TOKEN_LEDGER_TOOLS_TABLE}(session_id, tool_use_id, request_id, tool_name, category, input_size_bytes, result_size_bytes, duration_ms, success, rejected) ` +
+          `VALUES (${lit(sid)}, ${lit(t.tool_use_id)}, ${lit(t.request_id)}, ${lit(t.tool_name)}, ${lit(t.category)}, ` +
+          `${num(t.input_size_bytes)}, ${num(t.result_size_bytes)}, ${num(t.duration_ms)}, ${t.success === null ? 'NULL' : t.success ? 'true' : 'false'}, ${t.rejected ? 'true' : 'false'});`,
       )
     }
     for (const c of ledger.costs) {

@@ -5,7 +5,8 @@
     "request_id ; M4 a M6 pour A2 : cache lu impute au seul dernier outil, cout de persistance d'un resultat encore present",
     "oublie, Bash:tests mal classe ; M7, M8, M10 et M11 pour A3 : ligne silencieuse quand api_request manque ou que la somme",
     "differe de modelUsage, environnement ou argv changes au-dela du flux ; M9 complete A3 pour l'outil inconnu ; M12 complete",
-    "A3 : telemetrie posee dans l'environnement de la session au lieu du settings.json de CLAUDE_CONFIG_DIR, II.1).",
+    "A3 : telemetrie posee dans l'environnement de la session au lieu du settings.json de CLAUDE_CONFIG_DIR, II.1 ; M13",
+    "complete A1 : flux brut d'une session reelle, plus de 3 Mio, passe en argument de `psql -c`, E2BIG).",
     "Les cibles sont decrites par leur ROLE (II de acceptance/T90.spec.ts), jamais par un chemin de code : T90 n'est pas",
     "implementee. Un mutant ne touche jamais la suite ni ses fixtures (module de derivation t90-grand-livre-derive.mjs,",
     "posteur t90-otlp-post.mjs, plans t90-session-a1.json et t90-session-a2.json, reference t90-argv-sans-t90.json) ni le",
@@ -25,7 +26,7 @@
     "T90"
   ],
   "acceptance_entry": "acceptance/T90.spec.ts",
-  "mutant_count": 12,
+  "mutant_count": 13,
   "mesure_a_head": "`pnpm verify:task T90` sur c49e821a + revision settings.json (II.1 : telemetrie par `$CLAUDE_CONFIG_DIR/settings.json`, environnement strictement inchange) -> ASSERTION_FAILED, 3 cas executes, 3 rouges. Preconditions vertes (plans conformes, une session journalisee par periode et par execution, module de derivation sans erreur, panne outil_inconnu appliquee). A1 et A2 rouges : sessions lancees en `--output-format json` sans `--verbose`, aucune telemetrie (CLAUDE_CODE_ENABLE_TELEMETRY ni dans la cle env du settings.json de CLAUDE_CONFIG_DIR ni dans l'environnement), tables bench_token_ledger_sessions, bench_token_ledger et bench_token_ledger_costs absentes. A3 rouge (28 defauts) : P1, P2, P3 sortent 0 sans nommer leur panne, table bench_token_ledger_sessions absente, `--output-format [\"json\"]` et `--verbose` absent pour les six sessions, `$CLAUDE_CONFIG_DIR/settings.json` absent au lancement des six sessions ; AUCUN ecart d'argv (hors format) ni d'environnement (strict, sans exception OTEL) par rapport a la reference sans T90. Rouge faute de T90, jamais d'une erreur de chargement. Typage strict (tsconfig.base.json) vert.",
   "mutants": [
     {
@@ -198,6 +199,21 @@
       "observation_qui_echoue": "A3 : `E1 P01 session <id> : environnement different de celui sans T90 (en plus [\"CLAUDE_CODE_ENABLE_TELEMETRY\",\"OTEL_EXPORTER_OTLP_ENDPOINT\",...], en moins [], valeur changee []) — telemetrie posee dans l'environnement ... au lieu de la cle env de $CLAUDE_CONFIG_DIR/settings.json`, `... settings.json absent au lancement de la session` et `... telemetrie tiree de l'environnement du processus et non du seul settings.json`.",
       "pourquoi_cette_perturbation": "Variante OTEL de la troisieme branche de la perturbation prescrite par verification/cases.extensions.lock.json#T90.A3 (changer l'environnement de la session) : la telemetrie doit passer par la configuration de la trajectoire, sans quoi T78 et T89 regressent.",
       "doit_rester_vert": ["T90.A1", "T90.A2"]
+    },
+    {
+      "id": "T90.M13",
+      "kills_case": "T90.A1",
+      "also_kills": [],
+      "proof_kind": "behaviour",
+      "necessity": "targeted-perturbation",
+      "direction": "passer la requete SQL qui porte le flux brut en argument de `psql -c`, sans repli",
+      "target": "Les ecritures en base de la session qui embarquent son stdout stream-json (raw_stream de bench_token_ledger_sessions, sortie brute de la periode) : II.2.",
+      "mutation": "Construire la requete INSERT avec le stdout complet de la session en litteral SQL et la passer en argument de `psql -c` (execve), sans passage par l'entree standard ni par un fichier.",
+      "expected_effect": "A1 rouge par E3 : le stdout de la session volumineuse (plus de 3 Mio, des lignes de plus de 128 Kio) depasse MAX_ARG_STRLEN (128 Kio par chaine d'argument sous Linux), `spawnSync psql E2BIG`, pilot-conduct sort non nul, aucune ligne de la session ; E1 (quelques Kio) reste conforme ; A2 et A3 verts (sessions de quelques Kio, E3 conforme en argv, environnement et settings.json).",
+      "observation_qui_echoue": "A1 : `E3 (stdout > 3 Mio) : E3 [exit 1, signal null] bench pilot-conduct : run-period-claude-cli.psql(<db>) a échoué : spawnSync psql E2BIG — E2BIG : une requete SQL de plus de 131072 octets passee en argument (psql -c) ; la sortie d'une session reelle ne tient pas dans argv`. Si l'ecriture fautive est celle du grand livre, s'y ajoutent `E3 P01 session <id> : statut [] dans bench_token_ledger_sessions, attendu [\"reconcilie\"]` et les lignes manquantes.",
+      "mesure": "Defaut CONSTATE en reel (premier passage F-PLATFORM-NET : `bench pilot-conduct : run-period-claude-cli.psql(<db>) a échoué : spawnSync psql E2BIG`) et reproduit par `pnpm verify:task T90` sur b4afec68, qui porte ce mutant : A1 rouge d'UN seul defaut (E3 sort 1 sur E2BIG, l'insertion de la periode qui embarque raw_output en litteral dans `psql -c`), le grand livre de E3 etant deja conforme (statut reconcilie, lignes, couts, raw_stream integral : il est ecrit par l'entree standard de psql) ; A2 et A3 verts.",
+      "pourquoi_cette_perturbation": "Les faux `claude` n'emettaient que quelques Kio : aucune suite ne voyait la limite d'argv. Une session reelle en stream-json --verbose pese plusieurs Mio (gros tool_result).",
+      "doit_rester_vert": ["T90.A2", "T90.A3"]
     }
   ]
 }

@@ -185,7 +185,17 @@
  *   E2 : plan A2, une periode ;
  *   P1, P2, P3 : plan A1, une periode, panne api_request_manquant (M3 sans
  *        api_request), somme_differente_de_model_usage (+7 jetons de sortie),
- *        outil_inconnu (le Glob devient WebFetch).
+ *        outil_inconnu (le Glob devient WebFetch) ;
+ *   E3 : plan A1 VOLUMINEUX, une periode : le plan A1 dont quatre resultats
+ *        d'outils sont agrandis (Read a 1 Mio, Read xr du sous-agent 1 Mio,
+ *        journal de tests du Bash b1 768 Kio, Grep xg 256 Kio : plusieurs
+ *        dizaines de milliers de lignes), ecrit par la suite dans son repertoire
+ *        jetable (VOLUMINEUX_A1). Le stdout stream-json de la session depasse
+ *        3 Mio, comme une session reelle (premier passage reel F-PLATFORM-NET :
+ *        `spawnSync psql E2BIG`, une ecriture en base passait la requete en
+ *        argument de `psql -c`, que Linux borne a 128 Kio par chaine). Les
+ *        comptes de jetons sont ceux de A1 : la session reste exactement
+ *        reconciliable.
  *
  *   A1 — E1 sort 0 ; chaque session a recu `stream-json --verbose`, son
  *        collecteur a accepte tous les envois ; `status` 'reconcilie' ; ses
@@ -193,7 +203,12 @@
  *        appel, rang, request_id, message_id, agent_id, parent_tool_use_id,
  *        modele, quatre comptes de `api_request`) ; ses outils sont ceux du
  *        plan, rattaches a leur appel emetteur ; sommes par modele = modelUsage ;
- *        sommes des couts = modelUsage ; aucune ligne d'une autre session.
+ *        sommes des couts = modelUsage ; aucune ligne d'une autre session ;
+ *        raw_stream = stdout de la session, octet pour octet (longueur et
+ *        SHA-256). Puis E3 (session volumineuse) : sort 0, et les MEMES
+ *        controles, raw_stream integral compris (plus de 3 Mio, empreinte
+ *        egale a celle du stdout journalise par le faux). Un `E2BIG` sur la
+ *        sortie de pilot-conduct est diagnostique comme tel.
  *   A2 — E2 : les memes controles, plus la table des couts egale A LA LIGNE a :
  *
  *          categorie     entree  sortie  cache ecrit  cache lu (persistance)
@@ -263,6 +278,9 @@
  *   - Le plan A2 couvre les onze categories ; chaque session a ete journalisee
  *     par le faux ; le module de derivation n'a leve aucune erreur.
  *   - Chaque panne a bien ete appliquee par le faux (plan effectif).
+ *   - (A1) La session E3 a bien recu le plan volumineux (tailles de resultats
+ *     du plan effectif) et son stdout journalise depasse 3 Mio, dont au moins
+ *     une ligne de plus de 128 Kio (sinon le controle E2BIG serait creux).
  *
  * ─────────────────────────────────────────────────────────────────────── V
  * CE QUE CETTE SUITE NE PROUVE PAS
@@ -311,6 +329,17 @@ const VENTILATION_A2: Record<Categorie, Comptes> = {
   texte: { entree: 25, sortie: 890, cache_ecrit: 10000, cache_lu: 35000 },
 };
 const MODEL_USAGE_A2: Comptes = { entree: 25, sortie: 2803, cache_ecrit: 12160, cache_lu: 40300 };
+
+/** III.E3 — resultats d'outils agrandis du plan A1 (octets) : stdout de la session > 3 Mio. */
+const VOLUMINEUX_A1: Record<string, number> = {
+  toolu_a1_a: 1_048_576,
+  toolu_a1_xr: 1_048_576,
+  toolu_a1_b1: 786_432,
+  toolu_a1_xg: 262_144,
+};
+const STDOUT_VOLUMINEUX_MIN_OCTETS = 3 * 1024 * 1024;
+/** Linux MAX_ARG_STRLEN : une chaine d'argument d'execve est bornee a 128 Kio. */
+const MAX_ARG_STRLEN = 128 * 1024;
 
 type Json = Record<string, unknown>;
 const estObjet = (v: unknown): v is Json => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -757,13 +786,27 @@ const cle = (s: SessionJournal): string => `${s.run} P${String(s.periode).padSta
 
 /* ══════════════════════════════════════════════ le scenario (III), une fois */
 
-const EXECUTIONS: { etiquette: string; plan: string; periodes: number; panne: Code | '' }[] = [
+const EXECUTIONS: { etiquette: string; plan: string; periodes: number; panne: Code | ''; volumineux?: true }[] = [
   { etiquette: 'E1', plan: PLAN_A1, periodes: 2, panne: '' },
   { etiquette: 'E2', plan: PLAN_A2, periodes: 1, panne: '' },
   { etiquette: 'P1', plan: PLAN_A1, periodes: 1, panne: 'api_request_manquant' },
   { etiquette: 'P2', plan: PLAN_A1, periodes: 1, panne: 'somme_differente_de_model_usage' },
   { etiquette: 'P3', plan: PLAN_A1, periodes: 1, panne: 'outil_inconnu' },
+  { etiquette: 'E3', plan: PLAN_A1, periodes: 1, panne: '', volumineux: true },
 ];
+
+/** III.E3 : le plan A1 aux resultats agrandis (VOLUMINEUX_A1), ecrit dans `dir`. */
+function ecrirePlanVolumineux(dir: string): string {
+  const plan = JSON.parse(fs.readFileSync(PLAN_A1, 'utf8')) as Plan & { $comment?: unknown };
+  plan.$comment = ['Plan A1 VOLUMINEUX (III.E3 de acceptance/T90.spec.ts), genere par la suite : resultats agrandis', rendu(VOLUMINEUX_A1)];
+  for (const r of resultatsDe(plan)) {
+    const n = VOLUMINEUX_A1[r.tool_use_id];
+    if (n !== undefined) r.octets = n;
+  }
+  const f = path.join(dir, 'plan-a1-volumineux.json');
+  fs.writeFileSync(f, JSON.stringify(plan, null, 2));
+  return f;
+}
 
 interface Scenario {
   preconditions: string[];
@@ -840,7 +883,7 @@ async function construireScenario(): Promise<Scenario> {
       BENCH_FAKE_CLAUDE_WORKSPACE_DERIVE_LOG_DIR: path.join(etat, 'derive-log'),
       BENCH_FAKE_CLAUDE_T90_STATE_DIR: etat,
       BENCH_FAKE_CLAUDE_T90_RUN: x.etiquette,
-      BENCH_FAKE_CLAUDE_T90_PLAN: x.plan,
+      BENCH_FAKE_CLAUDE_T90_PLAN: x.volumineux === true ? ecrirePlanVolumineux(etat) : x.plan,
       BENCH_FAKE_CLAUDE_T90_PANNE: x.panne,
     });
     envs[x.etiquette] = env;
@@ -1017,6 +1060,33 @@ function couts(x: SessionJournal, t: Tables): { defauts: string[]; parCategorie:
   return { defauts: d, parCategorie };
 }
 
+/** II.2 : raw_stream = stdout COMPLET de la session, octet pour octet (longueur et SHA-256). */
+function defautsDeFluxBrut(x: SessionJournal, t: Tables): string[] {
+  const st = deLaSession(t.sessions, x.session_id);
+  if (st.length !== 1) return [];
+  const brut = (st[0] as Json).raw_stream;
+  const attendu = `${String(Buffer.byteLength(x.stdout, 'utf8'))} octets, sha256 ${x.stdout_sha256.slice(0, 12)}`;
+  if (typeof brut !== 'string') return [`${cle(x)} : raw_stream ${rendu(typeof brut)} au lieu du stdout de la session (${attendu})`];
+  if (brut === x.stdout && sha(brut) === x.stdout_sha256) return [];
+  return [`${cle(x)} : raw_stream (${String(Buffer.byteLength(brut, 'utf8'))} octets, sha256 ${sha(brut).slice(0, 12)}) n'est pas le stdout complet de la session (${attendu})`];
+}
+
+/** IV (A1) : la session E3 a bien recu le plan volumineux et rendu plus de 3 Mio. */
+function preconditionsVolumineuses(x: SessionJournal): string[] {
+  const p: string[] = [];
+  const tailles = new Map(resultatsDe(x.plan_effectif).map((r) => [r.tool_use_id, r.octets]));
+  for (const [id, n] of Object.entries(VOLUMINEUX_A1)) {
+    const vu = [...tailles.entries()].find(([k]) => k.startsWith(`${id}_`))?.[1];
+    if (vu !== n) p.push(`PRECONDITION ${cle(x)} : resultat ${id} de ${rendu(vu)} octets dans le plan effectif, attendu ${String(n)} (plan volumineux non applique)`);
+  }
+  const octets = Buffer.byteLength(x.stdout, 'utf8');
+  if (x.format !== 'stream-json') return p;
+  if (octets < STDOUT_VOLUMINEUX_MIN_OCTETS) p.push(`PRECONDITION ${cle(x)} : stdout de ${String(octets)} octets, attendu au moins ${String(STDOUT_VOLUMINEUX_MIN_OCTETS)}`);
+  const plusLongue = x.stdout.split('\n').reduce((m, l) => Math.max(m, Buffer.byteLength(l, 'utf8')), 0);
+  if (plusLongue <= MAX_ARG_STRLEN) p.push(`PRECONDITION ${cle(x)} : aucune ligne du flux de plus de ${String(MAX_ARG_STRLEN)} octets (la plus longue : ${String(plusLongue)})`);
+  return p;
+}
+
 function sessionsDe(s: Scenario, run: string): SessionJournal[] {
   return s.sessions.filter((x) => x.run === run);
 }
@@ -1053,6 +1123,26 @@ describe('T90 — le grand livre des jetons de chaque session du candidat', () =
         defauts.push(...couts(x, t).defauts);
       }
       defauts.push(...lignesOrphelines(s, 'E1', t));
+      for (const x of sessionsDe(s, 'E1')) defauts.push(...defautsDeFluxBrut(x, t));
+
+      // III.E3 : la meme session, au stdout stream-json de plus de 3 Mio (session reelle).
+      const E3 = s.executions.E3 as Execution;
+      if (E3.exit !== 0) {
+        const e2big = `${E3.stdout}\n${E3.stderr}`.includes('E2BIG');
+        defauts.push(`E3 (stdout > 3 Mio) : ${resume(E3)}${e2big ? ` — E2BIG : une requete SQL de plus de ${String(MAX_ARG_STRLEN)} octets passee en argument (psql -c) ; la sortie d'une session reelle ne tient pas dans argv` : ''}`);
+      }
+      const t3 = tables(s.bases.E3 as string);
+      if (t3.sessions === null) defauts.push(`E3 : table ${T_SESSIONS} absente`);
+      for (const x of sessionsDe(s, 'E3')) {
+        defauts.push(...preconditionsVolumineuses(x));
+        defauts.push(...defautsDeLancement(x));
+        const st = deLaSession(t3.sessions, x.session_id);
+        if (st.length !== 1 || st[0]?.status !== STATUT_REUSSI) defauts.push(`${cle(x)} : statut ${rendu(st.map((r) => r.status))} dans ${T_SESSIONS}, attendu [${rendu(STATUT_REUSSI)}]`);
+        defauts.push(...defautsDuGrandLivre(x, t3));
+        defauts.push(...couts(x, t3).defauts);
+        defauts.push(...defautsDeFluxBrut(x, t3));
+      }
+      defauts.push(...lignesOrphelines(s, 'E3', t3));
       aucunDefaut(defauts, 'une-ligne-par-appel-sortie-de-api-request-outils-par-request-id-sommes-egales-a-modelusage');
     },
     CASE_TIMEOUT_MS,

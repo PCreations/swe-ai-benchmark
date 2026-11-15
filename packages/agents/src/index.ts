@@ -1298,6 +1298,10 @@ const CLAUDE_FLAG_ALLOWED_TOOLS = '--allowedTools'
 /** T91 (ADR-027 decision 5) : `Task`, l'outil de sous-agents de la CLI, ajoute
  *  a la liste de TOUTE session (tous bras, livraison et correction). */
 const CLAUDE_VALUE_ALLOWED_TOOLS = 'Read,Grep,Glob,Edit,Write,Bash,Task'
+/** SC-011 : `--allowedTools` ne fait que PRE-AUTORISER ; sans `--tools`, la CLI
+ *  expose au candidat ses ~27 outils (Monitor, WebFetch, CronCreate...).
+ *  `--tools` restreint l'ensemble expose, a EXACTEMENT la meme valeur. */
+const CLAUDE_FLAG_TOOLS = '--tools'
 
 /** Motifs d'echec NOMMES, DISTINCTS entre causes (A4 exige quatre motifs
  * distincts pour ses quatre volets ; aucune chaine exacte n'est imposee par
@@ -1755,6 +1759,8 @@ export async function launchClaudeCliPeriod(
       CLAUDE_FLAG_PERMISSION_MODE,
       CLAUDE_VALUE_PERMISSION_MODE_NON_INTERACTIVE,
       CLAUDE_FLAG_ALLOWED_TOOLS,
+      CLAUDE_VALUE_ALLOWED_TOOLS,
+      CLAUDE_FLAG_TOOLS,
       CLAUDE_VALUE_ALLOWED_TOOLS,
       CLAUDE_FLAG_MODEL,
       model,

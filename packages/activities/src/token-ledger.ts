@@ -56,6 +56,8 @@ export const TOKEN_LEDGER_FAILURE_CODES = [
   'api_request_manquant',
   'outil_inconnu',
   'somme_differente_de_model_usage',
+  /** SC-011 : l'init du flux annonce un outil hors de la liste autorisee. */
+  'outils_exposes',
 ] as const
 export type TokenLedgerFailureCode = (typeof TOKEN_LEDGER_FAILURE_CODES)[number]
 export type TokenLedgerStatus = typeof TOKEN_LEDGER_STATUS_RECONCILED | TokenLedgerFailureCode
@@ -287,6 +289,8 @@ interface ParsedStream {
   /** Premier bloc `tool_result` du flux pour chaque `tool_use_id`. */
   readonly results: Map<string, StreamToolResult>
   readonly modelUsage: Record<string, unknown> | null
+  /** SC-011 : `tools` de chaque evenement system/init du flux (sous-agents compris). */
+  readonly initTools: string[][]
 }
 
 /** Le flux est-il un flux `stream-json` (une ligne `system/init`) ? */
@@ -309,6 +313,7 @@ function parseStream(stdout: string): ParsedStream {
   const messages: StreamMessage[] = []
   const byId = new Map<string, StreamMessage>()
   const results = new Map<string, StreamToolResult>()
+  const initTools: string[][] = []
   for (const line of stdout.split('\n')) {
     if (line.trim() === '') continue
     let v: Record<string, unknown>
@@ -318,8 +323,10 @@ function parseStream(stdout: string): ParsedStream {
       continue
     }
     const type = v['type']
-    if (type === 'system' && v['subtype'] === 'init' && sessionId === null) sessionId = str(v['session_id'])
-    else if (type === 'result') {
+    if (type === 'system' && v['subtype'] === 'init') {
+      if (sessionId === null) sessionId = str(v['session_id'])
+      initTools.push(asArray(v['tools']).map((t) => String(t)))
+    } else if (type === 'result') {
       const mu = v['modelUsage']
       if (mu !== null && typeof mu === 'object' && !Array.isArray(mu)) modelUsage = mu as Record<string, unknown>
       if (sessionId === null) sessionId = str(v['session_id'])
@@ -356,7 +363,7 @@ function parseStream(stdout: string): ParsedStream {
       }
     }
   }
-  return { sessionId, messages, results, modelUsage }
+  return { sessionId, messages, results, modelUsage, initTools }
 }
 
 function toolResultText(content: unknown): string {
@@ -494,6 +501,13 @@ export function buildTokenLedger(stdout: string, otlpLogs: readonly unknown[]): 
   const sessionId = stream.sessionId ?? ''
   const events = otelEvents(otlpLogs)
   const fail = (status: TokenLedgerFailureCode, detail: string): TokenLedger => ({ sessionId, status, detail, calls: [], tools: [], costs: [] })
+
+  // ── SC-011 : l'init n'expose que les outils autorises (l'exposition seule
+  //    change le contexte, donc le cout, meme sans appel) ──
+  const exposed = [...new Set(stream.initTools.flat().filter((t) => !KNOWN_TOOLS.has(t)))]
+  if (exposed.length > 0) {
+    return fail('outils_exposes', `system/init expose ${String(exposed.length)} outil(s) hors ${[...KNOWN_TOOLS].join(', ')} : ${exposed.slice(0, 8).join(', ')}`)
+  }
 
   // ── api_request, dans l'ordre `event.sequence` (rang, sous-agents compris) ──
   const apiRequests: ApiRequest[] = []

@@ -179,6 +179,14 @@ The token breakdown of the main study showed B reading its acceptance tests abou
 - Sessions are persisted in the bench's own Claude config directory (`claude.config_dir`), which is a protected path for the agents.
 - Budgets are unchanged: TEST keeps at most a third of the turns and time, IMPLEMENT and repairs get what is left. Per-call usage is recorded even if the CLI reports session totals on resume (`usage_was_cumulative`: exact input usage from the call's own requests, deltas for output, cost and turns). `scb-atdd doctor --probe-resume` (2 short calls) checks this CLI's behaviour before the study.
 
+## Official evaluation time limit (harness fix, 2026-11-15, during the QA study)
+
+SlopCodeBench limits each hidden test (pytest-timeout, the problem's or checkpoint's `timeout`), not the whole evaluation. The harness used a fixed 1800 s cap on top, stricter than upstream: in the QA study, a slow but valid delivery of eve_market_tools checkpoint 3 (62 tests × 120 s allowed) was cut at 30 min, counted as an infrastructure failure and re-evaluated at every resume.
+
+- The cap is now `max(evaluation.timeout_seconds, tests × per-test limit + 600 s)`, the test count coming from the calibration: what upstream itself allows. No config value changed (the study's frozen configuration is the same); the fix is recorded through `harness_git_sha`.
+- On timeout the evaluator's whole process group gets SIGTERM (forwarded by `docker run` to the container), then SIGKILL, so no container keeps running.
+- A delivery whose official evaluation fails more than `design.max_attempts_per_checkpoint` times is censored (`INVALID_RUN`, `censored_evaluation`) instead of being retried forever.
+
 ## Still open
 
 - Optional "A-upstream" sanity control (`just-solve.jinja` verbatim), outside the primary analysis, only if quota allows.

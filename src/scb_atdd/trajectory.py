@@ -688,9 +688,18 @@ class TrajectoryRunner:
         result = self.ctx.evaluator.evaluate(adir / "snapshot", self.ctx.problem.name, name, adir / "official-eval")
         atomic_write_text(adir / "official-eval.json", json.dumps(result.to_dict(), indent=2, sort_keys=True))
         if result.status != EVAL_OK:
+            # An evaluation that keeps failing on the same delivery must not loop forever on resume.
+            entry["eval_failures"] = entry.get("eval_failures", 0) + 1
+            if entry["eval_failures"] > self.cfg.design.max_attempts_per_checkpoint:
+                self.state.transition(name, INVALID_RUN, error_kind="censored_evaluation",
+                                      detail=f"{entry['eval_failures']} failed official evaluations of the same "
+                                             f"delivery; last: {result.error_detail}")
+                raise StopRun(f"{self.ctx.key} {name}: official evaluation failed {entry['eval_failures']} times "
+                              f"({result.error_detail}); checkpoint censored, the run can resume")
             self.state.transition(name, INTERRUPTED_INFRA, error_kind=result.status, detail=result.error_detail,
                                   resume_from="evaluation")
             raise StopRun(f"{self.ctx.key} {name}: official evaluation failed: {result.error_detail}")
+        entry["eval_failures"] = 0
         self.state.transition(name, METRICS_RECORDED)
 
     # -- records ------------------------------------------------------------------

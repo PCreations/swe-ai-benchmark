@@ -238,7 +238,28 @@ def make_ledger(cfg: StudyConfig) -> UsageLedger:
 
 def make_evaluator(cfg: StudyConfig, parent_env: Mapping[str, str] | None = None) -> OfficialEvaluator:
     return OfficialEvaluator(cfg.runner_dir, cfg.problems_dir, cfg.eval_environment,
-                             timeout_seconds=cfg.evaluation.timeout_seconds, parent_env=parent_env)
+                             timeout_seconds=cfg.evaluation.timeout_seconds, parent_env=parent_env,
+                             timeout_for=lambda problem, checkpoint: upstream_evaluation_bound(cfg, problem, checkpoint))
+
+
+EVALUATION_OVERHEAD_SECONDS = 600.0
+
+
+def upstream_evaluation_bound(cfg: StudyConfig, problem: str, checkpoint: str) -> float:
+    """What SlopCodeBench itself allows an evaluation: every hidden test of the checkpoint (count from
+    the calibration) at its per-test limit (problem or checkpoint ``timeout``), plus setup overhead.
+    0 when unknown (the configured floor ``evaluation.timeout_seconds`` then applies)."""
+    import yaml
+    cal = study_dir(cfg) / "calibration" / problem / f"{checkpoint}.json"
+    try:
+        n_tests = sum((json.loads(cal.read_text()).get("total_counts") or {}).values())
+        conf = yaml.safe_load((cfg.problems_dir / problem / "config.yaml").read_text()) or {}
+    except (OSError, ValueError, yaml.YAMLError):
+        return 0.0
+    per_test = ((conf.get("checkpoints") or {}).get(checkpoint) or {}).get("timeout") or conf.get("timeout")
+    if not n_tests or not per_test:
+        return 0.0
+    return n_tests * float(per_test) + EVALUATION_OVERHEAD_SECONDS
 
 
 def run_study(cfg: StudyConfig, *, agent_factory: AgentFactory | None = None,

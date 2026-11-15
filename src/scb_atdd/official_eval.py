@@ -19,9 +19,11 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
-from collections.abc import Mapping
+import time
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -85,6 +87,29 @@ def normalize(evaluation: Mapping) -> OfficialResult:
     )
 
 
+def _run_group(argv: list[str], *, cwd: Path, env: Mapping[str, str], timeout: float,
+               grace: float = 30.0) -> subprocess.CompletedProcess:
+    """Run the evaluator in its own process group. On timeout, SIGTERM the group first: the
+    ``docker run`` client forwards it to the container (otherwise the container keeps running
+    after the evaluator is gone), then SIGKILL whatever is left."""
+    proc = subprocess.Popen(argv, cwd=cwd, env=dict(env), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            stdin=subprocess.DEVNULL, text=True, start_new_session=True)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except BaseException:
+        for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 10.0)):
+            try:
+                os.killpg(proc.pid, sig)
+            except (ProcessLookupError, PermissionError):
+                break
+            deadline = time.monotonic() + wait
+            while proc.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.2)
+        proc.communicate()
+        raise
+    return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+
+
 def _infra(detail: str) -> OfficialResult:
     return OfficialResult(EVAL_INFRA_ERROR, detail, None, None, None, None, None, None, None, None,
                           None, None, None, None)
@@ -105,13 +130,18 @@ def evaluator_env(parent: Mapping[str, str], problems_dir: Path) -> dict[str, st
 class OfficialEvaluator:
     def __init__(self, runner_dir: Path, problems_dir: Path, environment_yaml: Path, *,
                  timeout_seconds: float = 1800.0, parent_env: Mapping[str, str] | None = None,
-                 executable: Path | None = None) -> None:
+                 executable: Path | None = None,
+                 timeout_for: Callable[[str, str], float] | None = None) -> None:
+        """``timeout_seconds`` is a floor. ``timeout_for(problem, checkpoint)`` may raise it to what
+        upstream itself allows: SlopCodeBench limits each hidden test (pytest-timeout), not the whole
+        evaluation, so a slow but valid submission can legitimately need tests x per-test limit."""
         self.runner_dir = runner_dir
         self.problems_dir = problems_dir
         self.environment_yaml = environment_yaml
         self.timeout = timeout_seconds
         self.parent_env = dict(os.environ if parent_env is None else parent_env)
         self.executable = executable or runner_dir / ".venv" / "bin" / "slop-code"
+        self.timeout_for = timeout_for
 
     def check_submission(self, snapshot: Path) -> None:
         # Upstream PytestRunner._copy_tests_from_problem silently keeps an existing
@@ -139,11 +169,10 @@ class OfficialEvaluator:
                 # Hidden tests are copied into the evaluator's temp workspace: keep it under
                 # runs/ (protected from agents), never in a shared /tmp.
                 env["TMPDIR"] = tmp
-                proc = subprocess.run(argv, cwd=self.runner_dir, env=env,
-                                      capture_output=True, text=True, timeout=self.timeout,
-                                      stdin=subprocess.DEVNULL, check=False)
+                limit = max(self.timeout, self.timeout_for(problem, checkpoint) if self.timeout_for else 0.0)
+                proc = _run_group(argv, cwd=self.runner_dir, env=env, timeout=limit)
             except subprocess.TimeoutExpired:
-                return _infra(f"official evaluation exceeded {self.timeout}s")
+                return _infra(f"official evaluation exceeded {limit:.0f}s")
             except OSError as exc:
                 return _infra(f"cannot start evaluator: {exc}")
         out_dir.mkdir(parents=True, exist_ok=True)

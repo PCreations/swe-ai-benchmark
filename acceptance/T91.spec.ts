@@ -162,7 +162,11 @@
  *
  * 7. OUTILS. `--allowedTools` de TOUTE session du candidat (tous bras, livraison
  *    et correction) = la liste d'avant T90 (`Read,Grep,Glob,Edit,Write,Bash`)
- *    plus `Task`, chaque outil une fois. Rien d'autre ne change dans l'argv.
+ *    plus `Task`, chaque outil une fois. EVOLUTION TRACEE SC-011 : toute session
+ *    porte aussi `--tools` EXACTEMENT une fois, avec EXACTEMENT la meme chaine
+ *    que la valeur de `--allowedTools` (meme liste, meme ordre) : sans lui, la
+ *    CLI expose au candidat bien plus que ces sept outils (Monitor, WebFetch,
+ *    CronCreate...). Rien d'autre ne change dans l'argv.
  *
  * 8. MEMOIRE (tous bras). Avant chaque session (livraison et correction), le
  *    banc ecrit `"autoMemoryEnabled": false` a la RACINE de
@@ -215,7 +219,9 @@
  *        lancee) ; les messages de la livraison P2 tiennent dans 1500 octets et
  *        sont exactement ceux de II.5 (prefixe maximal) ; aucun demarrage de
  *        `candidate.mjs` de cet espace pendant un hook.
- *   A3 — Toute session : `--allowedTools` = liste d'avant T90 + `Task`. Bras B :
+ *   A3 — Toute session : `--allowedTools` = liste d'avant T90 + `Task`, et
+ *        `--tools` une fois, de valeur identique a celle de `--allowedTools`
+ *        (SC-011). Bras B :
  *        `.claude/settings.json` present au demarrage de chaque session, au
  *        meme texte pour les trois, hook declare la et seulement la, script hors
  *        de l'espace ; aucun commit de l'espace ne contient `.claude/` ;
@@ -1007,6 +1013,10 @@ describe('T91 — le hook qui execute les tests hors du contexte du candidat, l 
         const valeurs = x.argv.flatMap((v, k) => (v === '--allowedTools' ? [x.argv[k + 1] ?? ''] : []));
         const outils = i >= 0 ? (x.argv[i + 1] ?? '').split(',') : [];
         if (valeurs.length !== 1 || rendu([...outils].sort()) !== rendu(attendus)) defauts.push(`${cle(x)} : --allowedTools ${rendu(valeurs)}, attendu une fois la liste ${rendu(attendus)} (Task ajoute a la liste d'avant T90)`);
+        // SC-011 : `--tools` restreint REELLEMENT l'ensemble des outils exposes ;
+        // une fois, a la meme chaine que `--allowedTools`.
+        const valeursTools = x.argv.flatMap((v, k) => (v === '--tools' ? [x.argv[k + 1] ?? null] : []));
+        if (valeursTools.length !== 1 || valeurs.length !== 1 || valeursTools[0] !== valeurs[0]) defauts.push(`${cle(x)} : --tools ${rendu(valeursTools)}, attendu une fois la valeur de --allowedTools ${rendu(valeurs)} (SC-011)`);
       }
       // ── .claude/settings.json du bras B ──
       const B = s.parBras.B;

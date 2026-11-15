@@ -65,6 +65,14 @@
 //                                    jetons de sortie de plus que la somme des api_request ;
 //   outil_inconnu                  — le tool_use `pannes.outil_inconnu` s'appelle `WebFetch`
 //                                    (flux et OTEL) : outil hors liste REELLEMENT EXECUTE.
+//   outils_exposes                 — (SC-011) l'evenement system/init annonce, en plus des outils
+//                                    exposes, `Monitor`, sans qu'aucun tool_use ne l'appelle.
+//
+// OUTILS EXPOSES PAR L'INIT (SC-011), comme la vraie CLI : FAIT REEL (passage court F-PLATFORM-NET,
+// `claude` 2.1.323, session 54d07a5f) : avec `--allowedTools Read,Grep,Glob,Edit,Write,Bash,Task` et
+// SANS `--tools`, l'init annonce les 27 outils de OUTILS_EXPOSES_SANS_TOOLS ; `--allowedTools` ne
+// fait que pre-autoriser. `--tools <liste>` restreint l'ensemble : l'init annonce alors exactement
+// les noms de la liste (separes par des virgules).
 //
 // APPELS REJETES PAR LA CLI COMME OUTIL INEXISTANT (II.6 de acceptance/T90.spec.ts). FAIT REEL
 // (premier passage F-PLATFORM-NET, `claude` 2.1.323) : un tool_use `bash` (minuscules) n'a PAS ete
@@ -106,6 +114,16 @@ export const CANDIDAT_REFERENCE = nodePath.resolve(ICI, '..', 'candidates', 'f-p
 const POSTEUR = nodePath.join(ICI, 't90-otlp-post.mjs');
 export const VERSION_CLI = '2.1.323';
 export const OUTILS_CONNUS = ['Read', 'Grep', 'Glob', 'Edit', 'Write', 'Bash', 'Task'];
+/** SC-011 : `tools` de l'init reel (2.1.323) sans `--tools`, dans l'ordre de la CLI. */
+export const OUTILS_EXPOSES_SANS_TOOLS = ['Task', 'Bash', 'CronCreate', 'CronDelete', 'CronList', 'DesignSync', 'Edit', 'EnterWorktree', 'ExitWorktree', 'Glob', 'Grep', 'ListAgents', 'Monitor', 'NotebookEdit', 'PushNotification', 'Read', 'RemoteTrigger', 'ReportFindings', 'ScheduleWakeup', 'SendMessage', 'Skill', 'TaskStop', 'ToolSearch', 'WebFetch', 'WebSearch', 'Workflow', 'Write'];
+
+/** SC-011 : les outils qu'annonce l'init selon l'argv recu, panne `outils_exposes` appliquee. */
+export function outilsDeLInit(argv, panne) {
+  const i = argv.indexOf('--tools');
+  const base = i >= 0 && i + 1 < argv.length ? argv[i + 1].split(',').map((t) => t.trim()).filter((t) => t !== '') : [...OUTILS_EXPOSES_SANS_TOOLS];
+  if (panne === 'outils_exposes' && !base.includes('Monitor')) base.push('Monitor');
+  return base;
+}
 
 const nn = (n) => String(n).padStart(2, '0');
 const sha = (s) => createHash('sha256').update(s, 'utf8').digest('hex');
@@ -203,7 +221,7 @@ function agentDe(plan, cleAgent) {
 }
 
 /** Les lignes stream-json de la session. */
-function lignesDuFlux(plan, sessionId, cwd, modelUsage) {
+function lignesDuFlux(plan, sessionId, cwd, modelUsage, outilsInit) {
   const L = [];
   const uuid = () => randomUUID();
   L.push({
@@ -211,7 +229,7 @@ function lignesDuFlux(plan, sessionId, cwd, modelUsage) {
     subtype: 'init',
     cwd,
     session_id: sessionId,
-    tools: ['Task', 'Bash', 'Glob', 'Grep', 'Read', 'Edit', 'Write'],
+    tools: outilsInit,
     mcp_servers: [],
     model: plan.modele_principal,
     permissionMode: 'dontAsk',
@@ -566,7 +584,7 @@ export function deriver({ cwd, fs, path }) {
   let genre;
   if (format === 'stream-json') {
     genre = 'stream-json';
-    stdout = `${lignesDuFlux(plan, sessionId, cwd, modelUsage).map((l) => JSON.stringify(l)).join('\n')}\n`;
+    stdout = `${lignesDuFlux(plan, sessionId, cwd, modelUsage, outilsDeLInit(argv, panne)).map((l) => JSON.stringify(l)).join('\n')}\n`;
   } else {
     genre = format === null ? 'texte' : format;
     const totaux = { input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 };

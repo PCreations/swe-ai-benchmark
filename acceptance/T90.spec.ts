@@ -164,6 +164,9 @@
  *    n'a pas d'`api_request` → `api_request_manquant` ; sinon un `tool_use`
  *    EXECUTE (tout `tool_use` qui n'est pas un appel rejete de II.6) porte un nom
  *    hors {Read, Grep, Glob, Edit, Write, Bash, Task} → `outil_inconnu` ;
+ *    (SC-011) un evenement system/init du flux annonce dans `tools` un nom hors
+ *    de cette liste → `outils_exposes` (meme sans aucun appel a cet outil :
+ *    l'exposition seule change le contexte du candidat, donc son cout) ;
  *    sinon la somme des `api_request` differe de `modelUsage` sur un compte d'un
  *    modele → `somme_differente_de_model_usage`. Alors : `status` = ce code,
  *    raw_stream et raw_otel conserves, AUCUNE ligne dans les trois autres tables
@@ -245,6 +248,11 @@
  *        (resultat en erreur ORDINAIRE) devient WebFetch, outil hors liste
  *        REELLEMENT EXECUTE (tool_decision et tool_result OTEL), a cote des trois
  *        appels rejetes.
+ *   P5 : plan A1, une periode, panne outils_exposes (SC-011) : l'evenement
+ *        system/init annonce `Monitor` en plus des outils exposes, sans
+ *        qu'aucun tool_use ne l'appelle. Le faux, comme la CLI 2.1.323, annonce
+ *        dans l'init les 27 outils de la CLI si l'argv ne porte pas `--tools`,
+ *        et exactement la liste de `--tools` sinon.
  *
  *   A1 — E1 sort 0 ; chaque session a recu `stream-json --verbose`, son
  *        collecteur a accepte tous les envois ; `status` 'reconcilie' ; ses
@@ -327,13 +335,19 @@
  *        tables ; les trois codes sont distincts. P4 : les memes controles avec
  *        le code `outil_inconnu` — un outil hors liste EXECUTE echoue toujours,
  *        meme a cote d'appels rejetes (II.6) et meme si son resultat est en
- *        erreur. Puis, pour TOUTES les sessions (E1-E4, P1-P4) : argv = argv enregistre sans T90 pour sa
+ *        erreur. Puis, pour TOUTES les sessions (E1-E4, P1-P5) : argv = argv enregistre sans T90 pour sa
  *        periode, a la valeur de `--output-format` et a `--verbose` pres,
  *        avec `stream-json` et un seul `--verbose` (EVOLUTION TRACEE PAR
  *        ADR-027 decision 5 / T91 : la valeur de `--allowedTools` est comparee
  *        apres retrait d'UNE occurrence de `Task`, que T91 ajoute a la liste
  *        explicite des outils de toute session ; c'est la seule difference
- *        admise en plus, un second `Task` ou tout autre outil reste un ecart) ;
+ *        admise en plus, un second `Task` ou tout autre outil reste un ecart ;
+ *        EVOLUTION TRACEE SC-011 : l'argv porte en plus `--tools` EXACTEMENT
+ *        une fois, de valeur EXACTEMENT celle de `--allowedTools` de la meme
+ *        session, retire avant comparaison ; absent, double, ou d'une autre
+ *        valeur, c'est un ecart) ; l'init du flux de toute session hors P5
+ *        n'annonce aucun outil hors des sept (SC-011) ; P5 : les controles de
+ *        P1-P3 avec le code `outils_exposes`, distinct des trois autres ;
  *        environnement = EXACTEMENT
  *        celui de la liste blanche de T78 sur l'environnement de `bench
  *        pilot-conduct` (noms ET empreintes des valeurs), plus TMPDIR, TMP,
@@ -390,7 +404,9 @@ const BUILD_TIMEOUT_MS = 600_000;
 const CATEGORIES = ['Read', 'Grep', 'Glob', 'Edit', 'Write', 'Bash:tests', 'Bash:serveur', 'Bash:autre', 'Task:Explore', 'Task:autre', 'texte'] as const;
 type Categorie = (typeof CATEGORIES)[number];
 const CODES = ['api_request_manquant', 'somme_differente_de_model_usage', 'outil_inconnu'] as const;
-type Code = (typeof CODES)[number];
+/** SC-011 : quatrieme code nomme, distinct des trois de CODES. */
+const CODE_OUTILS_EXPOSES = 'outils_exposes';
+type Code = (typeof CODES)[number] | typeof CODE_OUTILS_EXPOSES;
 const STATUT_REUSSI = 'reconcilie';
 const VARIABLES_PROPRES_A_LA_SESSION = ['TMPDIR', 'TMP', 'TEMP', 'CLAUDE_CONFIG_DIR'];
 const T_LEDGER = 'bench_token_ledger';
@@ -915,6 +931,7 @@ const EXECUTIONS: { etiquette: string; plan: string; periodes: number; panne: Co
   { etiquette: 'E3', plan: PLAN_A1, periodes: 1, panne: '', volumineux: true },
   { etiquette: 'E4', plan: PLAN_REJETS, periodes: 1, panne: '' },
   { etiquette: 'P4', plan: PLAN_REJETS, periodes: 1, panne: 'outil_inconnu' },
+  { etiquette: 'P5', plan: PLAN_A1, periodes: 1, panne: CODE_OUTILS_EXPOSES },
 ];
 
 /** III.E3 : le plan A1 aux resultats agrandis (VOLUMINEUX_A1), ecrit dans `dir`. */
@@ -1294,6 +1311,20 @@ function preconditionsVolumineuses(x: SessionJournal): string[] {
   return p;
 }
 
+/** SC-011 : les `tools` du premier evenement system/init du flux stream-json, ou null. */
+function outilsDeLInitDuFlux(stdout: string): string[] | null {
+  for (const l of stdout.split('\n')) {
+    if (l.trim() === '') continue;
+    try {
+      const o = JSON.parse(l) as Json;
+      if (o.type === 'system' && o.subtype === 'init') return Array.isArray(o.tools) ? (o.tools as unknown[]).map(String) : null;
+    } catch {
+      /* ligne non JSON : ignoree */
+    }
+  }
+  return null;
+}
+
 function sessionsDe(s: Scenario, run: string): SessionJournal[] {
   return s.sessions.filter((x) => x.run === run);
 }
@@ -1497,6 +1528,52 @@ describe('T90 — le grand livre des jetons de chaque session du candidat', () =
         }
       }
 
+      // ── 1 ter. P5 (SC-011) : un outil hors liste EXPOSE par l'init, jamais appele ──
+      {
+        const ex = s.executions.P5 as Execution;
+        if (ex === undefined) defauts.push('P5 : execution absente');
+        else {
+          if (ex.exit === 0) defauts.push(`P5 (${CODE_OUTILS_EXPOSES}) : pilot-conduct sort 0 malgre Monitor annonce par l'init (${resume(ex)})`);
+          if (!`${ex.stdout}\n${ex.stderr}`.includes(CODE_OUTILS_EXPOSES)) defauts.push(`P5 : l'echec n'est pas nomme ${CODE_OUTILS_EXPOSES} sur la sortie de pilot-conduct (${resume(ex)})`);
+        }
+        const t = tables(s.bases.P5 as string);
+        if (t.sessions === null) defauts.push(`P5 : table ${T_SESSIONS} absente (donnees brutes non conservees)`);
+        if (sessionsDe(s, 'P5').length === 0) defauts.push('P5 : aucune session');
+        for (const x of sessionsDe(s, 'P5')) {
+          const init = outilsDeLInitDuFlux(x.stdout);
+          if (init === null || !init.includes('Monitor')) defauts.push(`${cle(x)} : PRECONDITION l'init du flux n'annonce pas Monitor (${rendu(init)})`);
+          const st = deLaSession(t.sessions, x.session_id);
+          if (st.length !== 1) {
+            defauts.push(`${cle(x)} : ${String(st.length)} ligne(s) dans ${T_SESSIONS}, attendu 1`);
+            continue;
+          }
+          const r = st[0] as Json;
+          if (r.status !== CODE_OUTILS_EXPOSES) defauts.push(`${cle(x)} : statut ${rendu(r.status)}, attendu ${rendu(CODE_OUTILS_EXPOSES)} (Monitor annonce par system/init, SC-011)`);
+          if (CODES.includes(r.status as (typeof CODES)[number])) defauts.push(`${cle(x)} : le code ${rendu(r.status)} n'est pas distinct des trois autres`);
+          if (r.raw_stream !== x.stdout) defauts.push(`${cle(x)} : raw_stream n'est pas le stdout de la session (sha256 ${x.stdout_sha256.slice(0, 12)})`);
+          const bruts = Array.isArray(r.raw_otel) ? (r.raw_otel as unknown[]).map(canonique) : typeof r.raw_otel === 'string' ? ((): string[] => { try { const v = JSON.parse(r.raw_otel) as unknown; return Array.isArray(v) ? v.map(canonique) : []; } catch { return []; } })() : [];
+          const postes = x.otel.envois.filter((e) => e.chemin === '/v1/logs');
+          if (postes.length === 0) defauts.push(`${cle(x)} : aucun corps /v1/logs POSTe par la session (telemetrie absente)`);
+          const perdus = postes.filter((e) => !bruts.includes(canonique(e.corps)));
+          if (perdus.length > 0) defauts.push(`${cle(x)} : ${String(perdus.length)}/${String(postes.length)} corps OTLP /v1/logs POSTe(s) absent(s) de raw_otel`);
+          for (const [nom, l] of [[T_LEDGER, t.ledger], [T_OUTILS, t.outils], [T_COUTS, t.couts]] as const) {
+            const n = deLaSession(l, x.session_id).length;
+            if (n > 0) defauts.push(`${cle(x)} (${CODE_OUTILS_EXPOSES}) : ${String(n)} ligne(s) silencieuse(s) dans ${nom}`);
+          }
+        }
+      }
+
+      // ── 1 quater. SC-011 : hors P5, l'init de toute session n'expose que les sept outils ──
+      for (const x of s.sessions) {
+        if (x.run === 'P5') continue;
+        const init = outilsDeLInitDuFlux(x.stdout);
+        if (init === null) defauts.push(`${cle(x)} : aucun evenement system/init dans le flux`);
+        else {
+          const hors = init.filter((o) => !OUTILS_AUTORISES.includes(o));
+          if (hors.length > 0) defauts.push(`${cle(x)} : l'init expose ${String(hors.length)} outil(s) hors liste (${court(rendu(hors), 200)}) : --tools absent ou different (SC-011)`);
+        }
+      }
+
       // ── 2. argv et environnement de TOUTES les sessions ──
       if (!s.listeBlanche.ok) defauts.push(s.listeBlanche.raison);
       const liste = s.listeBlanche.ok ? s.listeBlanche.elements : [];
@@ -1523,13 +1600,29 @@ describe('T90 — le grand livre des jetons de chaque session du candidat', () =
         }
         return out;
       };
+      // EVOLUTION TRACEE SC-011 : `--tools` une fois, valeur = celle de
+      // `--allowedTools` de la meme session ; retire avant comparaison.
+      const sansTools = (argv: string[], et: string): string[] => {
+        const iT = argv.flatMap((v, k) => (v === '--tools' ? [k] : []));
+        const allowed = argv.flatMap((v, k) => (v === '--allowedTools' ? [argv[k + 1] ?? null] : []));
+        const k = iT[0];
+        if (iT.length !== 1 || k === undefined || k + 1 >= argv.length) {
+          defauts.push(`${et} : ${String(iT.length)} occurrence(s) de --tools avec valeur, attendu exactement 1 (SC-011)`);
+          return argv;
+        }
+        if (allowed.length !== 1 || argv[k + 1] !== allowed[0]) {
+          defauts.push(`${et} : --tools ${rendu(argv[k + 1])} n'est pas la valeur de --allowedTools ${rendu(allowed)} (SC-011)`);
+          return argv;
+        }
+        return [...argv.slice(0, k), ...argv.slice(k + 2)];
+      };
       for (const x of s.sessions) {
         const et = cle(x);
         // argv
         const ref = reference.argv_par_periode[String(x.periode)];
         if (ref === undefined) defauts.push(`${et} : aucun argv de reference sans T90 pour la periode ${String(x.periode)}`);
         else {
-          const a = normaliser(x.argv);
+          const a = normaliser(sansTools(x.argv, et));
           const b = normaliser(ref);
           if (rendu(a) !== rendu(b)) {
             let i = 0;

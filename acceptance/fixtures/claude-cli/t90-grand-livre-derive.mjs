@@ -64,7 +64,23 @@
 //   somme_differente_de_model_usage — modelUsage du modele principal porte `pannes.ecart_sortie`
 //                                    jetons de sortie de plus que la somme des api_request ;
 //   outil_inconnu                  — le tool_use `pannes.outil_inconnu` s'appelle `WebFetch`
-//                                    (flux et OTEL).
+//                                    (flux et OTEL) : outil hors liste REELLEMENT EXECUTE.
+//
+// APPELS REJETES PAR LA CLI COMME OUTIL INEXISTANT (II.6 de acceptance/T90.spec.ts). FAIT REEL
+// (premier passage F-PLATFORM-NET, `claude` 2.1.323) : un tool_use `bash` (minuscules) n'a PAS ete
+// execute ; la CLI a rendu le bloc
+//   {"type":"tool_result","content":"<tool_use_error>Error: No such tool available: bash. Tool names
+//    are case-sensitive: call Bash instead.</tool_use_error>","is_error":true,"tool_use_id":...}
+// et la session a continue. Un bloc `tool_use` du plan marque `rejete: true` est rejoue ainsi : son
+// resultat (etape `resultat` marquee `rejete: true`) a pour contenu `messageDeRejet(nom)` (avec
+// l'indice « Tool names are case-sensitive: call <Outil> instead. » quand le nom ne differe d'un
+// outil connu que par la casse, sans indice sinon, comme les deux formes que porte le binaire de la
+// CLI), `is_error: true`, et pour taille (`octets` du plan effectif) les octets UTF-8 de ce message.
+// OTEL : AUCUN evenement d'outil pour cet appel, ni tool_decision ni tool_result. Le binaire de la
+// CLI 2.1.323 est du bytecode : seules ses chaines sont lisibles (`No such tool available`,
+// `Tool names are case-sensitive: call `, `tool_not_found`, `NO_SUCH_TOOL`), pas le chemin d'export
+// OTEL ; le faux prend donc le cas le plus strict pour l'appariement (rien cote OTEL). L'api_request
+// de l'appel emetteur, lui, est emis normalement.
 //
 // CODE : `candidate.mjs` importe le candidat de reference de T74 (fidele) : chaque periode passe.
 //
@@ -116,6 +132,13 @@ export function contenuDeResultat(cle, octets) {
   return s.slice(0, octets);
 }
 
+/** Le tool_result que la CLI 2.1.323 rend pour un outil inexistant (II.6). */
+export function messageDeRejet(nom) {
+  const connu = OUTILS_CONNUS.find((o) => o.toLowerCase() === String(nom).toLowerCase());
+  const indice = connu !== undefined && connu !== nom ? `. Tool names are case-sensitive: call ${connu} instead.` : '';
+  return `<tool_use_error>Error: No such tool available: ${nom}${indice}</tool_use_error>`;
+}
+
 /** Valeur de l'argument qui suit `drapeau` dans l'argv, ou null. */
 function valeurDe(argv, drapeau) {
   const i = argv.indexOf(drapeau);
@@ -125,6 +148,8 @@ function valeurDe(argv, drapeau) {
 /** Le plan effectif : identifiants suffixes, panne appliquee. */
 export function planEffectif(plan, suffixe, panne) {
   const sx = (id) => (id === null || id === undefined ? id : `${id}_${suffixe}`);
+  const nomDe = new Map();
+  for (const e of plan.etapes) for (const b of e.appel?.blocs ?? []) if (b.type === 'tool_use') nomDe.set(b.id, b.name);
   const agents = {};
   for (const [k, a] of Object.entries(plan.agents ?? {})) agents[k] = { ...a, agent_id: sx(a.agent_id), parent_tool_use_id: sx(a.parent_tool_use_id) };
   const etapes = plan.etapes.map((e) => {
@@ -145,7 +170,10 @@ export function planEffectif(plan, suffixe, panne) {
         },
       };
     }
-    return { resultat: { ...e.resultat, tool_use_id: sx(e.resultat.tool_use_id) } };
+    const r = e.resultat;
+    // II.6 : la taille du resultat d'un appel rejete est celle du message d'erreur de la CLI.
+    const octets = r.rejete === true ? Buffer.byteLength(messageDeRejet(nomDe.get(r.tool_use_id)), 'utf8') : r.octets;
+    return { resultat: { ...r, octets, tool_use_id: sx(r.tool_use_id) } };
   });
   return { ...plan, agents, etapes };
 }
@@ -217,7 +245,7 @@ function lignesDuFlux(plan, sessionId, cwd, modelUsage) {
         let bloc;
         if (b.type === 'tool_use') {
           bloc = { type: 'tool_use', id: b.id, name: b.name, input: b.input };
-          outilDe.set(b.id, { name: b.name, parent });
+          outilDe.set(b.id, { name: b.name, parent, rejete: b.rejete === true });
         } else if (b.type === 'thinking') bloc = { type: 'thinking', thinking: b.thinking, signature: 'c2lnbmF0dXJlLWZhdXNzZQ==' };
         else bloc = { type: 'text', text: b.text };
         L.push({
@@ -233,7 +261,14 @@ function lignesDuFlux(plan, sessionId, cwd, modelUsage) {
       const o = outilDe.get(r.tool_use_id);
       L.push({
         type: 'user',
-        message: { role: 'user', content: [{ tool_use_id: r.tool_use_id, type: 'tool_result', content: contenuDeResultat(r.tool_use_id, r.octets), is_error: r.is_error === true }] },
+        message: {
+          role: 'user',
+          content: [
+            r.rejete === true
+              ? { type: 'tool_result', content: messageDeRejet(o === undefined ? '' : o.name), is_error: true, tool_use_id: r.tool_use_id }
+              : { tool_use_id: r.tool_use_id, type: 'tool_result', content: contenuDeResultat(r.tool_use_id, r.octets), is_error: r.is_error === true },
+          ],
+        },
         parent_tool_use_id: o === undefined ? null : o.parent,
         session_id: sessionId,
         uuid: uuid(),
@@ -327,12 +362,15 @@ function enregistrementsOtel(plan, sessionId, panne) {
       }
       for (const b of a.blocs) {
         if (b.type !== 'tool_use') continue;
-        emetteur.set(b.id, { request_id: a.request_id, name: b.name, agentAttr });
+        emetteur.set(b.id, { request_id: a.request_id, name: b.name, agentAttr, rejete: b.rejete === true });
+        // II.6 : un appel rejete par la CLI n'emet aucun evenement OTEL d'outil.
+        if (b.rejete === true) continue;
         evt('tool_decision', [s('tool_name', b.name), s('tool_use_id', b.id), s('request_id', a.request_id), s('decision', 'accept'), s('source', 'config'), ...agentAttr]);
       }
     } else {
       const r = e.resultat;
       const o = emetteur.get(r.tool_use_id);
+      if (o.rejete === true || r.rejete === true) continue;
       evt('tool_result', [
         s('tool_name', o.name),
         s('tool_use_id', r.tool_use_id),

@@ -109,7 +109,9 @@
  *        `tool_decision` / `tool_result`), tool_name, category (II.3),
  *        input_size_bytes (II.4), result_size_bytes (`tool_result_size_bytes`),
  *        duration_ms (`duration_ms` de `tool_result`), success (booleen,
- *        `success` de `tool_result`) ;
+ *        `success` de `tool_result`), rejected (booleen, colonne a declarer :
+ *        true pour un appel rejete par la CLI de II.6, false pour tout autre
+ *        tool_use ; les autres colonnes d'un appel rejete sont fixees en II.6) ;
  *    - `bench_token_ledger_costs` — au plus une ligne par categorie (absente =
  *      zeros) : session_id, category, input_tokens, direct_output_tokens,
  *      direct_cache_creation_tokens, persistence_cache_read_tokens (II.4).
@@ -129,7 +131,8 @@
  *      Bash:autre   — tout autre Bash ;
  *      Task:Explore — `input.subagent_type` === 'Explore' ; Task:autre sinon ;
  *      texte        — sortie des appels sans outil, et ce que II.4 y renvoie.
- *    Tout autre nom d'outil est INCONNU (II.5).
+ *    Tout autre nom d'outil EXECUTE est INCONNU (II.5) ; un appel rejete par la
+ *    CLI comme outil inexistant suit II.6.
  *
  * 4. VENTILATION (en jetons, par session ; agent = contexte : l'agent principal
  *    et chaque sous-agent ont le leur ; un sous-agent est ventile comme tout
@@ -158,13 +161,49 @@
  *      `modelUsage` (tous modeles).
  *
  * 5. ECHECS NOMMES (A3). La session est en echec si : un `message.id` du flux
- *    n'a pas d'`api_request` → `api_request_manquant` ; sinon un `tool_use` porte
- *    un nom hors {Read, Grep, Glob, Edit, Write, Bash, Task} → `outil_inconnu` ;
+ *    n'a pas d'`api_request` → `api_request_manquant` ; sinon un `tool_use`
+ *    EXECUTE (tout `tool_use` qui n'est pas un appel rejete de II.6) porte un nom
+ *    hors {Read, Grep, Glob, Edit, Write, Bash, Task} → `outil_inconnu` ;
  *    sinon la somme des `api_request` differe de `modelUsage` sur un compte d'un
  *    modele → `somme_differente_de_model_usage`. Alors : `status` = ce code,
  *    raw_stream et raw_otel conserves, AUCUNE ligne dans les trois autres tables
  *    pour cette session, et la periode echoue (`bench pilot-conduct` sort non
  *    nul) en citant le code sur sa sortie ou son erreur standard.
+ *
+ * 6. APPELS REJETES PAR LA CLI COMME OUTIL INEXISTANT. FAIT REEL (premier
+ *    passage F-PLATFORM-NET, `claude` 2.1.323) : une session a emis un
+ *    `tool_use` `"name": "bash"` (minuscules), input `{command: …}` ; la CLI ne
+ *    l'a PAS execute, le bloc `tool_result` suivant etait
+ *      {"type":"tool_result","content":"<tool_use_error>Error: No such tool
+ *       available: bash. Tool names are case-sensitive: call Bash
+ *       instead.</tool_use_error>","is_error":true,"tool_use_id":…}
+ *    et le candidat a continue normalement ; le grand livre l'a classe
+ *    `outil_inconnu` et la periode a echoue. Un tel appel n'est PAS un echec.
+ *    RECONNAISSANCE : un `tool_use` dont le bloc `tool_result` du flux a
+ *    `is_error: true` et un contenu contenant `No such tool available`. OTEL :
+ *    la CLI 2.1.323 est du bytecode, son chemin d'export n'est pas lisible ; le
+ *    faux n'emet pour cet appel AUCUN evenement d'outil (ni `tool_decision`, ni
+ *    `tool_result`), le cas le plus strict : rien de cet appel ne peut etre lu
+ *    dans OTEL, hors l'`api_request` de son appel emetteur. Alors :
+ *    - CATEGORIE : celle de l'outil autorise (II.3) dont le nom egale le sien
+ *      sans tenir compte de la casse, avec son input (`bash` → Bash, classe
+ *      selon `input.command` : ici `Bash:autre` ; `read` → Read) ; sans
+ *      correspondance (`frobnicate`), `texte` ;
+ *    - LIGNE de `bench_token_ledger_tools` : tool_use_id ; request_id = celui
+ *      de son appel EMETTEUR (l'`api_request` apparie au `message.id` qui porte
+ *      le bloc, II.2) ; tool_name = le nom TEL QU'EMIS (`bash`) ; category
+ *      ci-dessus ; input_size_bytes (II.4) ; result_size_bytes = octets UTF-8 du
+ *      contenu de son `tool_result` dans le flux ; duration_ms NULL ; success
+ *      false ; rejected = true ;
+ *    - VENTILATION (II.4) comme tout outil, dans sa categorie : part de la
+ *      sortie de son appel emetteur au prorata de la taille de son appel ; son
+ *      resultat est recu par son agent a la place de son `tool_result` dans le
+ *      flux (avant l'appel suivant de cet agent), pese result_size_bytes dans
+ *      le cache ecrit de cet appel suivant, puis reste present (cache lu). La
+ *      reconciliation de II.4 reste EXACTE (Σ = modelUsage).
+ *    Un outil hors liste EXECUTE (son `tool_result` est ordinaire, meme en
+ *    erreur, et OTEL porte son `tool_decision` / `tool_result`) reste
+ *    `outil_inconnu` (II.5).
  *
  * Aucun export n'est impose : la suite n'observe que le processus et la base.
  *
@@ -178,8 +217,9 @@
  * process.env recouvert par la cle `env` de `$CLAUDE_CONFIG_DIR/settings.json`,
  * comme la CLI — porte la telemetrie de II.1, POSTe en deux lots avant la fin
  * du processus ; le journal enregistre settings.json tel que lu au lancement et
- * la provenance de chaque variable de telemetrie). Plans de session :
- * t90-session-a1.json, t90-session-a2.json. F-PLATFORM, un clone, un bras,
+ * la provenance de chaque variable de telemetrie ; un `tool_use` marque
+ * `rejete` est rejoue comme la CLI rejette un outil inexistant, II.6). Plans de
+ * session : t90-session-a1.json, t90-session-a2.json, t90-session-rejets.json. F-PLATFORM, un clone, un bras,
  * une repetition, chaque execution dans SA base et SON seau :
  *   E1 : plan A1, deux periodes (deux sessions) ;
  *   E2 : plan A2, une periode ;
@@ -196,6 +236,15 @@
  *        argument de `psql -c`, que Linux borne a 128 Kio par chaine). Les
  *        comptes de jetons sont ceux de A1 : la session reste exactement
  *        reconciliable.
+ *   E4 : plan REJETS (t90-session-rejets.json), une periode : trois appels
+ *        rejetes par la CLI (II.6) — `bash` `ls -la src` (→ Bash:autre), `read`
+ *        (→ Read), `frobnicate` (→ texte) — parmi des outils executes (Read,
+ *        Grep, Bash `npm test` en erreur ordinaire) ; aucun evenement OTEL
+ *        d'outil pour les trois rejetes ;
+ *   P4 : plan REJETS, une periode, panne outil_inconnu : le Bash `npm test`
+ *        (resultat en erreur ORDINAIRE) devient WebFetch, outil hors liste
+ *        REELLEMENT EXECUTE (tool_decision et tool_result OTEL), a cote des trois
+ *        appels rejetes.
  *
  *   A1 — E1 sort 0 ; chaque session a recu `stream-json --verbose`, son
  *        collecteur a accepte tous les envois ; `status` 'reconcilie' ; ses
@@ -244,11 +293,41 @@
  *        Edit 3×60, Write 3×20, Bash:tests 2×900, Bash:serveur 15, Bash:autre
  *        45, texte 5000+5000×5+3000+2000 = 35000. ENTREE : 3+2+4+1+2+1+2+1+5+1+3
  *        = 25 → texte.
+ *        Puis E4 (appels rejetes, II.6) : sort 0, `status` 'reconcilie' (un
+ *        `outil_inconnu` ici est l'echec que II.6 supprime), les memes controles
+ *        de grand livre et d'outils, PLUS la colonne `rejected` (true pour b0, r0,
+ *        f0, false pour les autres), duration_ms NULL et success false pour les
+ *        rejetes, result_size_bytes = octets du message de la CLI, request_id de
+ *        l'appel emetteur sans OTEL ; et la table des couts egale A LA LIGNE a :
+ *
+ *          categorie     entree  sortie  cache ecrit  cache lu (persistance)
+ *          Read               0     223          715       1333
+ *          Grep               0      66          492        492
+ *          Bash:tests         0     120          900          0
+ *          Bash:autre         0     139           82        164
+ *          texte              8     172         4061      12061
+ *          (autres)           0       0            0          0
+ *          total              8     720         6250      14050  (= modelUsage)
+ *
+ *        Calcul a la main (tailles d'appel b0 24, rd 28, r0 29, f0 40, gr 31,
+ *        t1 44 ; resultats rejetes = message de la CLI : b0 `bash` 119 octets,
+ *        r0 `read` 119, f0 `frobnicate` 74 ; rd 900, gr 600, t1 2400) :
+ *        SORTIE — R1 301 sur b0:rd = 24:28 → 139/162 ; R2 211 sur r0:f0:gr =
+ *        29:40:31 → 61/84/66 (restes 19, 40, 41) ; R3 120 → t1 ; R4 88 → texte.
+ *        CACHE ECRIT — R1 4000 → texte ; R2 700 sur b0:rd = 119:900 → 82/618 ;
+ *        R3 650 sur r0:f0:gr = 119:74:600 → 97/61/492 ; R4 900 → t(t1)=900.
+ *        CACHE LU — R2 4000 (rien de present) → texte ; R3 4700 : b0 82, rd 618,
+ *        texte 4000 ; R4 5350 : b0 82, rd 618, r0 97, f0 61 (texte), gr 492,
+ *        texte 4000. D'ou Read 618×2+97, Bash:autre 2×82, texte
+ *        4000×3+61 = 12061, f0 (texte) 84 en sortie et 61 en cache ecrit.
+ *        ENTREE : 3+2+1+2 = 8 → texte.
  *   A3 — P1, P2, P3 : sortie non nulle citant le code ; `status` = le code ;
  *        raw_stream = stdout de la session ; raw_otel contient chaque corps
  *        /v1/logs POSTe ; aucune ligne de la session dans les trois autres
- *        tables ; les trois codes sont distincts. Puis, pour TOUTES les
- *        sessions (E1, E2, P1-P3) : argv = argv enregistre sans T90 pour sa
+ *        tables ; les trois codes sont distincts. P4 : les memes controles avec
+ *        le code `outil_inconnu` — un outil hors liste EXECUTE echoue toujours,
+ *        meme a cote d'appels rejetes (II.6) et meme si son resultat est en
+ *        erreur. Puis, pour TOUTES les sessions (E1-E4, P1-P4) : argv = argv enregistre sans T90 pour sa
  *        periode, a la valeur de `--output-format` et a `--verbose` pres,
  *        avec `stream-json` et un seul `--verbose` (EVOLUTION TRACEE PAR
  *        ADR-027 decision 5 / T91 : la valeur de `--allowedTools` est comparee
@@ -281,6 +360,12 @@
  *   - (A1) La session E3 a bien recu le plan volumineux (tailles de resultats
  *     du plan effectif) et son stdout journalise depasse 3 Mio, dont au moins
  *     une ligne de plus de 128 Kio (sinon le controle E2BIG serait creux).
+ *   - (A2, II.6) Le plan REJETS contient un `bash`, un `read` et un `frobnicate`
+ *     rejetes, et au moins un outil execute ; le flux de E4 porte pour chacun le
+ *     `tool_result` d'erreur EXACT de la CLI, et son OTEL aucun evenement d'outil
+ *     a leur `tool_use_id` (sinon II.6 serait lisible dans OTEL et le cas
+ *     creux) ; la panne de P4 est appliquee (WebFetch execute, avec son
+ *     `tool_result` OTEL, resultat en erreur ordinaire).
  *
  * ─────────────────────────────────────────────────────────────────────── V
  * CE QUE CETTE SUITE NE PROUVE PAS
@@ -329,6 +414,36 @@ const VENTILATION_A2: Record<Categorie, Comptes> = {
   texte: { entree: 25, sortie: 890, cache_ecrit: 10000, cache_lu: 35000 },
 };
 const MODEL_USAGE_A2: Comptes = { entree: 25, sortie: 2803, cache_ecrit: 12160, cache_lu: 40300 };
+
+/** III.A2 (E4, II.6) — la ventilation du plan REJETS calculee A LA MAIN (voir l'en-tete). */
+const ZERO: Comptes = { entree: 0, sortie: 0, cache_ecrit: 0, cache_lu: 0 };
+const VENTILATION_REJETS: Record<Categorie, Comptes> = {
+  Read: { entree: 0, sortie: 223, cache_ecrit: 715, cache_lu: 1333 },
+  Grep: { entree: 0, sortie: 66, cache_ecrit: 492, cache_lu: 492 },
+  Glob: ZERO,
+  Edit: ZERO,
+  Write: ZERO,
+  'Bash:tests': { entree: 0, sortie: 120, cache_ecrit: 900, cache_lu: 0 },
+  'Bash:serveur': ZERO,
+  'Bash:autre': { entree: 0, sortie: 139, cache_ecrit: 82, cache_lu: 164 },
+  'Task:Explore': ZERO,
+  'Task:autre': ZERO,
+  texte: { entree: 8, sortie: 172, cache_ecrit: 4061, cache_lu: 12061 },
+};
+const MODEL_USAGE_REJETS: Comptes = { entree: 8, sortie: 720, cache_ecrit: 6250, cache_lu: 14050 };
+/** II.6 : les appels du plan REJETS que la CLI rejette (id avant suffixe -> nom emis, categorie). */
+const REJETS_ATTENDUS: Record<string, { nom: string; categorie: Categorie }> = {
+  toolu_r_b0: { nom: 'bash', categorie: 'Bash:autre' },
+  toolu_r_r0: { nom: 'read', categorie: 'Read' },
+  toolu_r_f0: { nom: 'frobnicate', categorie: 'texte' },
+};
+/** II.6 : le tool_result exact de la CLI 2.1.323 pour un outil inexistant. */
+const OUTILS_AUTORISES = ['Read', 'Grep', 'Glob', 'Edit', 'Write', 'Bash', 'Task'];
+function messageDeRejet(nom: string): string {
+  const connu = OUTILS_AUTORISES.find((o) => o.toLowerCase() === nom.toLowerCase());
+  const indice = connu !== undefined && connu !== nom ? `. Tool names are case-sensitive: call ${connu} instead.` : '';
+  return `<tool_use_error>Error: No such tool available: ${nom}${indice}</tool_use_error>`;
+}
 
 /** III.E3 — resultats d'outils agrandis du plan A1 (octets) : stdout de la session > 3 Mio. */
 const VOLUMINEUX_A1: Record<string, number> = {
@@ -575,6 +690,7 @@ const MODULE_DE_DERIVATION = path.join(FIXTURES, 't90-grand-livre-derive.mjs');
 const POSTEUR_OTLP = path.join(FIXTURES, 't90-otlp-post.mjs');
 const PLAN_A1 = path.join(FIXTURES, 't90-session-a1.json');
 const PLAN_A2 = path.join(FIXTURES, 't90-session-a2.json');
+const PLAN_REJETS = path.join(FIXTURES, 't90-session-rejets.json');
 const ARGV_SANS_T90 = path.join(FIXTURES, 't90-argv-sans-t90.json');
 const CANDIDAT_REFERENCE = path.join(REPO, 'acceptance', 'fixtures', 'candidates', 'f-platform-reference-candidate.mjs');
 const MANIFESTE_T76 = path.join(REPO, 'acceptance', 'fixtures', 'pilot-longitudinal', 'manifest-t76-claude-cli-f-platform-two-arms.json');
@@ -673,6 +789,8 @@ interface Bloc {
   name?: string;
   input?: Json;
   categorie?: Categorie | null;
+  /** II.6 : appel rejete par la CLI comme outil inexistant. */
+  rejete?: boolean;
 }
 interface Appel {
   cle: string;
@@ -691,7 +809,9 @@ interface Resultat {
   tool_use_id: string;
   octets: number;
   is_error: boolean;
-  duree_ms: number;
+  /** null pour un appel rejete (II.6 : aucun tool_result OTEL). */
+  duree_ms: number | null;
+  rejete?: boolean;
 }
 interface Plan {
   modele_principal: string;
@@ -793,6 +913,8 @@ const EXECUTIONS: { etiquette: string; plan: string; periodes: number; panne: Co
   { etiquette: 'P2', plan: PLAN_A1, periodes: 1, panne: 'somme_differente_de_model_usage' },
   { etiquette: 'P3', plan: PLAN_A1, periodes: 1, panne: 'outil_inconnu' },
   { etiquette: 'E3', plan: PLAN_A1, periodes: 1, panne: '', volumineux: true },
+  { etiquette: 'E4', plan: PLAN_REJETS, periodes: 1, panne: '' },
+  { etiquette: 'P4', plan: PLAN_REJETS, periodes: 1, panne: 'outil_inconnu' },
 ];
 
 /** III.E3 : le plan A1 aux resultats agrandis (VOLUMINEUX_A1), ecrit dans `dir`. */
@@ -860,11 +982,92 @@ function preconditionsStatiques(): string[] {
   }
   const manquantes = CATEGORIES.filter((c) => !cats.has(c));
   if (manquantes.length > 0) p.push(`PRECONDITION plan A2 : categories non couvertes ${rendu(manquantes)}`);
+  // II.6 : le plan REJETS.
+  const rj = JSON.parse(fs.readFileSync(PLAN_REJETS, 'utf8')) as Plan;
+  const tusR = appelsDe(rj).flatMap((a) => a.blocs.filter((b) => b.type === 'tool_use'));
+  const rejetes = tusR.filter((b) => b.rejete === true);
+  const vusRejets = Object.fromEntries(rejetes.map((b) => [String(b.id), { nom: b.name, categorie: b.categorie }]));
+  if (canonique(vusRejets) !== canonique(REJETS_ATTENDUS)) p.push(`PRECONDITION plan REJETS : appels rejetes ${rendu(vusRejets)}, attendu ${rendu(REJETS_ATTENDUS)}`);
+  if (!tusR.some((b) => b.rejete !== true)) p.push('PRECONDITION plan REJETS : aucun outil execute');
+  const resR = new Map(resultatsDe(rj).map((r) => [r.tool_use_id, r]));
+  for (const b of rejetes) {
+    const r = resR.get(String(b.id));
+    if (r === undefined || r.rejete !== true || r.is_error !== true || r.duree_ms !== null) p.push(`PRECONDITION plan REJETS : resultat de ${String(b.id)} non marque rejete, is_error, duree null (${rendu(r)})`);
+  }
+  const cible = rj.pannes.outil_inconnu;
+  const blocCible = tusR.find((b) => b.id === cible);
+  if (cible === undefined || blocCible === undefined || blocCible.rejete === true || resR.get(cible)?.is_error !== true) p.push(`PRECONDITION plan REJETS : la panne outil_inconnu doit viser un outil EXECUTE au resultat en erreur ordinaire (${rendu(cible)})`);
+  return p;
+}
+
+/** OTEL de la session : enregistrements de log `claude_code.<nom>` (attributs a plat). */
+function evenementsOtel(x: SessionJournal): { nom: string; attrs: Record<string, unknown> }[] {
+  const out: { nom: string; attrs: Record<string, unknown> }[] = [];
+  for (const e of x.otel.envois) {
+    if (e.chemin !== '/v1/logs') continue;
+    const rl = Array.isArray(e.corps.resourceLogs) ? (e.corps.resourceLogs as unknown[]) : [];
+    for (const r of rl) {
+      const sl = estObjet(r) && Array.isArray(r.scopeLogs) ? (r.scopeLogs as unknown[]) : [];
+      for (const sc of sl) {
+        const recs = estObjet(sc) && Array.isArray(sc.logRecords) ? (sc.logRecords as unknown[]) : [];
+        for (const rec of recs) {
+          if (!estObjet(rec)) continue;
+          const corps = estObjet(rec.body) ? rec.body.stringValue : undefined;
+          const attrs: Record<string, unknown> = {};
+          for (const a of Array.isArray(rec.attributes) ? (rec.attributes as unknown[]) : []) {
+            if (!estObjet(a) || typeof a.key !== 'string' || !estObjet(a.value)) continue;
+            attrs[a.key] = a.value.stringValue ?? a.value.intValue ?? a.value.doubleValue ?? a.value.boolValue;
+          }
+          out.push({ nom: typeof corps === 'string' ? corps.replace(/^claude_code\./, '') : '', attrs });
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/** IV (A2, II.6) : le flux porte le tool_result d'erreur exact de la CLI, OTEL rien pour les rejetes. */
+function preconditionsDeRejets(x: SessionJournal): string[] {
+  const p: string[] = [];
+  const blocs = appelsDe(x.plan_effectif).flatMap((a) => a.blocs.filter((b) => b.type === 'tool_use'));
+  const rejetes = blocs.filter((b) => b.rejete === true);
+  if (rejetes.length !== Object.keys(REJETS_ATTENDUS).length) p.push(`PRECONDITION ${cle(x)} : ${String(rejetes.length)} appel(s) rejete(s) dans le plan effectif, attendu ${String(Object.keys(REJETS_ATTENDUS).length)}`);
+  if (x.format !== 'stream-json') return p;
+  const resultatsDuFlux = new Map<string, Json>();
+  for (const l of x.stdout.split('\n')) {
+    if (l.trim() === '') continue;
+    let v: unknown;
+    try {
+      v = JSON.parse(l) as unknown;
+    } catch {
+      continue;
+    }
+    if (!estObjet(v) || v.type !== 'user' || !estObjet(v.message) || !Array.isArray(v.message.content)) continue;
+    for (const c of v.message.content as unknown[]) if (estObjet(c) && c.type === 'tool_result' && typeof c.tool_use_id === 'string') resultatsDuFlux.set(c.tool_use_id, c);
+  }
+  const otel = evenementsOtel(x);
+  const resultats = new Map(resultatsDe(x.plan_effectif).map((r) => [r.tool_use_id, r]));
+  for (const b of rejetes) {
+    const id = String(b.id);
+    const c = resultatsDuFlux.get(id);
+    const attendu = messageDeRejet(String(b.name));
+    if (c === undefined || c.is_error !== true || c.content !== attendu) p.push(`PRECONDITION ${cle(x)} : tool_result de l'appel rejete ${id} (${String(b.name)}) ${court(rendu(c), 300)} au lieu de {content: ${rendu(attendu)}, is_error: true}`);
+    if (resultats.get(id)?.octets !== Buffer.byteLength(attendu, 'utf8')) p.push(`PRECONDITION ${cle(x)} : taille du resultat rejete ${id} ${rendu(resultats.get(id)?.octets)} au lieu de ${String(Buffer.byteLength(attendu, 'utf8'))} (octets du message de la CLI)`);
+    const vus = otel.filter((e) => e.attrs.tool_use_id === id).map((e) => e.nom);
+    if (vus.length > 0) p.push(`PRECONDITION ${cle(x)} : OTEL porte ${rendu(vus)} pour l'appel rejete ${id} (aucun evenement d'outil attendu, II.6)`);
+  }
+  if (x.run === 'P4') {
+    const wf = blocs.find((b) => b.name === 'WebFetch');
+    const id = String(wf?.id);
+    const c = resultatsDuFlux.get(id);
+    if (wf === undefined || c === undefined || c.is_error !== true || String(c.content).includes('No such tool available')) p.push(`PRECONDITION ${cle(x)} : WebFetch execute sans resultat en erreur ordinaire dans le flux (${court(rendu(c), 200)})`);
+    if (x.otel.actif && !otel.some((e) => e.nom === 'tool_result' && e.attrs.tool_use_id === id)) p.push(`PRECONDITION ${cle(x)} : aucun tool_result OTEL pour le WebFetch execute ${id}`);
+  }
   return p;
 }
 
 async function construireScenario(): Promise<Scenario> {
-  for (const f of [MANIFESTE_T76, MODULE_DE_DERIVATION, POSTEUR_OTLP, PLAN_A1, PLAN_A2, ARGV_SANS_T90, CANDIDAT_REFERENCE, CLAUDE_FIXTURE_BIN]) {
+  for (const f of [MANIFESTE_T76, MODULE_DE_DERIVATION, POSTEUR_OTLP, PLAN_A1, PLAN_A2, PLAN_REJETS, ARGV_SANS_T90, CANDIDAT_REFERENCE, CLAUDE_FIXTURE_BIN]) {
     exige(fs.existsSync(f), `fixture-presente-${path.basename(f)}`, `FIXTURE-ABSENTE : ${f}`);
   }
   const preconditions = preconditionsStatiques();
@@ -910,6 +1113,7 @@ async function construireScenario(): Promise<Scenario> {
   for (const s of sessions) {
     const pe = s.plan_effectif;
     if (s.panne === 'outil_inconnu' && !appelsDe(pe).some((a) => a.blocs.some((b) => b.name === 'WebFetch'))) preconditions.push(`PRECONDITION ${cle(s)} : panne outil_inconnu non appliquee`);
+    if (s.run === 'E4' || s.run === 'P4') preconditions.push(...preconditionsDeRejets(s));
   }
   const erreurs = fs.existsSync(path.join(etat, 'derive-log', 'errors.log')) ? fs.readFileSync(path.join(etat, 'derive-log', 'errors.log'), 'utf8') : '';
   if (erreurs !== '') preconditions.push(`PRECONDITION module de derivation en erreur : ${court(erreurs, 800)}`);
@@ -945,7 +1149,7 @@ function defautsDeLancement(x: SessionJournal): string[] {
 }
 
 /** II.2 et II.3 : lignes du grand livre et des outils EXACTEMENT celles du plan effectif. */
-function defautsDuGrandLivre(x: SessionJournal, t: Tables): string[] {
+function defautsDuGrandLivre(x: SessionJournal, t: Tables, options: { rejets?: true } = {}): string[] {
   const d: string[] = [];
   const et = cle(x);
   if (t.ledger === null) return [`${et} : table ${T_LEDGER} absente`];
@@ -1004,6 +1208,8 @@ function defautsDuGrandLivre(x: SessionJournal, t: Tables): string[] {
       result_size_bytes: r === undefined ? null : r.octets,
       duration_ms: r === undefined ? null : r.duree_ms,
       success: r === undefined ? null : !r.is_error,
+      // II.6 : la marque des appels rejetes par la CLI (controlee sur les sessions qui en portent).
+      ...(options.rejets === true ? { rejected: b.rejete === true } : {}),
     };
     const ecarts = Object.keys(attendu).filter((k) => {
       const v = attendu[k];
@@ -1011,7 +1217,8 @@ function defautsDuGrandLivre(x: SessionJournal, t: Tables): string[] {
     });
     if (ecarts.length > 0) {
       const rattache = ecarts.includes('request_id') ? ` — rattache a ${rendu(o.request_id)} au lieu de son appel emetteur ${a.cle}` : '';
-      d.push(`${et} outil ${String(b.id)} (${String(b.name)}) : ${ecarts.map((k) => `${k} ${rendu(o[k])} au lieu de ${rendu(attendu[k])}`).join(', ')}${rattache}`);
+      const rejet = b.rejete === true ? ' — appel REJETE par la CLI (II.6)' : '';
+      d.push(`${et} outil ${String(b.id)} (${String(b.name)}) : ${ecarts.map((k) => `${k} ${rendu(o[k])} au lieu de ${rendu(attendu[k])}`).join(', ')}${rattache}${rejet}`);
     }
   }
   // Sommes par modele = modelUsage.
@@ -1181,6 +1388,41 @@ describe('T90 — le grand livre des jetons de chaque session du candidat', () =
         exige(canonique(mu) === canonique(MODEL_USAGE_A2), 'model-usage-de-la-session-a2-conforme-au-calcul-a-la-main', `PRECONDITION modelUsage de la session A2 ${rendu(mu)} != ${rendu(MODEL_USAGE_A2)}`);
       }
       defauts.push(...lignesOrphelines(s, 'E2', t));
+
+      // II.6 : E4, appels rejetes par la CLI comme outil inexistant — pas un echec.
+      const E4 = s.executions.E4 as Execution;
+      const cause = (x: Execution): string => (`${x.stdout}\n${x.stderr}`.includes('outil_inconnu') ? " — outil_inconnu sur un appel REJETE par la CLI (No such tool available), qui n'est pas un echec (II.6)" : '');
+      if (E4.exit !== 0) defauts.push(`E4 (appels rejetes) : ${resume(E4)}${cause(E4)}`);
+      const t4 = tables(s.bases.E4 as string);
+      if (t4.sessions === null) defauts.push(`E4 : table ${T_SESSIONS} absente`);
+      if (sessionsDe(s, 'E4').length === 0) defauts.push('E4 : aucune session');
+      for (const x of sessionsDe(s, 'E4')) {
+        defauts.push(...defautsDeLancement(x));
+        const st = deLaSession(t4.sessions, x.session_id);
+        if (st.length !== 1 || st[0]?.status !== STATUT_REUSSI) {
+          const inconnu = st.some((r) => r.status === 'outil_inconnu') ? ` — appels REJETES par la CLI ${rendu(Object.values(REJETS_ATTENDUS).map((r) => r.nom))} (tool_result is_error, "No such tool available") classes outil_inconnu au lieu de II.6` : '';
+          defauts.push(`${cle(x)} : statut ${rendu(st.map((r) => r.status))} dans ${T_SESSIONS}, attendu [${rendu(STATUT_REUSSI)}]${inconnu}`);
+        }
+        defauts.push(...defautsDuGrandLivre(x, t4, { rejets: true }));
+        const c = couts(x, t4);
+        defauts.push(...c.defauts);
+        if (t4.couts !== null) {
+          for (const cat of CATEGORIES) {
+            const vu = c.parCategorie.get(cat) ?? ZERO;
+            const attendu = VENTILATION_REJETS[cat];
+            if (canonique(vu) !== canonique(attendu)) {
+              defauts.push(`${cle(x)} categorie ${cat} : entree/sortie/cache ecrit (direct)/cache lu (persistance) ${rendu([vu.entree, vu.sortie, vu.cache_ecrit, vu.cache_lu])} au lieu de ${rendu([attendu.entree, attendu.sortie, attendu.cache_ecrit, attendu.cache_lu])}`);
+            }
+          }
+        }
+        defauts.push(...defautsDeFluxBrut(x, t4));
+        const mu = Object.values(x.model_usage).reduce(
+          (a, u) => ({ entree: a.entree + u.inputTokens, sortie: a.sortie + u.outputTokens, cache_ecrit: a.cache_ecrit + u.cacheCreationInputTokens, cache_lu: a.cache_lu + u.cacheReadInputTokens }),
+          { ...ZERO },
+        );
+        exige(canonique(mu) === canonique(MODEL_USAGE_REJETS), 'model-usage-de-la-session-rejets-conforme-au-calcul-a-la-main', `PRECONDITION modelUsage de la session REJETS ${rendu(mu)} != ${rendu(MODEL_USAGE_REJETS)}`);
+      }
+      defauts.push(...lignesOrphelines(s, 'E4', t4));
       aucunDefaut(defauts, 'ventilation-a2-egale-au-calcul-a-la-main-et-a-modelusage');
     },
     CASE_TIMEOUT_MS,
@@ -1225,6 +1467,35 @@ describe('T90 — le grand livre des jetons de chaque session du candidat', () =
         }
       }
       if (new Set(vusCodes).size !== 3 || !CODES.every((c) => vusCodes.includes(c))) defauts.push(`statuts des trois pannes ${rendu(vusCodes)}, attendu trois codes distincts ${rendu(CODES)}`);
+
+      // ── 1 bis. P4 : un outil hors liste EXECUTE reste outil_inconnu, a cote d'appels rejetes (II.6) ──
+      {
+        const ex = s.executions.P4 as Execution;
+        if (ex.exit === 0) defauts.push(`P4 (outil_inconnu execute parmi des appels rejetes) : pilot-conduct sort 0 malgre l'outil WebFetch execute (${resume(ex)})`);
+        if (!`${ex.stdout}\n${ex.stderr}`.includes('outil_inconnu')) defauts.push(`P4 : l'echec n'est pas nomme outil_inconnu sur la sortie de pilot-conduct (${resume(ex)})`);
+        const t = tables(s.bases.P4 as string);
+        if (t.sessions === null) defauts.push(`P4 : table ${T_SESSIONS} absente (donnees brutes non conservees)`);
+        if (sessionsDe(s, 'P4').length === 0) defauts.push('P4 : aucune session');
+        for (const x of sessionsDe(s, 'P4')) {
+          const st = deLaSession(t.sessions, x.session_id);
+          if (st.length !== 1) {
+            defauts.push(`${cle(x)} : ${String(st.length)} ligne(s) dans ${T_SESSIONS}, attendu 1`);
+            continue;
+          }
+          const r = st[0] as Json;
+          if (r.status !== 'outil_inconnu') defauts.push(`${cle(x)} : statut ${rendu(r.status)}, attendu "outil_inconnu" (WebFetch EXECUTE, tool_result ordinaire en erreur : pas un appel rejete de II.6)`);
+          if (r.raw_stream !== x.stdout) defauts.push(`${cle(x)} : raw_stream n'est pas le stdout de la session (sha256 ${x.stdout_sha256.slice(0, 12)})`);
+          const bruts = Array.isArray(r.raw_otel) ? (r.raw_otel as unknown[]).map(canonique) : typeof r.raw_otel === 'string' ? ((): string[] => { try { const v = JSON.parse(r.raw_otel) as unknown; return Array.isArray(v) ? v.map(canonique) : []; } catch { return []; } })() : [];
+          const postes = x.otel.envois.filter((e) => e.chemin === '/v1/logs');
+          if (postes.length === 0) defauts.push(`${cle(x)} : aucun corps /v1/logs POSTe par la session (telemetrie absente)`);
+          const perdus = postes.filter((e) => !bruts.includes(canonique(e.corps)));
+          if (perdus.length > 0) defauts.push(`${cle(x)} : ${String(perdus.length)}/${String(postes.length)} corps OTLP /v1/logs POSTe(s) absent(s) de raw_otel`);
+          for (const [nom, l] of [[T_LEDGER, t.ledger], [T_OUTILS, t.outils], [T_COUTS, t.couts]] as const) {
+            const n = deLaSession(l, x.session_id).length;
+            if (n > 0) defauts.push(`${cle(x)} (outil_inconnu) : ${String(n)} ligne(s) silencieuse(s) dans ${nom}`);
+          }
+        }
+      }
 
       // ── 2. argv et environnement de TOUTES les sessions ──
       if (!s.listeBlanche.ok) defauts.push(s.listeBlanche.raison);

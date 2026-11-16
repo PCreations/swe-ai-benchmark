@@ -190,3 +190,35 @@ deux passages, sur le forfait du mandant.
   `--tools` porte la meme liste, et une session dont l'init expose un outil
   hors liste echoue (`outils_exposes`). Le passage court reprend a P20 ; le
   passage de variance et l'experience tournent avec la correction.
+- 15/11/2026, passage court (hors analyse) : le conteneur a redémarré pendant
+  le passage. Ensuite :
+  - les services ont été retrouvés joignables ;
+  - les sondes ont été refaites (`bench doctor`) ;
+  - les dossiers temporaires orphelins ont été recherchés (`bench svc gc`, rien
+    supprimé) ;
+  - le passage a repris par `pilot-conduct`.
+
+  Comme prévu par la reprise (T79), un tour interrompu est rejoué et seul le
+  tour persisté compte.
+- 16/11/2026, passage court (hors analyse) : à 02:04, un lot OTEL n'est
+  jamais arrivé au collecteur (session `6cce00a0`, bras H, P7–P8). Le grand
+  livre a refusé la session (`api_request_manquant`) et la période a échoué.
+  - Cause la plus probable, non prouvée sur la vraie CLI : le collecteur
+    fermait les connexions inactives après 5 s (valeur par défaut de Node),
+    soit à peu près l'intervalle d'export de la CLI.
+  - Correction (tests 9ed31dce, implémentation c70c1d3a) :
+    - keep-alive de 10 min ;
+    - T90.A3 exige que deux lots séparés de 6 s passent par la même
+      connexion ;
+    - mutant M18.
+  - La relecture des sessions déjà réconciliées n'a trouvé aucune autre
+    perte. Le passage court a repris.
+- 16/11/2026, passage court (hors analyse, terminé à 07:37) : le hook du bras
+  H découpait le corps des heredocs en « commandes chaînées » (SC-012). Il y a
+  2264 maillons perdus sur 90 appels interceptés, jusqu'à 326 pour une
+  commande. Le message rendu au candidat citait des fragments de code comme
+  commandes à relancer.
+  - Correction SC-012 : un heredoc, corps compris, est un seul maillon, avec
+    les cas T91 b4 et b5 et le mutant M17.
+  - Le bras H du passage court reste un pilote, non comptable pour H2.
+  - Le passage de variance et l'expérience tournent avec la correction.

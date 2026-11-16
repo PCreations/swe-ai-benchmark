@@ -208,6 +208,22 @@
  *    erreur, et OTEL porte son `tool_decision` / `tool_result`) reste
  *    `outil_inconnu` (II.5).
  *
+ * 7. (numero reserve.)
+ *
+ * 8. CONNEXIONS KEEP-ALIVE DU COLLECTEUR. FAIT REEL (passage court
+ *    F-PLATFORM-NET, session 6cce00a0, 16/11/2026) : la CLI exporte ses lots
+ *    OTLP toutes les 5 s environ sur une connexion HTTP keep-alive ; deux lots
+ *    consecutifs (02:03:30 a 02:03:42, l'`api_request` de
+ *    req_011Ch5nWUweVSqHZP4jDmiuP et trois Edit) n'ont jamais atteint le
+ *    collecteur, et la session a echoue en `api_request_manquant`. Le
+ *    collecteur de session (II.1) gardait le delai d'inactivite keep-alive par
+ *    defaut de Node, 5 s : egal a l'intervalle d'export, il ferme la socket au
+ *    moment ou l'exportateur la reutilise (ECONNRESET, lot abandonne). EXIGENCE :
+ *    une connexion keep-alive restee inactive bien plus longtemps que
+ *    l'intervalle d'export (6 s ici) reste ouverte, et un envoi qui la
+ *    reutilise est recu. Le plan A2 porte `pause_keepalive_ms` : son faux
+ *    envoie ses deux lots /v1/logs sur UNE socket keep-alive, separes de 6 s.
+ *
  * Aucun export n'est impose : la suite n'observe que le processus et la base.
  *
  * ────────────────────────────────────────────────────────────────────── III
@@ -348,6 +364,10 @@
  *        valeur, c'est un ecart) ; l'init du flux de toute session hors P5
  *        n'annonce aucun outil hors des sept (SC-011) ; P5 : les controles de
  *        P1-P3 avec le code `outils_exposes`, distinct des trois autres ;
+ *        (II.8) E2 : ses deux lots /v1/logs, separes d'au moins 6 s
+ *        d'inactivite, sont tous deux acceptes, le second sur la MEME socket
+ *        que le premier (meme port local, `reusedSocket`), et tous deux sont
+ *        dans raw_otel ;
  *        environnement = EXACTEMENT
  *        celui de la liste blanche de T78 sur l'environnement de `bench
  *        pilot-conduct` (noms ET empreintes des valeurs), plus TMPDIR, TMP,
@@ -834,6 +854,8 @@ interface Plan {
   agents: Record<string, { agent_id: string; parent_tool_use_id: string; prompt: string }>;
   pannes: { api_request_manquant?: string; ecart_sortie?: number; outil_inconnu?: string };
   etapes: ({ appel: Appel } | { resultat: Resultat })[];
+  /** II.8 : pause d'inactivite entre les lots /v1/logs, envoyes sur une seule socket keep-alive. */
+  pause_keepalive_ms?: number;
 }
 interface Envoi {
   chemin: string;
@@ -841,6 +863,10 @@ interface Envoi {
   statut: number | null;
   erreur: string | null;
   corps: Json;
+  /** II.8 (plan a `pause_keepalive_ms`) : port local de la socket, reutilisation, pause observee. */
+  port_local?: number | null;
+  socket_reutilisee?: boolean;
+  attente_ms?: number;
 }
 interface SessionJournal {
   id: string;
@@ -1571,6 +1597,35 @@ describe('T90 — le grand livre des jetons de chaque session du candidat', () =
         else {
           const hors = init.filter((o) => !OUTILS_AUTORISES.includes(o));
           if (hors.length > 0) defauts.push(`${cle(x)} : l'init expose ${String(hors.length)} outil(s) hors liste (${court(rendu(hors), 200)}) : --tools absent ou different (SC-011)`);
+        }
+      }
+
+      // ── 1 quinquies. II.8 : connexion keep-alive inactive 6 s, toujours ouverte, envoi recu ──
+      {
+        const planA2 = JSON.parse(fs.readFileSync(PLAN_A2, 'utf8')) as Plan;
+        const pause = planA2.pause_keepalive_ms;
+        if (typeof pause !== 'number' || pause <= 5_000) defauts.push(`PRECONDITION II.8 : le plan A2 doit porter pause_keepalive_ms > 5000 (lu ${rendu(pause)})`);
+        const t = tables(s.bases.E2 as string);
+        const e2 = s.sessions.filter((x) => x.run === 'E2');
+        if (e2.length !== 1) defauts.push(`II.8 : ${String(e2.length)} session(s) E2, attendu 1`);
+        for (const x of e2) {
+          const postes = x.otel.envois.filter((e) => e.chemin === '/v1/logs');
+          if (postes.length !== 2) {
+            defauts.push(`${cle(x)} : ${String(postes.length)} lot(s) /v1/logs, attendu 2 (II.8)`);
+            continue;
+          }
+          const [a, b] = postes as [Envoi, Envoi];
+          if (typeof pause === 'number' && (b.attente_ms ?? 0) < pause) defauts.push(`${cle(x)} : pause observee ${rendu(b.attente_ms)} ms avant le second lot, attendu >= ${String(pause)} (faux perime ?)`);
+          for (const [k, e] of [['premier', a], ['second', b]] as const) {
+            if (e.statut === null || e.statut < 200 || e.statut >= 300) defauts.push(`${cle(x)} : ${k} lot /v1/logs refuse apres inactivite (statut ${String(e.statut)}, ${String(e.erreur)}) (II.8)`);
+          }
+          if (b.socket_reutilisee !== true || a.port_local === null || a.port_local === undefined || b.port_local !== a.port_local) {
+            defauts.push(`${cle(x)} : apres ${rendu(b.attente_ms)} ms d'inactivite, le second lot n'est pas parti sur la socket du premier (ports ${rendu(a.port_local)} puis ${rendu(b.port_local)}, reutilisee ${rendu(b.socket_reutilisee)}) : le collecteur ferme une connexion keep-alive avant l'intervalle d'export de la CLI (II.8)`);
+          }
+          const st = deLaSession(t.sessions, x.session_id)[0] as Json | undefined;
+          const bruts = st === undefined ? [] : Array.isArray(st.raw_otel) ? (st.raw_otel as unknown[]).map(canonique) : [];
+          const perdus = postes.filter((e) => !bruts.includes(canonique(e.corps)));
+          if (perdus.length > 0) defauts.push(`${cle(x)} : ${String(perdus.length)}/2 lot(s) /v1/logs absent(s) de raw_otel (II.8)`);
         }
       }
 

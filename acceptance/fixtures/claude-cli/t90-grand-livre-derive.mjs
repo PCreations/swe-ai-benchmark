@@ -455,6 +455,22 @@ function poster(url, corps, etat) {
   }
 }
 
+/** II.8 : plusieurs corps sur UNE socket keep-alive, `pause` ms d'inactivite entre deux envois. */
+function posterKeepAlive(url, corpsListe, pause, etat) {
+  const fichiers = corpsListe.map((corps) => {
+    const f = nodePath.join(etat, 'tmp-otlp', `${randomBytes(6).toString('hex')}.json`);
+    mkdirSync(nodePath.dirname(f), { recursive: true });
+    writeFileSync(f, JSON.stringify(corps));
+    return f;
+  });
+  try {
+    const out = execFileSync(process.execPath, [POSTEUR, '--keepalive', String(pause), url, ...fichiers], { encoding: 'utf8', timeout: 20_000 + pause * corpsListe.length, stdio: ['ignore', 'pipe', 'pipe'] });
+    return JSON.parse(out);
+  } catch (e) {
+    return corpsListe.map(() => ({ statut: null, erreur: `posteur en echec : ${String(e && e.message ? e.message : e)}`, port_local: null, socket_reutilisee: false, attente_ms: 0 }));
+  }
+}
+
 /** `$CLAUDE_CONFIG_DIR/settings.json` tel que lu au lancement (jamais ~/.claude). */
 export function lireReglages(env) {
   const dir = env.CLAUDE_CONFIG_DIR ?? '';
@@ -522,10 +538,13 @@ function exporterOtel(plan, sessionId, panne, modelUsage, etat, effectif) {
   out.actif = true;
   const recs = enregistrementsOtel(plan, sessionId, panne);
   const moitie = Math.ceil(recs.length / 2);
-  for (const lot of [recs.slice(0, moitie), recs.slice(moitie)]) {
-    if (lot.length === 0) continue;
-    const corps = corpsDeLogs(lot);
-    out.envois.push({ chemin: '/v1/logs', url: urlLogs, ...poster(urlLogs, corps, etat), corps });
+  const lots = [recs.slice(0, moitie), recs.slice(moitie)].filter((lot) => lot.length > 0).map(corpsDeLogs);
+  if (Number.isInteger(plan.pause_keepalive_ms) && plan.pause_keepalive_ms > 0) {
+    // II.8 : les lots partent sur UNE socket keep-alive, separes par la pause du plan.
+    const res = posterKeepAlive(urlLogs, lots, plan.pause_keepalive_ms, etat);
+    lots.forEach((corps, i) => out.envois.push({ chemin: '/v1/logs', url: urlLogs, ...res[i], corps }));
+  } else {
+    for (const corps of lots) out.envois.push({ chemin: '/v1/logs', url: urlLogs, ...poster(urlLogs, corps, etat), corps });
   }
   if ((env.OTEL_METRICS_EXPORTER ?? '').split(',').map((x) => x.trim()).includes('otlp')) {
     const urlMet = env.OTEL_EXPORTER_OTLP_METRICS_ENDPOINT ?? (base === '' ? '' : `${base.replace(/\/+$/, '')}/v1/metrics`);

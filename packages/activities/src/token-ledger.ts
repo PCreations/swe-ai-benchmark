@@ -124,6 +124,9 @@ function decodeBody(raw: Buffer, encoding: string | undefined): unknown {
   }
 }
 
+/** II.8 -- delai d'inactivite keep-alive du collecteur, bien au-dela de l'intervalle d'export. */
+const COLLECTOR_KEEPALIVE_MS = 10 * 60_000
+
 /** Collecteur OTLP HTTP/JSON sur la boucle locale, port ephemere (II.1). */
 export function openOtlpCollector(): Promise<OtlpCollector> {
   const logs: unknown[] = []
@@ -155,6 +158,12 @@ export function openOtlpCollector(): Promise<OtlpCollector> {
       inFlight -= 1
     })
   })
+  // II.8 -- la CLI exporte toutes les ~5 s sur une connexion keep-alive : le
+  // delai d'inactivite par defaut de Node (5 s) fermait la socket au moment
+  // ou l'exportateur la reutilisait (lot perdu, api_request_manquant). Le
+  // collecteur vit le temps d'une session ; close() ferme ses connexions.
+  server.keepAliveTimeout = COLLECTOR_KEEPALIVE_MS
+  server.headersTimeout = COLLECTOR_KEEPALIVE_MS + 60_000
   return new Promise((resolve, reject) => {
     server.once('error', reject)
     server.listen(0, '127.0.0.1', () => {

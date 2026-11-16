@@ -88,39 +88,81 @@ const APPELS = join(dirname(fileURLToPath(import.meta.url)), 'calls');
 const SERVICE_ENV = join(dirname(fileURLToPath(import.meta.url)), 'service-env.json');
 const octets = (s) => Buffer.byteLength(s, 'utf8');
 
-/** Maillons de la commande : decoupe sur &&, ||, ;, | et fins de ligne, hors guillemets. */
+/**
+ * Maillons de la commande : decoupe sur &&, ||, ;, | et fins de ligne, hors guillemets.
+ * SC-012 : un heredoc (<<MOT, <<'MOT', <<"MOT", <<-MOT ; pas <<<) reste dans le maillon
+ * qui l'ouvre, corps et ligne delimiteuse compris ; aucun separateur n'agit dans le corps.
+ */
+const RE_HEREDOC = /^<<(-?)[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|([^\s;&|<>()'"]+))/;
 function maillons(commande) {
   const out = [];
-  let cur = '';
+  let cur = { texte: '' };
   let q = null;
+  let ouverts = [];
+  const couper = () => {
+    out.push(cur);
+    cur = { texte: '' };
+  };
   for (let i = 0; i < commande.length; i += 1) {
     const c = commande[i];
     if (q !== null) {
-      cur += c;
+      cur.texte += c;
       if (c === q) q = null;
       continue;
     }
+    if (commande.startsWith('<<<', i)) {
+      cur.texte += '<<<';
+      i += 2;
+      continue;
+    }
+    if (commande.startsWith('<<', i)) {
+      const m = RE_HEREDOC.exec(commande.slice(i));
+      if (m !== null) {
+        const mot = m[2] !== undefined ? m[2] : m[3] !== undefined ? m[3] : m[4];
+        ouverts.push({ mot, tab: m[1] === '-', maillon: cur });
+        cur.texte += m[0];
+        i += m[0].length - 1;
+        continue;
+      }
+    }
     if (c === '"' || c === "'") {
       q = c;
-      cur += c;
+      cur.texte += c;
       continue;
     }
     const deux = commande.slice(i, i + 2);
     if (deux === '&&' || deux === '||') {
-      out.push(cur);
-      cur = '';
+      couper();
       i += 1;
       continue;
     }
-    if (c === ';' || c === '|' || c === '\n') {
-      out.push(cur);
-      cur = '';
+    if (c === '\n' && ouverts.length > 0) {
+      // Fin de la ligne d'ouverture : chaque corps, dans l'ordre, rejoint le maillon qui l'a ouvert.
+      let j = i + 1;
+      for (const h of ouverts) {
+        const corps = [];
+        while (j <= commande.length) {
+          const fin = commande.indexOf('\n', j);
+          const ligne = commande.slice(j, fin < 0 ? commande.length : fin);
+          j = fin < 0 ? commande.length + 1 : fin + 1;
+          corps.push(ligne);
+          if ((h.tab ? ligne.replace(/^\t+/, '') : ligne) === h.mot) break;
+        }
+        h.maillon.texte = h.maillon.texte.trimEnd() + '\n' + corps.join('\n');
+      }
+      ouverts = [];
+      couper();
+      i = j - 1;
       continue;
     }
-    cur += c;
+    if (c === ';' || c === '|' || c === '\n') {
+      couper();
+      continue;
+    }
+    cur.texte += c;
   }
-  out.push(cur);
-  return out.map((m) => m.trim()).filter((m) => m.length > 0);
+  couper();
+  return out.map((m) => m.texte.trim()).filter((m) => m.length > 0);
 }
 
 const desechapper = (s) => s.replace(/\\(.)/g, '$1');

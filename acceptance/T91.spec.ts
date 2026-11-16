@@ -109,7 +109,15 @@
  *
  * 3. COMMANDES RECONNUES. La commande Bash est decoupee en maillons sur `&&`,
  *    `||`, `;`, `|` et les fins de ligne (hors guillemets), chaque maillon
- *    rogne ; un maillon est une commande de tests s'il correspond a
+ *    rogne. EVOLUTION TRACEE SC-012 (ajout) : un HEREDOC (`<<MOT`, `<<'MOT'`,
+ *    `<<"MOT"`, `<<-MOT` ; pas `<<<`) ouvert hors guillemets fait partie du
+ *    maillon qui l'ouvre, CORPS COMPRIS : a la fin de la ligne d'ouverture, les
+ *    lignes suivantes jusqu'a la ligne egale au delimiteur (precedee de
+ *    tabulations pour `<<-`) sont ajoutees a ce maillon (rogne a droite),
+ *    jointes par '\n', ligne delimiteuse comprise ; aucun separateur n'agit dans le corps. Les
+ *    separateurs du reste de la ligne d'ouverture (`cat > f <<'EOF' && npm
+ *    test`) separent toujours. Un maillon est une commande de tests s'il
+ *    correspond a
  *      /\bnpm (run )?test\b|\bnode --test\b|\bnpx (vitest|jest)\b/
  *    (la regle `Bash:tests` de T90 II.3). Une commande dont AUCUN maillon n'est
  *    reconnu passe : sortie 0 sans decision `deny` (stdout vide ou JSON sans
@@ -196,7 +204,9 @@
  * durcissement de A3). Par bras, quatre sessions :
  * livraison P1 (clause P1.R8 privee : porte rouge ; suite du candidat 2/3
  * rouge ; appels `npm test`, `git status --short`, `touch … && npm test; cat
- * package.json | head -n 3`), correction de P1 (suite 3/3 verte ; `npm run
+ * package.json | head -n 3`, et depuis SC-012 deux heredocs chaines a une
+ * commande de tests : `cat > … <<'EOF'` multi-lignes puis `npm test`, et
+ * `cat > … <<-FIN && node --test …` a delimiteur tabule), correction de P1 (suite 3/3 verte ; `npm run
  * test`, `grep -c test package.json`, `node --test test/calc.test.mjs || touch
  * …`, `echo npm-test-report`), livraison P2 (suite 43 tests dont 40 rouges aux
  * noms longs ; `npx vitest run`, `ls test`, `mkdir -p … && npx jest --ci 2>&1 |
@@ -673,39 +683,78 @@ const cle = (s: SessionJournal): string => `${s.genre} (P${String(s.periode).pad
 
 /* ═══════════════════════════════════════════ le message attendu (II.3, II.5) */
 
-/** II.3 : maillons de la commande, decoupee sur &&, ||, ;, | et fins de ligne hors guillemets. */
+/**
+ * II.3 : maillons de la commande, decoupee sur &&, ||, ;, | et fins de ligne hors guillemets ;
+ * un heredoc reste, corps et ligne delimiteuse compris, dans le maillon qui l'ouvre (SC-012).
+ */
 function maillons(commande: string): string[] {
-  const out: string[] = [];
-  let cur = '';
+  const out: { texte: string }[] = [];
+  let cur: { texte: string } = { texte: '' };
   let q: string | null = null;
+  let ouverts: { mot: string; tab: boolean; maillon: { texte: string } }[] = [];
+  const couper = (): void => {
+    out.push(cur);
+    cur = { texte: '' };
+  };
   for (let i = 0; i < commande.length; i += 1) {
     const c = commande[i] as string;
     if (q !== null) {
-      cur += c;
+      cur.texte += c;
       if (c === q) q = null;
       continue;
     }
+    if (commande.startsWith('<<<', i)) {
+      cur.texte += '<<<';
+      i += 2;
+      continue;
+    }
+    if (commande.startsWith('<<', i)) {
+      const m = /^<<(-?)[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|([^\s;&|<>()'"]+))/.exec(commande.slice(i));
+      if (m !== null) {
+        ouverts.push({ mot: m[2] ?? m[3] ?? m[4] ?? '', tab: m[1] === '-', maillon: cur });
+        cur.texte += m[0];
+        i += m[0].length - 1;
+        continue;
+      }
+    }
     if (c === '"' || c === "'") {
       q = c;
-      cur += c;
+      cur.texte += c;
       continue;
     }
     const deux = commande.slice(i, i + 2);
     if (deux === '&&' || deux === '||') {
-      out.push(cur);
-      cur = '';
+      couper();
       i += 1;
       continue;
     }
-    if (c === ';' || c === '|' || c === '\n') {
-      out.push(cur);
-      cur = '';
+    if (c === '\n' && ouverts.length > 0) {
+      // fin de la ligne d'ouverture : chaque corps, dans l'ordre, rejoint le maillon qui l'a ouvert
+      let j = i + 1;
+      for (const h of ouverts) {
+        const corps: string[] = [];
+        while (j <= commande.length) {
+          const fin = commande.indexOf('\n', j);
+          const ligne = commande.slice(j, fin < 0 ? commande.length : fin);
+          j = fin < 0 ? commande.length + 1 : fin + 1;
+          corps.push(ligne);
+          if ((h.tab ? ligne.replace(/^\t+/, '') : ligne) === h.mot) break;
+        }
+        h.maillon.texte = `${h.maillon.texte.trimEnd()}\n${corps.join('\n')}`;
+      }
+      ouverts = [];
+      couper();
+      i = j - 1;
       continue;
     }
-    cur += c;
+    if (c === ';' || c === '|' || c === '\n') {
+      couper();
+      continue;
+    }
+    cur.texte += c;
   }
-  out.push(cur);
-  return out.map((m) => m.trim()).filter((m) => m.length > 0);
+  couper();
+  return out.map((m) => m.texte.trim()).filter((m) => m.length > 0);
 }
 const reconnue = (commande: string): boolean => maillons(commande).some((m) => RE_TESTS.test(m));
 
@@ -962,6 +1011,19 @@ describe('T91 — le hook qui execute les tests hors du contexte du candidat, l 
       const s = await scenario();
       exigePreconditions(s);
       const defauts: string[] = [];
+      // SC-012 : le decoupage de reference garde chaque heredoc, corps compris, dans un seul maillon (valeurs ecrites en dur).
+      for (const x of s.parBras.B.filter((y) => y.genre === 'livraison_p1')) {
+        const sx = x.session_id.slice(0, 8);
+        const attendus: Record<string, string[]> = {
+          b4: [`cat > .git/t91-heredoc-${sx}-b4 <<'EOF'\nconst a = 1; const b = a | 2;\nif (a && b) console.log("ok") || process.exit(1)\nEOF`, 'npm test'],
+          b5: [`cat > .git/t91-heredoc-${sx}-b5 <<-FIN\n\tune ligne; avec | un tube && un et\n\tFIN`, 'node --test test/calc.test.mjs'],
+        };
+        for (const [k, v] of Object.entries(attendus)) {
+          const a = x.appels.find((y) => y.cle === k);
+          if (a === undefined) defauts.push(`bras B ${cle(x)} ${k} : appel heredoc absent du journal du faux`);
+          else if (rendu(maillons(a.command)) !== rendu(v)) defauts.push(`bras B ${cle(x)} ${k} : maillons de reference ${rendu(maillons(a.command))} au lieu de ${rendu(v)}`);
+        }
+      }
       for (const x of s.parBras.B.filter(jugeParA1A2)) {
         for (const a of x.appels) {
           const et = `bras B ${cle(x)} ${a.cle} \`${a.command}\``;

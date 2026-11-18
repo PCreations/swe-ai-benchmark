@@ -144,6 +144,25 @@ de l'expérience :
 - **avec au minimum R = 10** ;
 - si la règle demande plus de 20 répétitions, le mandant est consulté.
 
+**Résultat (18/11/2026, passage de variance terminé, `bench net-analysis`
+sur `f-platform-net-var`) : R = 10.**
+
+| | valeurs (rep. 1, 2, 3) | moyenne | écart-type |
+|---|---|---|---|
+| E₁ = ln(M/T) | 0,485 ; 0,230 ; 0,295 | 0,337 | 0,133 |
+| E₂ = ln(H/M) | 0,268 ; 0,276 ; 0,323 | 0,289 | 0,030 |
+
+- Avec ces écarts-types, 80 % de puissance pour ln(1,15) (t apparié
+  bilatéral) demande 10 répétitions pour E₁ et 3 pour E₂ au seuil 0,05 ;
+  12 et 3 au seuil 0,025 (pour information). E₁ décide.
+- La puissance est estimée par simulation (40 000 tirages par point, valeur
+  critique simulée sous H0), faute de `scipy` sur la machine.
+- La règle donne 10, qui est aussi le minimum : le mandant n'a pas à être
+  consulté.
+- Coûts observés (M de jetons) : T 12,5 / 18,6 / 17,3 ; M 20,2 / 23,3 /
+  23,2 ; H 26,5 / 30,8 / 32,1, soit environ 68 M par répétition des trois
+  bras.
+
 Ordre de grandeur (ADR-027) : 50 à 80 M de jetons par répétition pour les
 trois bras, soit 0,5 à 0,8 milliard pour R = 10, plus environ 150 M pour les
 deux passages, sur le forfait du mandant.
@@ -222,3 +241,23 @@ deux passages, sur le forfait du mandant.
     les cas T91 b4 et b5 et le mutant M17.
   - Le bras H du passage court reste un pilote, non comptable pour H2.
   - Le passage de variance et l'expérience tournent avec la correction.
+- 16–18/11/2026, passage de variance (hors analyse, 9 trajectoires, terminé
+  le 18/11 à 23:06, `rc=0`) : six reprises.
+  - 16/11 vers 14:53 : la conduite s'est arrêtée sans trace (log vide, ni
+    OOM ni redémarrage). Une session candidate orpheline a commité après
+    coup ; la reprise (T79) a remis l'espace au commit de la session
+    persistée.
+  - Redémarrages de la machine le 16/11 à 23:28, le 17/11 à 01:48 et à
+    02:46, le 18/11 à 00:11 et à 05:55. À chaque fois : services relancés,
+    `bench doctor` à 0, `bench svc gc` sans erreur, reprise par
+    `pilot-conduct`.
+  - Grand livre : 262 sessions réconciliées, aucune en échec.
+- 18/11/2026, constat après le passage de variance : l'isolation entre
+  trajectoires n'est pas complète. `TMPDIR`, `TMP` et `TEMP` mènent bien au
+  dossier propre à la session (T89), mais les candidats écrivent aussi dans
+  `/tmp` en chemin littéral (`/tmp/all.log`, `/tmp/apply_p19.py`, un lien
+  `/tmp/rp/node_modules` vers un autre espace…). 339 entrées de `/tmp` ont
+  été créées ou modifiées pendant le passage, dont une partie par les
+  candidats ; une trajectoire peut donc lire ou écraser les fichiers d'une
+  autre. Le passage de variance reste hors analyse. L'expérience n'est pas
+  lancée tant que ce point n'est pas tranché par le mandant.

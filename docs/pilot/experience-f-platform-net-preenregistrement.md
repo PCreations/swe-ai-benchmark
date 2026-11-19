@@ -261,3 +261,9 @@ deux passages, sur le forfait du mandant.
   candidats ; une trajectoire peut donc lire ou écraser les fichiers d'une
   autre. Le passage de variance reste hors analyse. L'expérience n'est pas
   lancée tant que ce point n'est pas tranché par le mandant.
+- 19/11/2026, décision du mandant sur le point précédent : « /tmp privé par
+  session » (SC-013). Chaque session `claude -p` du candidat a désormais un
+  `/tmp` qui lui est propre, vide au départ et retiré après elle ; en
+  corrigeant, la signature des commits du candidat par l'orchestrateur (git
+  global de l'hôte) est aussi retirée. R = 10 est conservé. L'expérience
+  tourne avec la correction.

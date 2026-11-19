@@ -6,7 +6,7 @@
              SC-010 décidée par le mandant le 14/11/2026 ; lancement demandé
              le 15/11/2026 : « oui »)
     code : 20f3e6f0 au gel (96/96 tâches prouvées à HEAD, T90 à T95
-           comprises) ; l'expérience tourne au code de 5bbcf3f4 (SC-011,
+           comprises) ; l'expérience tourne au code de e57f33c3 (SC-011,
            keep-alive OTLP, SC-012, SC-013 : voir l'historique), prouvé à
            HEAD avant la première session
     R : 10 (règle de « Taille », passage de variance du 18/11/2026)

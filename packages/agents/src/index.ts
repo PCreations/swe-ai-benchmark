@@ -1526,22 +1526,68 @@ function privateTmpTopEntry(p: string): string | null {
   return top === undefined || top === '' || top === '.' || top === '..' ? null : top
 }
 
+/** Une entree de premier niveau du /tmp de l'hote a exposer a la session :
+ *  `deeper` quand un chemin transmis va plus bas qu'elle (c'est alors un
+ *  dossier), sinon le chemin transmis est l'entree elle-meme. */
+interface PrivateTmpEntry {
+  readonly name: string
+  readonly deeper: boolean
+}
+
 /** Les entrees de premier niveau du /tmp de l'hote que la session doit
  *  pouvoir joindre : celles des chemins que le banc lui transmet. */
-function privateTmpExposedEntries(paths: readonly string[], env: NodeJS.ProcessEnv): string[] {
+function privateTmpExposedEntries(paths: readonly string[], env: NodeJS.ProcessEnv): PrivateTmpEntry[] {
   const candidats: string[] = [...paths]
   for (const v of Object.values(env)) {
     if (typeof v !== 'string') continue
     for (const part of v.split(nodePath.delimiter)) if (part.startsWith('/')) candidats.push(part)
   }
-  const tops = new Set<string>()
+  const tops = new Map<string, boolean>()
   for (const c of candidats) {
     for (const forme of [c, realpathOrSelf(c)]) {
       const t = privateTmpTopEntry(forme)
-      if (t !== null) tops.add(t)
+      if (t === null) continue
+      const deeper = nodePath.resolve(forme) !== nodePath.join(PRIVATE_TMP_ROOT, t)
+      tops.set(t, (tops.get(t) ?? false) || deeper)
     }
   }
-  return [...tops].sort()
+  return [...tops.entries()].map(([name, deeper]) => ({ name, deeper })).sort((a, b) => (a.name < b.name ? -1 : 1))
+}
+
+/** Un chemin transmis a la session sous /tmp qui n'existe pas encore (un
+ *  fichier ou un dossier que la session doit ecrire pour l'appelant, comme
+ *  les journaux du faux `claude`) : son entree de premier niveau est creee
+ *  sur l'HOTE avant la session -- dossier si le chemin va plus bas, fichier
+ *  vide sinon -- pour pouvoir etre exposee ; elle est retiree apres la
+ *  session si elle est restee vide. Rend les entrees ainsi creees. */
+function ensurePrivateTmpEntries(entries: readonly PrivateTmpEntry[]): PrivateTmpEntry[] {
+  const created: PrivateTmpEntry[] = []
+  for (const e of entries) {
+    const host = nodePath.join(PRIVATE_TMP_ROOT, e.name)
+    if (nodeFs.existsSync(host)) continue
+    try {
+      if (e.deeper) nodeFs.mkdirSync(host)
+      else nodeFs.writeFileSync(host, '', { flag: 'wx' })
+      created.push(e)
+    } catch {
+      /* cree entre-temps, ou impossible : le script l'ignore s'il manque */
+    }
+  }
+  return created
+}
+
+function removePrivateTmpEntriesIfEmpty(created: readonly PrivateTmpEntry[]): void {
+  for (const e of created) {
+    const host = nodePath.join(PRIVATE_TMP_ROOT, e.name)
+    try {
+      const st = nodeFs.statSync(host)
+      if (st.isDirectory()) {
+        if (nodeFs.readdirSync(host).length === 0) nodeFs.rmdirSync(host)
+      } else if (st.size === 0) nodeFs.unlinkSync(host)
+    } catch {
+      /* deja retiree */
+    }
+  }
 }
 
 function realpathOrSelf(p: string): string {
@@ -1572,7 +1618,7 @@ function runClaudeProcess(
   args: readonly string[],
   cwd: string,
   env: NodeJS.ProcessEnv,
-  privateTmp?: { readonly dir: string; readonly exposed: readonly string[] },
+  privateTmp?: { readonly dir: string; readonly exposed: readonly PrivateTmpEntry[] },
 ): Promise<ClaudeProcessResult> {
   return new Promise((resolve) => {
     let settled = false
@@ -1600,7 +1646,7 @@ function runClaudeProcess(
                 privateTmp.dir,
                 cwd,
                 String(privateTmp.exposed.length),
-                ...privateTmp.exposed,
+                ...privateTmp.exposed.map((e) => e.name),
                 ...args,
               ],
               {
@@ -1900,6 +1946,7 @@ export async function launchClaudeCliPeriod(
     nodeFs.mkdirSync(privateTmp.dir, { recursive: true })
     disableCandidateCommitSigning(workspaceDir)
   }
+  const createdTmpEntries = privateTmp === undefined ? [] : ensurePrivateTmpEntries(privateTmp.exposed)
   let session: ClaudeProcessResult
   try {
     session = await runClaudeProcess(
@@ -1932,6 +1979,7 @@ export async function launchClaudeCliPeriod(
       } catch {
         /* le balayage de T89 le retire avant la session suivante */
       }
+      removePrivateTmpEntriesIfEmpty(createdTmpEntries)
     }
   }
 

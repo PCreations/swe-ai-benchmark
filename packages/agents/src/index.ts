@@ -51,7 +51,9 @@
 
 import * as http from 'node:http'
 import * as https from 'node:https'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import * as nodeFs from 'node:fs'
+import * as nodePath from 'node:path'
 import { isCentralStore } from '@bench/storage'
 import { answerCustomerQuestion } from '@bench/scenario'
 import type { ScenarioPack } from '@bench/scenario'
@@ -1309,6 +1311,11 @@ const CLAUDE_FLAG_TOOLS = '--tools'
 const REASON_AUTH_METHOD_API_KEY =
   "refus : claude auth status declare authMethod='api_key' (periode refusee avant toute session)"
 const REASON_EXIT_CODE_NON_ZERO = 'echec : code de sortie non nul de la session claude -p'
+/** SC-013 : la mise en place du /tmp propre a la session a echoue (espace de
+ *  noms de montage indisponible) -- la session n'est JAMAIS lancee sur le
+ *  /tmp de l'hote a la place. */
+const REASON_PRIVATE_TMP_UNAVAILABLE =
+  'echec : /tmp propre a la session indisponible (unshare --mount ou mount --bind a echoue) -- session non lancee'
 const REASON_UNREADABLE_OUTPUT = 'echec : sortie de la session claude -p illisible (JSON invalide)'
 const REASON_UNKNOWN_OUTPUT_SHAPE =
   "echec : sortie de la session claude -p de forme inconnue (ni 'subtype' ni 'modelUsage' exploitables)"
@@ -1450,6 +1457,101 @@ function sessionTmpEnv(dir: string): NodeJS.ProcessEnv {
   return out
 }
 
+/** SC-013 (acceptance/T89.spec.ts II.7) -- le /tmp LITTERAL de la session.
+ *
+ * La session `claude -p` du candidat tourne dans un espace de noms de montage
+ * PRIVE (`unshare --mount --propagation private`) ou `/tmp` est un dossier
+ * propre a la session, `<dossier de session>.tmp`, frere du dossier de T89 :
+ * sous l'espace de travail, hors de l'arbre suivi, cree vide par le banc et
+ * retire apres la session (et, au plus tard, par le balayage de T89 avant la
+ * session suivante). Rien de ce que la session ecrit sous `/tmp` n'atteint le
+ * /tmp de l'hote, et elle n'y voit rien de l'hote.
+ *
+ * Seules exceptions : les chemins que le banc lui transmet lui-meme (son cwd,
+ * `CLAUDE_CONFIG_DIR`, son dossier de T89, et tout chemin absolu sous `/tmp`
+ * qui figure dans une valeur de son environnement) restent joignables -- leur
+ * entree de premier niveau sous `/tmp` est remontee depuis l'hote. En
+ * production aucun ne vit sous `/tmp` ; dans les verifications, les espaces de
+ * travail et les journaux du faux `claude` y vivent.
+ *
+ * Le remontage passe par un descripteur ouvert sur le /tmp de l'hote AVANT le
+ * montage (`/proc/self/fd/3/<entree>`, sans canonicalisation), puis le cwd est
+ * rejoint par son chemin (le cwd herite designe l'ancien montage). `PWD` et
+ * `OLDPWD`, que `sh` et `cd` posent d'eux-memes, sont retires (ou rendus a leur valeur) pour
+ * que l'environnement de la session reste EXACTEMENT celui de T78/T89. Tout echec
+ * de mise en place sort en 97 avant de lancer `claude`. */
+const PRIVATE_TMP_ROOT = '/tmp'
+const PRIVATE_TMP_SETUP_FAILED_EXIT = 97
+const PRIVATE_TMP_SCRIPT = [
+  'v="$1"; c="$2"; n="$3"; shift 3',
+  `exec 3<${PRIVATE_TMP_ROOT} || exit ${String(PRIVATE_TMP_SETUP_FAILED_EXIT)}`,
+  `mount --bind "$v" ${PRIVATE_TMP_ROOT} || exit ${String(PRIVATE_TMP_SETUP_FAILED_EXIT)}`,
+  'while [ "$n" -gt 0 ]; do',
+  '  e="$1"; shift; n=$((n - 1))',
+  '  s="/proc/self/fd/3/$e"',
+  '  [ -e "$s" ] || continue',
+  `  if [ -d "$s" ]; then mkdir -p "${PRIVATE_TMP_ROOT}/$e"; else : > "${PRIVATE_TMP_ROOT}/$e"; fi || exit ${String(PRIVATE_TMP_SETUP_FAILED_EXIT)}`,
+  `  mount --no-canonicalize --bind "$s" "${PRIVATE_TMP_ROOT}/$e" || exit ${String(PRIVATE_TMP_SETUP_FAILED_EXIT)}`,
+  'done',
+  'exec 3<&-',
+  `cd "$c" || exit ${String(PRIVATE_TMP_SETUP_FAILED_EXIT)}`,
+  'if [ -n "${BENCH_PRIVATE_TMP_PWD+x}" ]; then PWD="$BENCH_PRIVATE_TMP_PWD"; export PWD; unset BENCH_PRIVATE_TMP_PWD; else unset PWD; fi',
+  'if [ -n "${BENCH_PRIVATE_TMP_OLDPWD+x}" ]; then OLDPWD="$BENCH_PRIVATE_TMP_OLDPWD"; export OLDPWD; unset BENCH_PRIVATE_TMP_OLDPWD; else unset OLDPWD; fi',
+  'exec claude "$@"',
+].join('\n')
+
+/** SC-013 -- la configuration git GLOBALE de l'hote (HOME herite, T78) signe
+ *  les commits avec l'identite et le programme de signature de
+ *  l'orchestrateur, sous /tmp : le candidat n'en herite pas. Le banc pose dans
+ *  la configuration LOCALE de l'espace (`.git/config`, hors de l'arbre suivi)
+ *  `commit.gpgsign` et `tag.gpgsign` a false ; les commits du candidat ne sont
+ *  plus signes, et ne dependent plus d'un programme du /tmp de l'hote. */
+function disableCandidateCommitSigning(workspaceDir: string): void {
+  for (const key of ['commit.gpgsign', 'tag.gpgsign']) {
+    spawnSync('git', ['config', '--local', key, 'false'], { cwd: workspaceDir, stdio: 'ignore' })
+  }
+}
+
+/** Dossier qui sert de /tmp a la session dont le dossier de T89 est `sessionTmpDir`. */
+export function privateTmpDirFor(sessionTmpDir: string): string {
+  return `${nodePath.resolve(sessionTmpDir)}.tmp`
+}
+
+/** Entree de premier niveau sous `/tmp` d'un chemin absolu, ou `null`. */
+function privateTmpTopEntry(p: string): string | null {
+  if (!nodePath.isAbsolute(p)) return null
+  const rel = nodePath.relative(PRIVATE_TMP_ROOT, nodePath.resolve(p))
+  if (rel === '' || rel.startsWith('..') || nodePath.isAbsolute(rel)) return null
+  const top = rel.split(nodePath.sep)[0]
+  return top === undefined || top === '' || top === '.' || top === '..' ? null : top
+}
+
+/** Les entrees de premier niveau du /tmp de l'hote que la session doit
+ *  pouvoir joindre : celles des chemins que le banc lui transmet. */
+function privateTmpExposedEntries(paths: readonly string[], env: NodeJS.ProcessEnv): string[] {
+  const candidats: string[] = [...paths]
+  for (const v of Object.values(env)) {
+    if (typeof v !== 'string') continue
+    for (const part of v.split(nodePath.delimiter)) if (part.startsWith('/')) candidats.push(part)
+  }
+  const tops = new Set<string>()
+  for (const c of candidats) {
+    for (const forme of [c, realpathOrSelf(c)]) {
+      const t = privateTmpTopEntry(forme)
+      if (t !== null) tops.add(t)
+    }
+  }
+  return [...tops].sort()
+}
+
+function realpathOrSelf(p: string): string {
+  try {
+    return nodeFs.realpathSync(p)
+  } catch {
+    return p
+  }
+}
+
 interface ClaudeProcessResult {
   readonly stdout: string
   readonly exitCode: number
@@ -1466,7 +1568,12 @@ interface ClaudeProcessResult {
  * processus -- aucune des quatre conditions d'A4 ne distingue un spawn
  * impossible d'un code de sortie non nul.
  */
-function runClaudeProcess(args: readonly string[], cwd: string, env: NodeJS.ProcessEnv): Promise<ClaudeProcessResult> {
+function runClaudeProcess(
+  args: readonly string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  privateTmp?: { readonly dir: string; readonly exposed: readonly string[] },
+): Promise<ClaudeProcessResult> {
   return new Promise((resolve) => {
     let settled = false
     const finish = (result: ClaudeProcessResult): void => {
@@ -1477,7 +1584,34 @@ function runClaudeProcess(args: readonly string[], cwd: string, env: NodeJS.Proc
 
     let child: ReturnType<typeof spawn>
     try {
-      child = spawn('claude', [...args], { cwd, env })
+      child =
+        privateTmp === undefined
+          ? spawn('claude', [...args], { cwd, env })
+          : spawn(
+              'unshare',
+              [
+                '--mount',
+                '--propagation',
+                'private',
+                '/bin/sh',
+                '-c',
+                PRIVATE_TMP_SCRIPT,
+                'sh',
+                privateTmp.dir,
+                cwd,
+                String(privateTmp.exposed.length),
+                ...privateTmp.exposed,
+                ...args,
+              ],
+              {
+                cwd,
+                env: {
+                  ...env,
+                  ...(env.PWD === undefined ? {} : { BENCH_PRIVATE_TMP_PWD: env.PWD }),
+                  ...(env.OLDPWD === undefined ? {} : { BENCH_PRIVATE_TMP_OLDPWD: env.OLDPWD }),
+                },
+              },
+            )
     } catch {
       finish({ stdout: '', exitCode: -1 })
       return
@@ -1749,26 +1883,60 @@ export async function launchClaudeCliPeriod(
   // `prompt`, AJOUTE par acceptance/T49.spec.ts (II.4) : litteralement
   // l'argument qui suit `-p`, omis quand `prompt` est absent -- comportement
   // de T47 inchange dans ce cas (AUCUN argument supplementaire).
-  const session = await runClaudeProcess(
-    [
-      CLAUDE_FLAG_PRINT,
-      ...(prompt !== undefined ? [prompt] : []),
-      CLAUDE_FLAG_OUTPUT_FORMAT,
-      ...(streamJson ? [CLAUDE_VALUE_OUTPUT_FORMAT_STREAM_JSON, CLAUDE_FLAG_VERBOSE] : [CLAUDE_VALUE_OUTPUT_FORMAT_JSON]),
-      CLAUDE_FLAG_NO_SESSION_PERSISTENCE,
-      CLAUDE_FLAG_PERMISSION_MODE,
-      CLAUDE_VALUE_PERMISSION_MODE_NON_INTERACTIVE,
-      CLAUDE_FLAG_ALLOWED_TOOLS,
-      CLAUDE_VALUE_ALLOWED_TOOLS,
-      CLAUDE_FLAG_TOOLS,
-      CLAUDE_VALUE_ALLOWED_TOOLS,
-      CLAUDE_FLAG_MODEL,
-      model,
-      ...(effort !== undefined ? [CLAUDE_FLAG_EFFORT, effort] : []),
-    ],
-    workspaceDir,
-    sessionEnv,
-  )
+  // SC-013 : la session tourne avec un /tmp qui lui est propre (voir
+  // PRIVATE_TMP_SCRIPT), cree vide ici et retire apres elle.
+  const privateTmp =
+    sessionTmpDir === undefined
+      ? undefined
+      : {
+          dir: privateTmpDirFor(sessionTmpDir),
+          exposed: privateTmpExposedEntries(
+            [workspaceDir, sessionTmpDir, ...(options.claudeConfigDir !== undefined ? [options.claudeConfigDir] : [])],
+            sessionEnv,
+          ),
+        }
+  if (privateTmp !== undefined) {
+    nodeFs.rmSync(privateTmp.dir, { recursive: true, force: true })
+    nodeFs.mkdirSync(privateTmp.dir, { recursive: true })
+    disableCandidateCommitSigning(workspaceDir)
+  }
+  let session: ClaudeProcessResult
+  try {
+    session = await runClaudeProcess(
+      [
+        CLAUDE_FLAG_PRINT,
+        ...(prompt !== undefined ? [prompt] : []),
+        CLAUDE_FLAG_OUTPUT_FORMAT,
+        ...(streamJson ? [CLAUDE_VALUE_OUTPUT_FORMAT_STREAM_JSON, CLAUDE_FLAG_VERBOSE] : [CLAUDE_VALUE_OUTPUT_FORMAT_JSON]),
+        CLAUDE_FLAG_NO_SESSION_PERSISTENCE,
+        CLAUDE_FLAG_PERMISSION_MODE,
+        CLAUDE_VALUE_PERMISSION_MODE_NON_INTERACTIVE,
+        CLAUDE_FLAG_ALLOWED_TOOLS,
+        CLAUDE_VALUE_ALLOWED_TOOLS,
+        CLAUDE_FLAG_TOOLS,
+        CLAUDE_VALUE_ALLOWED_TOOLS,
+        CLAUDE_FLAG_MODEL,
+        model,
+        ...(effort !== undefined ? [CLAUDE_FLAG_EFFORT, effort] : []),
+      ],
+      workspaceDir,
+      sessionEnv,
+      privateTmp,
+    )
+  } finally {
+    // Retire sur l'HOTE : les montages n'existent que dans l'espace de noms de
+    // la session, si bien que ce retrait ne traverse jamais un chemin remonte.
+    if (privateTmp !== undefined) {
+      try {
+        nodeFs.rmSync(privateTmp.dir, { recursive: true, force: true })
+      } catch {
+        /* le balayage de T89 le retire avant la session suivante */
+      }
+    }
+  }
 
+  if (privateTmp !== undefined && session.exitCode === PRIVATE_TMP_SETUP_FAILED_EXIT && session.stdout === '') {
+    return { ok: false, reason: REASON_PRIVATE_TMP_UNAVAILABLE, raw: null }
+  }
   return interpretClaudeSessionResult(session, streamJson)
 }

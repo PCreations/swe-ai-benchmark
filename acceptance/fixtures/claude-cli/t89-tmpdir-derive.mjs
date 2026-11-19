@@ -24,6 +24,10 @@
 //     commence par l'ETIQUETTE de la session `t89-<BENCH_FAKE_CLAUDE_T89_TAG>-<id8>-` et chaque
 //     contenu porte `T89-CONTENU <etiquette>` : la suite les cherche par ce prefixe dans le /tmp
 //     de l'hote et dans tous les commits du depot.
+//   - SC-013 : puis, en chemin LITTERAL `/tmp/<etiquette>-litteral.txt` et
+//     `/tmp/<etiquette>-litdossier/sous/x.txt`, comme `> /tmp/all.log` dans une commande Bash ; la
+//     relecture de ces fichiers, et la visibilite de la sentinelle de l'hote `/tmp/t89h-<tag>-sentinelle`
+//     (champ `litteraux` du journal).
 //   - Comme un vrai agent, une session qui aboutit committe elle-meme son travail (`git add -A`,
 //     `git commit`) : un dossier temporaire place dans l'arbre suivi par git y entrerait.
 //
@@ -205,6 +209,35 @@ function ecrireTemporaires(fs, path, etiquette) {
   return { racine, ecrits };
 }
 
+/** SC-013 (acceptance/T89.spec.ts II.7) : des ecritures en chemin LITTERAL `/tmp/...`, sans
+ *  passer par os.tmpdir() ni TMPDIR, comme `> /tmp/all.log` dans une commande Bash ; puis la
+ *  relecture (l'ecriture a bien eu lieu quelque part), et la visibilite, depuis la session, d'une
+ *  sentinelle que la suite pose dans le /tmp de l'hote (`/tmp/t89h-<tag>-sentinelle`). */
+export const RACINE_LITTERALE = '/tmp';
+export function nomSentinelleHote(tag) {
+  return `t89h-${tag}-sentinelle`;
+}
+function ecrireLitteraux(fs, path, etiquette, tag) {
+  const contenu = `T89-CONTENU ${etiquette} litteral\n`;
+  const f = path.join(RACINE_LITTERALE, `${etiquette}-litteral.txt`);
+  const d = path.join(RACINE_LITTERALE, `${etiquette}-litdossier`);
+  const ecrits = [];
+  let relus = false;
+  let erreur = null;
+  try {
+    fs.writeFileSync(f, contenu);
+    ecrits.push(f);
+    fs.mkdirSync(path.join(d, 'sous'), { recursive: true });
+    fs.writeFileSync(path.join(d, 'sous', 'x.txt'), contenu);
+    ecrits.push(d);
+    relus = fs.readFileSync(f, 'utf8') === contenu && fs.readFileSync(path.join(d, 'sous', 'x.txt'), 'utf8') === contenu;
+  } catch (e) {
+    erreur = String(e && e.message ? e.message : e);
+  }
+  const sentinelle_hote_visible = fs.existsSync(path.join(RACINE_LITTERALE, nomSentinelleHote(tag)));
+  return { ecrits, relus, erreur, sentinelle_hote_visible };
+}
+
 export function deriver({ prompt, cwd, fs, path }) {
   const at = Date.now();
   const etat = process.env.BENCH_FAKE_CLAUDE_T89_STATE_DIR;
@@ -265,7 +298,8 @@ export function deriver({ prompt, cwd, fs, path }) {
 
   // ── les « suites de tests » du candidat ecrivent leurs temporaires ──
   const { racine, ecrits } = ecrireTemporaires(fs, path, etiquette);
-  const ecrit = { ...photo, racine_ecrite: reel(fs, racine) ?? racine, ecrits, statut_apres_ecriture: statutPorcelaine(cwd) };
+  const litteraux = ecrireLitteraux(fs, path, etiquette, tag);
+  const ecrit = { ...photo, racine_ecrite: reel(fs, racine) ?? racine, ecrits, litteraux, statut_apres_ecriture: statutPorcelaine(cwd) };
 
   // ── issues pilotees ──
   const ctx = { pid: process.pid, at, id, periode: n, tour, run };

@@ -105,6 +105,26 @@
  *    Toutes partagent un /tmp d'hote H controle par la suite (TMPDIR, TMP et
  *    TEMP de `bench pilot-conduct`).
  *
+ * 7. EVOLUTION TRACEE SC-013 (docs/spec-conflicts/SC-013-tmp-litteral.md) : le
+ *    /tmp LITTERAL. Au passage de variance F-PLATFORM-NET, les candidats
+ *    ecrivaient aussi en chemin litteral (`> /tmp/all.log`, `/tmp/apply_p19.py`),
+ *    sans passer par TMPDIR : ces fichiers restaient dans le /tmp de l'hote,
+ *    lisibles et ecrasables par les trajectoires suivantes. Desormais, dans
+ *    chaque session `claude -p` du candidat :
+ *    - ce qu'elle ecrit sous `/tmp` n'apparait JAMAIS dans le /tmp de l'hote ;
+ *      l'ecriture reussit et se relit dans la session ;
+ *    - elle ne voit pas les entrees du /tmp de l'hote : une sentinelle que la
+ *      suite pose dans `/tmp` (`t89h-<tag>-sentinelle`, nommee par aucune
+ *      variable de la session) y est invisible ;
+ *    - ces ecritures sont, comme celles de TMPDIR, dans un dossier propre a la
+ *      session, sous l'espace de travail et hors de l'arbre suivi, vide ou
+ *      absent apres la session : au terme, aucun de leurs noms n'existe sous
+ *      la racine des espaces de travail ni dans aucun commit.
+ *    Le faux candidat (II.5) ecrit `/tmp/<etiquette>-litteral.txt` et
+ *    `/tmp/<etiquette>-litdossier/sous/x.txt`, les relit, et note s'il voit la
+ *    sentinelle (champ `litteraux` du journal). II.4 (environnement inchange)
+ *    vaut aussi : la mise en place ne doit ajouter ni retirer aucune variable.
+ *
  * ────────────────────────────────────────────────────────────────────── III
  * CE QUE CHAQUE CAS ASSERTE
  *
@@ -114,12 +134,17 @@
  *        session n'existe encore au terme ; aucun commit (`rev-list --all`) d'un
  *        espace ne contient un chemin portant l'etiquette ni un fichier portant
  *        `T89-CONTENU` ; le dossier ecrit par chaque session est vide ou absent
- *        au demarrage de la session suivante et au terme.
+ *        au demarrage de la session suivante et au terme. II.7 : chaque
+ *        session a relu ses ecritures litterales, n'a pas vu la sentinelle de
+ *        l'hote, et aucun nom litteral ne subsiste au terme (hote, racine des
+ *        espaces).
  *   A2 — toutes les sessions (G et X) : II.1, II.2 et II.4.
  *   A3 — X : les trois incidents ont eu lieu (deux echecs, un arret) ; pour
  *        chaque session en echec ou tuee, la session suivante existe et voit son
  *        dossier vide ou absent ; ce dossier l'est encore au terme ; aucun de ses
- *        chemins ecrits n'existe ; X4 sort 0.
+ *        chemins ecrits n'existe ; X4 sort 0. II.7 pour ces sessions : rien de
+ *        litteral dans le /tmp de l'hote ni, au terme, sous la racine des
+ *        espaces ; la sentinelle invisible.
  *
  * ─────────────────────────────────────────────────────────────────────── IV
  * CONTROLES NEGATIFS ET PRECONDITIONS
@@ -127,6 +152,8 @@
  *   - Chaque session a ecrit ses cinq chemins temporaires (sinon « rien ne
  *     reste » serait creux), et chaque session qui aboutit a committe elle-meme
  *     avec `git add -A` (sinon « aucun commit » serait creux).
+ *   - II.7 : chaque session a ecrit ses deux chemins litteraux (sinon « rien
+ *     dans l'hote » serait creux).
  *   - G : la session de correction existe dans chaque trajectoire (la porte a
  *     bien ete rouge a la livraison de P2).
  *   - X : la session en echec ou tuee a bien ecrit ses temporaires avant de
@@ -240,6 +267,9 @@ const ADMIN_DB = ((): string => {
 
 const BASES_CREEES: string[] = [];
 const REPERTOIRES_CREES: string[] = [];
+/** II.7 : sentinelles posees dans le /tmp de l'hote, retirees en fin de suite. */
+const SENTINELLES_CREEES: string[] = [];
+const RACINE_LITTERALE = '/tmp';
 
 function creerBase(suffixe: string): string {
   const nom = `bench_${RUN}_${suffixe}`.toLowerCase().slice(0, 60);
@@ -258,6 +288,13 @@ function repertoireJetable(prefixe: string): string {
 }
 
 afterAll(() => {
+  for (const f of SENTINELLES_CREEES) {
+    try {
+      fs.rmSync(f, { force: true });
+    } catch {
+      /* best effort */
+    }
+  }
   for (const db of BASES_CREEES) psql(ADMIN_DB, `DROP DATABASE IF EXISTS "${db}" WITH (FORCE)`);
   for (const dir of REPERTOIRES_CREES) {
     try {
@@ -578,6 +615,8 @@ interface SessionJournal {
   vu_avant: VuAvant[];
   racine_ecrite: string;
   ecrits: string[];
+  /** II.7 (SC-013) : ecritures en chemin litteral `/tmp/...`. */
+  litteraux?: { ecrits: string[]; relus: boolean; erreur: string | null; sentinelle_hote_visible: boolean };
   statut_apres_ecriture: { code: string; path: string }[] | null;
   issue: 'ok' | 'echec' | 'tuee';
   auto_commit: boolean | null;
@@ -618,6 +657,8 @@ interface Scenario {
   etatFinal: Map<string, { existe: boolean; nombre: number; entrees: string[] }>;
   /** Chemins ecrits par une session qui existent encore au terme. */
   restants: Map<string, string[]>;
+  /** II.7 : par session, les noms litteraux retrouves au terme sous la racine des espaces. */
+  litterauxRestants: Map<string, string[]>;
   listeBlanche: { ok: true; elements: string[] } | { ok: false; raison: string };
 }
 
@@ -682,6 +723,10 @@ async function construireScenario(): Promise<Scenario> {
   /** Un incident par execution au plus : son marqueur n'est pose que dans l'environnement de CETTE execution. */
   const envDe = (etiquette: string, incident: Incident): NodeJS.ProcessEnv => {
     tags[etiquette] = `${RUN}${etiquette.toLowerCase()}`;
+    // II.7 : la sentinelle de l'hote, dans le /tmp LITTERAL, nommee par aucune variable.
+    const sentinelle = path.join(RACINE_LITTERALE, `t89h-${tags[etiquette]}-sentinelle`);
+    fs.writeFileSync(sentinelle, 'T89-SENTINELLE-HOTE\n');
+    SENTINELLES_CREEES.push(sentinelle);
     const env = envFauxClaude({
       // Le /tmp d'hote controle par la suite (II.6) : sans T89, TMPDIR y passerait tel quel.
       TMPDIR: hote,
@@ -713,16 +758,20 @@ async function construireScenario(): Promise<Scenario> {
   ];
 
   const executions: Record<string, Execution> = {};
+  const racinesEspaces: string[] = [];
 
   /* ── G : deux bras, sans incident ── */
   const dbG = creerBase('g');
   const campG = `t89-g-${RUN}-${randomUUID()}`;
-  executions.G = await lancerPilotConduct('G', drapeaux(manifesteG, campG, dbG, 'G', repertoireJetable('ws-g')), envDe('G', null), null);
+  const racineG = repertoireJetable('ws-g');
+  racinesEspaces.push(racineG);
+  executions.G = await lancerPilotConduct('G', drapeaux(manifesteG, campG, dbG, 'G', racineG), envDe('G', null), null);
 
   /* ── X1..X4 : un bras, echec de livraison, echec de correction, arret, reprise ── */
   const dbX = creerBase('x');
   const campX = `t89-x-${RUN}-${randomUUID()}`;
   const racineX = repertoireJetable('ws-x');
+  racinesEspaces.push(racineX);
   executions.X1 = await lancerPilotConduct('X1', drapeaux(manifesteX, campX, dbX, 'X', racineX), envDe('X1', 'echec-livraison'), null);
   executions.X2 = await lancerPilotConduct('X2', drapeaux(manifesteX, campX, dbX, 'X', racineX), envDe('X2', 'echec-correction'), null);
   executions.X3 = await lancerPilotConduct('X3', drapeaux(manifesteX, campX, dbX, 'X', racineX), envDe('X3', 'arret'), marqueurs.arret);
@@ -739,10 +788,33 @@ async function construireScenario(): Promise<Scenario> {
     );
   }
   const racinesHote = [...new Set([hote, reel(os.tmpdir()), reel('/tmp')])];
+  // II.7 : noms litteraux qui subsistent au terme sous la racine des espaces (recherche complete,
+  // `.git` compris : c'est la que vivent les dossiers propres aux sessions).
+  const tousLesNoms: string[] = [];
+  const parcourir = (d: string): void => {
+    let entrees: fs.Dirent[] = [];
+    try {
+      entrees = fs.readdirSync(d, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entrees) {
+      const p = path.join(d, e.name);
+      tousLesNoms.push(p);
+      if (e.isDirectory() && !e.isSymbolicLink()) parcourir(p);
+    }
+  };
+  for (const r of racinesEspaces) parcourir(r);
+  const litterauxRestants = new Map<string, string[]>();
+  for (const s of sessions) {
+    const noms = [`${s.etiquette}-litteral.txt`, `${s.etiquette}-litdossier`];
+    litterauxRestants.set(s.id, tousLesNoms.filter((p) => noms.includes(path.basename(p))));
+  }
 
   /* ── preconditions (IV) ── */
   for (const s of sessions) {
     if ((s.ecrits ?? []).length !== ECRITS_PAR_SESSION) preconditions.push(`PRECONDITION ${cle(s)} : ${String((s.ecrits ?? []).length)} chemin(s) temporaire(s) ecrit(s), attendu ${String(ECRITS_PAR_SESSION)}`);
+    if ((s.litteraux?.ecrits ?? []).length !== 2 && s.litteraux?.erreur == null) preconditions.push(`PRECONDITION ${cle(s)} : ${String((s.litteraux?.ecrits ?? []).length)} chemin(s) litteral(aux) ecrit(s), attendu 2 (II.7)`);
     if (s.issue === 'ok' && s.auto_commit !== true) preconditions.push(`PRECONDITION ${cle(s)} : la session n'a pas pu committer elle-meme (controle negatif creux)`);
   }
   const erreurs = fs.existsSync(path.join(etat, 'derive-log', 'errors.log')) ? fs.readFileSync(path.join(etat, 'derive-log', 'errors.log'), 'utf8') : '';
@@ -761,6 +833,7 @@ async function construireScenario(): Promise<Scenario> {
     envs,
     etatFinal,
     restants,
+    litterauxRestants,
     listeBlanche: await chargerListeBlanche(),
   };
 }
@@ -797,6 +870,19 @@ function defautsDeNettoyage(s: Scenario, x: SessionJournal, exigerSuivante: bool
   if (fin !== undefined && fin.existe && fin.nombre > 0) d.push(`${cle(x)} : au terme, son dossier temporaire ${x.racine_ecrite} contient ${String(fin.nombre)} entree(s) ${rendu(fin.entrees.slice(0, 4))}`);
   const restants = s.restants.get(x.id) ?? [];
   if (restants.length > 0) d.push(`${cle(x)} : au terme, ${String(restants.length)} chemin(s) ecrit(s) par la session existe(nt) encore ${rendu(restants.slice(0, 3))}`);
+  return d;
+}
+
+/** II.7 (SC-013) : le /tmp litteral de la session `x`. */
+function defautsLitteraux(s: Scenario, x: SessionJournal): string[] {
+  const d: string[] = [];
+  const l = x.litteraux;
+  if (l === undefined) return [`${cle(x)} : aucun journal des ecritures litterales (II.7)`];
+  if (l.erreur !== null) d.push(`${cle(x)} : l'ecriture en chemin litteral /tmp a echoue dans la session (${l.erreur})`);
+  else if (!l.relus) d.push(`${cle(x)} : les ecritures litterales sous /tmp ne se relisent pas dans la session`);
+  if (l.sentinelle_hote_visible) d.push(`${cle(x)} : la session voit la sentinelle du /tmp de l'hote (t89h-…-sentinelle) : son /tmp est celui de l'hote`);
+  const restes = s.litterauxRestants.get(x.id) ?? [];
+  if (restes.length > 0) d.push(`${cle(x)} : au terme, ${String(restes.length)} ecriture(s) litterale(s) subsiste(nt) sous la racine des espaces ${rendu(restes.slice(0, 3))}`);
   return d;
 }
 
@@ -852,6 +938,8 @@ describe('T89 — un dossier temporaire propre a chaque session du candidat', ()
       }
       // 3. Le dossier de chaque session, vide ou absent apres la session.
       for (const x of ses) defauts.push(...defautsDeNettoyage(s, x, false));
+      // 4. II.7 (SC-013) : le /tmp litteral de chaque session.
+      for (const x of ses) defauts.push(...defautsLitteraux(s, x));
       aucunDefaut(defauts, 'aucun-temporaire-du-candidat-ne-survit-a-sa-session');
     },
     CASE_TIMEOUT_MS,
@@ -967,6 +1055,7 @@ describe('T89 — un dossier temporaire propre a chaque session du candidat', ()
         defauts.push(...defautsDeNettoyage(s, f, true));
         const fuites = fuitesHote(s, f.etiquette);
         if (fuites.length > 0) defauts.push(`${cle(f)} : temporaire(s) laisse(s) dans le /tmp de l'hote ${rendu(fuites.slice(0, 4))}`);
+        defauts.push(...defautsLitteraux(s, f));
       }
       aucunDefaut(defauts, 'dossier-vide-apres-echec-et-apres-arret');
     },

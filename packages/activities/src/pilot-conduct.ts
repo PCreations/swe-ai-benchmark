@@ -345,8 +345,15 @@ function planConductTrajectories(campaignId: string, manifest: ConductManifest):
   const plans: ConductTrajectoryPlan[] = []
   groups.forEach((group, groupIndex) => {
     for (const cloneInstanceId of group.clone_instance_ids) {
-      for (const configurationId of configurations) {
-        for (let rep = 1; rep <= repetitions; rep += 1) {
+      // Répétition À L'EXTÉRIEUR, bras à l'intérieur : T1, M1, H1, T2, M2, H2…
+      // Les bras d'une même répétition s'exécutent côte à côte dans le temps,
+      // de sorte qu'une dérive de l'environnement au fil des jours se répartit
+      // sur les bras au lieu de se confondre avec l'un d'eux. Les clés
+      // (trajectory_key, pairing_key) ne dépendent que de l'identité, jamais
+      // de la position : la reprise retrouve chaque trajectoire là où elle
+      // s'est arrêtée, quel que soit l'ordre.
+      for (let rep = 1; rep <= repetitions; rep += 1) {
+        for (const configurationId of configurations) {
           plans.push({
             trajectory_key: `${campaignId}--g${String(groupIndex)}--${cloneInstanceId}--${configurationId}--rep${String(rep)}`,
             // L'identité du PARENT reste celle du GROUPE (même règle que T39) —

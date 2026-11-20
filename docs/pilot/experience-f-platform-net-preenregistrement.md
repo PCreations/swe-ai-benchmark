@@ -288,4 +288,21 @@ deux passages, sur le forfait du mandant.
   et aucun cas ne vérifie l'ordre (son manifeste n'a qu'une répétition).
   Les preuves de la cascade restent donc périmées à HEAD jusqu'à une
   re-preuve ultérieure.
+- 20/11/2026, bascule effectuée à 18:55 UTC, à la fin de T rep4 : la
+  conduite a été arrêtée au début de la première période de T rep5 (rien de
+  persisté pour T rep5) et relancée au code de 42e4e5a3 ; elle a repris sur
+  M rep1. Arrêt volontaire, non compté parmi les reprises.
+- 20/11/2026, incident de conduite à 19:13 UTC, causé par l'orchestrateur :
+  après un redémarrage du conteneur, la procédure de reprise a été lancée
+  alors que la conduite était toujours en vie. Deux conduites ont tourné
+  1 min 10 s sur M rep1 : la seconde a remis l'espace de M rep1 sur son
+  dernier commit persisté pendant le tour de correction de P6, puis y a
+  ouvert sa propre session. La conduite d'origine s'est arrêtée seule en P7
+  (grand livre des jetons incohérent, rien de persisté pour P7). Décision du
+  mandant : « Revenir sur P6 tour 1 ». Les lignes du tour 1 de P6 et de la
+  session échouée de P7 ont été sauvegardées puis retirées (tours de porte,
+  notation de P6, grand livre), et la conduite a rejoué ce tour sur le commit
+  du tour 0 de P6, persisté avant l'incident. P1 à P5 et le tour 0 de P6 de
+  M rep1 sont inchangés. La procédure de reprise refuse désormais de relancer
+  une conduite en vie.
 

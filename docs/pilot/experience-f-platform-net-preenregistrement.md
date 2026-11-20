@@ -270,3 +270,22 @@ deux passages, sur le forfait du mandant.
   corrigeant, la signature des commits du candidat par l'orchestrateur (git
   global de l'hôte) est aussi retirée. R = 10 est conservé. L'expérience
   tourne avec la correction.
+- 20/11/2026, déviation de conduite décidée par le mandant : « Oui go on
+  bascule après T4 mais sans faire de repreuve ». Jusque-là, les
+  trajectoires s'exécutaient bras après bras (T1 à T10, puis M, puis H), si
+  bien que l'effet du bras se confondait avec le temps écoulé. Après la fin
+  de T rep4, l'ordre devient répétition après répétition, bras à
+  l'intérieur : M1, H1, M2, H2, M3, H3, puis T5, M5, H5, et ainsi de suite.
+  T rep4 terminée avant la bascule garde sa place, et M4, H4 suivent H3.
+  Les clés de trajectoire ne dépendent pas de la position, l'analyse appariée
+  par répétition n'est pas touchée, et aucune trajectoire n'est rejouée.
+  Écart résiduel rapporté : pour les répétitions 1 à 4, T s'est exécuté
+  avant M et H.
+  Le changement (deux boucles interverties dans
+  `packages/activities/src/pilot-conduct.ts`) n'est **pas re-prouvé** à
+  HEAD, à la demande du mandant : seule la suite T46 a été rejouée isolément
+  (5 cas sur 5 verts, au commit 42e4e5a3),
+  et aucun cas ne vérifie l'ordre (son manifeste n'a qu'une répétition).
+  Les preuves de la cascade restent donc périmées à HEAD jusqu'à une
+  re-preuve ultérieure.
+

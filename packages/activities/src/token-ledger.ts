@@ -251,7 +251,7 @@ function otelEvents(bodies: readonly unknown[]): OtelEvent[] {
           const bodyName = attrValue(r['body'])
           let name = typeof attrs['event.name'] === 'string' ? attrs['event.name'] : typeof bodyName === 'string' ? bodyName : ''
           if (name.startsWith('claude_code.')) name = name.slice('claude_code.'.length)
-          const seq = typeof attrs['event.sequence'] === 'number' ? attrs['event.sequence'] : Number.NaN
+          const seq = intOrNull(attrs['event.sequence']) ?? Number.NaN
           out.push({ name, seq, order, attrs })
           order += 1
         }
@@ -266,8 +266,17 @@ function otelEvents(bodies: readonly unknown[]): OtelEvent[] {
 }
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null)
-const int = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? Math.trunc(v) : 0)
-const intOrNull = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? Math.trunc(v) : null)
+/** II.2 -- un entier OTEL : nombre, ou chaine decimale (`intValue` protobuf-JSON, ou
+ *  `stringValue` comme la CLI 2.1.323 en envoie dans `tool_result`). */
+const intOrNull = (v: unknown): number | null => {
+  if (typeof v === 'number') return Number.isFinite(v) ? Math.trunc(v) : null
+  if (typeof v === 'string' && /^\s*-?\d+\s*$/.test(v)) {
+    const n = Number(v)
+    return Number.isFinite(n) ? Math.trunc(n) : null
+  }
+  return null
+}
+const int = (v: unknown): number => intOrNull(v) ?? 0
 
 /* ════════════════════════════════════════════ lecture du flux ═══════════ */
 
@@ -300,6 +309,8 @@ interface ParsedStream {
   readonly modelUsage: Record<string, unknown> | null
   /** SC-011 : `tools` de chaque evenement system/init du flux (sous-agents compris). */
   readonly initTools: string[][]
+  /** II.9 : `cwd` du premier system/init (racine du depot du candidat). */
+  readonly cwd: string | null
 }
 
 /** Le flux est-il un flux `stream-json` (une ligne `system/init`) ? */
@@ -323,6 +334,7 @@ function parseStream(stdout: string): ParsedStream {
   const byId = new Map<string, StreamMessage>()
   const results = new Map<string, StreamToolResult>()
   const initTools: string[][] = []
+  let cwd: string | null = null
   for (const line of stdout.split('\n')) {
     if (line.trim() === '') continue
     let v: Record<string, unknown>
@@ -334,6 +346,7 @@ function parseStream(stdout: string): ParsedStream {
     const type = v['type']
     if (type === 'system' && v['subtype'] === 'init') {
       if (sessionId === null) sessionId = str(v['session_id'])
+      if (cwd === null) cwd = str(v['cwd'])
       initTools.push(asArray(v['tools']).map((t) => String(t)))
     } else if (type === 'result') {
       const mu = v['modelUsage']
@@ -372,7 +385,7 @@ function parseStream(stdout: string): ParsedStream {
       }
     }
   }
-  return { sessionId, messages, results, modelUsage, initTools }
+  return { sessionId, messages, results, modelUsage, initTools, cwd }
 }
 
 function toolResultText(content: unknown): string {
@@ -424,6 +437,101 @@ export function toolCategory(name: string, input: unknown): TokenLedgerCategory 
   }
 }
 
+/* ═══════════════════════════════════ genres de Bash:autre et cibles (II.9) ══ */
+
+export const TOKEN_LEDGER_BASH_AUTRE_TABLE = 'bench_token_ledger_bash_autre'
+export const TOKEN_LEDGER_TARGETS_TABLE = 'bench_token_ledger_targets'
+export const TOKEN_LEDGER_BASH_GENRES = ['lecture', 'ecriture', 'git', 'autre'] as const
+export type TokenLedgerBashGenre = (typeof TOKEN_LEDGER_BASH_GENRES)[number]
+export const TOKEN_LEDGER_TARGETS = ['test', 'prod', 'docs', 'autre'] as const
+export type TokenLedgerTarget = (typeof TOKEN_LEDGER_TARGETS)[number]
+/** Portees de la repartition par cible : cinq categories d'outils de fichiers, deux genres Bash. */
+export const TOKEN_LEDGER_TARGET_SCOPES = ['Read', 'Grep', 'Glob', 'Edit', 'Write', 'lecture', 'ecriture'] as const
+export type TokenLedgerTargetScope = (typeof TOKEN_LEDGER_TARGET_SCOPES)[number]
+
+const BASH_NEUTRAL_REDIRECTS = [/\d*>&\d+/g, /(?:&|\d)?>{1,2}\s*\/dev\/null\b/g]
+const BASH_WRITE =
+  /<<|\bpython3?\b|\bnode\s+-e\b|\bsed\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*i|\btee\b|>|\b(?:mv|cp|rm|mkdir|touch|chmod)\b|\bnpm\s+(?:i|install)\b|\bperl\s+-pi\b/
+const BASH_GIT = /\bgit\s+(?:add|commit|stash|reset|checkout)\b/
+const BASH_READ = /\b(?:cat|sed|head|tail|grep|rg|ls|find|wc|nl|awk|less|tree|diff|jq)\b|\bgit\s+(?:diff|log|show|status|grep)\b/
+
+/** II.9 -- genre d'une commande `Bash:autre`. */
+export function bashGenre(command: string): TokenLedgerBashGenre {
+  let c = command
+  for (const r of BASH_NEUTRAL_REDIRECTS) c = c.replace(r, ' ')
+  if (BASH_WRITE.test(c)) return 'ecriture'
+  if (BASH_GIT.test(c)) return 'git'
+  if (BASH_READ.test(c)) return 'lecture'
+  return 'autre'
+}
+
+const TEST_SEGMENTS = new Set(['test', 'tests', '__tests__', 'spec'])
+
+/** II.9 -- cible d'un chemin, rendu relatif au depot du candidat (`cwd` de system/init). */
+export function pathTarget(raw: string, cwd: string | null): TokenLedgerTarget {
+  let p = raw.trim().replace(/^['"]+|['"]+$/g, '')
+  if (cwd !== null && cwd !== '') {
+    const root = cwd.replace(/\/+$/, '')
+    if (p === root) p = ''
+    else if (p.startsWith(`${root}/`)) p = p.slice(root.length + 1)
+    else if (p.startsWith('/')) return 'autre'
+  }
+  const segments = p.split('/').filter((s) => s !== '' && s !== '.')
+  const name = segments[segments.length - 1] ?? ''
+  if (segments.some((s) => TEST_SEGMENTS.has(s)) || /\.(?:test|spec)\.[^./]+$/.test(name)) return 'test'
+  if (segments[0] === 'docs' || /\.(?:md|ya?ml)$/i.test(name)) return 'docs'
+  if (/\.(?:js|mjs|cjs|ts)$/.test(name) || (name.endsWith('.json') && name !== 'package-lock.json') || segments[0] === 'src' || segments[0] === 'lib') return 'prod'
+  return 'autre'
+}
+
+/** II.9 -- cibles distinctes (test, prod, docs) des chemins nommes dans une commande ; aucune : autre. */
+export function commandTargets(command: string, cwd: string | null): TokenLedgerTarget[] {
+  const out: TokenLedgerTarget[] = []
+  for (const tok of command.match(/[\w.\-/*~@+]+/g) ?? []) {
+    if (tok.startsWith('-')) continue
+    const t = pathTarget(tok, cwd)
+    if (t !== 'autre' && !out.includes(t)) out.push(t)
+  }
+  return out.length > 0 ? out : ['autre']
+}
+
+/** II.9 -- genre (Bash:autre) et cibles d'un outil ; `name` est le nom de l'outil autorise. */
+function toolExtras(
+  name: string,
+  category: TokenLedgerCategory,
+  input: unknown,
+  cwd: string | null,
+): { genre: TokenLedgerBashGenre | null; targets: TokenLedgerTarget[] | null; scope: TokenLedgerTargetScope | null } {
+  const i = asObject(input)
+  const s = (k: string): string | null => (typeof i[k] === 'string' && i[k] !== '' ? (i[k] as string) : null)
+  const one = (p: string | null): TokenLedgerTarget[] => [p === null ? 'autre' : pathTarget(p, cwd)]
+  if (category === 'Bash:autre') {
+    const command = s('command') ?? ''
+    const genre = bashGenre(command)
+    if (genre === 'lecture' || genre === 'ecriture') return { genre, targets: commandTargets(command, cwd), scope: genre }
+    return { genre, targets: null, scope: null }
+  }
+  switch (name) {
+    case 'Read':
+    case 'Edit':
+    case 'Write':
+      return category === name ? { genre: null, targets: one(s('file_path')), scope: name } : { genre: null, targets: null, scope: null }
+    case 'Grep':
+      return category === 'Grep' ? { genre: null, targets: one(s('path')), scope: 'Grep' } : { genre: null, targets: null, scope: null }
+    case 'Glob': {
+      if (category !== 'Glob') return { genre: null, targets: null, scope: null }
+      const dir = s('path')
+      const pat = s('pattern')
+      return { genre: null, targets: one(dir !== null && pat !== null ? `${dir.replace(/\/+$/, '')}/${pat}` : dir ?? pat), scope: 'Glob' }
+    }
+    default:
+      return { genre: null, targets: null, scope: null }
+  }
+}
+
+/** Nom de l'outil autorise de meme nom sans la casse (II.6), sinon le nom tel quel. */
+const knownName = (name: string): string => [...KNOWN_TOOLS].find((k) => k.toLowerCase() === name.toLowerCase()) ?? name
+
 const inputSizeBytes = (input: unknown): number => Buffer.byteLength(JSON.stringify(input ?? {}) ?? '', 'utf8')
 
 /** II.4 -- N jetons sur des poids w_i : floor(N.w_i/W), puis un jeton de plus
@@ -472,10 +580,33 @@ export interface TokenLedgerTool {
   readonly success: boolean | null
   /** II.6 -- true pour un appel rejete par la CLI comme outil inexistant. */
   readonly rejected: boolean
+  /** II.9 -- genre d'un `Bash:autre`, null sinon. */
+  readonly bash_genre: TokenLedgerBashGenre | null
+  /** II.9 -- cibles d'un outil de lecture ou d'ecriture (ordre de premiere apparition), null sinon. */
+  readonly targets: TokenLedgerTarget[] | null
 }
 
 export interface TokenLedgerCost {
   readonly category: TokenLedgerCategory
+  readonly input_tokens: number
+  readonly direct_output_tokens: number
+  readonly direct_cache_creation_tokens: number
+  readonly persistence_cache_read_tokens: number
+}
+
+/** II.9 -- cout de `Bash:autre` d'un genre (memes composantes que TokenLedgerCost). */
+export interface TokenLedgerBashAutreCost {
+  readonly genre: TokenLedgerBashGenre
+  readonly input_tokens: number
+  readonly direct_output_tokens: number
+  readonly direct_cache_creation_tokens: number
+  readonly persistence_cache_read_tokens: number
+}
+
+/** II.9 -- cout d'une portee (categorie de fichiers ou genre Bash) sur une cible. */
+export interface TokenLedgerTargetCost {
+  readonly scope: TokenLedgerTargetScope
+  readonly target: TokenLedgerTarget
   readonly input_tokens: number
   readonly direct_output_tokens: number
   readonly direct_cache_creation_tokens: number
@@ -490,6 +621,10 @@ export interface TokenLedger {
   readonly calls: TokenLedgerCall[]
   readonly tools: TokenLedgerTool[]
   readonly costs: TokenLedgerCost[]
+  /** II.9 -- `Bash:autre` reparti en quatre genres (somme exacte). */
+  readonly bashAutre: TokenLedgerBashAutreCost[]
+  /** II.9 -- sept portees x quatre cibles (somme exacte par portee). */
+  readonly targets: TokenLedgerTargetCost[]
 }
 
 interface ApiRequest {
@@ -509,7 +644,7 @@ export function buildTokenLedger(stdout: string, otlpLogs: readonly unknown[]): 
   const stream = parseStream(stdout)
   const sessionId = stream.sessionId ?? ''
   const events = otelEvents(otlpLogs)
-  const fail = (status: TokenLedgerFailureCode, detail: string): TokenLedger => ({ sessionId, status, detail, calls: [], tools: [], costs: [] })
+  const fail = (status: TokenLedgerFailureCode, detail: string): TokenLedger => ({ sessionId, status, detail, calls: [], tools: [], costs: [], bashAutre: [], targets: [] })
 
   // ── SC-011 : l'init n'expose que les outils autorises (l'exposition seule
   //    change le contexte, donc le cout, meme sans appel) ──
@@ -628,7 +763,7 @@ export function buildTokenLedger(stdout: string, otlpLogs: readonly unknown[]): 
 
   // ── outils (un par tool_use du flux) ──
   const unknown: string[] = []
-  const tools: (TokenLedgerTool & { agent: string; inputSize: number })[] = []
+  const tools: (TokenLedgerTool & { agent: string; inputSize: number; scope: TokenLedgerTargetScope | null })[] = []
   /** II.6 -- appels rejetes, par request_id de leur appel emetteur (ordre du flux). */
   const rejectedOfRequest = new Map<string, (typeof tools)[number][]>()
   for (const m of stream.messages) {
@@ -637,18 +772,23 @@ export function buildTokenLedger(stdout: string, otlpLogs: readonly unknown[]): 
       const streamResult = stream.results.get(t.id)
       if (isRejectedResult(streamResult) && emitter !== undefined) {
         const inputSize = inputSizeBytes(t.input)
+        const category = rejectedToolCategory(t.name, t.input)
+        const extras = toolExtras(knownName(t.name), category, t.input, stream.cwd)
         const row = {
           tool_use_id: t.id,
           request_id: emitter.requestId,
           tool_name: t.name,
-          category: rejectedToolCategory(t.name, t.input),
+          category,
           input_size_bytes: inputSize,
           result_size_bytes: Buffer.byteLength(streamResult.content, 'utf8'),
           duration_ms: null,
           success: false,
           rejected: true,
+          bash_genre: extras.genre,
+          targets: extras.targets,
           agent: agentKey(emitter.agentId),
           inputSize,
+          scope: extras.scope,
         }
         tools.push(row)
         const l = rejectedOfRequest.get(emitter.requestId) ?? []
@@ -665,6 +805,7 @@ export function buildTokenLedger(stdout: string, otlpLogs: readonly unknown[]): 
       const res = toolResult.get(t.id)
       const owner = requestId === null ? undefined : apiByRequest.get(requestId)
       const inputSize = inputSizeBytes(t.input)
+      const extras = toolExtras(t.name, category, t.input, stream.cwd)
       tools.push({
         tool_use_id: t.id,
         request_id: requestId,
@@ -675,8 +816,11 @@ export function buildTokenLedger(stdout: string, otlpLogs: readonly unknown[]): 
         duration_ms: res?.duration ?? null,
         success: res?.success ?? null,
         rejected: false,
+        bash_genre: extras.genre,
+        targets: extras.targets,
         agent: agentKey(owner?.agentId ?? emitter?.agentId ?? null),
         inputSize,
+        scope: extras.scope,
       })
     }
   }
@@ -730,9 +874,15 @@ export function buildTokenLedger(stdout: string, otlpLogs: readonly unknown[]): 
   // ── ventilation (II.4), dans l'ordre chronologique des evenements OTEL ──
   const cost = new Map<TokenLedgerCategory, { i: number; o: number; w: number; r: number }>()
   for (const c of TOKEN_LEDGER_CATEGORIES) cost.set(c, { i: 0, o: 0, w: 0, r: 0 })
-  const add = (c: TokenLedgerCategory, k: 'i' | 'o' | 'w' | 'r', n: number): void => {
+  /** II.9 -- parts recues par chaque outil (par tool_use_id), dans sa categorie. */
+  const perTool = new Map<string, { i: number; o: number; w: number; r: number }>()
+  const add = (c: TokenLedgerCategory, k: 'i' | 'o' | 'w' | 'r', n: number, tool: string | null = null): void => {
     const e = cost.get(c) as { i: number; o: number; w: number; r: number }
     e[k] += n
+    if (tool === null) return
+    const t = perTool.get(tool) ?? { i: 0, o: 0, w: 0, r: 0 }
+    t[k] += n
+    perTool.set(tool, t)
   }
   const toolById = new Map(tools.map((t) => [t.tool_use_id, t]))
   const toolsOfRequest = new Map<string, typeof tools>()
@@ -743,9 +893,9 @@ export function buildTokenLedger(stdout: string, otlpLogs: readonly unknown[]): 
     toolsOfRequest.set(t.request_id, l)
   }
   /** Resultats recus par chaque agent depuis son dernier appel. */
-  const pending = new Map<string, { category: TokenLedgerCategory; size: number }[]>()
+  const pending = new Map<string, { category: TokenLedgerCategory; size: number; tool: string }[]>()
   /** Resultats ecrits (presents dans le contexte), avec leur taille en jetons t(r). */
-  const written = new Map<string, { category: TokenLedgerCategory; tokens: number }[]>()
+  const written = new Map<string, { category: TokenLedgerCategory; tokens: number; tool: string }[]>()
   const seenResults = new Set<string>()
   for (const e of events) {
     if (e.name === 'tool_result') {
@@ -756,7 +906,7 @@ export function buildTokenLedger(stdout: string, otlpLogs: readonly unknown[]): 
       if (t === undefined || t.rejected) continue
       seenResults.add(tid)
       const l = pending.get(t.agent) ?? []
-      l.push({ category: t.category, size: t.result_size_bytes ?? 0 })
+      l.push({ category: t.category, size: t.result_size_bytes ?? 0, tool: t.tool_use_id })
       pending.set(t.agent, l)
       continue
     }
@@ -770,26 +920,30 @@ export function buildTokenLedger(stdout: string, otlpLogs: readonly unknown[]): 
     // Sortie : entre les outils de l'appel, au prorata de la taille de leurs appels.
     const own = toolsOfRequest.get(a.requestId) ?? []
     if (own.length === 0) add('texte', 'o', a.output)
-    else apportion(a.output, own.map((t) => t.inputSize)).forEach((n, i) => add((own[i] as (typeof own)[number]).category, 'o', n))
+    else
+      apportion(a.output, own.map((t) => t.inputSize)).forEach((n, i) => {
+        const t = own[i] as (typeof own)[number]
+        add(t.category, 'o', n, t.tool_use_id)
+      })
     // Cache lu : entre les resultats encore presents (ecrits par un appel anterieur) et texte.
     const present = written.get(k) ?? []
     const S = present.reduce((s, r) => s + r.tokens, 0)
     const T = Math.max(a.cacheRead, S)
     const readParts = apportion(a.cacheRead, [...present.map((r) => r.tokens), T - S])
-    present.forEach((r, i) => add(r.category, 'r', readParts[i] ?? 0))
+    present.forEach((r, i) => add(r.category, 'r', readParts[i] ?? 0, r.tool))
     add('texte', 'r', readParts[present.length] ?? (present.length === 0 ? a.cacheRead : 0))
     // Cache ecrit : entre les resultats recus depuis l'appel precedent de l'agent.
     const received = pending.get(k) ?? []
     pending.set(k, [])
     if (received.length === 0 || received.every((r) => r.size === 0)) {
       add('texte', 'w', a.cacheCreation)
-      for (const r of received) present.push({ category: r.category, tokens: 0 })
+      for (const r of received) present.push({ category: r.category, tokens: 0, tool: r.tool })
     } else {
       const parts = apportion(a.cacheCreation, received.map((r) => r.size))
       received.forEach((r, i) => {
         const n = parts[i] ?? 0
-        add(r.category, 'w', n)
-        present.push({ category: r.category, tokens: n })
+        add(r.category, 'w', n, r.tool)
+        present.push({ category: r.category, tokens: n, tool: r.tool })
       })
     }
     written.set(k, present)
@@ -797,7 +951,7 @@ export function buildTokenLedger(stdout: string, otlpLogs: readonly unknown[]): 
     // son agent (a la place de leur tool_result du flux) avant son appel suivant.
     for (const t of rejectedOfRequest.get(a.requestId) ?? []) {
       const l = pending.get(t.agent) ?? []
-      l.push({ category: t.category, size: t.result_size_bytes ?? 0 })
+      l.push({ category: t.category, size: t.result_size_bytes ?? 0, tool: t.tool_use_id })
       pending.set(t.agent, l)
     }
   }
@@ -805,6 +959,44 @@ export function buildTokenLedger(stdout: string, otlpLogs: readonly unknown[]): 
     const e = cost.get(c) as { i: number; o: number; w: number; r: number }
     return { category: c, input_tokens: e.i, direct_output_tokens: e.o, direct_cache_creation_tokens: e.w, persistence_cache_read_tokens: e.r }
   })
+
+  // ── II.9 : Bash:autre par genre, portees par cible, depuis les parts de chaque outil ──
+  type Quad = { i: number; o: number; w: number; r: number }
+  const zero = (): Quad => ({ i: 0, o: 0, w: 0, r: 0 })
+  const byGenre = new Map<TokenLedgerBashGenre, Quad>(TOKEN_LEDGER_BASH_GENRES.map((g) => [g, zero()]))
+  const byTarget = new Map<string, Quad>()
+  for (const sc of TOKEN_LEDGER_TARGET_SCOPES) for (const tg of TOKEN_LEDGER_TARGETS) byTarget.set(`${sc}|${tg}`, zero())
+  for (const t of tools) {
+    const q = perTool.get(t.tool_use_id) ?? zero()
+    if (t.category === 'Bash:autre' && t.bash_genre !== null) {
+      const g = byGenre.get(t.bash_genre) as Quad
+      g.i += q.i
+      g.o += q.o
+      g.w += q.w
+      g.r += q.r
+    }
+    const scope = t.scope
+    const tgs = t.targets
+    if (scope === null || tgs === null || tgs.length === 0) continue
+    const ones = tgs.map(() => 1)
+    for (const k of ['i', 'o', 'w', 'r'] as const) {
+      apportion(q[k], ones).forEach((n, j) => {
+        const e = byTarget.get(`${scope}|${tgs[j] as string}`) as Quad
+        e[k] += n
+      })
+    }
+  }
+  const bashAutre: TokenLedgerBashAutreCost[] = TOKEN_LEDGER_BASH_GENRES.map((g) => {
+    const e = byGenre.get(g) as Quad
+    return { genre: g, input_tokens: e.i, direct_output_tokens: e.o, direct_cache_creation_tokens: e.w, persistence_cache_read_tokens: e.r }
+  })
+  const targets: TokenLedgerTargetCost[] = []
+  for (const sc of TOKEN_LEDGER_TARGET_SCOPES) {
+    for (const tg of TOKEN_LEDGER_TARGETS) {
+      const e = byTarget.get(`${sc}|${tg}`) as Quad
+      targets.push({ scope: sc, target: tg, input_tokens: e.i, direct_output_tokens: e.o, direct_cache_creation_tokens: e.w, persistence_cache_read_tokens: e.r })
+    }
+  }
 
   // Garde : la ventilation epuise exactement les quatre comptes de modelUsage.
   type Four = [number, number, number, number]
@@ -816,14 +1008,41 @@ export function buildTokenLedger(stdout: string, otlpLogs: readonly unknown[]): 
   if (tot.some((v, i) => v !== all[i])) {
     return fail('somme_differente_de_model_usage', `ventilation ${JSON.stringify(tot)} != modelUsage ${JSON.stringify(all)}`)
   }
+  // Garde II.9 : genres = Bash:autre ; cibles d'une portee = sa categorie ou son genre.
+  type LedgerFour = { input_tokens: number; direct_output_tokens: number; direct_cache_creation_tokens: number; persistence_cache_read_tokens: number }
+  const four = (c: LedgerFour): string =>
+    `${String(c.input_tokens)}/${String(c.direct_output_tokens)}/${String(c.direct_cache_creation_tokens)}/${String(c.persistence_cache_read_tokens)}`
+  const sumOf = (rows: readonly LedgerFour[]): string =>
+    four(
+      rows.reduce<LedgerFour>(
+        (s, c) => ({
+          input_tokens: s.input_tokens + c.input_tokens,
+          direct_output_tokens: s.direct_output_tokens + c.direct_output_tokens,
+          direct_cache_creation_tokens: s.direct_cache_creation_tokens + c.direct_cache_creation_tokens,
+          persistence_cache_read_tokens: s.persistence_cache_read_tokens + c.persistence_cache_read_tokens,
+        }),
+        { input_tokens: 0, direct_output_tokens: 0, direct_cache_creation_tokens: 0, persistence_cache_read_tokens: 0 },
+      ),
+    )
+  const costOf = (c: string): LedgerFour => costs.find((x) => x.category === c) as LedgerFour
+  const ecartsII9: string[] = []
+  if (sumOf(bashAutre) !== four(costOf('Bash:autre'))) ecartsII9.push(`genres ${sumOf(bashAutre)} != Bash:autre ${four(costOf('Bash:autre'))}`)
+  for (const sc of TOKEN_LEDGER_TARGET_SCOPES) {
+    const ref = sc === 'lecture' || sc === 'ecriture' ? four(bashAutre.find((g) => g.genre === sc) as LedgerFour) : four(costOf(sc))
+    const got = sumOf(targets.filter((t) => t.scope === sc))
+    if (got !== ref) ecartsII9.push(`cibles ${sc} ${got} != ${ref}`)
+  }
+  if (ecartsII9.length > 0) return fail('somme_differente_de_model_usage', `repartition II.9 : ${ecartsII9.slice(0, 5).join(' ; ')}`)
 
   return {
     sessionId,
     status: TOKEN_LEDGER_STATUS_RECONCILED,
     detail: '',
     calls,
-    tools: tools.map(({ agent: _a, inputSize: _s, ...t }) => t),
+    tools: tools.map(({ agent: _a, inputSize: _s, scope: _c, ...t }) => t),
     costs,
+    bashAutre,
+    targets,
   }
 }
 
@@ -898,6 +1117,8 @@ CREATE TABLE IF NOT EXISTS ${TOKEN_LEDGER_TOOLS_TABLE} (
   PRIMARY KEY (session_id, tool_use_id)
 );
 ALTER TABLE ${TOKEN_LEDGER_TOOLS_TABLE} ADD COLUMN IF NOT EXISTS rejected boolean NOT NULL DEFAULT false;
+ALTER TABLE ${TOKEN_LEDGER_TOOLS_TABLE} ADD COLUMN IF NOT EXISTS bash_genre text;
+ALTER TABLE ${TOKEN_LEDGER_TOOLS_TABLE} ADD COLUMN IF NOT EXISTS targets text[];
 CREATE TABLE IF NOT EXISTS ${TOKEN_LEDGER_COSTS_TABLE} (
   session_id text NOT NULL,
   category text NOT NULL,
@@ -906,6 +1127,25 @@ CREATE TABLE IF NOT EXISTS ${TOKEN_LEDGER_COSTS_TABLE} (
   direct_cache_creation_tokens bigint NOT NULL,
   persistence_cache_read_tokens bigint NOT NULL,
   PRIMARY KEY (session_id, category)
+);
+CREATE TABLE IF NOT EXISTS ${TOKEN_LEDGER_BASH_AUTRE_TABLE} (
+  session_id text NOT NULL,
+  genre text NOT NULL,
+  input_tokens bigint NOT NULL,
+  direct_output_tokens bigint NOT NULL,
+  direct_cache_creation_tokens bigint NOT NULL,
+  persistence_cache_read_tokens bigint NOT NULL,
+  PRIMARY KEY (session_id, genre)
+);
+CREATE TABLE IF NOT EXISTS ${TOKEN_LEDGER_TARGETS_TABLE} (
+  session_id text NOT NULL,
+  scope text NOT NULL,
+  target text NOT NULL,
+  input_tokens bigint NOT NULL,
+  direct_output_tokens bigint NOT NULL,
+  direct_cache_creation_tokens bigint NOT NULL,
+  persistence_cache_read_tokens bigint NOT NULL,
+  PRIMARY KEY (session_id, scope, target)
 );
 `
 
@@ -927,29 +1167,117 @@ export function persistTokenLedger(
       `${lit(sid)}, ${lit(input.campaignId)}, ${lit(ledger.status)}, ${lit(ledger.detail)}, ${lit(input.rawStream)}, ` +
       `${lit(JSON.stringify(input.otel.logs))}::jsonb, ${lit(JSON.stringify(input.otel.metrics))}::jsonb);`,
   )
-  if (ledger.status === TOKEN_LEDGER_STATUS_RECONCILED) {
-    for (const c of ledger.calls) {
-      parts.push(
-        `INSERT INTO ${TOKEN_LEDGER_TABLE} VALUES (${lit(sid)}, ${num(c.rank)}, ${lit(c.request_id)}, ${lit(c.message_id)}, ${lit(c.agent_id)}, ` +
-          `${lit(c.parent_tool_use_id)}, ${lit(c.model)}, ${num(c.input_tokens)}, ${num(c.output_tokens)}, ${num(c.cache_read_tokens)}, ${num(c.cache_creation_tokens)});`,
-      )
-    }
-    for (const t of ledger.tools) {
-      parts.push(
-        `INSERT INTO ${TOKEN_LEDGER_TOOLS_TABLE}(session_id, tool_use_id, request_id, tool_name, category, input_size_bytes, result_size_bytes, duration_ms, success, rejected) ` +
-          `VALUES (${lit(sid)}, ${lit(t.tool_use_id)}, ${lit(t.request_id)}, ${lit(t.tool_name)}, ${lit(t.category)}, ` +
-          `${num(t.input_size_bytes)}, ${num(t.result_size_bytes)}, ${num(t.duration_ms)}, ${t.success === null ? 'NULL' : t.success ? 'true' : 'false'}, ${t.rejected ? 'true' : 'false'});`,
-      )
-    }
-    for (const c of ledger.costs) {
-      parts.push(
-        `INSERT INTO ${TOKEN_LEDGER_COSTS_TABLE} VALUES (${lit(sid)}, ${lit(c.category)}, ${num(c.input_tokens)}, ${num(c.direct_output_tokens)}, ` +
-          `${num(c.direct_cache_creation_tokens)}, ${num(c.persistence_cache_read_tokens)});`,
-      )
-    }
-  }
+  parts.push(...ledgerRowsSql(sid, ledger))
   parts.push('COMMIT;')
   runPsqlScript(db, parts.join('\n'))
+}
+
+const textArray = (xs: readonly string[] | null): string => (xs === null ? 'NULL' : `ARRAY[${xs.map((x) => lit(x)).join(', ')}]::text[]`)
+
+/** Lignes d'appels, d'outils, de couts, de genres et de cibles d'une session (rien si en echec). */
+function ledgerRowsSql(sid: string, ledger: TokenLedger): string[] {
+  const parts: string[] = []
+  if (ledger.status !== TOKEN_LEDGER_STATUS_RECONCILED) return parts
+  for (const c of ledger.calls) {
+    parts.push(
+      `INSERT INTO ${TOKEN_LEDGER_TABLE}(session_id, rank, request_id, message_id, agent_id, parent_tool_use_id, model, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens) ` +
+        `VALUES (${lit(sid)}, ${num(c.rank)}, ${lit(c.request_id)}, ${lit(c.message_id)}, ${lit(c.agent_id)}, ` +
+        `${lit(c.parent_tool_use_id)}, ${lit(c.model)}, ${num(c.input_tokens)}, ${num(c.output_tokens)}, ${num(c.cache_read_tokens)}, ${num(c.cache_creation_tokens)});`,
+    )
+  }
+  for (const t of ledger.tools) {
+    parts.push(
+      `INSERT INTO ${TOKEN_LEDGER_TOOLS_TABLE}(session_id, tool_use_id, request_id, tool_name, category, input_size_bytes, result_size_bytes, duration_ms, success, rejected, bash_genre, targets) ` +
+        `VALUES (${lit(sid)}, ${lit(t.tool_use_id)}, ${lit(t.request_id)}, ${lit(t.tool_name)}, ${lit(t.category)}, ` +
+        `${num(t.input_size_bytes)}, ${num(t.result_size_bytes)}, ${num(t.duration_ms)}, ${t.success === null ? 'NULL' : t.success ? 'true' : 'false'}, ${t.rejected ? 'true' : 'false'}, ` +
+        `${lit(t.bash_genre)}, ${textArray(t.targets)});`,
+    )
+  }
+  const four = (c: { input_tokens: number; direct_output_tokens: number; direct_cache_creation_tokens: number; persistence_cache_read_tokens: number }): string =>
+    `${num(c.input_tokens)}, ${num(c.direct_output_tokens)}, ${num(c.direct_cache_creation_tokens)}, ${num(c.persistence_cache_read_tokens)}`
+  const cols = 'input_tokens, direct_output_tokens, direct_cache_creation_tokens, persistence_cache_read_tokens'
+  for (const c of ledger.costs) parts.push(`INSERT INTO ${TOKEN_LEDGER_COSTS_TABLE}(session_id, category, ${cols}) VALUES (${lit(sid)}, ${lit(c.category)}, ${four(c)});`)
+  for (const g of ledger.bashAutre) parts.push(`INSERT INTO ${TOKEN_LEDGER_BASH_AUTRE_TABLE}(session_id, genre, ${cols}) VALUES (${lit(sid)}, ${lit(g.genre)}, ${four(g)});`)
+  for (const t of ledger.targets) {
+    parts.push(`INSERT INTO ${TOKEN_LEDGER_TARGETS_TABLE}(session_id, scope, target, ${cols}) VALUES (${lit(sid)}, ${lit(t.scope)}, ${lit(t.target)}, ${four(t)});`)
+  }
+  return parts
+}
+
+/* ══════════════════════════════════════════════ reconstruction (II.10) ══ */
+
+export const TOKEN_LEDGER_REBUILD_RESULT_SCHEMA = 'bench.token_ledger_rebuild.result/1'
+
+function runPsqlQuery(db: string, sql: string): string {
+  try {
+    return execFileSync('psql', ['-tAqX', '-v', 'ON_ERROR_STOP=1', '-d', dsnFor(db), '-f', '-'], {
+      input: sql,
+      encoding: 'utf8',
+      maxBuffer: PSQL_MAX_BUFFER,
+      timeout: 120_000,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+  } catch (e) {
+    const err = e as { stdout?: string; stderr?: string; message?: string }
+    throw new Error(`token-ledger.psql(${db}) a échoué : ${(err.stdout ?? '') + (err.stderr ?? '') + (err.message ?? '')}`.slice(0, 800))
+  }
+}
+
+export interface TokenLedgerRebuildInput {
+  readonly postgresDatabase: string
+  readonly campaignId: string
+}
+
+/**
+ * II.10 -- `bench token-ledger-rebuild` : pour chaque session de
+ * `bench_token_ledger_sessions` dont `campaign_id` commence par `<id>--`,
+ * recalcule le grand livre (fonction pure `buildTokenLedger`) depuis
+ * `raw_stream` et `raw_otel` persistes, et remplace en une transaction par
+ * session son statut et ses lignes dans toutes les tables du grand livre.
+ * Les donnees brutes ne sont jamais reecrites. Idempotente.
+ */
+export function rebuildTokenLedgers(input: TokenLedgerRebuildInput): Record<string, unknown> {
+  const db = input.postgresDatabase
+  runPsqlScript(db, SCHEMA_SQL)
+  const prefix = `${input.campaignId}--`
+  const ids = runPsqlQuery(
+    db,
+    `SELECT row_to_json(x) FROM (SELECT session_id, MIN(campaign_id) AS campaign_id, MIN(created_at) AS t
+       FROM ${TOKEN_LEDGER_SESSIONS_TABLE}
+      WHERE left(campaign_id, ${String(prefix.length)}) = ${lit(prefix)}
+      GROUP BY session_id ORDER BY t, session_id) x;`,
+  )
+    .split('\n')
+    .filter((l) => l.trim() !== '')
+    .map((l) => JSON.parse(l) as { session_id: string; campaign_id: string })
+  const sessions: { session_id: string; campaign_id: string; status: TokenLedgerStatus; detail: string }[] = []
+  for (const { session_id: sid, campaign_id: campaignId } of ids) {
+    const raw = runPsqlQuery(
+      db,
+      `SELECT row_to_json(x) FROM (SELECT raw_stream, raw_otel FROM ${TOKEN_LEDGER_SESSIONS_TABLE}
+        WHERE session_id = ${lit(sid)} ORDER BY created_at LIMIT 1) x;`,
+    ).trim()
+    const row = JSON.parse(raw) as { raw_stream: string; raw_otel: unknown }
+    const built = buildTokenLedger(row.raw_stream, Array.isArray(row.raw_otel) ? row.raw_otel : [])
+    const ledger: TokenLedger = { ...built, sessionId: sid }
+    const parts: string[] = ['BEGIN;']
+    parts.push(`UPDATE ${TOKEN_LEDGER_SESSIONS_TABLE} SET status = ${lit(ledger.status)}, detail = ${lit(ledger.detail)} WHERE session_id = ${lit(sid)};`)
+    for (const t of [TOKEN_LEDGER_TABLE, TOKEN_LEDGER_TOOLS_TABLE, TOKEN_LEDGER_COSTS_TABLE, TOKEN_LEDGER_BASH_AUTRE_TABLE, TOKEN_LEDGER_TARGETS_TABLE]) {
+      parts.push(`DELETE FROM ${t} WHERE session_id = ${lit(sid)};`)
+    }
+    parts.push(...ledgerRowsSql(sid, ledger))
+    parts.push('COMMIT;')
+    runPsqlScript(db, parts.join('\n'))
+    sessions.push({ session_id: sid, campaign_id: campaignId, status: ledger.status, detail: ledger.detail })
+  }
+  return {
+    schema: TOKEN_LEDGER_REBUILD_RESULT_SCHEMA,
+    campaign_id: input.campaignId,
+    postgres_database: db,
+    sessions_rebuilt: sessions.length,
+    statuses: Object.fromEntries([...new Set(sessions.map((x) => x.status))].sort().map((st) => [st, sessions.filter((x) => x.status === st).length])),
+    sessions,
+  }
 }
 
 /** Motif d'echec de la periode, qui CITE le code (II.5). */

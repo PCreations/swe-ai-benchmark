@@ -736,6 +736,11 @@ export {
 } from './f-platform-net-report.js'
 export type { NetAnalysisInput, NetReportInput } from './f-platform-net-report.js'
 
+/* ── T90 (II.10) : reconstruction du grand livre des jetons d'une campagne
+   depuis raw_stream et raw_otel persistes (`bench token-ledger-rebuild`). */
+export { TOKEN_LEDGER_REBUILD_RESULT_SCHEMA, rebuildTokenLedgers } from './token-ledger.js'
+export type { TokenLedgerRebuildInput } from './token-ledger.js'
+
 /* ── T77 : la calibration avant toute campagne (ADR-021 decision 6,
    L222-L228) — calibration d'une source de clauses F-PLATFORM par un candidat
    de reference (notateurs de T74 + completude de docs/spec.md de T73),

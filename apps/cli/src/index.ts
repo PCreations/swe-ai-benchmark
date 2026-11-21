@@ -77,6 +77,7 @@ import {
   runDistributionBounded,
   runDoctorProbes,
   runNetAnalysis,
+  rebuildTokenLedgers,
   runPeriodOnce,
   runPeriodOnceClaudeCli,
   runPilot,
@@ -361,6 +362,13 @@ const USAGE = `bench — commandes de campagne
         { schema: 'bench.net_analysis.result/1', net_analysis, artifacts } et
         depose le JSON et le texte dans le stockage objet reel
         (prefixe t95/<seau>/<id>).
+
+  token-ledger-rebuild --campaign-id <id> --postgres-database <db>
+        Reconstruit le grand livre des jetons (T90) de chaque session dont
+        campaign_id commence par <id>-- depuis raw_stream et raw_otel
+        persistes : statut, appels, outils, couts, genres de Bash:autre et
+        cibles, remplaces en une transaction par session. Idempotente. Rend
+        sur stdout { schema, sessions_rebuilt, statuses, sessions }.
 
   plan-distribution --campaign-id <id> --mode <mode> --parents <N>
                      --scenarios <N> --configurations <N> --repetitions <N>
@@ -1569,6 +1577,21 @@ async function commandNetAnalysis(argv: readonly string[]): Promise<number> {
   return 0
 }
 
+/* ──────────────────────────────── `token-ledger-rebuild` (T90, II.10) */
+
+async function commandTokenLedgerRebuild(argv: readonly string[]): Promise<number> {
+  const flags = parseFlags(argv)
+  const campaignId = flags.get('campaign-id')
+  const postgresDatabase = flags.get('postgres-database')
+  if (campaignId === undefined || postgresDatabase === undefined) {
+    process.stderr.write('bench token-ledger-rebuild exige --campaign-id et --postgres-database\n')
+    return 1
+  }
+  const result = rebuildTokenLedgers({ campaignId, postgresDatabase })
+  process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
+  return 0
+}
+
 /* ──────────────────────────────── `plan-distribution` (T40, L505-L512) */
 //
 // Lit les dix drapeaux requis, refuse si l'un manque (même discipline que
@@ -1948,6 +1971,7 @@ async function main(): Promise<number> {
   if (command === 'candidate-control-period') return commandCandidateControlPeriod(rest)
   if (command === 'candidate-control-report') return commandCandidateControlReport(rest)
   if (command === 'net-analysis') return commandNetAnalysis(rest)
+  if (command === 'token-ledger-rebuild') return commandTokenLedgerRebuild(rest)
   if (command === 'plan-distribution') return commandPlanDistribution(rest)
   if (command === 'distribution-run-bounded') return commandDistributionRunBounded(rest)
   if (command === 'distribution-resume') return commandDistributionResume(rest)

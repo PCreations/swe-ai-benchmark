@@ -121,7 +121,11 @@
  *    (ordre `event.sequence`), dont l'entree, le cache lu et le cache ecrit
  *    concordent (fait 5) ; les `tool_use_id` partages confirment.
  *    Les entiers OTEL arrivent en `intValue` nombre OU chaine decimale
- *    (protobuf-JSON), la session A2 utilise la seconde forme.
+ *    (protobuf-JSON), la session A2 utilise la seconde forme. FAIT REEL (CLI
+ *    2.1.323, base F-PLATFORM-NET) : les attributs entiers de `tool_result`
+ *    (`tool_result_size_bytes`, `duration_ms`, `tool_input_size_bytes`)
+ *    arrivent en `stringValue` decimal (`{"stringValue":"16805"}`) ; ils sont
+ *    lus comme des entiers (la session CIBLES, E5, utilise cette forme).
  *
  * 3. CATEGORIES (une par `tool_use`, `texte` pour le reste) :
  *      Read, Grep, Glob, Edit, Write — le nom de l'outil ;
@@ -210,6 +214,59 @@
  *
  * 7. (numero reserve.)
  *
+ * 9. GENRES DE `Bash:autre` ET CIBLES (sous-ventilation ; les onze categories
+ *    et leur ventilation de II.4 restent EXACTEMENT celles d'avant).
+ *    GENRE de chaque outil `Bash:autre`, sur `input.command`, dans cet ordre,
+ *    apres retrait des `N>&M` et des `> /dev/null` (`2>/dev/null` compris) :
+ *      ecriture — `<<`, `python`/`python3`, `node -e`, `sed -i`, `tee`, une
+ *                 redirection `>` ou `>>`, `mv|cp|rm|mkdir|touch|chmod`,
+ *                 `npm i|npm install`, `perl -pi` ;
+ *      git      — sinon `git add|commit|stash|reset|checkout` ;
+ *      lecture  — sinon `cat|sed|head|tail|grep|rg|ls|find|wc|nl|awk|less|
+ *                 tree|diff|jq` ou `git diff|log|show|status|grep` ;
+ *      autre    — sinon.
+ *    CIBLE d'un chemin RELATIF au depot du candidat (un chemin absolu sous le
+ *    `cwd` de system/init y est ramene ; `./` retire) : `test` si un segment
+ *    vaut test, tests, __tests__ ou spec, ou si le nom finit par
+ *    `.test.<ext>` / `.spec.<ext>` ; sinon `docs` sous `docs/` ou en `.md`,
+ *    `.yaml`, `.yml` ; sinon `prod` pour du code (`.js`, `.mjs`, `.cjs`, `.ts`,
+ *    `.json` hors `package-lock.json`, `src/**`, `lib/**`) ; sinon `autre`.
+ *    CIBLES d'un outil : Read, Edit, Write (`file_path`), Grep (`path`), Glob
+ *    (`path` + `/` + `pattern`, ou celui des deux qui est present) : la cible
+ *    de ce chemin (absent : `autre`) ; Bash de
+ *    genre lecture ou ecriture : les cibles DISTINCTES test, prod, docs des
+ *    chemins nommes dans la commande, dans l'ordre de premiere apparition
+ *    (aucune : `autre`) ; aucune cible pour les autres outils.
+ *    COUT : chaque outil recoit dans II.4 des parts (sortie, cache ecrit, cache
+ *    lu) de sa categorie ; le cout d'un genre est la somme des parts de ses
+ *    outils `Bash:autre`, et la somme des quatre genres egale EXACTEMENT le
+ *    cout `Bash:autre` ; le cout d'un outil a plusieurs cibles est reparti par
+ *    part egale entre elles, composante par composante, par l'ARRONDI de II.4
+ *    (poids egaux, un jeton de plus aux premieres) ; par portee (Read, Grep,
+ *    Glob, Edit, Write, lecture, ecriture) la somme des cibles egale EXACTEMENT
+ *    le cout de la categorie ou du genre. Entree non cachee : toujours 0 ici.
+ *    TABLES (memes regles que II.2 ; absentes = zeros ; rien pour une session
+ *    en echec) :
+ *    - `bench_token_ledger_bash_autre` : session_id, genre, input_tokens,
+ *      direct_output_tokens, direct_cache_creation_tokens,
+ *      persistence_cache_read_tokens ;
+ *    - `bench_token_ledger_targets` : session_id, scope (Read, Grep, Glob,
+ *      Edit, Write, lecture, ecriture), target (test, prod, docs, autre), et
+ *      les quatre memes comptes ;
+ *    - `bench_token_ledger_tools` gagne `bash_genre` (le genre d'un
+ *      `Bash:autre`, NULL sinon) et `targets` (tableau des cibles de l'outil
+ *      dans l'ordre ci-dessus, NULL pour un outil sans cible).
+ *
+ * 10. RECONSTRUCTION. `bench token-ledger-rebuild --campaign-id <id>
+ *    --postgres-database <db>` recalcule, pour chaque session de
+ *    `bench_token_ledger_sessions` dont `campaign_id` commence par `<id>--`
+ *    (les trajectoires de la campagne de pilot-conduct), le grand livre depuis
+ *    ses `raw_stream` et `raw_otel` persistes, et remplace, en une transaction
+ *    par session, ses lignes dans toutes les tables du grand livre (statut et
+ *    detail de la session, appels, outils, couts, genres, cibles). Idempotente.
+ *    Sortie 0 et, sur stdout, un objet JSON : `sessions_rebuilt` (nombre) et
+ *    `sessions` (tableau de {session_id, status}).
+ *
  * 8. CONNEXIONS KEEP-ALIVE DU COLLECTEUR. FAIT REEL (passage court
  *    F-PLATFORM-NET, session 6cce00a0, 16/11/2026) : la CLI exporte ses lots
  *    OTLP toutes les 5 s environ sur une connexion HTTP keep-alive ; deux lots
@@ -264,6 +321,11 @@
  *        (resultat en erreur ORDINAIRE) devient WebFetch, outil hors liste
  *        REELLEMENT EXECUTE (tool_decision et tool_result OTEL), a cote des trois
  *        appels rejetes.
+ *   E5 : plan CIBLES (t90-session-cibles.json), une periode : entiers des
+ *        `tool_result` OTEL en `stringValue` (CLI 2.1.323) ; Bash:autre des
+ *        quatre genres ; Read et Edit sur `test/x.test.js`, Read sur
+ *        `src/a.js`, Bash `cat docs/spec.md test/y.test.js`, Bash
+ *        `python3 - <<'EOF'` ecrivant `server.js`.
  *   P5 : plan A1, une periode, panne outils_exposes (SC-011) : l'evenement
  *        system/init annonce `Monitor` en plus des outils exposes, sans
  *        qu'aucun tool_use ne l'appelle. Le faux, comme la CLI 2.1.323, annonce
@@ -282,6 +344,16 @@
  *        controles, raw_stream integral compris (plus de 3 Mio, empreinte
  *        egale a celle du stdout journalise par le faux). Un `E2BIG` sur la
  *        sortie de pilot-conduct est diagnostique comme tel.
+ *        RECONSTRUCTION (II.10), sur E1 puis E3 : les lignes de la campagne
+ *        dans les six tables du grand livre sont relevees (`created_at` des
+ *        sessions mis a part) ; puis la base est ABIMEE comme par un banc
+ *        anterieur (couts et genres d'une session supprimes, ses outils
+ *        reclasses `texte` sans taille de resultat ni genre ni cible, son statut
+ *        mis a `outil_inconnu`) ; `bench token-ledger-rebuild` sort 0, rend
+ *        `sessions_rebuilt` = nombre de sessions de l'execution, chacune
+ *        `reconcilie`, et les six tables redeviennent IDENTIQUES au releve ; un
+ *        second appel rend le meme JSON et laisse les tables identiques
+ *        (idempotence).
  *   A2 — E2 : les memes controles, plus la table des couts egale A LA LIGNE a :
  *
  *          categorie     entree  sortie  cache ecrit  cache lu (persistance)
@@ -345,10 +417,56 @@
  *        texte 4000. D'ou Read 618×2+97, Bash:autre 2×82, texte
  *        4000×3+61 = 12061, f0 (texte) 84 en sortie et 61 en cache ecrit.
  *        ENTREE : 3+2+1+2 = 8 → texte.
+ *        GENRES (II.9) de E2 et E4 : leur seul `Bash:autre` (b3 `git status
+ *        --short`, b0 `ls -la src`) est `lecture` : lecture = la ligne
+ *        `Bash:autre` de la table des couts ci-dessus, ecriture, git, autre a
+ *        zero. CIBLES de E2 et E4 : par portee, somme des cibles = cout de la
+ *        categorie ou du genre.
+ *        Puis E5 (plan CIBLES, entiers des tool_result en `stringValue`) : sort
+ *        0, `status` 'reconcilie', les memes controles de grand livre et
+ *        d'outils (result_size_bytes et duration_ms LUS dans les `stringValue`),
+ *        plus `bash_genre` et `targets` de chaque outil = `genre` et `cibles`
+ *        du plan ; la table des couts egale A LA LIGNE a :
+ *
+ *          categorie     entree  sortie  cache ecrit  cache lu (persistance)
+ *          Read               0     108          250        500
+ *          Edit               0     196           50         50
+ *          Bash:autre         0     818          450        700
+ *          texte              5     130         4030      12000
+ *          (autres)           0       0            0          0
+ *          total              5    1252         4780      13250  (= modelUsage)
+ *
+ *        Calcul a la main (tailles d'appel x1 30, a1 24, l1 85 ; e1 98, w1 151,
+ *        g1 77, o1 96 ; resultats x1 300, a1 200, l1 500 ; e1 100, w1 60,
+ *        g1 240, o1 100 octets) :
+ *        SORTIE — C1 278 = 2×139 → x1 60, a1 48, l1 170 ; C2 844 = 2×422 → e1
+ *        196, w1 302, g1 154, o1 192 ; C3 90 et C4 40 → texte.
+ *        CACHE ECRIT — C1 4000 → texte ; C2 500 sur 300:200:500 → t(x1)=150,
+ *        t(a1)=100, t(l1)=250 ; C3 250 sur 100:60:240:100 → t(e1)=50,
+ *        t(w1)=30, t(g1)=120, t(o1)=50 ; C4 30 (rien recu) → texte.
+ *        CACHE LU — C2 4000 (rien de present) → texte ; C3 4500 : x1 150, a1
+ *        100, l1 250, texte 4000 ; C4 4750 : les memes + e1 50, w1 30, g1 120,
+ *        o1 50, texte 4000. ENTREE : 2+1+1+1 = 5 → texte.
+ *        GENRES de Bash:autre (somme = la ligne Bash:autre) :
+ *
+ *          genre      entree  sortie  cache ecrit  cache lu
+ *          lecture         0     170          250        500   (l1 cat)
+ *          ecriture        0     302           30         30   (w1 python3 <<)
+ *          git             0     154          120        120   (g1 git add/commit)
+ *          autre           0     192           50         50   (o1 curl > /dev/null)
+ *
+ *        CIBLES (somme par portee = categorie ou genre) : Read test (x1)
+ *        0/60/150/300, prod (a1) 0/48/100/200 ; Edit test (e1) 0/196/50/50 ;
+ *        lecture : l1 nomme docs/spec.md puis test/y.test.js → docs et test,
+ *        170/250/500 en deux parts egales : 0/85/125/250 chacune ; ecriture :
+ *        w1 nomme server.js → prod 0/302/30/30 ; tout le reste a zero.
  *   A3 — P1, P2, P3 : sortie non nulle citant le code ; `status` = le code ;
  *        raw_stream = stdout de la session ; raw_otel contient chaque corps
  *        /v1/logs POSTe ; aucune ligne de la session dans les trois autres
- *        tables ; les trois codes sont distincts. P4 : les memes controles avec
+ *        tables (ni dans celles de II.9) ; les trois codes sont distincts ;
+ *        `bench token-ledger-rebuild` sur la campagne de P1 sort 0, rend sa
+ *        session au statut `api_request_manquant` et ne cree aucune ligne
+ *        (II.10). P4 : les memes controles avec
  *        le code `outil_inconnu` — un outil hors liste EXECUTE echoue toujours,
  *        meme a cote d'appels rejetes (II.6) et meme si son resultat est en
  *        erreur. Puis, pour TOUTES les sessions (E1-E4, P1-P5) : argv = argv enregistre sans T90 pour sa
@@ -400,6 +518,10 @@
  *     a leur `tool_use_id` (sinon II.6 serait lisible dans OTEL et le cas
  *     creux) ; la panne de P4 est appliquee (WebFetch execute, avec son
  *     `tool_result` OTEL, resultat en erreur ordinaire).
+ *   - (A2, II.9) Le plan CIBLES porte `entiers_en_string_value`, les quatre
+ *     genres, et les outils cites en III.E5 ; l'OTEL journalise de E5 porte
+ *     `tool_result_size_bytes` et `duration_ms` en `stringValue` pour CHAQUE
+ *     `tool_result` (sinon la lecture des `stringValue` serait creuse).
  *
  * ─────────────────────────────────────────────────────────────────────── V
  * CE QUE CETTE SUITE NE PROUVE PAS
@@ -433,6 +555,15 @@ const T_LEDGER = 'bench_token_ledger';
 const T_SESSIONS = 'bench_token_ledger_sessions';
 const T_OUTILS = 'bench_token_ledger_tools';
 const T_COUTS = 'bench_token_ledger_costs';
+/** II.9 : repartition de Bash:autre par genre, et par cible. */
+const T_GENRES = 'bench_token_ledger_bash_autre';
+const T_CIBLES = 'bench_token_ledger_targets';
+const GENRES = ['lecture', 'ecriture', 'git', 'autre'] as const;
+type Genre = (typeof GENRES)[number];
+const CIBLES = ['test', 'prod', 'docs', 'autre'] as const;
+type Cible = (typeof CIBLES)[number];
+const PORTEES = ['Read', 'Grep', 'Glob', 'Edit', 'Write', 'lecture', 'ecriture'] as const;
+type Portee = (typeof PORTEES)[number];
 
 type Comptes = { entree: number; sortie: number; cache_ecrit: number; cache_lu: number };
 /** III.A2 — la ventilation calculee A LA MAIN (voir l'en-tete). */
@@ -467,6 +598,35 @@ const VENTILATION_REJETS: Record<Categorie, Comptes> = {
   texte: { entree: 8, sortie: 172, cache_ecrit: 4061, cache_lu: 12061 },
 };
 const MODEL_USAGE_REJETS: Comptes = { entree: 8, sortie: 720, cache_ecrit: 6250, cache_lu: 14050 };
+/** III.A2 (E5, II.9) — la ventilation du plan CIBLES calculee A LA MAIN (voir l'en-tete). */
+const VENTILATION_CIBLES: Record<Categorie, Comptes> = {
+  Read: { entree: 0, sortie: 108, cache_ecrit: 250, cache_lu: 500 },
+  Grep: ZERO,
+  Glob: ZERO,
+  Edit: { entree: 0, sortie: 196, cache_ecrit: 50, cache_lu: 50 },
+  Write: ZERO,
+  'Bash:tests': ZERO,
+  'Bash:serveur': ZERO,
+  'Bash:autre': { entree: 0, sortie: 818, cache_ecrit: 450, cache_lu: 700 },
+  'Task:Explore': ZERO,
+  'Task:autre': ZERO,
+  texte: { entree: 5, sortie: 130, cache_ecrit: 4030, cache_lu: 12000 },
+};
+const MODEL_USAGE_CIBLES: Comptes = { entree: 5, sortie: 1252, cache_ecrit: 4780, cache_lu: 13250 };
+/** III.A2 (E5, II.9) — Bash:autre par genre, calcule A LA MAIN. */
+const GENRES_CIBLES: Record<Genre, Comptes> = {
+  lecture: { entree: 0, sortie: 170, cache_ecrit: 250, cache_lu: 500 },
+  ecriture: { entree: 0, sortie: 302, cache_ecrit: 30, cache_lu: 30 },
+  git: { entree: 0, sortie: 154, cache_ecrit: 120, cache_lu: 120 },
+  autre: { entree: 0, sortie: 192, cache_ecrit: 50, cache_lu: 50 },
+};
+/** III.A2 (E5, II.9) — repartition par cible, calculee A LA MAIN (absent = zeros). */
+const CIBLES_CIBLES: Partial<Record<Portee, Partial<Record<Cible, Comptes>>>> = {
+  Read: { test: { entree: 0, sortie: 60, cache_ecrit: 150, cache_lu: 300 }, prod: { entree: 0, sortie: 48, cache_ecrit: 100, cache_lu: 200 } },
+  Edit: { test: { entree: 0, sortie: 196, cache_ecrit: 50, cache_lu: 50 } },
+  lecture: { docs: { entree: 0, sortie: 85, cache_ecrit: 125, cache_lu: 250 }, test: { entree: 0, sortie: 85, cache_ecrit: 125, cache_lu: 250 } },
+  ecriture: { prod: { entree: 0, sortie: 302, cache_ecrit: 30, cache_lu: 30 } },
+};
 /** II.6 : les appels du plan REJETS que la CLI rejette (id avant suffixe -> nom emis, categorie). */
 const REJETS_ATTENDUS: Record<string, { nom: string; categorie: Categorie }> = {
   toolu_r_b0: { nom: 'bash', categorie: 'Bash:autre' },
@@ -727,6 +887,7 @@ const POSTEUR_OTLP = path.join(FIXTURES, 't90-otlp-post.mjs');
 const PLAN_A1 = path.join(FIXTURES, 't90-session-a1.json');
 const PLAN_A2 = path.join(FIXTURES, 't90-session-a2.json');
 const PLAN_REJETS = path.join(FIXTURES, 't90-session-rejets.json');
+const PLAN_CIBLES = path.join(FIXTURES, 't90-session-cibles.json');
 const ARGV_SANS_T90 = path.join(FIXTURES, 't90-argv-sans-t90.json');
 const CANDIDAT_REFERENCE = path.join(REPO, 'acceptance', 'fixtures', 'candidates', 'f-platform-reference-candidate.mjs');
 const MANIFESTE_T76 = path.join(REPO, 'acceptance', 'fixtures', 'pilot-longitudinal', 'manifest-t76-claude-cli-f-platform-two-arms.json');
@@ -827,6 +988,9 @@ interface Bloc {
   categorie?: Categorie | null;
   /** II.6 : appel rejete par la CLI comme outil inexistant. */
   rejete?: boolean;
+  /** II.9 (plan CIBLES) : genre d'un Bash:autre, cibles d'un outil de lecture ou d'ecriture. */
+  genre?: Genre;
+  cibles?: Cible[] | null;
 }
 interface Appel {
   cle: string;
@@ -856,6 +1020,8 @@ interface Plan {
   etapes: ({ appel: Appel } | { resultat: Resultat })[];
   /** II.8 : pause d'inactivite entre les lots /v1/logs, envoyes sur une seule socket keep-alive. */
   pause_keepalive_ms?: number;
+  /** II.2 (plan CIBLES) : entiers des tool_result OTEL en stringValue, comme la CLI 2.1.323. */
+  entiers_en_string_value?: boolean;
 }
 interface Envoi {
   chemin: string;
@@ -957,6 +1123,7 @@ const EXECUTIONS: { etiquette: string; plan: string; periodes: number; panne: Co
   { etiquette: 'E3', plan: PLAN_A1, periodes: 1, panne: '', volumineux: true },
   { etiquette: 'E4', plan: PLAN_REJETS, periodes: 1, panne: '' },
   { etiquette: 'P4', plan: PLAN_REJETS, periodes: 1, panne: 'outil_inconnu' },
+  { etiquette: 'E5', plan: PLAN_CIBLES, periodes: 1, panne: '' },
   { etiquette: 'P5', plan: PLAN_A1, periodes: 1, panne: CODE_OUTILS_EXPOSES },
 ];
 
@@ -978,6 +1145,8 @@ interface Scenario {
   sessions: SessionJournal[];
   executions: Record<string, Execution>;
   bases: Record<string, string>;
+  /** II.10 : identifiant de campagne passe a pilot-conduct, par execution. */
+  campagnes: Record<string, string>;
   envs: Record<string, NodeJS.ProcessEnv>;
   listeBlanche: { ok: true; elements: string[] } | { ok: false; raison: string };
 }
@@ -1040,6 +1209,46 @@ function preconditionsStatiques(): string[] {
   const cible = rj.pannes.outil_inconnu;
   const blocCible = tusR.find((b) => b.id === cible);
   if (cible === undefined || blocCible === undefined || blocCible.rejete === true || resR.get(cible)?.is_error !== true) p.push(`PRECONDITION plan REJETS : la panne outil_inconnu doit viser un outil EXECUTE au resultat en erreur ordinaire (${rendu(cible)})`);
+  // II.9 : le plan CIBLES.
+  const pc = JSON.parse(fs.readFileSync(PLAN_CIBLES, 'utf8')) as Plan;
+  if (pc.entiers_en_string_value !== true) p.push('PRECONDITION plan CIBLES : entiers_en_string_value absent (la lecture des stringValue serait creuse)');
+  const tusC = appelsDe(pc).flatMap((a) => a.blocs.filter((b) => b.type === 'tool_use'));
+  const genresVus = new Set(tusC.filter((b) => b.categorie === 'Bash:autre').map((b) => String(b.genre)));
+  const genresManquants = GENRES.filter((g) => !genresVus.has(g));
+  if (genresManquants.length > 0) p.push(`PRECONDITION plan CIBLES : genres non couverts ${rendu(genresManquants)}`);
+  const exiges: [string, (b: Bloc) => boolean][] = [
+    ['Read test/x.test.js', (b) => b.name === 'Read' && b.input?.file_path === 'test/x.test.js'],
+    ['Edit test/x.test.js', (b) => b.name === 'Edit' && b.input?.file_path === 'test/x.test.js'],
+    ['Read src/a.js', (b) => b.name === 'Read' && b.input?.file_path === 'src/a.js'],
+    ['Bash cat docs/spec.md test/y.test.js', (b) => b.name === 'Bash' && b.input?.command === 'cat docs/spec.md test/y.test.js'],
+    ['Bash python3 - <<EOF ecrivant server.js', (b) => b.name === 'Bash' && typeof b.input?.command === 'string' && b.input.command.startsWith('python3 - <<') && b.input.command.includes('server.js')],
+  ];
+  for (const [nom, f] of exiges) if (!tusC.some(f)) p.push(`PRECONDITION plan CIBLES : aucun outil ${nom}`);
+  return p;
+}
+
+/** IV (A2, II.9) : chaque tool_result OTEL de E5 porte ses entiers en stringValue (CLI 2.1.323). */
+function preconditionsDeStringValue(x: SessionJournal): string[] {
+  const p: string[] = [];
+  let n = 0;
+  for (const e of x.otel.envois) {
+    if (e.chemin !== '/v1/logs') continue;
+    for (const r of Array.isArray(e.corps.resourceLogs) ? (e.corps.resourceLogs as unknown[]) : []) {
+      for (const sc of estObjet(r) && Array.isArray(r.scopeLogs) ? (r.scopeLogs as unknown[]) : []) {
+        for (const rec of estObjet(sc) && Array.isArray(sc.logRecords) ? (sc.logRecords as unknown[]) : []) {
+          if (!estObjet(rec) || !estObjet(rec.body) || rec.body.stringValue !== 'claude_code.tool_result') continue;
+          n += 1;
+          const attrs = Array.isArray(rec.attributes) ? (rec.attributes as unknown[]) : [];
+          for (const k of ['tool_result_size_bytes', 'duration_ms']) {
+            const a = attrs.find((v) => estObjet(v) && v.key === k);
+            const v = estObjet(a) && estObjet(a.value) ? a.value : null;
+            if (v === null || typeof v.stringValue !== 'string' || !/^\d+$/.test(v.stringValue) || 'intValue' in v) p.push(`PRECONDITION ${cle(x)} : ${k} d'un tool_result OTEL en ${court(rendu(v), 80)}, attendu {stringValue: "<entier>"}`);
+          }
+        }
+      }
+    }
+  }
+  if (x.otel.actif && n === 0) p.push(`PRECONDITION ${cle(x)} : aucun tool_result OTEL`);
   return p;
 }
 
@@ -1110,7 +1319,7 @@ function preconditionsDeRejets(x: SessionJournal): string[] {
 }
 
 async function construireScenario(): Promise<Scenario> {
-  for (const f of [MANIFESTE_T76, MODULE_DE_DERIVATION, POSTEUR_OTLP, PLAN_A1, PLAN_A2, PLAN_REJETS, ARGV_SANS_T90, CANDIDAT_REFERENCE, CLAUDE_FIXTURE_BIN]) {
+  for (const f of [MANIFESTE_T76, MODULE_DE_DERIVATION, POSTEUR_OTLP, PLAN_A1, PLAN_A2, PLAN_REJETS, PLAN_CIBLES, ARGV_SANS_T90, CANDIDAT_REFERENCE, CLAUDE_FIXTURE_BIN]) {
     exige(fs.existsSync(f), `fixture-presente-${path.basename(f)}`, `FIXTURE-ABSENTE : ${f}`);
   }
   const preconditions = preconditionsStatiques();
@@ -1118,6 +1327,7 @@ async function construireScenario(): Promise<Scenario> {
   const seau = (s: string): string => `bench-${RUN}-${s}`.toLowerCase().replace(/[^a-z0-9-]/g, '-').slice(0, 60);
   const executions: Record<string, Execution> = {};
   const bases: Record<string, string> = {};
+  const campagnes: Record<string, string> = {};
   const envs: Record<string, NodeJS.ProcessEnv> = {};
   for (const x of EXECUTIONS) {
     const manifeste = path.join(etat, `manifest-${x.etiquette}.json`);
@@ -1133,11 +1343,12 @@ async function construireScenario(): Promise<Scenario> {
       BENCH_FAKE_CLAUDE_T90_PANNE: x.panne,
     });
     envs[x.etiquette] = env;
+    campagnes[x.etiquette] = `t90-${x.etiquette.toLowerCase()}-${RUN}-${randomUUID()}`;
     executions[x.etiquette] = await lancerPilotConduct(
       x.etiquette,
       [
         manifeste,
-        '--campaign-id', `t90-${x.etiquette.toLowerCase()}-${RUN}-${randomUUID()}`,
+        '--campaign-id', campagnes[x.etiquette] as string,
         '--postgres-database', db,
         '--s3-bucket', seau(x.etiquette),
         '--mode', 'recorded',
@@ -1157,10 +1368,11 @@ async function construireScenario(): Promise<Scenario> {
     const pe = s.plan_effectif;
     if (s.panne === 'outil_inconnu' && !appelsDe(pe).some((a) => a.blocs.some((b) => b.name === 'WebFetch'))) preconditions.push(`PRECONDITION ${cle(s)} : panne outil_inconnu non appliquee`);
     if (s.run === 'E4' || s.run === 'P4') preconditions.push(...preconditionsDeRejets(s));
+    if (s.run === 'E5') preconditions.push(...preconditionsDeStringValue(s));
   }
   const erreurs = fs.existsSync(path.join(etat, 'derive-log', 'errors.log')) ? fs.readFileSync(path.join(etat, 'derive-log', 'errors.log'), 'utf8') : '';
   if (erreurs !== '') preconditions.push(`PRECONDITION module de derivation en erreur : ${court(erreurs, 800)}`);
-  return { preconditions, sessions, executions, bases, envs, listeBlanche: await chargerListeBlanche() };
+  return { preconditions, sessions, executions, bases, campagnes, envs, listeBlanche: await chargerListeBlanche() };
 }
 
 function exigePreconditions(s: Scenario): void {
@@ -1174,9 +1386,19 @@ interface Tables {
   ledger: Json[] | null;
   outils: Json[] | null;
   couts: Json[] | null;
+  /** II.9 */
+  genres: Json[] | null;
+  cibles: Json[] | null;
 }
 function tables(db: string): Tables {
-  return { sessions: lignesDe(db, T_SESSIONS), ledger: lignesDe(db, T_LEDGER), outils: lignesDe(db, T_OUTILS), couts: lignesDe(db, T_COUTS) };
+  return {
+    sessions: lignesDe(db, T_SESSIONS),
+    ledger: lignesDe(db, T_LEDGER),
+    outils: lignesDe(db, T_OUTILS),
+    couts: lignesDe(db, T_COUTS),
+    genres: lignesDe(db, T_GENRES),
+    cibles: lignesDe(db, T_CIBLES),
+  };
 }
 const deLaSession = (l: Json[] | null, sid: string): Json[] => (l ?? []).filter((r) => r.session_id === sid);
 
@@ -1192,7 +1414,7 @@ function defautsDeLancement(x: SessionJournal): string[] {
 }
 
 /** II.2 et II.3 : lignes du grand livre et des outils EXACTEMENT celles du plan effectif. */
-function defautsDuGrandLivre(x: SessionJournal, t: Tables, options: { rejets?: true } = {}): string[] {
+function defautsDuGrandLivre(x: SessionJournal, t: Tables, options: { rejets?: true; genres?: true } = {}): string[] {
   const d: string[] = [];
   const et = cle(x);
   if (t.ledger === null) return [`${et} : table ${T_LEDGER} absente`];
@@ -1253,9 +1475,12 @@ function defautsDuGrandLivre(x: SessionJournal, t: Tables, options: { rejets?: t
       success: r === undefined ? null : !r.is_error,
       // II.6 : la marque des appels rejetes par la CLI (controlee sur les sessions qui en portent).
       ...(options.rejets === true ? { rejected: b.rejete === true } : {}),
+      // II.9 : genre d'un Bash:autre et cibles d'un outil de lecture ou d'ecriture (plan CIBLES).
+      ...(options.genres === true ? { bash_genre: b.genre ?? null, targets: b.cibles ?? null } : {}),
     };
     const ecarts = Object.keys(attendu).filter((k) => {
       const v = attendu[k];
+      if (Array.isArray(v) || Array.isArray(o[k])) return canonique(o[k] ?? null) !== canonique(v);
       return typeof v === 'number' ? nombre(o[k]) !== v : (o[k] ?? null) !== v;
     });
     if (ecarts.length > 0) {
@@ -1359,10 +1584,192 @@ function sessionsDe(s: Scenario, run: string): SessionJournal[] {
 function lignesOrphelines(s: Scenario, run: string, t: Tables): string[] {
   const ids = new Set(sessionsDe(s, run).map((x) => x.session_id));
   const d: string[] = [];
-  for (const [nom, l] of [[T_LEDGER, t.ledger], [T_OUTILS, t.outils], [T_COUTS, t.couts]] as const) {
+  for (const [nom, l] of [[T_LEDGER, t.ledger], [T_OUTILS, t.outils], [T_COUTS, t.couts], [T_GENRES, t.genres], [T_CIBLES, t.cibles]] as const) {
     const etrangeres = (l ?? []).filter((r) => !ids.has(String(r.session_id)));
     if (etrangeres.length > 0) d.push(`${run} : ${String(etrangeres.length)} ligne(s) de ${nom} sans session lancee ${rendu([...new Set(etrangeres.map((r) => r.session_id))].slice(0, 3))}`);
   }
+  return d;
+}
+
+/* ─────────────────────────────── II.9 : genres de Bash:autre et cibles */
+
+const comptesDeLigne = (r: Json): Comptes => ({
+  entree: nombre(r.input_tokens),
+  sortie: nombre(r.direct_output_tokens),
+  cache_ecrit: nombre(r.direct_cache_creation_tokens),
+  cache_lu: nombre(r.persistence_cache_read_tokens),
+});
+const plusComptes = (a: Comptes, b: Comptes): Comptes => ({ entree: a.entree + b.entree, sortie: a.sortie + b.sortie, cache_ecrit: a.cache_ecrit + b.cache_ecrit, cache_lu: a.cache_lu + b.cache_lu });
+const quatre = (c: Comptes): string => rendu([c.entree, c.sortie, c.cache_ecrit, c.cache_lu]);
+
+/** II.9 : Bash:autre par genre ; somme des genres = la ligne Bash:autre des couts ; valeurs attendues si donnees. */
+function defautsDeGenres(x: SessionJournal, t: Tables, bashAutre: Comptes, attendu: Record<Genre, Comptes> | null): { defauts: string[]; parGenre: Map<string, Comptes> } {
+  const et = cle(x);
+  const parGenre = new Map<string, Comptes>();
+  if (t.genres === null) return { defauts: [`${et} : table ${T_GENRES} absente (repartition de Bash:autre par genre, II.9)`], parGenre };
+  const d: string[] = [];
+  for (const r of deLaSession(t.genres, x.session_id)) {
+    const g = String(r.genre);
+    if (!(GENRES as readonly string[]).includes(g)) d.push(`${et} : genre inconnu ${rendu(g)} dans ${T_GENRES}`);
+    if (parGenre.has(g)) d.push(`${et} : genre ${g} present plusieurs fois dans ${T_GENRES}`);
+    parGenre.set(g, comptesDeLigne(r));
+  }
+  const somme = [...parGenre.values()].reduce(plusComptes, { ...ZERO });
+  if (canonique(somme) !== canonique(bashAutre)) d.push(`${et} : somme des genres ${quatre(somme)} != cout Bash:autre ${quatre(bashAutre)} (entree/sortie/cache ecrit/cache lu)`);
+  if (attendu !== null) {
+    for (const g of GENRES) {
+      const vu = parGenre.get(g) ?? ZERO;
+      if (canonique(vu) !== canonique(attendu[g])) d.push(`${et} genre ${g} de Bash:autre : ${quatre(vu)} au lieu de ${quatre(attendu[g])}`);
+    }
+  }
+  return { defauts: d, parGenre };
+}
+
+/** II.9 : repartition par cible ; par portee, somme = categorie ou genre ; valeurs attendues si donnees. */
+function defautsDeCibles(
+  x: SessionJournal,
+  t: Tables,
+  parCategorie: Map<string, Comptes>,
+  parGenre: Map<string, Comptes>,
+  attendu: Partial<Record<Portee, Partial<Record<Cible, Comptes>>>> | null,
+): string[] {
+  const et = cle(x);
+  if (t.cibles === null) return [`${et} : table ${T_CIBLES} absente (repartition par cible, II.9)`];
+  const d: string[] = [];
+  const vus = new Map<string, Comptes>();
+  for (const r of deLaSession(t.cibles, x.session_id)) {
+    const k = `${String(r.scope)}|${String(r.target)}`;
+    if (!(PORTEES as readonly string[]).includes(String(r.scope)) || !(CIBLES as readonly string[]).includes(String(r.target))) d.push(`${et} : portee/cible inconnue ${rendu(k)} dans ${T_CIBLES}`);
+    if (vus.has(k)) d.push(`${et} : ${k} present plusieurs fois dans ${T_CIBLES}`);
+    vus.set(k, comptesDeLigne(r));
+  }
+  for (const p of PORTEES) {
+    const somme = CIBLES.reduce((acc, c) => plusComptes(acc, vus.get(`${p}|${c}`) ?? ZERO), { ...ZERO });
+    const genre = p === 'lecture' || p === 'ecriture';
+    const ref = (genre ? parGenre.get(p) : parCategorie.get(p)) ?? ZERO;
+    if (canonique(somme) !== canonique(ref)) d.push(`${et} portee ${p} : somme des cibles ${quatre(somme)} != cout ${genre ? 'du genre' : 'de la categorie'} ${quatre(ref)}`);
+    if (attendu === null) continue;
+    for (const c of CIBLES) {
+      const vu = vus.get(`${p}|${c}`) ?? ZERO;
+      const a = attendu[p]?.[c] ?? ZERO;
+      if (canonique(vu) !== canonique(a)) d.push(`${et} portee ${p} cible ${c} : ${quatre(vu)} au lieu de ${quatre(a)}`);
+    }
+  }
+  return d;
+}
+
+/* ─────────────────────────────── II.10 : reconstruction */
+
+function lancerBench(etiquette: string, sousCommande: string, drapeaux: string[], env: NodeJS.ProcessEnv): Promise<Execution> {
+  const entree = entreeCliJs();
+  if (entree === null) return Promise.resolve({ etiquette, exit: null, signal: null, stdout: '', stderr: 'aucune entree JavaScript de apps/cli' });
+  return new Promise((resolve) => {
+    let stdout = '';
+    let stderr = '';
+    const enfant = spawn('node', [entree, sousCommande, ...drapeaux], { cwd: REPO, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    enfant.stdout?.on('data', (d: Buffer) => {
+      stdout += d.toString('utf8');
+    });
+    enfant.stderr?.on('data', (d: Buffer) => {
+      stderr += d.toString('utf8');
+    });
+    const minuterie = setTimeout(() => enfant.kill('SIGKILL'), PROC_TIMEOUT_MS);
+    enfant.on('error', (e) => {
+      clearTimeout(minuterie);
+      resolve({ etiquette, exit: null, signal: null, stdout, stderr: `${stderr}${String(e)}` });
+    });
+    enfant.on('exit', (code, signal) => {
+      clearTimeout(minuterie);
+      resolve({ etiquette, exit: code, signal, stdout, stderr });
+    });
+  });
+}
+
+/** Les six tables du grand livre, lignes triees en JSON canonique (`created_at` des sessions mis a part). */
+function releve(db: string): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const nom of [T_SESSIONS, T_LEDGER, T_OUTILS, T_COUTS, T_GENRES, T_CIBLES]) {
+    const l = lignesDe(db, nom);
+    out[nom] =
+      l === null
+        ? ['<table absente>']
+        : l
+            .map((r) => {
+              const { created_at: _c, ...reste } = r;
+              return canonique(reste);
+            })
+            .sort();
+  }
+  return out;
+}
+function ecartsDeReleve(et: string, avant: Record<string, string[]>, apres: Record<string, string[]>): string[] {
+  const d: string[] = [];
+  for (const [nom, a] of Object.entries(avant)) {
+    const b = apres[nom] ?? [];
+    const manquantes = a.filter((l) => !b.includes(l));
+    const enPlus = b.filter((l) => !a.includes(l));
+    if (manquantes.length > 0 || enPlus.length > 0 || a.length !== b.length) {
+      d.push(`${et} : ${nom} differe de la persistance directe (${String(a.length)} ligne(s) avant, ${String(b.length)} apres ; absente(s) ${court(manquantes.slice(0, 2).join(' ; '), 400)} ; en plus ${court(enPlus.slice(0, 2).join(' ; '), 400)})`);
+    }
+  }
+  return d;
+}
+function jsonDe(s: string): Json | null {
+  const t = s.trim();
+  for (const cand of [t, t.slice(Math.max(0, t.indexOf('{')))]) {
+    try {
+      const v = JSON.parse(cand) as unknown;
+      if (estObjet(v)) return v;
+    } catch {
+      /* pas du JSON */
+    }
+  }
+  return null;
+}
+
+/** II.10 : abime la base (banc anterieur), reconstruit deux fois, compare au releve de la persistance directe. */
+async function defautsDeReconstruction(s: Scenario, run: string, statut: string): Promise<string[]> {
+  const d: string[] = [];
+  const db = s.bases[run] as string;
+  const campagne = s.campagnes[run] as string;
+  const env = s.envs[run] as NodeJS.ProcessEnv;
+  const ses = sessionsDe(s, run);
+  const avant = releve(db);
+  const cible = ses[0];
+  if (cible === undefined) return [`${run} : aucune session a reconstruire`];
+  if (statut === STATUT_REUSSI) {
+    const sid = sqlLit(cible.session_id);
+    const abimer = [
+      `DELETE FROM ${T_COUTS} WHERE session_id = ${sid}`,
+      `UPDATE ${T_OUTILS} SET category = 'texte', result_size_bytes = NULL WHERE session_id = ${sid}`,
+      `UPDATE ${T_SESSIONS} SET status = 'outil_inconnu' WHERE session_id = ${sid}`,
+    ];
+    if (tableExiste(db, T_GENRES)) abimer.push(`DELETE FROM ${T_GENRES} WHERE session_id = ${sid}`);
+    for (const sql of abimer) {
+      const r = psql(db, sql);
+      if (!r.ok) d.push(`${run} : base non abimee (${sql}) : ${court(r.out, 200)}`);
+    }
+    for (const col of ['bash_genre', 'targets']) psql(db, `UPDATE ${T_OUTILS} SET ${col} = NULL WHERE session_id = ${sid}`);
+  }
+  const sorties: (Json | null)[] = [];
+  for (const passe of [1, 2]) {
+    const ex = await lancerBench(`${run}-rebuild-${String(passe)}`, 'token-ledger-rebuild', ['--campaign-id', campagne, '--postgres-database', db], env);
+    const j = jsonDe(ex.stdout);
+    sorties.push(j);
+    if (ex.exit !== 0) d.push(`${run} token-ledger-rebuild (passe ${String(passe)}) : ${resume(ex)}`);
+    if (j === null) {
+      d.push(`${run} token-ledger-rebuild (passe ${String(passe)}) : aucun objet JSON sur stdout (${court(ex.stdout, 200)})`);
+      continue;
+    }
+    if (nombre(j.sessions_rebuilt) !== ses.length) d.push(`${run} token-ledger-rebuild : sessions_rebuilt ${rendu(j.sessions_rebuilt)}, attendu ${String(ses.length)}`);
+    const st = Array.isArray(j.sessions) ? (j.sessions as unknown[]).filter(estObjet) : [];
+    for (const x of ses) {
+      const e = st.filter((v) => v.session_id === x.session_id);
+      if (e.length !== 1 || e[0]?.status !== statut) d.push(`${cle(x)} : token-ledger-rebuild rend ${rendu(e.map((v) => v.status))}, attendu [${rendu(statut)}]`);
+    }
+    d.push(...ecartsDeReleve(`${run} apres reconstruction (passe ${String(passe)})`, avant, releve(db)));
+  }
+  if (sorties[0] !== null && sorties[1] !== null && canonique(sorties[0]) !== canonique(sorties[1])) d.push(`${run} token-ledger-rebuild non idempotente : ${court(rendu(sorties[0]), 300)} puis ${court(rendu(sorties[1]), 300)}`);
   return d;
 }
 
@@ -1407,6 +1814,9 @@ describe('T90 — le grand livre des jetons de chaque session du candidat', () =
         defauts.push(...defautsDeFluxBrut(x, t3));
       }
       defauts.push(...lignesOrphelines(s, 'E3', t3));
+
+      // II.10 : reconstruction depuis raw_stream et raw_otel = persistance directe, idempotente.
+      for (const run of ['E1', 'E3']) defauts.push(...(await defautsDeReconstruction(s, run, STATUT_REUSSI)));
       aucunDefaut(defauts, 'une-ligne-par-appel-sortie-de-api-request-outils-par-request-id-sommes-egales-a-modelusage');
     },
     CASE_TIMEOUT_MS,
@@ -1443,6 +1853,10 @@ describe('T90 — le grand livre des jetons de chaque session du candidat', () =
           { entree: 0, sortie: 0, cache_ecrit: 0, cache_lu: 0 },
         );
         exige(canonique(mu) === canonique(MODEL_USAGE_A2), 'model-usage-de-la-session-a2-conforme-au-calcul-a-la-main', `PRECONDITION modelUsage de la session A2 ${rendu(mu)} != ${rendu(MODEL_USAGE_A2)}`);
+        // II.9 : le seul Bash:autre de A2 (b3 `git status --short`) est une lecture ; cibles sommant aux categories.
+        const g = defautsDeGenres(x, t, VENTILATION_A2['Bash:autre'], { lecture: VENTILATION_A2['Bash:autre'], ecriture: ZERO, git: ZERO, autre: ZERO });
+        defauts.push(...g.defauts);
+        defauts.push(...defautsDeCibles(x, t, c.parCategorie, g.parGenre, null));
       }
       defauts.push(...lignesOrphelines(s, 'E2', t));
 
@@ -1478,8 +1892,47 @@ describe('T90 — le grand livre des jetons de chaque session du candidat', () =
           { ...ZERO },
         );
         exige(canonique(mu) === canonique(MODEL_USAGE_REJETS), 'model-usage-de-la-session-rejets-conforme-au-calcul-a-la-main', `PRECONDITION modelUsage de la session REJETS ${rendu(mu)} != ${rendu(MODEL_USAGE_REJETS)}`);
+        // II.9 : le seul Bash:autre de REJETS (b0 `bash` `ls -la src`, rejete) est une lecture.
+        const g = defautsDeGenres(x, t4, VENTILATION_REJETS['Bash:autre'], { lecture: VENTILATION_REJETS['Bash:autre'], ecriture: ZERO, git: ZERO, autre: ZERO });
+        defauts.push(...g.defauts);
+        defauts.push(...defautsDeCibles(x, t4, c.parCategorie, g.parGenre, null));
       }
       defauts.push(...lignesOrphelines(s, 'E4', t4));
+
+      // II.2 et II.9 : E5, entiers des tool_result en stringValue, genres de Bash:autre et cibles.
+      const E5 = s.executions.E5 as Execution;
+      if (E5 === undefined || E5.exit !== 0) defauts.push(`E5 (plan CIBLES) : ${E5 === undefined ? 'execution absente' : resume(E5)}`);
+      const t5 = tables(s.bases.E5 as string);
+      if (t5.sessions === null) defauts.push(`E5 : table ${T_SESSIONS} absente`);
+      if (sessionsDe(s, 'E5').length === 0) defauts.push('E5 : aucune session');
+      for (const x of sessionsDe(s, 'E5')) {
+        defauts.push(...defautsDeLancement(x));
+        const st = deLaSession(t5.sessions, x.session_id);
+        if (st.length !== 1 || st[0]?.status !== STATUT_REUSSI) defauts.push(`${cle(x)} : statut ${rendu(st.map((r) => r.status))} dans ${T_SESSIONS}, attendu [${rendu(STATUT_REUSSI)}]`);
+        defauts.push(...defautsDuGrandLivre(x, t5, { genres: true }));
+        const c = couts(x, t5);
+        defauts.push(...c.defauts);
+        if (t5.couts !== null) {
+          for (const cat of CATEGORIES) {
+            const vu = c.parCategorie.get(cat) ?? ZERO;
+            const attendu = VENTILATION_CIBLES[cat];
+            if (canonique(vu) !== canonique(attendu)) {
+              const texte = cat === 'texte' && vu.cache_ecrit > attendu.cache_ecrit ? ' — cache ecrit des resultats renvoye a texte : tool_result_size_bytes en stringValue non lu comme un entier' : '';
+              defauts.push(`${cle(x)} categorie ${cat} : entree/sortie/cache ecrit (direct)/cache lu (persistance) ${quatre(vu)} au lieu de ${quatre(attendu)}${texte}`);
+            }
+          }
+        }
+        const g = defautsDeGenres(x, t5, c.parCategorie.get('Bash:autre') ?? ZERO, GENRES_CIBLES);
+        defauts.push(...g.defauts);
+        defauts.push(...defautsDeCibles(x, t5, c.parCategorie, g.parGenre, CIBLES_CIBLES));
+        defauts.push(...defautsDeFluxBrut(x, t5));
+        const mu = Object.values(x.model_usage).reduce(
+          (a, u) => ({ entree: a.entree + u.inputTokens, sortie: a.sortie + u.outputTokens, cache_ecrit: a.cache_ecrit + u.cacheCreationInputTokens, cache_lu: a.cache_lu + u.cacheReadInputTokens }),
+          { ...ZERO },
+        );
+        exige(canonique(mu) === canonique(MODEL_USAGE_CIBLES), 'model-usage-de-la-session-cibles-conforme-au-calcul-a-la-main', `PRECONDITION modelUsage de la session CIBLES ${rendu(mu)} != ${rendu(MODEL_USAGE_CIBLES)}`);
+      }
+      defauts.push(...lignesOrphelines(s, 'E5', t5));
       aucunDefaut(defauts, 'ventilation-a2-egale-au-calcul-a-la-main-et-a-modelusage');
     },
     CASE_TIMEOUT_MS,
@@ -1517,13 +1970,15 @@ describe('T90 — le grand livre des jetons de chaque session du candidat', () =
           if (postes.length === 0) defauts.push(`${cle(x)} : aucun corps /v1/logs POSTe par la session (telemetrie absente)`);
           const perdus = postes.filter((e) => !bruts.includes(canonique(e.corps)));
           if (perdus.length > 0) defauts.push(`${cle(x)} : ${String(perdus.length)}/${String(postes.length)} corps OTLP /v1/logs POSTe(s) absent(s) de raw_otel`);
-          for (const [nom, l] of [[T_LEDGER, t.ledger], [T_OUTILS, t.outils], [T_COUTS, t.couts]] as const) {
+          for (const [nom, l] of [[T_LEDGER, t.ledger], [T_OUTILS, t.outils], [T_COUTS, t.couts], [T_GENRES, t.genres], [T_CIBLES, t.cibles]] as const) {
             const n = deLaSession(l, x.session_id).length;
             if (n > 0) defauts.push(`${cle(x)} (${code}) : ${String(n)} ligne(s) silencieuse(s) dans ${nom}`);
           }
         }
       }
       if (new Set(vusCodes).size !== 3 || !CODES.every((c) => vusCodes.includes(c))) defauts.push(`statuts des trois pannes ${rendu(vusCodes)}, attendu trois codes distincts ${rendu(CODES)}`);
+      // II.10 : la reconstruction d'une session en echec garde son code et ne cree aucune ligne.
+      defauts.push(...(await defautsDeReconstruction(s, 'P1', 'api_request_manquant')));
 
       // ── 1 bis. P4 : un outil hors liste EXECUTE reste outil_inconnu, a cote d'appels rejetes (II.6) ──
       {
@@ -1547,7 +2002,7 @@ describe('T90 — le grand livre des jetons de chaque session du candidat', () =
           if (postes.length === 0) defauts.push(`${cle(x)} : aucun corps /v1/logs POSTe par la session (telemetrie absente)`);
           const perdus = postes.filter((e) => !bruts.includes(canonique(e.corps)));
           if (perdus.length > 0) defauts.push(`${cle(x)} : ${String(perdus.length)}/${String(postes.length)} corps OTLP /v1/logs POSTe(s) absent(s) de raw_otel`);
-          for (const [nom, l] of [[T_LEDGER, t.ledger], [T_OUTILS, t.outils], [T_COUTS, t.couts]] as const) {
+          for (const [nom, l] of [[T_LEDGER, t.ledger], [T_OUTILS, t.outils], [T_COUTS, t.couts], [T_GENRES, t.genres], [T_CIBLES, t.cibles]] as const) {
             const n = deLaSession(l, x.session_id).length;
             if (n > 0) defauts.push(`${cle(x)} (outil_inconnu) : ${String(n)} ligne(s) silencieuse(s) dans ${nom}`);
           }
@@ -1582,7 +2037,7 @@ describe('T90 — le grand livre des jetons de chaque session du candidat', () =
           if (postes.length === 0) defauts.push(`${cle(x)} : aucun corps /v1/logs POSTe par la session (telemetrie absente)`);
           const perdus = postes.filter((e) => !bruts.includes(canonique(e.corps)));
           if (perdus.length > 0) defauts.push(`${cle(x)} : ${String(perdus.length)}/${String(postes.length)} corps OTLP /v1/logs POSTe(s) absent(s) de raw_otel`);
-          for (const [nom, l] of [[T_LEDGER, t.ledger], [T_OUTILS, t.outils], [T_COUTS, t.couts]] as const) {
+          for (const [nom, l] of [[T_LEDGER, t.ledger], [T_OUTILS, t.outils], [T_COUTS, t.couts], [T_GENRES, t.genres], [T_CIBLES, t.cibles]] as const) {
             const n = deLaSession(l, x.session_id).length;
             if (n > 0) defauts.push(`${cle(x)} (${CODE_OUTILS_EXPOSES}) : ${String(n)} ligne(s) silencieuse(s) dans ${nom}`);
           }

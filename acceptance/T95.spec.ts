@@ -99,7 +99,12 @@
  *      par `turn` croissant ; chaque tour porte le `session_id` de sa session ;
  *    - ventilation, outils, hook : `bench_token_ledger_costs`,
  *      `bench_token_ledger_tools` et `bench_test_hook_calls` de ces sessions
- *      (TOUS les tours : livraison et corrections).
+ *      (TOUS les tours : livraison et corrections) ;
+ *    - genres de `Bash:autre` et cibles (T90 II.9) :
+ *      `bench_token_ledger_bash_autre` (session_id, genre, input_tokens,
+ *      direct_output_tokens, direct_cache_creation_tokens,
+ *      persistence_cache_read_tokens) et `bench_token_ledger_targets`
+ *      (session_id, scope, target, memes comptes) de ces sessions.
  *
  * 3. LE RAPPORT `net_analysis` (d'autres champs peuvent s'ajouter, a tout
  *    niveau ; une periode est un nombre ; `stat` = { mean, min, max } sur les
@@ -114,6 +119,8 @@
  *        by_arm: { T|M|H: {
  *          total_cost,                    // Σ repetitions Σ periodes cout de livraison verte
  *          breakdown,                     // ventilation de tout le bras (II.5)
+ *          bash_autre_breakdown,          // Bash:autre par genre (II.6)
+ *          target_breakdown,              // par portee et par cible (II.6)
  *          periods: [ {                   // une par periode, croissantes
  *            period, cost: stat, correction_share: stat, turns: stat,
  *            red_at_turn0: stat, regressions_at_turn0: stat,
@@ -121,6 +128,7 @@
  *            hook_intercepted: stat, hook_chained_lost: stat,
  *            subagent_explore: stat, subagent_other: stat,
  *            breakdown,                   // Σ sur les repetitions et tous les tours
+ *            bash_autre_breakdown, target_breakdown,   // idem (II.6)
  *            repetitions: [ { repetition, trajectory_key, tokens,
  *                             delivery_tokens, correction_tokens,
  *                             correction_share, turns,
@@ -173,6 +181,19 @@
  *    period.cost sur les repetitions ; bras : total_cost).
  *    test_share.X : tokens = total de `Bash:tests` dans breakdown du bras X (de
  *    la periode pour `periods`), total = breakdown.total, share = tokens/total.
+ *
+ * 6. GENRES ET CIBLES (T90 II.9), sur le meme perimetre que `breakdown` :
+ *    `bash_autre_breakdown` = { total, genres: { lecture|ecriture|git|autre:
+ *    { input, direct_output, direct_cache_creation, direct, persistence, total,
+ *    share } } } : les quatre genres toujours presents, sommes des lignes de
+ *    `bench_token_ledger_bash_autre`, share = total / bash_autre_breakdown.total,
+ *    et bash_autre_breakdown.total = breakdown.categories["Bash:autre"].total ;
+ *    `target_breakdown` = { scopes: { Read|Grep|Glob|Edit|Write|lecture|
+ *    ecriture: { total, targets: { test|prod|docs|autre: { memes composantes,
+ *    share = total / scope.total } } } } } : sept portees et quatre cibles
+ *    toujours presentes ; le total d'une portee de base egale celui de sa
+ *    categorie dans breakdown, celui de lecture / ecriture celui du genre.
+ *    Les champs existants restent inchanges.
  *
  * ────────────────────────────────────────────────────────────────────── III
  * CE QUE CHAQUE CAS ASSERTE (une execution de la commande, partagee)
@@ -234,6 +255,24 @@
  *     . VENTILATION DU SEUL TOUR 0 : T P2 perd 40·1455 = 58 200 ;
  *     . Bash:tests dans M : 3 396 560 / 12 785 370 = 0,26566 ; hook dans H :
  *       274 225 / 10 829 415 = 0,02532.
+ *
+ *   GENRES ET CIBLES (II.6) : une session de livraison repartit son Bash:autre
+ *   en genres (table GENRES_PROFIL, par unite de k ; T : lecture 0/3/20/40,
+ *   ecriture, git, autre 0/1/10/20 ; M et H : lecture 0/4/30/60, ecriture
+ *   0/2/10/20, git et autre 0/1/10/20) et ses portees en cibles (table
+ *   CIBLES_PROFIL ; une session de correction : Read et Edit tout en test).
+ *   Σk de livraison : T 1932, M 1673, H 1813 ; Σk des corrections : T 90, M 60,
+ *   H 65. Bash:autre du bras par genre (= profil·Σk) :
+ *     T : lecture 0/5796/38640/77280 ; ecriture, git, autre 0/1932/19320/38640
+ *         (somme 0/11592/96600/193200 = Bash:autre de T) ;
+ *     M : lecture 0/6692/50190/100380 ; ecriture 0/3346/16730/33460 ; git et
+ *         autre 0/1673/16730/33460 (somme 0/13384/100380/200760) ;
+ *     H : lecture 0/7252/54390/108780 ; ecriture 0/3626/18130/36260 ; git et
+ *         autre 0/1813/18130/36260 (somme 0/14504/108780/217560).
+ *   Read de T par cible : test = 0/5/100/300·1932 + 0/10/150/300·90 =
+ *   0/10560/206700/606600 ; prod = 0/15/200/600·1932 = 0/28980/386400/1159200
+ *   (somme 0/39540/593100/1765800 = Read de T). Les autres valeurs, par
+ *   periode comprise, viennent de l'ORACLE DIRECT, confronte d'abord a celles-ci.
  *
  *   VENTILATION DE CHAQUE BRAS (P1 a P3, quatre repetitions), calcul a la
  *   main = PROFIL·ΣK + CORRECTION·Σcorrections : table ATTENDU_VENTILATION ;
@@ -307,6 +346,40 @@ const CORRECTION: Record<Bras, Partial<Record<Categorie, Quad>>> = {
   M: { Read: [0, 10, 150, 300], Edit: [0, 60, 20, 80], 'Bash:tests': [0, 5, 80, 200], texte: [40, 60, 50, 400] },
   H: { Read: [0, 10, 150, 300], Edit: [0, 60, 20, 80], 'Bash:tests': [0, 5, 10, 20], texte: [40, 60, 50, 400] },
 };
+/** II.6 (T90 II.9) : genres de Bash:autre et cibles. */
+const GENRES = ['lecture', 'ecriture', 'git', 'autre'] as const;
+type Genre = (typeof GENRES)[number];
+const CIBLES = ['test', 'prod', 'docs', 'autre'] as const;
+type Cible = (typeof CIBLES)[number];
+const PORTEES = ['Read', 'Grep', 'Glob', 'Edit', 'Write', 'lecture', 'ecriture'] as const;
+type Portee = (typeof PORTEES)[number];
+type Repartition = Partial<Record<Portee, Partial<Record<Cible, Quad>>>>;
+/** Bash:autre d'une session de LIVRAISON par genre, par unite de k (somme = PROFIL[b]['Bash:autre']). */
+const GENRES_PROFIL: Record<Bras, Record<Genre, Quad>> = {
+  T: { lecture: [0, 3, 20, 40], ecriture: [0, 1, 10, 20], git: [0, 1, 10, 20], autre: [0, 1, 10, 20] },
+  M: { lecture: [0, 4, 30, 60], ecriture: [0, 2, 10, 20], git: [0, 1, 10, 20], autre: [0, 1, 10, 20] },
+  H: { lecture: [0, 4, 30, 60], ecriture: [0, 2, 10, 20], git: [0, 1, 10, 20], autre: [0, 1, 10, 20] },
+};
+/** Portees d'une session de LIVRAISON par cible, par unite de k (somme = categorie de PROFIL, ou genre). */
+const CIBLES_PROFIL: Record<Bras, Repartition> = {
+  T: {
+    Read: { test: [0, 5, 100, 300], prod: [0, 15, 200, 600] }, Grep: { prod: [0, 5, 60, 150] }, Glob: { prod: [0, 2, 20, 40] },
+    Edit: { test: [0, 40, 10, 50], prod: [0, 80, 30, 150] }, Write: { prod: [0, 150, 20, 100], docs: [0, 50, 10, 50] },
+    lecture: { docs: [0, 1, 10, 20], test: [0, 2, 10, 20] }, ecriture: { prod: [0, 1, 10, 20] },
+  },
+  M: {
+    Read: { test: [0, 10, 150, 400], prod: [0, 15, 200, 600] }, Grep: { prod: [0, 6, 70, 160] }, Glob: { prod: [0, 2, 20, 50] },
+    Edit: { test: [0, 60, 20, 100], prod: [0, 120, 40, 200] }, Write: { prod: [0, 300, 40, 200], docs: [0, 20, 10, 60] },
+    lecture: { docs: [0, 2, 10, 20], test: [0, 2, 20, 40] }, ecriture: { prod: [0, 2, 10, 20] },
+  },
+  H: {
+    Read: { test: [0, 10, 150, 400], prod: [0, 15, 200, 600] }, Grep: { prod: [0, 6, 70, 160] }, Glob: { prod: [0, 2, 20, 50] },
+    Edit: { test: [0, 60, 20, 100], prod: [0, 120, 40, 200] }, Write: { prod: [0, 300, 40, 200], docs: [0, 20, 10, 60] },
+    lecture: { docs: [0, 2, 10, 20], test: [0, 2, 20, 40] }, ecriture: { prod: [0, 2, 10, 20] },
+  },
+};
+/** Session de CORRECTION (tous bras) : Read et Edit tout en test. */
+const CIBLES_CORRECTION: Repartition = { Read: { test: [0, 10, 150, 300] }, Edit: { test: [0, 60, 20, 80] } };
 /** k du tour 0, par bras, repetition, periode (P1, P2, P3). */
 const K: Record<Bras, Record<Rep, [number, number, number]>> = {
   T: { 1: [98, 140, 184], 2: [172, 233, 306], 3: [59, 85, 106], 4: [133, 180, 236] },
@@ -378,6 +451,30 @@ function coutsDeSession(b: Bras, tour: number, k: number): Record<Categorie, Qua
   return out;
 }
 
+const foisK = (q: Quad, k: number): Quad => [q[0] * k, q[1] * k, q[2] * k, q[3] * k];
+/** II.6 : genres de Bash:autre d'une session (correction : aucun Bash:autre). */
+function genresDeSession(b: Bras, tour: number, k: number): Record<Genre, Quad> {
+  const out = {} as Record<Genre, Quad>;
+  for (const g of GENRES) out[g] = tour === 0 ? foisK(GENRES_PROFIL[b][g], k) : [0, 0, 0, 0];
+  return out;
+}
+/** II.6 : cibles d'une session. */
+function ciblesDeSession(b: Bras, tour: number, k: number): Repartition {
+  const p = tour === 0 ? CIBLES_PROFIL[b] : CIBLES_CORRECTION;
+  const out: Repartition = {};
+  for (const s of PORTEES) {
+    const e = p[s];
+    if (e === undefined) continue;
+    const r: Partial<Record<Cible, Quad>> = {};
+    for (const c of CIBLES) {
+      const q = e[c];
+      if (q !== undefined) r[c] = foisK(q, k);
+    }
+    out[s] = r;
+  }
+  return out;
+}
+
 /* ═════════════════════════════════════════ valeurs calculees a la main (IV) */
 
 const ATTENDU_COUTS: Record<Bras, Record<Rep, number>> = {
@@ -411,6 +508,14 @@ const ATTENDU_VENTILATION: Record<Bras, Partial<Record<Categorie, Quad>>> = {
     'Task:autre': [0, 18130, 145040, 217560], texte: [165770, 366500, 220810, 2564200],
   },
 };
+/** II.6 : Bash:autre de chaque bras par genre (P1–P3, quatre repetitions). */
+const ATTENDU_GENRES: Record<Bras, Record<Genre, Quad>> = {
+  T: { lecture: [0, 5796, 38640, 77280], ecriture: [0, 1932, 19320, 38640], git: [0, 1932, 19320, 38640], autre: [0, 1932, 19320, 38640] },
+  M: { lecture: [0, 6692, 50190, 100380], ecriture: [0, 3346, 16730, 33460], git: [0, 1673, 16730, 33460], autre: [0, 1673, 16730, 33460] },
+  H: { lecture: [0, 7252, 54390, 108780], ecriture: [0, 3626, 18130, 36260], git: [0, 1813, 18130, 36260], autre: [0, 1813, 18130, 36260] },
+};
+/** II.6 : Read du bras T par cible (livraison et corrections). */
+const ATTENDU_READ_T: Partial<Record<Cible, Quad>> = { test: [0, 10560, 206700, 606600], prod: [0, 28980, 386400, 1159200] };
 const ATTENDU_PART_TESTS = {
   M: { tokens: 3396560, total: 12785370, share: 3396560 / 12785370 },
   H: { tokens: 274225, total: 10829415, share: 274225 / 10829415 },
@@ -525,6 +630,40 @@ function ventilationAttendue(b: Bras, n: number | null): Record<Categorie, Quad>
   return out;
 }
 const totalVentilation = (v: Record<Categorie, Quad>): number => somme(CATEGORIES.map((c) => sommeQuad(v[c])));
+const plusQuad = (a: Quad, b: Quad): Quad => [a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]];
+/** II.6 : genres (Σ repetitions, tous les tours) d'un bras, sur une periode ou toutes. */
+function genresAttendus(b: Bras, n: number | null): Record<Genre, Quad> {
+  const out = {} as Record<Genre, Quad>;
+  for (const g of GENRES) out[g] = [0, 0, 0, 0];
+  for (const r of REPETITIONS) {
+    for (const p of PERIODES) {
+      if (n !== null && p !== n) continue;
+      kDesTours(b, r, p).forEach((k, t) => {
+        const s = genresDeSession(b, t, k);
+        for (const g of GENRES) out[g] = plusQuad(out[g], s[g]);
+      });
+    }
+  }
+  return out;
+}
+/** II.6 : cibles (Σ repetitions, tous les tours) d'un bras, sur une periode ou toutes ; toutes presentes. */
+function ciblesAttendues(b: Bras, n: number | null): Record<Portee, Record<Cible, Quad>> {
+  const out = {} as Record<Portee, Record<Cible, Quad>>;
+  for (const s of PORTEES) {
+    out[s] = {} as Record<Cible, Quad>;
+    for (const c of CIBLES) out[s][c] = [0, 0, 0, 0];
+  }
+  for (const r of REPETITIONS) {
+    for (const p of PERIODES) {
+      if (n !== null && p !== n) continue;
+      kDesTours(b, r, p).forEach((k, t) => {
+        const s = ciblesDeSession(b, t, k);
+        for (const sc of PORTEES) for (const c of CIBLES) out[sc][c] = plusQuad(out[sc][c], s[sc]?.[c] ?? ZERO);
+      });
+    }
+  }
+  return out;
+}
 
 /* ────────────────────────────────────────────────────────────────── socle
  * commun — REPRIS de acceptance/T85.spec.ts / T87.spec.ts / T88.spec.ts. */
@@ -832,6 +971,14 @@ CREATE TABLE IF NOT EXISTS bench_token_ledger_costs (
   session_id text NOT NULL, category text NOT NULL, input_tokens bigint NOT NULL, direct_output_tokens bigint NOT NULL,
   direct_cache_creation_tokens bigint NOT NULL, persistence_cache_read_tokens bigint NOT NULL,
   PRIMARY KEY (session_id, category));
+CREATE TABLE IF NOT EXISTS bench_token_ledger_bash_autre (
+  session_id text NOT NULL, genre text NOT NULL, input_tokens bigint NOT NULL, direct_output_tokens bigint NOT NULL,
+  direct_cache_creation_tokens bigint NOT NULL, persistence_cache_read_tokens bigint NOT NULL,
+  PRIMARY KEY (session_id, genre));
+CREATE TABLE IF NOT EXISTS bench_token_ledger_targets (
+  session_id text NOT NULL, scope text NOT NULL, target text NOT NULL, input_tokens bigint NOT NULL,
+  direct_output_tokens bigint NOT NULL, direct_cache_creation_tokens bigint NOT NULL,
+  persistence_cache_read_tokens bigint NOT NULL, PRIMARY KEY (session_id, scope, target));
 CREATE TABLE IF NOT EXISTS bench_test_hook_calls (
   session_id text NOT NULL, tool_use_id text NOT NULL, campaign_id text, command text NOT NULL,
   test_command text NOT NULL, chained_lost jsonb NOT NULL, outcome text NOT NULL, tests_total integer NOT NULL,
@@ -855,8 +1002,23 @@ function sqlDeSession(
   couts: Record<Categorie, Quad>,
   outils: { tests: number; explore: number; autre: number },
   chainees: string[][] | null,
+  genres: Record<Genre, Quad>,
+  cibles: Repartition,
 ): { sql: string[]; tokens: Json; total: number } {
   const sql: string[] = [];
+  // II.6 : Bash:autre par genre et portees par cible (absent = zeros).
+  for (const g of GENRES) {
+    const q = genres[g];
+    if (sommeQuad(q) === 0) continue;
+    sql.push(`INSERT INTO bench_token_ledger_bash_autre VALUES (${sqlLit(sid)}, ${sqlLit(g)}, ${String(q[0])}, ${String(q[1])}, ${String(q[2])}, ${String(q[3])});`);
+  }
+  for (const sc of PORTEES) {
+    for (const c of CIBLES) {
+      const q = cibles[sc]?.[c];
+      if (q === undefined || sommeQuad(q) === 0) continue;
+      sql.push(`INSERT INTO bench_token_ledger_targets VALUES (${sqlLit(sid)}, ${sqlLit(sc)}, ${sqlLit(c)}, ${String(q[0])}, ${String(q[1])}, ${String(q[2])}, ${String(q[3])});`);
+    }
+  }
   const tot: Quad = [0, 0, 0, 0];
   for (const c of CATEGORIES) {
     const q = couts[c];
@@ -906,7 +1068,7 @@ function sqlDeTrajectoire(campagne: string, b: Bras, r: number, plan: (n: number
     const tokensPeriode: Record<string, number> = {};
     ks.forEach((k, t) => {
       const sid = `${campagne}-${b}-r${String(r)}-p${String(n)}-t${String(t)}`;
-      const s = sqlDeSession(sid, campagne, coutsDeSession(b, t, k), outilsDeSession(b, r, n, t), b === 'H' || campagne === LEURRE ? (t === 0 ? CHAINEES_LIVRAISON : CHAINEES_CORRECTION) : null);
+      const s = sqlDeSession(sid, campagne, coutsDeSession(b, t, k), outilsDeSession(b, r, n, t), b === 'H' || campagne === LEURRE ? (t === 0 ? CHAINEES_LIVRAISON : CHAINEES_CORRECTION) : null, genresDeSession(b, t, k), ciblesDeSession(b, t, k));
       sql.push(...s.sql);
       for (const [c, v] of Object.entries(s.tokens)) tokensPeriode[c] = (tokensPeriode[c] ?? 0) + (v as number);
       const rouges = t === 0 ? [] : (corr?.rouges[t - 1] ?? []);
@@ -1054,6 +1216,25 @@ function exigePreconditions(s: Scenario): void {
       if (totalVentilation(ventilationAttendue(b, n)) !== ATTENDU_COUT_PERIODE[b][i]) defauts.push(`periode ${b} P${String(n)}`);
     });
   }
+  // II.6 : profils de genres et de cibles coherents avec PROFIL / CORRECTION ; oracle = valeurs ecrites.
+  for (const b of BRAS) {
+    const ba = GENRES.reduce((a, g) => plusQuad(a, GENRES_PROFIL[b][g]), ZERO);
+    if (rendu(ba) !== rendu(quadDe(PROFIL[b], 'Bash:autre'))) defauts.push(`genres du profil ${b} != Bash:autre`);
+    const couples: [Partial<Record<Categorie, Quad>>, Repartition, Record<Genre, Quad> | null][] = [
+      [PROFIL[b], CIBLES_PROFIL[b], GENRES_PROFIL[b]],
+      [CORRECTION[b], CIBLES_CORRECTION, null],
+    ];
+    for (const [prof, repart, gen] of couples) {
+      for (const sc of PORTEES) {
+        const sumC = CIBLES.reduce((a, c) => plusQuad(a, repart[sc]?.[c] ?? ZERO), ZERO);
+        const ref = sc === 'lecture' || sc === 'ecriture' ? (gen === null ? ZERO : gen[sc]) : quadDe(prof, sc);
+        if (rendu(sumC) !== rendu(ref)) defauts.push(`cibles ${b} ${sc} != ${rendu(ref)}`);
+      }
+    }
+    const ga = genresAttendus(b, null);
+    for (const g of GENRES) if (rendu(ga[g]) !== rendu(ATTENDU_GENRES[b][g])) defauts.push(`genres ${b} ${g} : oracle ${rendu(ga[g])}`);
+  }
+  for (const c of CIBLES) if (rendu(ciblesAttendues('T', null).Read[c]) !== rendu(ATTENDU_READ_T[c] ?? ZERO)) defauts.push(`Read T ${c}`);
   const lnH = (num: Bras, den: Bras): number[] => REPETITIONS.map((r) => Math.log(ATTENDU_COUTS[num][r] / ATTENDU_COUTS[den][r]));
   if (!lnH('M', 'T').every((x, i) => proche(x, ATTENDU_H1.valeurs[i] as number, 1e-12))) defauts.push('valeurs de H1');
   if (!lnH('H', 'M').every((x, i) => proche(x, ATTENDU_H2.valeurs[i] as number, 1e-12))) defauts.push('valeurs de H2');
@@ -1137,6 +1318,62 @@ function defautsVentilation(et: string, recu: unknown, attendu: Record<Categorie
   return d;
 }
 
+/** II.6 : bash_autre_breakdown recu contre l'attendu ; total = Bash:autre de breakdown. */
+function defautsGenres(et: string, recu: unknown, attendu: Record<Genre, Quad>, bashAutre: Quad): string[] {
+  if (!estObjet(recu)) return [`${et} absente (recu ${rendu(recu)}) — Bash:autre par genre (II.6)`];
+  const d: string[] = [];
+  const total = sommeQuad(bashAutre);
+  if (!egalEntier(recu.total, total)) d.push(`${et}.total = ${rendu(recu.total)}, attendu ${String(total)} (= Bash:autre)`);
+  const gs = estObjet(recu.genres) ? recu.genres : {};
+  let sommeRecue = 0;
+  for (const g of GENRES) {
+    const e = gs[g];
+    if (!estObjet(e)) {
+      d.push(`${et}.genres["${g}"] absent (quatre genres toujours presents)`);
+      continue;
+    }
+    const a = composantesDe(attendu[g]);
+    for (const k of COMPOSANTES) if (!egalEntier(e[k], a[k])) d.push(`${et}.genres["${g}"].${k} = ${rendu(e[k])}, attendu ${String(a[k])}`);
+    if (!proche(e.share, total > 0 ? a.total / total : 0, 1e-9)) d.push(`${et}.genres["${g}"].share = ${rendu(e.share)}, attendu ${String(total > 0 ? a.total / total : 0)}`);
+    sommeRecue += Number(e.total);
+  }
+  if (sommeRecue !== total) d.push(`${et} : somme des genres ${String(sommeRecue)} != Bash:autre ${String(total)}`);
+  return d;
+}
+/** II.6 : target_breakdown recu contre l'attendu ; total d'une portee = categorie ou genre. */
+function defautsCibles(et: string, recu: unknown, attendu: Record<Portee, Record<Cible, Quad>>, ventilation: Record<Categorie, Quad>, genres: Record<Genre, Quad>): string[] {
+  if (!estObjet(recu)) return [`${et} absente (recu ${rendu(recu)}) — repartition par cible (II.6)`];
+  const d: string[] = [];
+  const scopes = estObjet(recu.scopes) ? recu.scopes : {};
+  for (const sc of PORTEES) {
+    const e = scopes[sc];
+    if (!estObjet(e)) {
+      d.push(`${et}.scopes["${sc}"] absente (sept portees toujours presentes)`);
+      continue;
+    }
+    const estGenre = sc === 'lecture' || sc === 'ecriture';
+    const ref = sommeQuad(estGenre ? genres[sc] : ventilation[sc]);
+    const total = somme(CIBLES.map((c) => sommeQuad(attendu[sc][c])));
+    if (total !== ref) d.push(`ORACLE ${et} ${sc} : ${String(total)} != ${String(ref)}`);
+    if (!egalEntier(e.total, ref)) d.push(`${et}.scopes["${sc}"].total = ${rendu(e.total)}, attendu ${String(ref)} (= ${estGenre ? 'genre' : 'categorie'})`);
+    const ts = estObjet(e.targets) ? e.targets : {};
+    let sommeRecue = 0;
+    for (const c of CIBLES) {
+      const x = ts[c];
+      if (!estObjet(x)) {
+        d.push(`${et}.scopes["${sc}"].targets["${c}"] absente (quatre cibles toujours presentes)`);
+        continue;
+      }
+      const a = composantesDe(attendu[sc][c]);
+      for (const k of COMPOSANTES) if (!egalEntier(x[k], a[k])) d.push(`${et}.scopes["${sc}"].targets["${c}"].${k} = ${rendu(x[k])}, attendu ${String(a[k])}`);
+      if (!proche(x.share, ref > 0 ? a.total / ref : 0, 1e-9)) d.push(`${et}.scopes["${sc}"].targets["${c}"].share = ${rendu(x.share)}, attendu ${String(ref > 0 ? a.total / ref : 0)}`);
+      sommeRecue += Number(x.total);
+    }
+    if (sommeRecue !== ref) d.push(`${et}.scopes["${sc}"] : somme des cibles ${String(sommeRecue)} != ${String(ref)}`);
+  }
+  return d;
+}
+
 /* ═══════════════════════════════════════════════════════════════════ cas */
 
 describe('T95 — le rapport de l experience a trois bras et la ventilation des jetons', () => {
@@ -1197,6 +1434,9 @@ describe('T95 — le rapport de l experience a trois bras et la ventilation des 
           const vb: Record<Categorie, Quad> = {} as Record<Categorie, Quad>;
           for (const c of CATEGORIES) vb[c] = ATTENDU_VENTILATION[b][c] ?? ZERO;
           defauts.push(...defautsVentilation(`by_arm.${b}.breakdown`, a.breakdown, vb, ATTENDU_TOTAL[b]));
+          // II.6 : Bash:autre par genre (calcule a la main) et repartition par cible (oracle direct).
+          defauts.push(...defautsGenres(`by_arm.${b}.bash_autre_breakdown`, a.bash_autre_breakdown, ATTENDU_GENRES[b], vb['Bash:autre']));
+          defauts.push(...defautsCibles(`by_arm.${b}.target_breakdown`, a.target_breakdown, ciblesAttendues(b, null), vb, ATTENDU_GENRES[b]));
           PERIODES.forEach((n, i) => {
             const p = parPeriode(a.periods, n);
             if (p === undefined) {
@@ -1204,6 +1444,10 @@ describe('T95 — le rapport de l experience a trois bras et la ventilation des 
               return;
             }
             defauts.push(...defautsVentilation(`by_arm.${b}.periods[P${String(n)}].breakdown`, p.breakdown, ventilationAttendue(b, n), ATTENDU_COUT_PERIODE[b][i] as number));
+            const vn = ventilationAttendue(b, n);
+            const gn = genresAttendus(b, n);
+            defauts.push(...defautsGenres(`by_arm.${b}.periods[P${String(n)}].bash_autre_breakdown`, p.bash_autre_breakdown, gn, vn['Bash:autre']));
+            defauts.push(...defautsCibles(`by_arm.${b}.periods[P${String(n)}].target_breakdown`, p.target_breakdown, ciblesAttendues(b, n), vn, gn));
           });
         }
         // Part de Bash:tests dans M contre celle du hook dans H (critere secondaire).

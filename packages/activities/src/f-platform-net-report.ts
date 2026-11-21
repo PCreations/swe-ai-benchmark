@@ -33,7 +33,14 @@ import { repetitionOfTrajectory, type FPlatformPilotPeriodRecord } from './f-pla
 import type { QaGateTurn } from './f-platform-qa-gate.js'
 import { oneSampleT, repetitionPeriod, type RepetitionPeriod } from './f-platform-qa-report.js'
 import { holm, statOf } from './f-platform-xl-report.js'
-import { TOKEN_LEDGER_CATEGORIES } from './token-ledger.js'
+import {
+  TOKEN_LEDGER_BASH_AUTRE_TABLE,
+  TOKEN_LEDGER_BASH_GENRES,
+  TOKEN_LEDGER_CATEGORIES,
+  TOKEN_LEDGER_TARGET_SCOPES,
+  TOKEN_LEDGER_TARGETS,
+  TOKEN_LEDGER_TARGETS_TABLE,
+} from './token-ledger.js'
 
 type Json = Record<string, unknown>
 
@@ -89,6 +96,10 @@ interface CampaignData {
   readonly turns: QaGateTurn[]
   /** session -> categorie -> cout */
   readonly costs: Map<string, Map<string, SessionCost>>
+  /** T90 II.9 : session -> genre de Bash:autre -> cout */
+  readonly genres: Map<string, Map<string, SessionCost>>
+  /** T90 II.9 : session -> "portee|cible" -> cout */
+  readonly targets: Map<string, Map<string, SessionCost>>
   /** session -> { explore, other } */
   readonly subagents: Map<string, { explore: number; other: number }>
   /** session -> { intercepted, chained_lost } */
@@ -102,8 +113,10 @@ function readCampaign(db: string, campaignId: string): CampaignData {
   const T_COSTS = 'bench_token_ledger_costs'
   const T_TOOLS = 'bench_token_ledger_tools'
   const T_HOOK = 'bench_test_hook_calls'
-  const present = existingTables(db, [T_TRAJ, T_ROWS, T_TURNS, T_COSTS, T_TOOLS, T_HOOK])
-  const empty: CampaignData = { rows: [], turns: [], costs: new Map(), subagents: new Map(), hook: new Map() }
+  const T_GENRES = TOKEN_LEDGER_BASH_AUTRE_TABLE
+  const T_TARGETS = TOKEN_LEDGER_TARGETS_TABLE
+  const present = existingTables(db, [T_TRAJ, T_ROWS, T_TURNS, T_COSTS, T_TOOLS, T_HOOK, T_GENRES, T_TARGETS])
+  const empty: CampaignData = { rows: [], turns: [], costs: new Map(), genres: new Map(), targets: new Map(), subagents: new Map(), hook: new Map() }
   if (!present.has(T_TRAJ) || !present.has(T_ROWS)) return empty
 
   // Les trajectoires de LA campagne, seule table qui les y rattache.
@@ -149,6 +162,28 @@ function readCampaign(db: string, campaignId: string): CampaignData {
     }
   }
 
+  /** T90 II.9 : lignes (session, cle) -> cout d'une table de repartition. */
+  const quadsOf = (table: string, key: string): Map<string, Map<string, SessionCost>> => {
+    const out = new Map<string, Map<string, SessionCost>>()
+    if (!present.has(table)) return out
+    for (const r of rowsOf<{ session_id: string; k: string; i: number; o: number; w: number; r: number }>(
+      db,
+      `SELECT row_to_json(x) FROM (
+         SELECT session_id, ${key} AS k, SUM(input_tokens)::bigint AS i, SUM(direct_output_tokens)::bigint AS o,
+                SUM(direct_cache_creation_tokens)::bigint AS w, SUM(persistence_cache_read_tokens)::bigint AS r
+           FROM ${table} WHERE session_id IN (${sessions})
+          GROUP BY session_id, k
+       ) x`,
+    )) {
+      const m = out.get(r.session_id) ?? new Map<string, SessionCost>()
+      m.set(r.k, { input: Number(r.i), direct_output: Number(r.o), direct_cache_creation: Number(r.w), persistence: Number(r.r) })
+      out.set(r.session_id, m)
+    }
+    return out
+  }
+  const genres = quadsOf(T_GENRES, 'genre')
+  const targets = quadsOf(T_TARGETS, `scope || '|' || target`)
+
   const subagents = new Map<string, { explore: number; other: number }>()
   if (present.has(T_TOOLS)) {
     for (const r of rowsOf<{ session_id: string; explore: number; other: number }>(
@@ -180,7 +215,7 @@ function readCampaign(db: string, campaignId: string): CampaignData {
     }
   }
 
-  return { rows, turns, costs, subagents, hook }
+  return { rows, turns, costs, genres, targets, subagents, hook }
 }
 
 /* ═══════════════════════════════════════════ la ventilation ═══ */
@@ -224,6 +259,43 @@ function breakdownOf(acc: Map<string, SessionCost>): Breakdown {
     }
   }
   return { total, categories }
+}
+
+/** Composantes d'un cout, part rapportee a `of`. */
+function componentsOf(q: SessionCost | undefined, of: number): Json {
+  const x = q ?? { input: 0, direct_output: 0, direct_cache_creation: 0, persistence: 0 }
+  const t = x.input + x.direct_output + x.direct_cache_creation + x.persistence
+  return {
+    input: x.input,
+    direct_output: x.direct_output,
+    direct_cache_creation: x.direct_cache_creation,
+    direct: x.direct_output + x.direct_cache_creation,
+    persistence: x.persistence,
+    total: t,
+    share: of > 0 ? t / of : 0,
+  }
+}
+const totalOfCost = (q: SessionCost | undefined): number =>
+  q === undefined ? 0 : q.input + q.direct_output + q.direct_cache_creation + q.persistence
+
+/** T90 II.9 : Bash:autre par genre ; total = celui de la categorie Bash:autre du perimetre. */
+function bashAutreBreakdownOf(costs: Map<string, SessionCost>, genres: Map<string, SessionCost>): Json {
+  const total = totalOfCost(costs.get('Bash:autre'))
+  const out: Record<string, Json> = {}
+  for (const g of TOKEN_LEDGER_BASH_GENRES) out[g] = componentsOf(genres.get(g), total)
+  return { total, genres: out }
+}
+
+/** T90 II.9 : par portee et par cible ; total d'une portee = sa categorie, ou son genre de Bash:autre. */
+function targetBreakdownOf(costs: Map<string, SessionCost>, genres: Map<string, SessionCost>, targets: Map<string, SessionCost>): Json {
+  const scopes: Record<string, Json> = {}
+  for (const sc of TOKEN_LEDGER_TARGET_SCOPES) {
+    const total = totalOfCost(sc === 'lecture' || sc === 'ecriture' ? genres.get(sc) : costs.get(sc))
+    const out: Record<string, Json> = {}
+    for (const t of TOKEN_LEDGER_TARGETS) out[t] = componentsOf(targets.get(`${sc}|${t}`), total)
+    scopes[sc] = { total, targets: out }
+  }
+  return { scopes }
 }
 
 function testShareOf(b: Breakdown): { tokens: number; total: number; share: number } {
@@ -322,13 +394,25 @@ export function fPlatformNetReport(input: NetReportInput): Json {
     const reps = repsOf(d)
     costsOut[a] = reps.map((r) => ({ repetition: r, trajectory_key: d?.byRepetition.get(r)?.trajectory_key, tokens: trajectoryCost(d, r) }))
     const armAcc = emptyQuads()
+    const armGenres = new Map<string, SessionCost>()
+    const armTargets = new Map<string, SessionCost>()
     const perPeriod = new Map<number, Breakdown>()
     const periodsOut: Json[] = []
     for (const n of periods) {
       const entries = reps.map((r) => d?.byRepetition.get(r)?.periods.get(n)).filter((e): e is NetPeriod => e !== undefined)
       const acc = emptyQuads()
-      for (const e of entries) for (const s of e.sessions) addSession(acc, data.costs.get(s))
-      for (const e of entries) for (const s of e.sessions) addSession(armAcc, data.costs.get(s))
+      const genresAcc = new Map<string, SessionCost>()
+      const targetsAcc = new Map<string, SessionCost>()
+      for (const e of entries) {
+        for (const s of e.sessions) {
+          addSession(acc, data.costs.get(s))
+          addSession(armAcc, data.costs.get(s))
+          addSession(genresAcc, data.genres.get(s))
+          addSession(armGenres, data.genres.get(s))
+          addSession(targetsAcc, data.targets.get(s))
+          addSession(armTargets, data.targets.get(s))
+        }
+      }
       const breakdown = breakdownOf(acc)
       perPeriod.set(n, breakdown)
       periodsOut.push({
@@ -347,6 +431,8 @@ export function fPlatformNetReport(input: NetReportInput): Json {
         subagent_explore: statOf(entries.map((e) => subagentsOf(e).explore)),
         subagent_other: statOf(entries.map((e) => subagentsOf(e).other)),
         breakdown,
+        bash_autre_breakdown: bashAutreBreakdownOf(acc, genresAcc),
+        target_breakdown: targetBreakdownOf(acc, genresAcc, targetsAcc),
         repetitions: entries.map((e) => ({
           repetition: e.repetition,
           trajectory_key: d?.byRepetition.get(e.repetition)?.trajectory_key,
@@ -379,6 +465,8 @@ export function fPlatformNetReport(input: NetReportInput): Json {
         return p === undefined ? 0 : costOf(p)
       })))),
       breakdown,
+      bash_autre_breakdown: bashAutreBreakdownOf(armAcc, armGenres),
+      target_breakdown: targetBreakdownOf(armAcc, armGenres, armTargets),
       periods: periodsOut,
     }
   }
@@ -429,6 +517,8 @@ export function fPlatformNetReport(input: NetReportInput): Json {
       holm: 'Holm sur deux hypotheses (H1, H2) ; reject = p_holm < alpha',
       breakdown: 'par categorie : input (entree non cachee), direct = sortie + cache ecrit, persistence = cache lu ; total = input + direct + persistence',
       test_share: 'jetons de Bash:tests / cout total du perimetre, bras M (methode) contre bras H (hook)',
+      bash_autre_breakdown: 'Bash:autre par genre (lecture, ecriture, git, autre ; T90 II.9) ; total = celui de Bash:autre dans breakdown ; share = total du genre / total',
+      target_breakdown: 'par portee (Read, Grep, Glob, Edit, Write, genres lecture et ecriture de Bash:autre) et par cible (test, prod, docs, autre ; T90 II.9) ; total d une portee = sa categorie ou son genre ; share = total de la cible / total de la portee',
     },
     costs: costsOut,
     H1: { ...h1, p_holm: p1 ?? null, reject: decide(p1) },

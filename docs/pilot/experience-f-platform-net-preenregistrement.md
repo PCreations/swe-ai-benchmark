@@ -305,4 +305,23 @@ deux passages, sur le forfait du mandant.
   du tour 0 de P6, persisté avant l'incident. P1 à P5 et le tour 0 de P6 de
   M rep1 sont inchangés. La procédure de reprise refuse désormais de relancer
   une conduite en vie.
+- 21/11/2026, défaut du grand livre des jetons (T90), constaté pendant la
+  conduite : la CLI envoie la taille de chaque résultat d'outil
+  (`tool_result_size_bytes`) en `stringValue`, que le grand livre ne lisait
+  pas comme un entier. 99 % des résultats y valaient 0, et le contexte qu'ils
+  occupent était imputé à `texte` (98 % au lieu d'environ 23 %). Les totaux
+  par session, donc H1 et H2, n'étaient pas touchés : seule la ventilation
+  (critères secondaires) l'était. Décision du mandant : « Corriger + ajouter
+  les catégories Bash », puis « dissocier code de prod et code de test ».
+  Correction (65089ab9, ef81902b, d4fccb6f, f0cdef4f, 71ade906) : entiers
+  OTEL en `stringValue` lus ; `Bash:autre` réparti en lecture, écriture, git
+  et autre, et chaque lecture ou écriture (outils de Claude Code et Bash)
+  répartie selon sa cible (code de prod, code de test, docs, autre), sommes
+  exactes, sans toucher aux onze catégories de la décision 3 d'ADR-027 qui
+  restent celles du rapport ; commande `bench token-ledger-rebuild` qui
+  recalcule le grand livre depuis les données brutes persistées. Les 201
+  sessions persistées ont été reconstruites (toutes réconciliées). La
+  conduite tourne toujours au code de 42e4e5a3 : la reconstruction est
+  rejouée avant chaque lecture et avant l'analyse finale. Seules les suites
+  T90 et T95 ont été rejouées (3 cas sur 3 chacune), sans re-preuve complète.
 

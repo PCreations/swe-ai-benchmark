@@ -55,7 +55,12 @@
 //                              emetteur, success ('true'|'false'), duration_ms,
 //                              tool_result_size_bytes (octets UTF-8 du contenu rendu).
 //   Les entiers sont des `intValue` nombres ; avec `entiers_en_chaine: true` dans le plan, des
-//   chaines decimales (encodage protobuf-JSON de int64). Si OTEL_METRICS_EXPORTER contient `otlp`,
+//   chaines decimales (encodage protobuf-JSON de int64). Avec `entiers_en_string_value: true`
+//   (FAIT REEL, `claude` 2.1.323, base de F-PLATFORM-NET : `{"key":"tool_result_size_bytes",
+//   "value":{"stringValue":"16805"}}`), les attributs entiers de `claude_code.tool_result`
+//   (duration_ms, tool_result_size_bytes, et tool_input_size_bytes = octets UTF-8 de
+//   JSON.stringify(input), que la CLI ajoute alors) sont des `stringValue` decimaux ; les autres
+//   evenements gardent leur encodage. Si OTEL_METRICS_EXPORTER contient `otlp`,
 //   un lot `claude_code.token.usage` est POSTe sur `<endpoint>/v1/metrics`.
 //
 // PANNES (BENCH_FAKE_CLAUDE_T90_PANNE, cles du plan `pannes`) :
@@ -357,6 +362,8 @@ function enregistrementsOtel(plan, sessionId, panne) {
   };
   const s = (k, v) => ({ key: k, value: { stringValue: v } });
   const i = (k, v) => ({ key: k, value: entier(v) });
+  // Entier d'un tool_result : `stringValue` decimal avec `entiers_en_string_value` (CLI 2.1.323).
+  const ir = (k, v) => (plan.entiers_en_string_value === true ? s(k, String(v)) : i(k, v));
   evt('user_prompt', [i('prompt_length', 512)]);
   const emetteur = new Map();
   for (const e of plan.etapes) {
@@ -380,7 +387,7 @@ function enregistrementsOtel(plan, sessionId, panne) {
       }
       for (const b of a.blocs) {
         if (b.type !== 'tool_use') continue;
-        emetteur.set(b.id, { request_id: a.request_id, name: b.name, agentAttr, rejete: b.rejete === true });
+        emetteur.set(b.id, { request_id: a.request_id, name: b.name, agentAttr, rejete: b.rejete === true, input: b.input });
         // II.6 : un appel rejete par la CLI n'emet aucun evenement OTEL d'outil.
         if (b.rejete === true) continue;
         evt('tool_decision', [s('tool_name', b.name), s('tool_use_id', b.id), s('request_id', a.request_id), s('decision', 'accept'), s('source', 'config'), ...agentAttr]);
@@ -394,8 +401,9 @@ function enregistrementsOtel(plan, sessionId, panne) {
         s('tool_use_id', r.tool_use_id),
         s('request_id', o.request_id),
         s('success', r.is_error === true ? 'false' : 'true'),
-        i('duration_ms', r.duree_ms),
-        i('tool_result_size_bytes', Buffer.byteLength(contenuDeResultat(r.tool_use_id, r.octets), 'utf8')),
+        ir('duration_ms', r.duree_ms),
+        ir('tool_result_size_bytes', Buffer.byteLength(contenuDeResultat(r.tool_use_id, r.octets), 'utf8')),
+        ...(plan.entiers_en_string_value === true ? [ir('tool_input_size_bytes', Buffer.byteLength(JSON.stringify(o.input ?? {}), 'utf8'))] : []),
         s('decision_type', 'accept'),
         s('decision_source', 'config'),
         ...o.agentAttr,

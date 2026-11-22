@@ -25,6 +25,17 @@
 // LA VENTILATION (ADR-027 decision 3) : par categorie, cout direct (sortie +
 // cache ecrit) et cout de persistance (cache lu), plus l'entree non cachee ;
 // onze categories toujours presentes ; somme = cout du perimetre.
+//
+// LE QUATRIEME BRAS O ET LE PRIX (extension pre-enregistree le 22/11/2026,
+// docs/pilot/experience-f-platform-net-preenregistrement.md) : O = consigne de
+// T, autre modele. Un bras de plus dans les lignes notees est un bras de plus
+// du rapport (`arms`, `costs`, `by_arm`) ; H1, H2 et leur Holm n'en dependent
+// pas. Prix d'une session : Σ de ses appels `bench_token_ledger` au tarif
+// catalogue du modele DE L'APPEL (`NET_PRICE_TARIFFS`, $ par million ; la CLI
+// n'ecrit qu'en cache d'une heure) ; un modele hors de la table est une
+// ERREUR, jamais un prix nul. H3_r = ln(prix O_r / prix T_r), apparie, t
+// bilateral, famille de Holm PROPRE (un seul test : p_holm = p) ;
+// `H3_sensitivity` : le meme test sur les repetitions >= 3.
 // ─────────────────────────────────────────────────────────────────────────────
 import { openS3ArtifactStore, putArtifact, s3TestServiceConfig } from '@bench/storage'
 
@@ -38,6 +49,7 @@ import {
   TOKEN_LEDGER_BASH_GENRES,
   TOKEN_LEDGER_CATEGORIES,
   TOKEN_LEDGER_TARGET_SCOPES,
+  TOKEN_LEDGER_TABLE,
   TOKEN_LEDGER_TARGETS,
   TOKEN_LEDGER_TARGETS_TABLE,
 } from './token-ledger.js'
@@ -50,6 +62,54 @@ export const NET_ALPHA = 0.05
 export const NET_ANALYSIS_RESULT_SCHEMA = 'bench.net_analysis.result/1'
 /** Bras de l'experience, dans l'ordre du rapport. */
 export const NET_ARMS = ['T', 'M', 'H'] as const
+/** Extension : le bras O (consigne de T, autre modele), compare a T par H3. */
+export const NET_ARM_O = 'O'
+/** H3_sensitivity : repetitions retenues (le pre-enregistrement rapporte aussi E3 sur les paires 3 a 10). */
+export const NET_H3_SENSITIVITY_FROM_REPETITION = 3
+
+/** Tarif catalogue d'un modele, en dollars par million de jetons (cache ecrit : cache d'une heure). */
+export interface NetPriceTariff {
+  readonly input: number
+  readonly output: number
+  readonly cache_write_1h: number
+  readonly cache_read: number
+}
+
+/** La table de tarifs du prix (seule source ; un modele absent est une erreur). */
+export const NET_PRICE_TARIFFS: Readonly<Record<string, NetPriceTariff>> = Object.freeze({
+  'claude-sonnet-5-5': Object.freeze({ input: 2, output: 10, cache_write_1h: 4, cache_read: 0.1 }),
+  'claude-opus-5-5': Object.freeze({ input: 4, output: 20, cache_write_1h: 8, cache_read: 0.2 }),
+})
+
+/** Comptes d'un appel (ou d'une somme d'appels) d'un meme modele. */
+export interface NetPricedCall {
+  readonly model: string
+  readonly input_tokens: number
+  readonly output_tokens: number
+  readonly cache_creation_tokens: number
+  readonly cache_read_tokens: number
+}
+
+/** Tarif d'un modele ; un modele hors de la table jette (jamais un prix nul ni devine). */
+export function netPriceTariffOf(model: string, where = ''): NetPriceTariff {
+  const t = Object.prototype.hasOwnProperty.call(NET_PRICE_TARIFFS, model) ? NET_PRICE_TARIFFS[model] : undefined
+  if (t === undefined) {
+    throw new Error(
+      `bench net-analysis : modele ${JSON.stringify(model)} absent de la table de tarifs (${Object.keys(NET_PRICE_TARIFFS).join(', ')})${where === '' ? '' : ` ; ${where}`} — aucun prix n'est devine`,
+    )
+  }
+  return t
+}
+
+/** Prix en dollars d'appels : Σ (entree·in + sortie·out + cache ecrit·cw + cache lu·cr) / 1e6, au tarif de chaque appel. */
+export function netPriceUsd(calls: readonly NetPricedCall[], where = ''): number {
+  let s = 0
+  for (const c of calls) {
+    const t = netPriceTariffOf(c.model, where)
+    s += c.input_tokens * t.input + c.output_tokens * t.output + c.cache_creation_tokens * t.cache_write_1h + c.cache_read_tokens * t.cache_read
+  }
+  return s / 1e6
+}
 
 export interface NetReportInput {
   readonly postgresDatabase: string
@@ -104,6 +164,8 @@ interface CampaignData {
   readonly subagents: Map<string, { explore: number; other: number }>
   /** session -> { intercepted, chained_lost } */
   readonly hook: Map<string, { intercepted: number; chained_lost: number }>
+  /** Extension (bras O) : session -> prix en dollars de ses appels du grand livre (absente : aucun appel). */
+  readonly prices: Map<string, number>
 }
 
 function readCampaign(db: string, campaignId: string): CampaignData {
@@ -115,8 +177,18 @@ function readCampaign(db: string, campaignId: string): CampaignData {
   const T_HOOK = 'bench_test_hook_calls'
   const T_GENRES = TOKEN_LEDGER_BASH_AUTRE_TABLE
   const T_TARGETS = TOKEN_LEDGER_TARGETS_TABLE
-  const present = existingTables(db, [T_TRAJ, T_ROWS, T_TURNS, T_COSTS, T_TOOLS, T_HOOK, T_GENRES, T_TARGETS])
-  const empty: CampaignData = { rows: [], turns: [], costs: new Map(), genres: new Map(), targets: new Map(), subagents: new Map(), hook: new Map() }
+  const T_LEDGER = TOKEN_LEDGER_TABLE
+  const present = existingTables(db, [T_TRAJ, T_ROWS, T_TURNS, T_COSTS, T_TOOLS, T_HOOK, T_GENRES, T_TARGETS, T_LEDGER])
+  const empty: CampaignData = {
+    rows: [],
+    turns: [],
+    costs: new Map(),
+    genres: new Map(),
+    targets: new Map(),
+    subagents: new Map(),
+    hook: new Map(),
+    prices: new Map(),
+  }
   if (!present.has(T_TRAJ) || !present.has(T_ROWS)) return empty
 
   // Les trajectoires de LA campagne, seule table qui les y rattache.
@@ -215,7 +287,28 @@ function readCampaign(db: string, campaignId: string): CampaignData {
     }
   }
 
-  return { rows, turns, costs, genres, targets, subagents, hook }
+  // Extension (bras O) : prix de chaque session, au tarif du modele de chaque appel.
+  const prices = new Map<string, number>()
+  if (present.has(T_LEDGER)) {
+    const calls = new Map<string, NetPricedCall[]>()
+    for (const r of rowsOf<{ session_id: string; model: string; i: number; o: number; w: number; r: number }>(
+      db,
+      `SELECT row_to_json(x) FROM (
+         SELECT session_id, model, SUM(input_tokens)::bigint AS i, SUM(output_tokens)::bigint AS o,
+                SUM(cache_creation_tokens)::bigint AS w, SUM(cache_read_tokens)::bigint AS r
+           FROM ${T_LEDGER} WHERE session_id IN (${sessions})
+          GROUP BY session_id, model
+          ORDER BY session_id, model
+       ) x`,
+    )) {
+      const l = calls.get(r.session_id) ?? []
+      l.push({ model: r.model, input_tokens: Number(r.i), output_tokens: Number(r.o), cache_creation_tokens: Number(r.w), cache_read_tokens: Number(r.r) })
+      calls.set(r.session_id, l)
+    }
+    for (const [sid, l] of calls) prices.set(sid, netPriceUsd(l, `session ${sid}`))
+  }
+
+  return { rows, turns, costs, genres, targets, subagents, hook, prices }
 }
 
 /* ═══════════════════════════════════════════ la ventilation ═══ */
@@ -359,6 +452,30 @@ export function fPlatformNetReport(input: NetReportInput): Json {
     return s
   }
 
+  /** Extension (bras O) : prix d'une periode = Σ des prix de ses sessions ; null si une session n'a aucun appel. */
+  const periodPrice = (e: NetPeriod): number | null => {
+    let s = 0
+    for (const sid of e.sessions) {
+      const p = data.prices.get(sid)
+      if (p === undefined) return null
+      s += p
+    }
+    return s
+  }
+  /** Prix d'une trajectoire : Σ sur les periodes de la campagne ; null si une periode manque ou n'a pas de prix. */
+  const trajectoryPrice = (d: ArmData | undefined, r: number): number | null => {
+    const e = d?.byRepetition.get(r)
+    if (e === undefined || periods.length === 0) return null
+    let s = 0
+    for (const n of periods) {
+      const p = e.periods.get(n)
+      const v = p === undefined ? null : periodPrice(p)
+      if (v === null) return null
+      s += v
+    }
+    return s
+  }
+
   const hookOf = (e: NetPeriod): { intercepted: number; chained_lost: number } => {
     let intercepted = 0
     let chained = 0
@@ -386,6 +503,7 @@ export function fPlatformNetReport(input: NetReportInput): Json {
 
   /* ── par bras ── */
   const costsOut: Json = {}
+  const pricesOut: Json = {}
   const byArm: Json = {}
   const armBreakdowns = new Map<string, Breakdown>()
   const periodBreakdowns = new Map<string, Map<number, Breakdown>>()
@@ -393,6 +511,7 @@ export function fPlatformNetReport(input: NetReportInput): Json {
     const d = arms.get(a)
     const reps = repsOf(d)
     costsOut[a] = reps.map((r) => ({ repetition: r, trajectory_key: d?.byRepetition.get(r)?.trajectory_key, tokens: trajectoryCost(d, r) }))
+    pricesOut[a] = reps.map((r) => ({ repetition: r, trajectory_key: d?.byRepetition.get(r)?.trajectory_key, usd: trajectoryPrice(d, r) }))
     const armAcc = emptyQuads()
     const armGenres = new Map<string, SessionCost>()
     const armTargets = new Map<string, SessionCost>()
@@ -464,6 +583,20 @@ export function fPlatformNetReport(input: NetReportInput): Json {
         const p = d?.byRepetition.get(r)?.periods.get(n)
         return p === undefined ? 0 : costOf(p)
       })))),
+      // Extension (bras O) : Σ des prix des periodes du bras ; null si une session n'a aucun appel.
+      total_price_usd: ((): number | null => {
+        let s = 0
+        for (const r of reps) {
+          for (const n of periods) {
+            const p = d?.byRepetition.get(r)?.periods.get(n)
+            if (p === undefined) continue
+            const v = periodPrice(p)
+            if (v === null) return null
+            s += v
+          }
+        }
+        return s
+      })(),
       breakdown,
       bash_autre_breakdown: bashAutreBreakdownOf(armAcc, armGenres),
       target_breakdown: targetBreakdownOf(armAcc, armGenres, armTargets),
@@ -472,13 +605,17 @@ export function fPlatformNetReport(input: NetReportInput): Json {
   }
 
   /* ── H1 et H2, apparies par repetition ── */
-  const logRatio = (num: string, den: string): { repetition: number; value: number }[] => {
+  const logRatio = (
+    num: string,
+    den: string,
+    measure: (d: ArmData | undefined, r: number) => number | null = trajectoryCost,
+  ): { repetition: number; value: number }[] => {
     const dn = arms.get(num)
     const dd = arms.get(den)
     const out: { repetition: number; value: number }[] = []
     for (const r of repsOf(dd)) {
-      const x = trajectoryCost(dn, r)
-      const y = trajectoryCost(dd, r)
+      const x = measure(dn, r)
+      const y = measure(dd, r)
       if (x === null || y === null || !(x > 0) || !(y > 0)) continue
       out.push({ repetition: r, value: Math.log(x / y) })
     }
@@ -489,6 +626,19 @@ export function fPlatformNetReport(input: NetReportInput): Json {
   const pOf = (x: Json): number | null => (typeof x['p'] === 'number' ? x['p'] : null)
   const [p1, p2] = holm([pOf(h1), pOf(h2)])
   const decide = (p: number | null | undefined): boolean | null => (typeof p === 'number' ? p < NET_ALPHA : null)
+
+  /* ── Extension : H3 = ln(prix O / prix T), apparie, famille de Holm propre ── */
+  const h3Values = logRatio(NET_ARM_O, 'T', trajectoryPrice)
+  const h3Of = (values: { repetition: number; value: number }[]): Json => {
+    const h = oneSampleT(values)
+    const [ph] = holm([pOf(h)])
+    return { ...h, p_holm: ph ?? null, reject: decide(ph) }
+  }
+  const h3 = h3Of(h3Values)
+  const h3Sensitivity = {
+    from_repetition: NET_H3_SENSITIVITY_FROM_REPETITION,
+    ...h3Of(h3Values.filter((v) => v.repetition >= NET_H3_SENSITIVITY_FROM_REPETITION)),
+  }
 
   /* ── part de Bash:tests dans M contre celle du hook dans H ── */
   const shareOf = (b: Breakdown | undefined): { tokens: number; total: number; share: number } =>
@@ -503,6 +653,10 @@ export function fPlatformNetReport(input: NetReportInput): Json {
     hypotheses: ['H1', 'H2'],
     correction: 'holm',
     cost_measure: 'tokens_total_all_turns',
+    // Extension (bras O) : H3, famille de Holm propre, sur le prix.
+    secondary_hypotheses: ['H3'],
+    price_measure: 'usd_list_price_per_ledger_call',
+    tariffs: NET_PRICE_TARIFFS,
     periods,
     categories: [...TOKEN_LEDGER_CATEGORIES],
     definitions: {
@@ -519,10 +673,17 @@ export function fPlatformNetReport(input: NetReportInput): Json {
       test_share: 'jetons de Bash:tests / cout total du perimetre, bras M (methode) contre bras H (hook)',
       bash_autre_breakdown: 'Bash:autre par genre (lecture, ecriture, git, autre ; T90 II.9) ; total = celui de Bash:autre dans breakdown ; share = total du genre / total',
       target_breakdown: 'par portee (Read, Grep, Glob, Edit, Write, genres lecture et ecriture de Bash:autre) et par cible (test, prod, docs, autre ; T90 II.9) ; total d une portee = sa categorie ou son genre ; share = total de la cible / total de la portee',
+      tariffs: 'tarif catalogue en dollars par million de jetons : input (entree non cachee), output, cache_write_1h (cache ecrit, cache d une heure, le seul que la CLI ecrit), cache_read',
+      price: 'prix d une session : Σ de ses appels bench_token_ledger de (input_tokens·input + output_tokens·output + cache_creation_tokens·cache_write_1h + cache_read_tokens·cache_read) / 1e6, au tarif du modele de l appel ; un modele hors de tariffs est une erreur ; prix d une trajectoire (prices.usd) : Σ des sessions de tous les tours, sur les periodes de la campagne (null si une periode manque ou si une session n a aucun appel) ; total_price_usd : Σ du bras',
+      H3: 'ln(prix O / prix T) par repetition (apparie) ; t apparie bilateral, ddl n-1, IC a 95 % par Student ; famille de Holm propre (un test : p_holm = p), hors de celle de H1 et H2',
+      H3_sensitivity: 'H3 sur les seules repetitions >= from_repetition',
     },
     costs: costsOut,
+    prices: pricesOut,
     H1: { ...h1, p_holm: p1 ?? null, reject: decide(p1) },
     H2: { ...h2, p_holm: p2 ?? null, reject: decide(p2) },
+    H3: h3,
+    H3_sensitivity: h3Sensitivity,
     by_arm: byArm,
     test_share: {
       M: tsM,
@@ -547,7 +708,7 @@ export function netAnalysisText(na: Json): string {
   lines.push(`Rapport net_analysis -- campagne ${String(na['campaign_id'] ?? '')}`)
   lines.push(`alpha ${fmt(na['alpha'], 2)} ; periodes ${JSON.stringify(na['periods'])}`)
   lines.push('')
-  const hyp = (key: 'H1' | 'H2', label: string): void => {
+  const hyp = (key: 'H1' | 'H2' | 'H3', label: string): void => {
     const h = (na[key] ?? {}) as Json
     lines.push(`${key} ${label} : ${h['reject'] === true ? 'rejetee' : 'non rejetee'}`)
     const ci = Array.isArray(h['ci95']) ? (h['ci95'] as unknown[]) : []
@@ -559,12 +720,29 @@ export function netAnalysisText(na: Json): string {
   hyp('H1', 'ln(M/T)')
   hyp('H2', 'ln(H/M)')
   lines.push('')
+  // Extension (bras O) : H3 sur le prix, famille de Holm propre.
+  const h3 = (na['H3'] ?? {}) as Json
+  if (typeof h3['n'] === 'number' && h3['n'] > 0) {
+    hyp('H3', 'ln(prix O/prix T)')
+    const s = (na['H3_sensitivity'] ?? {}) as Json
+    const ci = Array.isArray(s['ci95']) ? (s['ci95'] as unknown[]) : []
+    lines.push(
+      `  repetitions >= ${fmt(s['from_repetition'])} : n ${fmt(s['n'])}, moyenne ${fmt(s['mean'])}, IC95 [${fmt(ci[0])} ; ${fmt(ci[1])}], p ${fmt(s['p'])}`,
+    )
+    lines.push('  (famille de Holm propre : p Holm = p ; H1 et H2 restent ajustees entre elles)')
+    lines.push('')
+  }
   const byArm = (na['by_arm'] ?? {}) as Record<string, Json>
   const arms = Array.isArray(na['arms']) ? (na['arms'] as string[]) : Object.keys(byArm)
   for (const a of arms) {
     const e = byArm[a]
     if (e === undefined) continue
     lines.push(`bras ${a} : cout total ${fmt(e['total_cost'])}`)
+  }
+  for (const a of arms) {
+    const e = byArm[a]
+    if (e === undefined) continue
+    lines.push(`bras ${a} : prix total ${fmt(e['total_price_usd'], 4)} $`)
   }
   lines.push('')
   for (const a of arms) {

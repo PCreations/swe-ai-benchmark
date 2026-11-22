@@ -358,7 +358,12 @@ const USAGE = `bench — commandes de campagne
         ADR-027), produit apres coup depuis la SEULE campagne en base :
         H1 = ln(M/T) et H2 = ln(H/M) apparies (t, IC a 95 %, Holm),
         ventilation des jetons par bras, periode et categorie (cout direct et
-        de persistance), hook et sous-agents. Rend sur stdout
+        de persistance), hook et sous-agents. Un quatrieme bras O (consigne
+        de T, autre modele) s'ajoute aux bras du rapport ; prix en dollars
+        de chaque trajectoire (tariffs, prices), au tarif du modele de chaque
+        appel du grand livre (modele hors de la table : echec), et H3 =
+        ln(prix O / prix T) apparie, en famille de Holm propre, avec
+        H3_sensitivity (repetitions >= 3). Rend sur stdout
         { schema: 'bench.net_analysis.result/1', net_analysis, artifacts } et
         depose le JSON et le texte dans le stockage objet reel
         (prefixe t95/<seau>/<id>).

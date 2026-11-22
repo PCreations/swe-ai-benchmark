@@ -353,3 +353,15 @@ deux passages, sur le forfait du mandant.
   E₁ doit être relu en excluant ou en isolant ces paires. Rien n'est écarté :
   les répétitions 1 et 2 restent dans l'analyse principale, et le rapport
   donnera E₁ aussi sur les seules paires 2.1.329.
+- 22/11/2026, version de la CLI épinglée à 2.1.329, à la demande du mandant
+  (« Épingle la version 2.1.329 »). Le binaire du volume en lecture seule
+  `/opt/claude-code`, que la plateforme remplace à chaque redémarrage du
+  conteneur, a été copié tel quel (même sha256) dans
+  `/home/user/bench-pin/claude-2.1.329/bin`, en lecture seule. La procédure de
+  reprise place ce dossier en tête du PATH de la conduite, dont le candidat
+  hérite, et refuse de relancer si la CLI trouvée n'est pas celle-là en
+  2.1.329. La conduite en cours n'a pas été arrêtée : elle tourne déjà en
+  2.1.329, et ne changera de binaire qu'à une reprise, qui passera par
+  l'épingle. Le tableau de bord compte les sessions postérieures à
+  l'épinglage dans une autre version (`cli_hors_epingle`) ; toute valeur non
+  nulle est signalée au mandant. Aucun code du banc n'a changé.

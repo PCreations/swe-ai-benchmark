@@ -23,11 +23,35 @@
 // et le manifeste une periode de depart `start_period` (1..24, defaut 1).
 // L'empreinte de chaque archive est verifiee AVANT toute session
 // (`verifyPilotArmBases`) ; un refus nomme le bras et les deux empreintes.
+//
+// Extension (22/11/2026, bras O de F-PLATFORM-NET) : chaque bras peut porter
+// SON modele et SON effort,
+//
+//   model: { name: "<texte non vide>", effort: "low|medium|high|xhigh|max" }
+//
+// les deux champs exiges, aucun autre (meme liste d'efforts que `model.effort`
+// du manifeste, T60). Absent : le `model` global du manifeste, comportement
+// inchange. Present : la livraison et les corrections du bras sont lancees sous
+// ce modele et cet effort (`armSessionModel`).
 // ─────────────────────────────────────────────────────────────────────────────
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
+
+/** Les cinq niveaux d'effort (ADR-017:L17/L29), partages avec `model.effort` du manifeste. */
+export const PILOT_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
+export type PilotEffortLevel = (typeof PILOT_EFFORT_LEVELS)[number]
+
+export function isPilotEffortLevel(v: unknown): v is PilotEffortLevel {
+  return typeof v === 'string' && (PILOT_EFFORT_LEVELS as readonly string[]).includes(v)
+}
+
+/** Extension (bras O) : le modele et l'effort propres a un bras. */
+export interface PilotArmModel {
+  readonly name: string
+  readonly effort: PilotEffortLevel
+}
 
 /** T82 : la base gelee d'un bras (archive resolue en chemin ABSOLU). */
 export interface PilotArmBase {
@@ -45,6 +69,8 @@ export interface PilotArm {
   /** T91 (ADR-027 decision 4) : `true` installe le hook de tests pour les
    *  sessions du bras (livraison et correction) ; absent ou `false` : aucun. */
   readonly test_hook: boolean
+  /** Extension (bras O) : absent = le `model` global du manifeste. */
+  readonly model?: PilotArmModel
 }
 
 /** T82 : bornes de `start_period` (F-PLATFORM compte 24 periodes). */
@@ -91,6 +117,7 @@ export function parsePilotArms(raw: unknown, configurations: readonly string[], 
       throw new Error(`bench pilot-conduct refusé : arms[${String(i)}].test_hook doit être un booléen`)
     }
     const base = parseArmBase(e['base'], i, arm, manifestDir)
+    const model = parseArmModel(e['model'], i, arm)
     arms.push({
       arm,
       configuration,
@@ -98,9 +125,55 @@ export function parsePilotArms(raw: unknown, configurations: readonly string[], 
       method_instruction: typeof instruction === 'string' && instruction.trim() !== '' ? instruction : null,
       test_hook: testHook === true,
       ...(base === null ? {} : { base }),
+      ...(model === null ? {} : { model }),
     })
   }
   return arms
+}
+
+/**
+ * Extension (bras O) : `arms[i].model` — absent ou null : le modele global.
+ * Sinon EXACTEMENT { name, effort } : `name` texte non vide, `effort` l'un des
+ * cinq niveaux ; tout autre champ, type ou valeur est refuse, avant toute
+ * ecriture et toute session.
+ */
+function parseArmModel(raw: unknown, i: number, arm: string): PilotArmModel | null {
+  if (raw === undefined || raw === null) return null
+  const where = `arms[${String(i)}].model (bras ${JSON.stringify(arm)})`
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error(`bench pilot-conduct refusé : ${where} doit être un objet { name, effort } (reçu ${JSON.stringify(raw)})`)
+  }
+  const m = raw as Record<string, unknown>
+  const unknownKeys = Object.keys(m).filter((k) => k !== 'name' && k !== 'effort')
+  if (unknownKeys.length > 0) {
+    throw new Error(`bench pilot-conduct refusé : ${where} : champ(s) inconnu(s) ${JSON.stringify(unknownKeys)} — seuls name et effort sont admis`)
+  }
+  const name = m['name']
+  if (typeof name !== 'string' || name.trim() === '') {
+    throw new Error(`bench pilot-conduct refusé : ${where}.name=${JSON.stringify(name)} doit être un texte non vide`)
+  }
+  const effort = m['effort']
+  if (!isPilotEffortLevel(effort)) {
+    throw new Error(
+      `bench pilot-conduct refusé : ${where}.effort=${JSON.stringify(effort)} hors de ${PILOT_EFFORT_LEVELS.join('|')} ` +
+        '(ADR-017:L17/L31 — refusé avant toute invocation de la CLI claude et avant toute écriture en base)',
+    )
+  }
+  return { name, effort }
+}
+
+/**
+ * Extension (bras O) : le modele et l'effort EFFECTIFS des sessions d'un bras
+ * (livraison et corrections) — ceux du bras s'il en porte, sinon ceux du
+ * manifeste, rendus tels quels (comportement inchange).
+ */
+export function armSessionModel<E extends string>(
+  arm: PilotArm | null,
+  manifestModel: string,
+  manifestEffort: E | undefined,
+): { readonly model: string; readonly effort: E | PilotEffortLevel | undefined } {
+  if (arm?.model === undefined) return { model: manifestModel, effort: manifestEffort }
+  return { model: arm.model.name, effort: arm.model.effort }
 }
 
 /** T82 : `arms[i].base` — absent ou null : aucune base. */

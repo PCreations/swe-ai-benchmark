@@ -74,7 +74,15 @@ import { candidateControlReport, controlCandidateCommitOnce } from './candidate-
 import { controlFLongPilotPeriod, fLongPilotReport, F_LONG_PERIOD_COUNT, F_LONG_SCENARIO_ID } from './f-long-pilot.js'
 import { F_PLATFORM_PERIOD_COUNT, F_PLATFORM_SCENARIO_ID } from './f-platform-pilot.js'
 import { controlFPlatformPilotPeriod, fPlatformPilotReport, hasFPlatformPilotPeriod } from './f-platform-pilot-run.js'
-import { armOfConfiguration, parsePilotArms, parseStartPeriod, verifyPilotArmBases, type PilotArm } from './pilot-arms.js'
+import {
+  armOfConfiguration,
+  armSessionModel,
+  parsePilotArms,
+  parseStartPeriod,
+  PILOT_EFFORT_LEVELS,
+  verifyPilotArmBases,
+  type PilotArm,
+} from './pilot-arms.js'
 import { assertPlatformSourceCalibrated } from './f-platform-calibration.js'
 import { backgroundFrozenRootDir, readFrozenBackgroundFlows, resolveBackgroundBundle, verifyBackgroundBundle } from './f-platform-background.js'
 import { PSQL_MAX_BUFFER } from './psql-buffer.js'
@@ -171,7 +179,9 @@ function parseQaGate(raw: unknown): boolean {
   return raw
 }
 
-/** T86 : ce qu'il faut a la porte de QA pour lancer une session de correction. */
+/** T86 : ce qu'il faut a la porte de QA pour lancer une session de correction.
+ *  `model`/`effort` sont ceux du MANIFESTE ; un bras qui porte les siens les
+ *  remplace pour ses corrections (`armSessionModel`, extension bras O). */
 interface QaGateContext {
   readonly model: string
   readonly effort: string | undefined
@@ -257,7 +267,7 @@ function missingConductPrerequisites(manifest: ConductManifest): string[] {
 
 /** Les cinq niveaux, littéralement (ADR-017:L17/L29) -- jamais une sixième
  *  valeur, jamais un synonyme. */
-const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
+const EFFORT_LEVELS = PILOT_EFFORT_LEVELS
 type EffortLevel = (typeof EFFORT_LEVELS)[number]
 
 function isEffortLevel(v: string): v is EffortLevel {
@@ -797,6 +807,8 @@ async function gateAndScoreFPlatformPeriod(
   // T94 : trajectoire F-PLATFORM-NET -- porte et note en boite noire.
   const netService = netServiceOf(ctx, plan.trajectory_key)
   const net = netService === undefined ? {} : { net: { service: netService } }
+  // Extension (bras O) : les corrections sous le modele et l'effort du bras.
+  const session = armSessionModel(arm, ctx.model, ctx.effort)
   const turns = await runFPlatformQaGate({
     ...net,
     postgresDatabase: db,
@@ -804,8 +816,8 @@ async function gateAndScoreFPlatformPeriod(
     periodIndex,
     pairingKey: plan.pairing_key,
     candidateWorkspaceRoot: ctx.candidateWorkspaceRoot,
-    model: ctx.model,
-    effort: ctx.effort,
+    model: session.model,
+    effort: session.effort,
     methodInstruction: arm?.method_instruction ?? null,
     // T91 : le hook de tests du bras, pour ses corrections.
     testHook: arm?.test_hook === true,
@@ -940,15 +952,17 @@ async function conductPilotClaudeCli(
       // T76 (ADR-021 decision 5) : la consigne de methode du bras de CETTE
       // configuration, lue dans le manifeste, ajoutee au prompt commun.
       const arm = armOfConfiguration(arms, plan.configuration_id)
+      // Extension (bras O) : le modele et l'effort du bras, sinon ceux du manifeste.
+      const session = armSessionModel(arm, modelName, effort)
       const sessionStartedAt = Date.now()
       const outcome = await runPeriodOnceClaudeCli({
         campaignId: plan.trajectory_key,
         postgresDatabase: db,
         live: true,
-        model: modelName,
+        model: session.model,
         candidateWorkspaceRoot: input.candidateWorkspaceRoot,
         scenarioId: plan.scenario_id,
-        effort,
+        effort: session.effort,
         methodInstruction: arm?.method_instruction ?? null,
         // T91 (ADR-027 decision 4) : le hook de tests du bras `test_hook`.
         testHook: arm?.test_hook === true,

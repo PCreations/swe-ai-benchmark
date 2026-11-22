@@ -1233,11 +1233,13 @@ async function construireScenarioO(s: Scenario): Promise<ExecutionO> {
     fs.writeFileSync(fichier, JSON.stringify(manifeste(r.model), null, 2));
     const etiquette = `O-REFUS-${String(i)}`;
     const appel = lancer('pilot-conduct', drapeaux(fichier, `t86-or-${RUN}-${String(i)}`, db, etiquette, repertoireJetable(`ws-or${String(i)}`)), env(etiquette));
-    const t = appel.tentatives[appel.tentatives.length - 1];
+    // Toutes les entrees essayees de apps/cli (dist puis sources) : aucune ne doit aboutir, le
+    // message de refus est celui de l'entree construite.
+    const sorties = appel.tentatives.filter((t) => t.label !== 'pnpm build');
     refus.push({
       et: r.et,
-      exit: appel.exit,
-      sortie: t === undefined ? '' : `${t.stdout}${t.stderr}`,
+      exit: sorties.some((t) => t.exit === 0) ? 0 : appel.exit,
+      sortie: sorties.map((t) => `${t.stdout}${t.stderr}`).join('\n'),
       tables: tableExiste(db, 'bench_pilot_conduct_trajectories') || tableExiste(db, 'bench_claude_cli_periods'),
       sessions: lireSessions(s.etat).filter((x) => x.run === etiquette).length,
     });

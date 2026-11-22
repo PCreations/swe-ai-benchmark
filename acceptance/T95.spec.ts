@@ -195,6 +195,40 @@
  *    categorie dans breakdown, celui de lecture / ecriture celui du genre.
  *    Les champs existants restent inchanges.
  *
+ * 7. QUATRIEME BRAS O ET PRIX (extension pre-enregistree le 22/11/2026,
+ *    docs/pilot/experience-f-platform-net-preenregistrement.md, « Extension :
+ *    quatrieme bras O ») : O = la consigne du temoin T, un autre modele. Les
+ *    champs existants restent inchanges ; s'ajoutent :
+ *      - un bras de plus dans les donnees (arm 'O') est un bras de plus du
+ *        rapport : `arms` = ['T', 'M', 'H', 'O'], `costs.O`, `by_arm.O` (memes
+ *        formes que les autres bras) ; sans trajectoire O, ni `costs.O` ni
+ *        `by_arm.O`, et `arms` = ['T', 'M', 'H'] ; H1, H2, Holm sur H1 et H2
+ *        et tout le reste du rapport sont ceux de la campagne sans O ;
+ *      - `tariffs` : la table de tarifs, en dollars par million de jetons,
+ *          { "claude-sonnet-5-5": { input: 2, output: 10, cache_write_1h: 4, cache_read: 0.1 },
+ *            "claude-opus-5-5":   { input: 4, output: 20, cache_write_1h: 8, cache_read: 0.2 } } ;
+ *      - prix d'une session : Σ sur ses lignes `bench_token_ledger` (un appel
+ *        au modele chacune, avec son `model`) de (input_tokens·input +
+ *        output_tokens·output + cache_creation_tokens·cache_write_1h +
+ *        cache_read_tokens·cache_read) / 1e6 au tarif du `model` DE L'APPEL
+ *        (un sous-agent d'un autre modele est paye a son tarif) ; un `model`
+ *        hors de la table fait ECHOUER la commande (sortie non nulle, aucun
+ *        `net_analysis`, le modele nomme dans la sortie), jamais un prix nul ;
+ *      - `prices` : { T|M|H|O: [ { repetition, trajectory_key, usd }, ... ] },
+ *        usd = Σ des prix des sessions de tous les tours de la trajectoire,
+ *        sur les periodes de la campagne ; `by_arm.X.total_price_usd` = Σ des
+ *        usd du bras ;
+ *      - `H3` : H3_r = ln(prix O_r / prix T_r), apparie par repetition, t
+ *        apparie bilateral (meme forme que H1 : values, n, mean, sd, ci95, t,
+ *        df, p, p_holm, reject) ; H3 forme SA PROPRE famille : p_holm = p,
+ *        reject = p < alpha, et H1, H2 restent ajustees sur deux hypotheses ;
+ *        sans bras O : n = 0, p = null, reject = null ;
+ *      - `H3_sensitivity` : meme test sur les seules repetitions >= 3
+ *        (`from_repetition: 3`) — le pre-enregistrement rapporte E3 sur toutes
+ *        les paires et sur les paires 3 a 10 ;
+ *      - texte : la ligne `H3 ln(prix O/prix T) : rejetee` ou `... : non
+ *        rejetee`, et `bras O : cout total <entier>`.
+ *
  * ────────────────────────────────────────────────────────────────────── III
  * CE QUE CHAQUE CAS ASSERTE (une execution de la commande, partagee)
  *
@@ -209,6 +243,16 @@
  *        repetition (cout, livraison, corrections, part, tours, rouges et
  *        regressions, note de controle, hook, sous-agents) ; les artefacts du
  *        stockage objet : JSON = net_analysis, texte avec ses lignes fixes.
+ *
+ *   Et, sur une SECONDE base ou la meme campagne C porte aussi un bras O (II.7) :
+ *   A1 — H1 et H2 egaux aux valeurs de IV ; H3 et H3_sensitivity egaux aux
+ *        valeurs ecrites en IV.bis ; sans O (premiere base), H3 non calcule.
+ *   A2 — `tariffs` ; `prices` des quatre bras, `by_arm.X.total_price_usd` ;
+ *        `costs.O` et `by_arm.O` ; une campagne dont un appel porte un modele
+ *        hors de la table fait echouer la commande.
+ *   A3 — `by_arm`, `costs`, `prices`, H1, H2, `test_share` de T, M et H
+ *        identiques a ceux de la premiere base ; artefact texte avec les
+ *        lignes de H3 et du bras O.
  *
  * ─────────────────────────────────────────────────────────────────────── IV
  * DONNEES FABRIQUEES ET CALCUL A LA MAIN
@@ -283,6 +327,47 @@
  *   dans la suite, par un ORACLE DIRECT depuis les tables du plan (PROFIL, K,
  *   CORRECTIONS, ROUGES, CONTROLE, outils), jamais depuis la base ; il est
  *   d'abord confronte aux valeurs ecrites ci-dessus (PRECONDITION).
+ *
+ * ─────────────────────────────────────────────────────────────────── IV.bis
+ * BRAS O ET PRIX, CALCUL A LA MAIN (II.7)
+ *
+ *   Seconde base : la MEME campagne C (memes lignes T, M, H, memes cles), le
+ *   leurre, un bras O de quatre repetitions P1 a P3, et une campagne INCONNU
+ *   (une trajectoire O, un appel au modele `claude-modele-inconnu-9-9`).
+ *   O : profil de livraison et de correction de T (meme consigne), k du tour
+ *   0 dans K_O ; une correction a O rep 2 P2 (k = 30, rouge P2.R2). Grand
+ *   livre d'une session de T, M, H : un appel `claude-sonnet-5-5` portant ses
+ *   quatre comptes. D'une livraison de O : un appel `claude-opus-5-5` portant
+ *   ses comptes moins SOUS_AGENT_O, et un appel de sous-agent
+ *   `claude-sonnet-5-5` portant SOUS_AGENT_O = [entree 0, sortie 100, cache
+ *   ecrit 400, cache lu 2000] ; d'une correction de O : un appel opus.
+ *
+ *   Prix par unite de k (comptes du profil [entree, sortie, cache ecrit, cache lu]) :
+ *     T livraison [80, 517, 880, 3500] : (2·80 + 10·517 + 4·880 + 0,1·3500)/1e6 = 0,0092 $ ;
+ *     T/M correction [40, 135, 300, 980] : 0,002728 $ ; H correction [40, 135, 230, 800] : 0,00243 $ ;
+ *     M livraison [90, 780, 1460, 5260] : 0,014346 $ ; H livraison [90, 790, 1080, 3970] : 0,012797 $ ;
+ *     O livraison : 2·0,0092·k − prix opus du sous-agent + prix sonnet du sous-agent
+ *       = 0,0184·k − 0,0056 + 0,0028 = 0,0184·k − 0,0028 $ ; O correction : 0,005456 $/k.
+ *   Prix des trajectoires (rep 1 a 4) :
+ *     T : 3,99152 ; 6,5412 ; 2,4364 ; 5,0508           (ex. 0,0092·422 + 0,002728·40)
+ *     M : 4,504644 ; 9,579598 ; 2,811816 ; 7,26848
+ *     H : 4,565941 ; 8,952077 ; 2,904919 ; 6,935974
+ *     O : 4,2604 ; 7,97528 ; 2,0708 ; 5,0332           (ex. rep 2 : 0,0184·425 − 3·0,0028 + 0,005456·30)
+ *   Jetons de O : 1154664 ; 2158875 ; 562401 ; 1363698 (total 5239638).
+ *   H3_r = ln(O_r/T_r) = 0,06519094184808415 ; 0,19822612289634653 ;
+ *     −0,1625865339345832 ; −0,0034906818467124443 ; m = 0,024334962240783756 ;
+ *     s = 0,15013467179517265 ; t = 0,32417511491261286 ; ddl 3 ; p (forme
+ *     fermee de Student a 3 ddl) = 0,7670925374008724 ; ci95 =
+ *     [−0,21456280353398083 ; 0,26323272801554837] ; non rejetee ; p_holm = p.
+ *   H3_sensitivity (rep 3 et 4) : m = −0,08303860789064782 ; s =
+ *     0,11249775586998535 ; t = −1,0438814940918069 ; ddl 1 ; p (Cauchy) =
+ *     0,48633407282585817 ; ci95 = [−1,0937908425429739 ; 0,9277136267616783].
+ *   CONTROLES DE DISCRIMINATION : jetons au lieu du prix : ln(O/T) de −0,49 a
+ *     −0,85 ; O tout entier au tarif sonnet : ln ≈ H3_r − ln 2 ; O tout entier
+ *     au tarif opus (sous-agent compris) : 0,0084 $ de plus par trajectoire ;
+ *     cache ecrit au tarif 5 min (1,25 × entree) au lieu de 1 h : T rep 1 =
+ *     0,00788·422 + 0,002278·40 = 3,41648 $ ;
+ *     H3 dans la famille de Holm : p_holm(H2) = 3·p(H2) = 0,02468 au lieu de 0,01645.
  *
  * ─────────────────────────────────────────────────────────────────────── V
  * CE QUE CETTE SUITE NE PROUVE PAS
@@ -398,6 +483,8 @@ const CORRECTIONS: Record<string, { k: number[]; rouges: string[][] }> = {
   'M|4|3': { k: [35], rouges: [['P1.R3', 'P1.R7', 'P3.R2']] },
   'H|1|3': { k: [20], rouges: [['P3.R3']] },
   'H|2|2': { k: [30, 15], rouges: [['P1.R1', 'P2.R1'], ['P2.R1']] },
+  // II.7 : bras O (seconde base seulement).
+  'O|2|2': { k: [30], rouges: [['P2.R2']] },
 };
 /** Entree en vigueur de chaque clause citee (PRECONDITION contre la source de clauses). */
 const ENTREE_ATTENDUE: Record<string, number> = {
@@ -556,6 +643,85 @@ const ATTENDU_H2: AttenduH = {
 };
 /** Campagne LEURRE : une trajectoire T rep 1, un tour par periode, k = 500. */
 const K_LEURRE = 500;
+
+/* ═══════════════════════════════════ II.7 / IV.bis : bras O et prix */
+
+const MODELE_SONNET = 'claude-sonnet-5-5';
+const MODELE_OPUS = 'claude-opus-5-5';
+const MODELE_INCONNU = 'claude-modele-inconnu-9-9';
+const BRAS4 = ['T', 'M', 'H', 'O'] as const;
+type Bras4 = (typeof BRAS4)[number];
+/** Table de tarifs attendue, $ par million de jetons (II.7). */
+const TARIFS_ATTENDUS: Record<string, { input: number; output: number; cache_write_1h: number; cache_read: number }> = {
+  [MODELE_SONNET]: { input: 2, output: 10, cache_write_1h: 4, cache_read: 0.1 },
+  [MODELE_OPUS]: { input: 4, output: 20, cache_write_1h: 8, cache_read: 0.2 },
+};
+/** k du tour 0 du bras O, par repetition, periode (P1, P2, P3). */
+const K_O: Record<Rep, [number, number, number]> = { 1: [55, 77, 100], 2: [100, 140, 185], 3: [27, 38, 48], 4: [66, 90, 118] };
+/** Appel de sous-agent (sonnet) de chaque livraison de O : [entree, sortie, cache ecrit, cache lu]. */
+const SOUS_AGENT_O: Quad = [0, 100, 400, 2000];
+const kDesToursO = (r: number, n: number): number[] => [K_O[r as Rep][n - 1] as number, ...(CORRECTIONS[cle('O', r, n)]?.k ?? [])];
+/** Un appel du grand livre : modele et [entree, sortie, cache ecrit, cache lu]. */
+type Appel = { model: string; q: Quad };
+const moinsQuad = (a: Quad, b: Quad): Quad => [a[0] - b[0], a[1] - b[1], a[2] - b[2], a[3] - b[3]];
+/** Grand livre d'une session de O (IV.bis). */
+const grandLivreO = (modele: string) => (tour: number, tot: Quad): Appel[] =>
+  tour === 0 ? [{ model: modele, q: moinsQuad(tot, SOUS_AGENT_O) }, { model: MODELE_SONNET, q: SOUS_AGENT_O }] : [{ model: modele, q: tot }];
+/** Prix calcules a la main (IV.bis), en dollars. */
+const ATTENDU_PRIX: Record<Bras4, Record<Rep, number>> = {
+  T: { 1: 3.99152, 2: 6.5412, 3: 2.4364, 4: 5.0508 },
+  M: { 1: 4.504644, 2: 9.579598, 3: 2.811816, 4: 7.26848 },
+  H: { 1: 4.565941, 2: 8.952077, 3: 2.904919, 4: 6.935974 },
+  O: { 1: 4.2604, 2: 7.97528, 3: 2.0708, 4: 5.0332 },
+};
+const ATTENDU_COUTS_O: Record<Rep, number> = { 1: 1154664, 2: 2158875, 3: 562401, 4: 1363698 };
+const ATTENDU_TOTAL_O = 5239638;
+const ATTENDU_H3: AttenduH = {
+  valeurs: [0.06519094184808415, 0.19822612289634653, -0.1625865339345832, -0.0034906818467124443],
+  mean: 0.024334962240783756,
+  sd: 0.15013467179517265,
+  t: 0.32417511491261286,
+  df: 3,
+  p: 0.7670925374008724,
+  p_holm: 0.7670925374008724,
+  ic95: [-0.21456280353398083, 0.26323272801554837],
+  reject: false,
+};
+const ATTENDU_H3_SENSIBILITE: AttenduH = {
+  valeurs: [-0.1625865339345832, -0.0034906818467124443],
+  mean: -0.08303860789064782,
+  sd: 0.11249775586998535,
+  t: -1.0438814940918069,
+  df: 1,
+  p: 0.48633407282585817,
+  p_holm: 0.48633407282585817,
+  ic95: [-1.0937908425429739, 0.9277136267616783],
+  reject: false,
+};
+
+/** ORACLE DIRECT du prix d'une session (II.7) depuis ses appels. */
+function prixDesAppels(appels: Appel[]): number {
+  let s = 0;
+  for (const a of appels) {
+    const t = TARIFS_ATTENDUS[a.model];
+    if (t === undefined) return Number.NaN;
+    s += a.q[0] * t.input + a.q[1] * t.output + a.q[2] * t.cache_write_1h + a.q[3] * t.cache_read;
+  }
+  return s / 1e6;
+}
+/** ORACLE DIRECT du prix d'une trajectoire, depuis les tables du plan. */
+function prixAttendu(b: Bras4, r: Rep): number {
+  let s = 0;
+  for (const n of PERIODES) {
+    const ks = b === 'O' ? kDesToursO(r, n) : kDesTours(b, r, n);
+    ks.forEach((k, t) => {
+      const couts = coutsDeSession(b === 'O' ? 'T' : b, t, k);
+      const tot = CATEGORIES.reduce((a, c) => plusQuad(a, couts[c]), ZERO);
+      s += prixDesAppels(b === 'O' ? grandLivreO(MODELE_OPUS)(t, tot) : [{ model: MODELE_SONNET, q: tot }]);
+    });
+  }
+  return s;
+}
 
 /* ═══════════════════════════════════ ORACLE DIRECT depuis le plan (A2, A3) */
 
@@ -1004,6 +1170,8 @@ function sqlDeSession(
   chainees: string[][] | null,
   genres: Record<Genre, Quad>,
   cibles: Repartition,
+  // II.7 : appels du grand livre (absent : un appel sonnet portant les quatre comptes de la session).
+  grandLivre?: (tot: Quad) => Appel[],
 ): { sql: string[]; tokens: Json; total: number } {
   const sql: string[] = [];
   // II.6 : Bash:autre par genre et portees par cible (absent = zeros).
@@ -1030,9 +1198,14 @@ function sqlDeSession(
   }
   const total = sommeQuad(tot);
   sql.push(`INSERT INTO bench_token_ledger_sessions(session_id, campaign_id, status, raw_stream, raw_otel) VALUES (${sqlLit(sid)}, ${sqlLit(campagne)}, 'reconcilie', '', '[]'::jsonb);`);
-  sql.push(
-    `INSERT INTO bench_token_ledger VALUES (${sqlLit(sid)}, 1, ${sqlLit(`req-${sid}`)}, ${sqlLit(`msg-${sid}`)}, NULL, NULL, 'claude-sonnet-5-5', ${String(tot[0])}, ${String(tot[1])}, ${String(tot[3])}, ${String(tot[2])});`,
-  );
+  const appels = grandLivre === undefined ? [{ model: MODELE_SONNET, q: tot }] : grandLivre(tot);
+  appels.forEach((a, i) => {
+    const rang = i + 1;
+    const suffixe = rang === 1 ? '' : `-${String(rang)}`;
+    sql.push(
+      `INSERT INTO bench_token_ledger VALUES (${sqlLit(sid)}, ${String(rang)}, ${sqlLit(`req-${sid}${suffixe}`)}, ${sqlLit(`msg-${sid}${suffixe}`)}, NULL, NULL, ${sqlLit(a.model)}, ${String(a.q[0])}, ${String(a.q[1])}, ${String(a.q[3])}, ${String(a.q[2])});`,
+    );
+  });
   const outil = (id: string, nom: string, cat: string): void => {
     sql.push(`INSERT INTO bench_token_ledger_tools VALUES (${sqlLit(sid)}, ${sqlLit(id)}, ${sqlLit(`req-${sid}`)}, ${sqlLit(nom)}, ${sqlLit(cat)}, 120, 800, 40, true);`);
   };
@@ -1057,8 +1230,16 @@ function sqlDeSession(
 }
 
 /** SQL d'une trajectoire : ligne de campagne, lignes notees, tours, sessions. */
-function sqlDeTrajectoire(campagne: string, b: Bras, r: number, plan: (n: number) => number[]): string[] {
+function sqlDeTrajectoire(
+  campagne: string,
+  b: Bras | 'O',
+  r: number,
+  plan: (n: number) => number[],
+  // II.7 : profil des sessions (celui du bras, ou celui de T pour O) et appels du grand livre.
+  o: { profil: Bras; grandLivre?: (tour: number, tot: Quad) => Appel[] } = { profil: b as Bras },
+): string[] {
   const tk = cleDeTrajectoire(campagne, b, r);
+  const profil = o.profil;
   const sql: string[] = [
     `INSERT INTO bench_pilot_conduct_trajectories(campaign_id, trajectory_key, parent_project_id, scenario_id, configuration_id) VALUES (${sqlLit(campagne)}, ${sqlLit(tk)}, 'f-platform-net', 'F-PLATFORM', ${sqlLit(`cfg-t95-${b}`)});`,
   ];
@@ -1068,7 +1249,17 @@ function sqlDeTrajectoire(campagne: string, b: Bras, r: number, plan: (n: number
     const tokensPeriode: Record<string, number> = {};
     ks.forEach((k, t) => {
       const sid = `${campagne}-${b}-r${String(r)}-p${String(n)}-t${String(t)}`;
-      const s = sqlDeSession(sid, campagne, coutsDeSession(b, t, k), outilsDeSession(b, r, n, t), b === 'H' || campagne === LEURRE ? (t === 0 ? CHAINEES_LIVRAISON : CHAINEES_CORRECTION) : null, genresDeSession(b, t, k), ciblesDeSession(b, t, k));
+      const grandLivre = o.grandLivre;
+      const s = sqlDeSession(
+        sid,
+        campagne,
+        coutsDeSession(profil, t, k),
+        outilsDeSession(profil, r, n, t),
+        b === 'H' || campagne === LEURRE ? (t === 0 ? CHAINEES_LIVRAISON : CHAINEES_CORRECTION) : null,
+        genresDeSession(profil, t, k),
+        ciblesDeSession(profil, t, k),
+        grandLivre === undefined ? undefined : (tot) => grandLivre(t, tot),
+      );
       sql.push(...s.sql);
       for (const [c, v] of Object.entries(s.tokens)) tokensPeriode[c] = (tokensPeriode[c] ?? 0) + (v as number);
       const rouges = t === 0 ? [] : (corr?.rouges[t - 1] ?? []);
@@ -1185,6 +1376,121 @@ async function construireScenario(): Promise<Scenario> {
   } else artefacts.erreur = `artifacts = ${rendu(appel.resultat?.artifacts)}`;
 
   return { db, seau, peuplement, s3Sonde, sourceClauses, appel, artefacts, comptes };
+}
+
+/* ═══════════════════════════════ II.7 : seconde base, la campagne C avec un bras O */
+
+const INCONNU = `t95-inconnu-${RUN}`;
+
+type ScenarioO = {
+  peuplement: { ok: boolean; out: string };
+  comptes: { tours: number; notees: number; sessionsIncoherentes: string[] };
+  appel: AppelCli;
+  inconnu: AppelCli;
+  artefacts: { json: unknown; texte: string | null; erreur: string | null };
+};
+
+let SCENARIO_O: Promise<ScenarioO> | null = null;
+function scenarioO(): Promise<ScenarioO> {
+  if (SCENARIO_O === null) SCENARIO_O = construireScenarioO();
+  return SCENARIO_O;
+}
+
+async function construireScenarioO(): Promise<ScenarioO> {
+  const db = creerBase('neto');
+  const seau = `bench-${RUN}-o`.toLowerCase().replace(/[^a-z0-9-]/g, '-').slice(0, 60);
+  const sql: string[] = [SCHEMAS];
+  // La MEME campagne C (memes cles) que la premiere base, plus le bras O.
+  for (const b of BRAS) for (const r of REPETITIONS) sql.push(...sqlDeTrajectoire(CAMPAGNE, b, r, (n) => kDesTours(b, r, n)));
+  for (const r of REPETITIONS) sql.push(...sqlDeTrajectoire(CAMPAGNE, 'O', r, (n) => kDesToursO(r, n), { profil: 'T', grandLivre: grandLivreO(MODELE_OPUS) }));
+  sql.push(...sqlDeTrajectoire(LEURRE, 'T', 1, () => [K_LEURRE]));
+  sql.push(...sqlDeTrajectoire(INCONNU, 'O', 1, (n) => [K_O[1][n - 1] as number], { profil: 'T', grandLivre: grandLivreO(MODELE_INCONNU) }));
+  const dir = repertoireJetable('sql-o');
+  const fichier = path.join(dir, 'campagne-o.sql');
+  fs.writeFileSync(fichier, `BEGIN;\n${sql.join('\n')}\nCOMMIT;\n`);
+  const peuplement = psqlFichier(db, fichier);
+
+  const incoherentes = lignes(
+    db,
+    `SELECT row_to_json(x) FROM (SELECT t.session_id, (t.tokens->>'total')::bigint AS total,
+       (SELECT COALESCE(SUM(c.input_tokens + c.direct_output_tokens + c.direct_cache_creation_tokens + c.persistence_cache_read_tokens), 0)
+          FROM bench_token_ledger_costs c WHERE c.session_id = t.session_id) AS ventile,
+       (SELECT COALESCE(SUM(g.input_tokens + g.output_tokens + g.cache_creation_tokens + g.cache_read_tokens), 0)
+          FROM bench_token_ledger g WHERE g.session_id = t.session_id) AS grand_livre
+       FROM bench_qa_gate_turns t) x WHERE x.total <> x.ventile OR x.total <> x.grand_livre`,
+  ).map((l) => rendu(l));
+  const compte = (q: string): number => Number(psql(db, q).out || 'NaN');
+  const comptes = {
+    tours: compte('SELECT COUNT(*) FROM bench_qa_gate_turns'),
+    notees: compte('SELECT COUNT(*) FROM bench_f_platform_pilot_periods'),
+    sessionsIncoherentes: incoherentes,
+  };
+
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  const appel = await lancer('net-analysis', ['--campaign-id', CAMPAGNE, '--postgres-database', db, '--s3-bucket', seau], env);
+  const inconnu = await lancer('net-analysis', ['--campaign-id', INCONNU, '--postgres-database', db, '--s3-bucket', seau], env);
+
+  const artefacts: ScenarioO['artefacts'] = { json: undefined, texte: null, erreur: null };
+  const refs = estObjet(appel.resultat?.artifacts) ? (appel.resultat?.artifacts as Json) : null;
+  if (refs !== null && typeof refs.json === 'string' && typeof refs.text === 'string') {
+    try {
+      const { S, h } = await magasin(seau, CAMPAGNE);
+      artefacts.json = JSON.parse(Buffer.from(await S.getArtifact(h, refs.json)).toString('utf8')) as unknown;
+      artefacts.texte = Buffer.from(await S.getArtifact(h, refs.text)).toString('utf8');
+    } catch (e) {
+      artefacts.erreur = e instanceof Error ? e.message : String(e);
+    }
+  } else artefacts.erreur = `artifacts = ${rendu(appel.resultat?.artifacts)}`;
+
+  return { peuplement, comptes, appel, inconnu, artefacts };
+}
+
+function exigePreconditionsO(o: ScenarioO): void {
+  exige(o.peuplement.ok, 'campagne-a-quatre-bras-fabriquee-en-base', `PRECONDITION peuplement (O) : ${court(o.peuplement.out, 800)}`);
+  // 4 bras x 4 rep x 3 periodes + leurre 3 + inconnu 3 ; tours = 48 + 9 corrections + 3 + 3.
+  exige(
+    o.comptes.notees === 54 && o.comptes.tours === 63 && o.comptes.sessionsIncoherentes.length === 0,
+    'lignes-fabriquees-a-quatre-bras-coherentes',
+    `PRECONDITION lignes (O) : ${rendu(o.comptes)}`,
+  );
+  // L'oracle direct du prix et des jetons de O retombe sur les valeurs ecrites a la main (IV.bis).
+  const defauts: string[] = [];
+  for (const b of BRAS4) {
+    for (const r of REPETITIONS) {
+      const p = prixAttendu(b, r);
+      if (!proche(p, ATTENDU_PRIX[b][r], 1e-12)) defauts.push(`prix ${b} rep ${String(r)} : oracle ${String(p)}, ecrit ${String(ATTENDU_PRIX[b][r])}`);
+    }
+  }
+  for (const r of REPETITIONS) {
+    const tok = somme(PERIODES.map((n) => somme(kDesToursO(r, n).map((k, t) => k * (t === 0 ? S_PROFIL.T : S_CORRECTION.T)))));
+    if (tok !== ATTENDU_COUTS_O[r]) defauts.push(`jetons O rep ${String(r)} : oracle ${String(tok)}, ecrit ${String(ATTENDU_COUTS_O[r])}`);
+  }
+  if (somme(REPETITIONS.map((r) => ATTENDU_COUTS_O[r])) !== ATTENDU_TOTAL_O) defauts.push('total O');
+  const v = REPETITIONS.map((r) => Math.log(ATTENDU_PRIX.O[r] / ATTENDU_PRIX.T[r]));
+  if (!v.every((x, i) => proche(x, ATTENDU_H3.valeurs[i] as number, 1e-12))) defauts.push(`valeurs de H3 : ${rendu(v)}`);
+  exige(defauts.length === 0, 'oracle-du-prix-conforme-au-calcul-a-la-main', `PRECONDITION oracle (O) : ${defauts.join(' ; ')}`);
+}
+
+/** H3 recu contre l'attendu : memes controles que H1/H2, repetitions donnees. */
+function defautsH3(et: string, h: unknown, a: AttenduH, reps: readonly number[]): string[] {
+  if (!estObjet(h)) return [`${et} absent (recu ${rendu(h)})`];
+  const d: string[] = [];
+  reps.forEach((r, i) => {
+    const v = parRepetition(h.values, r);
+    if (!proche(v?.value, a.valeurs[i] as number, 1e-9)) d.push(`${et}.values rep ${String(r)} = ${rendu(v?.value)}, attendu ${String(a.valeurs[i])} (ln du rapport des PRIX, apparie)`);
+  });
+  if (liste(h.values).length !== reps.length) d.push(`${et}.values : ${String(liste(h.values).length)} repetition(s), attendu ${String(reps.length)}`);
+  if (!egalEntier(h.n, reps.length)) d.push(`${et}.n = ${rendu(h.n)}, attendu ${String(reps.length)}`);
+  if (!proche(h.mean, a.mean, 1e-9)) d.push(`${et}.mean = ${rendu(h.mean)}, attendu ${String(a.mean)}`);
+  if (!proche(h.sd, a.sd, 1e-8)) d.push(`${et}.sd = ${rendu(h.sd)}, attendu ${String(a.sd)}`);
+  if (!proche(h.t, a.t, 1e-8)) d.push(`${et}.t = ${rendu(h.t)}, attendu ${String(a.t)}`);
+  if (!proche(h.df, a.df, 1e-12)) d.push(`${et}.df = ${rendu(h.df)}, attendu ${String(a.df)}`);
+  if (!procheP(h.p, a.p)) d.push(`${et}.p = ${rendu(h.p)}, attendu ${String(a.p)}`);
+  if (!procheP(h.p_holm, a.p_holm)) d.push(`${et}.p_holm = ${rendu(h.p_holm)}, attendu ${String(a.p_holm)} (famille propre : p_holm = p)`);
+  const ic = Array.isArray(h.ci95) ? h.ci95 : [];
+  if (!(proche(ic[0], a.ic95[0], 1e-6) && proche(ic[1], a.ic95[1], 1e-6))) d.push(`${et}.ci95 = ${rendu(h.ci95)}, attendu ${rendu(a.ic95)}`);
+  if (h.reject !== a.reject) d.push(`${et}.reject = ${rendu(h.reject)}, attendu ${String(a.reject)}`);
+  return d;
 }
 
 /* ═══════════════════════════════════════════════════ preconditions communes */
@@ -1554,6 +1860,150 @@ describe('T95 — le rapport de l experience a trois bras et la ventilation des 
         }
       }
       aucunDefaut(defauts, 'mesures-par-bras-et-par-periode-conformes');
+    },
+    CASE_TIMEOUT_MS,
+  );
+
+  /* ── II.7 : quatrieme bras O, prix et H3 ── */
+
+  test(
+    'T95.A1 — avec un quatrieme bras O : H1 et H2 inchanges, H3 = ln(prix O / prix T) apparie par repetition en famille propre (p_holm = p), et sa variante sur les repetitions 3 et suivantes ; sans bras O, H3 n est pas calcule',
+    async () => {
+      const s = await scenario();
+      exigePreconditions(s);
+      const o = await scenarioO();
+      exigePreconditionsO(o);
+      // Discrimination : H3 dans la famille de Holm changerait p_holm(H2) (3 hypotheses au lieu de 2).
+      exige(Math.min(1, 3 * ATTENDU_H2.p) !== ATTENDU_H2.p_holm, 'holm-a-trois-hypotheses-se-distingue', 'DONNEES-NON-DISCRIMINANTES (H3 dans Holm)');
+      const defauts: string[] = [];
+      const na = analyse(s);
+      const na4 = o.appel.resultat !== null && estObjet(o.appel.resultat.net_analysis) ? o.appel.resultat.net_analysis : null;
+      if (na === null) defauts.push(`aucun rapport net_analysis a trois bras (${messageEchec('bench net-analysis', s.appel)})`);
+      else {
+        const h3 = estObjet(na.H3) ? na.H3 : null;
+        if (h3 === null) defauts.push(`trois bras : H3 absent (recu ${rendu(na.H3)}), attendu n = 0, p = null, reject = null`);
+        else if (!egalEntier(h3.n, 0) || h3.p !== null || h3.reject !== null) defauts.push(`trois bras : H3 = ${rendu(h3)}, attendu n = 0, p = null, reject = null (aucun bras O)`);
+        if (rendu(na.arms) !== rendu([...BRAS])) defauts.push(`trois bras : arms = ${rendu(na.arms)}, attendu ${rendu(BRAS)}`);
+        if (estObjet(na.by_arm) && 'O' in na.by_arm) defauts.push('trois bras : by_arm.O present sans trajectoire O');
+      }
+      if (na4 === null) defauts.push(`aucun rapport net_analysis a quatre bras (${messageEchec('bench net-analysis (O)', o.appel)})`);
+      else {
+        if (o.appel.exit !== 0) defauts.push(`bench net-analysis (O) : sortie ${String(o.appel.exit)}, attendu 0`);
+        if (rendu(na4.arms) !== rendu([...BRAS4])) defauts.push(`arms = ${rendu(na4.arms)}, attendu ${rendu(BRAS4)}`);
+        defauts.push(...defautsH('H1 (quatre bras)', na4.H1, ATTENDU_H1), ...defautsH('H2 (quatre bras)', na4.H2, ATTENDU_H2));
+        defauts.push(...defautsH3('H3', na4.H3, ATTENDU_H3, REPETITIONS));
+        const sens = estObjet(na4.H3_sensitivity) ? na4.H3_sensitivity : null;
+        if (sens === null) defauts.push(`H3_sensitivity absent (recu ${rendu(na4.H3_sensitivity)})`);
+        else {
+          if (!egalEntier(sens.from_repetition, 3)) defauts.push(`H3_sensitivity.from_repetition = ${rendu(sens.from_repetition)}, attendu 3`);
+          defauts.push(...defautsH3('H3_sensitivity', sens, ATTENDU_H3_SENSIBILITE, [3, 4]));
+        }
+      }
+      aucunDefaut(defauts, 'H3-et-H1-H2-inchanges-avec-un-quatrieme-bras');
+    },
+    CASE_TIMEOUT_MS,
+  );
+
+  test(
+    'T95.A2 — prix en dollars de chaque trajectoire de chaque bras, au tarif du modele de chaque appel du grand livre (table explicite) ; costs et by_arm incluent O ; un modele hors de la table fait echouer la commande, jamais un prix nul',
+    async () => {
+      const s = await scenario();
+      exigePreconditions(s);
+      const o = await scenarioO();
+      exigePreconditionsO(o);
+      const defauts: string[] = [];
+      const na = analyse(s);
+      const na4 = o.appel.resultat !== null && estObjet(o.appel.resultat.net_analysis) ? o.appel.resultat.net_analysis : null;
+      const verifierPrix = (et: string, r: Json, bras: readonly Bras4[]): void => {
+        const tarifs = estObjet(r.tariffs) ? r.tariffs : {};
+        for (const [m, t] of Object.entries(TARIFS_ATTENDUS)) {
+          const e = estObjet(tarifs[m]) ? (tarifs[m] as Json) : {};
+          for (const k of ['input', 'output', 'cache_write_1h', 'cache_read'] as const) {
+            if (!proche(e[k], t[k], 1e-12)) defauts.push(`${et} tariffs["${m}"].${k} = ${rendu(e[k])}, attendu ${String(t[k])} $/Mjetons`);
+          }
+        }
+        const prix = estObjet(r.prices) ? r.prices : {};
+        const parBras = estObjet(r.by_arm) ? r.by_arm : {};
+        for (const b of bras) {
+          if (liste(prix[b]).length !== REPETITIONS.length) defauts.push(`${et} prices.${b} : ${String(liste(prix[b]).length)} trajectoire(s), attendu 4`);
+          for (const rep of REPETITIONS) {
+            const e = parRepetition(prix[b], rep);
+            if (!proche(e?.usd, ATTENDU_PRIX[b][rep], 1e-9)) defauts.push(`${et} prices.${b} rep ${String(rep)}.usd = ${rendu(e?.usd)}, attendu ${String(ATTENDU_PRIX[b][rep])}`);
+            if (e !== undefined && e.trajectory_key !== cleDeTrajectoire(CAMPAGNE, b, rep)) defauts.push(`${et} prices.${b} rep ${String(rep)}.trajectory_key = ${rendu(e.trajectory_key)}`);
+          }
+          const total = somme(REPETITIONS.map((rep) => ATTENDU_PRIX[b][rep]));
+          const a = estObjet(parBras[b]) ? (parBras[b] as Json) : {};
+          if (!proche(a.total_price_usd, total, 1e-9)) defauts.push(`${et} by_arm.${b}.total_price_usd = ${rendu(a.total_price_usd)}, attendu ${String(total)}`);
+        }
+      };
+      if (na === null) defauts.push(`aucun rapport net_analysis a trois bras (${messageEchec('bench net-analysis', s.appel)})`);
+      else verifierPrix('trois bras :', na, BRAS);
+      if (na4 === null) defauts.push(`aucun rapport net_analysis a quatre bras (${messageEchec('bench net-analysis (O)', o.appel)})`);
+      else {
+        verifierPrix('quatre bras :', na4, BRAS4);
+        const couts = estObjet(na4.costs) ? na4.costs : {};
+        if (liste(couts.O).length !== REPETITIONS.length) defauts.push(`costs.O : ${String(liste(couts.O).length)} trajectoire(s), attendu 4`);
+        for (const r of REPETITIONS) {
+          const e = parRepetition(couts.O, r);
+          if (!egalEntier(e?.tokens, ATTENDU_COUTS_O[r])) defauts.push(`costs.O rep ${String(r)}.tokens = ${rendu(e?.tokens)}, attendu ${String(ATTENDU_COUTS_O[r])}`);
+          if (e !== undefined && e.trajectory_key !== cleDeTrajectoire(CAMPAGNE, 'O', r)) defauts.push(`costs.O rep ${String(r)}.trajectory_key = ${rendu(e.trajectory_key)}`);
+        }
+        const bo = estObjet(na4.by_arm) && estObjet(na4.by_arm.O) ? (na4.by_arm.O as Json) : null;
+        if (bo === null) defauts.push('by_arm.O absent');
+        else {
+          if (!egalEntier(bo.total_cost, ATTENDU_TOTAL_O)) defauts.push(`by_arm.O.total_cost = ${rendu(bo.total_cost)}, attendu ${String(ATTENDU_TOTAL_O)}`);
+          const bd = estObjet(bo.breakdown) ? bo.breakdown : {};
+          if (!egalEntier(bd.total, ATTENDU_TOTAL_O)) defauts.push(`by_arm.O.breakdown.total = ${rendu(bd.total)}, attendu ${String(ATTENDU_TOTAL_O)}`);
+          if (rendu(liste(bo.periods).map((p) => indexDePeriode(p.period))) !== rendu([...PERIODES])) defauts.push(`by_arm.O.periods = ${rendu(liste(bo.periods).map((p) => p.period))}`);
+        }
+      }
+      // Un modele hors de la table : la commande echoue en le nommant, sans rapport.
+      const sortieInconnu = o.inconnu.tentatives.map((t) => `${t.stdout}${t.stderr}`).join('\n');
+      if (o.inconnu.exit === 0) defauts.push(`campagne au modele inconnu : sortie 0, attendu non nulle (prix jamais nul ni devine)`);
+      if (o.inconnu.resultat !== null && estObjet(o.inconnu.resultat.net_analysis)) defauts.push('campagne au modele inconnu : un net_analysis a ete rendu');
+      if (!sortieInconnu.includes(MODELE_INCONNU)) defauts.push(`campagne au modele inconnu : la sortie ne nomme pas ${MODELE_INCONNU} (${court(sortieInconnu, 300)})`);
+      aucunDefaut(defauts, 'prix-par-trajectoire-et-tarifs-conformes');
+    },
+    CASE_TIMEOUT_MS,
+  );
+
+  test(
+    'T95.A3 — avec un quatrieme bras O, les mesures, les couts, les prix et la ventilation de T, M et H sont identiques a ceux de la campagne a trois bras ; artefact texte avec les lignes de H3 et du bras O',
+    async () => {
+      const s = await scenario();
+      exigePreconditions(s);
+      const o = await scenarioO();
+      exigePreconditionsO(o);
+      const defauts: string[] = [];
+      const na = analyse(s);
+      const na4 = o.appel.resultat !== null && estObjet(o.appel.resultat.net_analysis) ? o.appel.resultat.net_analysis : null;
+      if (na === null || na4 === null) defauts.push(`rapport absent (trois bras : ${String(na !== null)}, quatre bras : ${messageEchec('bench net-analysis (O)', o.appel)})`);
+      else {
+        const pris = (r: Json, champ: string): Json => (estObjet(r[champ]) ? (r[champ] as Json) : {});
+        for (const b of BRAS) {
+          for (const champ of ['by_arm', 'costs', 'prices'] as const) {
+            if (pris(na, champ)[b] === undefined) defauts.push(`trois bras : ${champ}.${b} absent`);
+            else if (rendu(pris(na, champ)[b]) !== rendu(pris(na4, champ)[b])) defauts.push(`${champ}.${b} differe entre trois et quatre bras : ${court(rendu(pris(na4, champ)[b]), 200)}`);
+          }
+        }
+        for (const champ of ['H1', 'H2', 'test_share', 'periods', 'categories', 'alpha'] as const) {
+          if (rendu(na[champ]) !== rendu(na4[champ])) defauts.push(`${champ} differe entre trois et quatre bras : ${court(rendu(na4[champ]), 200)} au lieu de ${court(rendu(na[champ]), 200)}`);
+        }
+        if (o.artefacts.erreur !== null) defauts.push(`artefacts (O) : ${court(o.artefacts.erreur, 400)}`);
+        else {
+          if (rendu(o.artefacts.json) !== rendu(na4)) defauts.push('artefact json (O) : sa valeur differe de net_analysis de stdout');
+          const lignesTexte = (o.artefacts.texte ?? '').split('\n');
+          const attendues = [
+            `H1 ln(M/T) : ${ATTENDU_H1.reject ? 'rejetee' : 'non rejetee'}`,
+            `H2 ln(H/M) : ${ATTENDU_H2.reject ? 'rejetee' : 'non rejetee'}`,
+            `H3 ln(prix O/prix T) : ${ATTENDU_H3.reject ? 'rejetee' : 'non rejetee'}`,
+            ...BRAS.map((b) => `bras ${b} : cout total ${String(ATTENDU_TOTAL[b])}`),
+            `bras O : cout total ${String(ATTENDU_TOTAL_O)}`,
+          ];
+          for (const l of attendues) if (!lignesTexte.includes(l)) defauts.push(`artefact texte (O) : ligne ${JSON.stringify(l)} absente`);
+        }
+      }
+      aucunDefaut(defauts, 'trois-bras-inchanges-et-texte-a-quatre-bras');
     },
     CASE_TIMEOUT_MS,
   );

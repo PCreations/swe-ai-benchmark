@@ -484,3 +484,10 @@ pour à terme réduire potentiellement le périmètre de l'expérience »).
   consigne de méthode, comme M. La conduite est arrêtée au démarrage de la
   trajectoire suivant M rep3, `cfg-net-o` est retiré du manifeste et
   `cfg-net-a` ajouté, puis la conduite est relancée.
+- 22/11/2026, bascule vers le bras A à 22:24 UTC, dès M rep3 notée : la
+  conduite a été arrêtée au démarrage de H rep3 P1 (session interrompue,
+  rien de persisté), `cfg-net-o` retiré et `cfg-net-a` ajouté au manifeste
+  (sauvegarde de l'ancien : `.avant-A`), banc inchangé (bb68db18), relance
+  à 22:24:47 UTC sous la CLI épinglée et sous le nom `bench-conduct`. Sa
+  première session est A rep1 P1 (Sonnet 5.5, prompt de T suivi de la
+  consigne de carte). Relance volontaire, non comptée comme reprise.

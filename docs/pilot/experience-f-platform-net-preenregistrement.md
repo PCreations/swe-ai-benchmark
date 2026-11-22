@@ -435,3 +435,7 @@ mandant (« je veux qu'on l'ajoute maintenant en cours de route »).
   binaire `node`, nommé `bench-conduct` ; `pgrep -x node`, `pkill node`,
   `killall node` et `pkill -f node` ne le voient plus (vérifié). Reprise
   comptée (9e) à 02:49 UTC ; le tour interrompu est rejoué.
+- 22/11/2026, 04:3x UTC, redémarrage du conteneur (10e reprise, relance à
+  04:38:26 UTC). La plateforme a remplacé la CLI de `/opt/claude-code` par
+  la 2.1.330 ; la reprise a trouvé la CLI épinglée 2.1.329 en tête du PATH
+  et l'a utilisée : l'épinglage du 22/11 a joué son rôle.

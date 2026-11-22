@@ -439,3 +439,48 @@ mandant (« je veux qu'on l'ajoute maintenant en cours de route »).
   04:38:26 UTC). La plateforme a remplacé la CLI de `/opt/claude-code` par
   la 2.1.330 ; la reprise a trouvé la CLI épinglée 2.1.329 en tête du PATH
   et l'a utilisée : l'épinglage du 22/11 a joué son rôle.
+
+## Extension : bras O retiré, quatrième bras A (témoin + carte d'architecture)
+
+Enregistrée le 22/11/2026, avant toute session du bras A, à la demande du
+mandant (« on va supprimer le bras O dans l'expérience en cours, et on va
+faire T + carte d'architecture, à lancer ensuite, dans la même expérience.
+Pour l'instant ce qui m'importe c'est de voir se dessiner des tendances,
+pour à terme réduire potentiellement le périmètre de l'expérience »).
+
+- **Bras O retiré** après 2 trajectoires (O rep1, O rep2). Elles restent
+  dans la base et dans les rapports, à titre exploratoire : H3 n'est plus
+  un test, seulement une description sur 2 paires (prix O / prix T ×3,63
+  et ×2,92). Aucune autre trajectoire O ne sera jouée.
+- **Bras A.** Le bras T (même prompt de livraison, même modèle Sonnet 5.5
+  effort `medium`, pas de hook de tests), suivi, comme pour M, de cette
+  consigne de méthode, mot pour mot :
+  « Méthode : tiens à jour, à la racine du dépôt, un fichier
+  ARCHITECTURE.md court qui sert de carte du code : pour chaque règle en
+  vigueur (identifiant Pn.Rk), le ou les fichiers qui l'implémentent et les
+  tests qui la couvrent, et pour chaque module, son rôle en une ligne. Au
+  début de chaque session, lis d'abord cette carte, puis ne lis que les
+  fichiers qu'elle désigne pour le ticket ; mets-la à jour dans le même
+  commit que le code. »
+  Même QA, mêmes graines (par répétition), même CLI épinglée.
+- **Question.** Une carte du code tenue à jour par l'agent réduit-elle ce
+  qu'il relit à chaque feature, et donc le prix et sa croissance ?
+- **H4.** E₄ = ln(prix A / prix T), apparié par répétition, test t apparié
+  bilatéral, seuil 0,05, famille à part (hors Holm de H1 et H2). Prix au
+  tarif catalogue, comme défini plus haut.
+- **Critère secondaire déclaré (tendance).** Pente du prix par feature :
+  régression linéaire, par trajectoire, du prix de chaque période sur son
+  numéro (P1 à P24), comparée entre A et T par différence appariée. Aussi :
+  part des jetons de lecture du code de prod, retours QA par période.
+- **Taille.** R = 10 paires (A, T) visées ; aucune puissance revendiquée.
+  Le mandant pourra réduire le périmètre au vu des tendances : toute
+  réduction sera consignée ici avant d'être appliquée, et ne supprimera
+  aucune donnée déjà recueillie.
+- **Ordre.** Après M rep3 : A rep1, A rep2, puis H rep3, A rep3, M, H et A
+  pour la répétition 4, puis T, M, H et A pour les répétitions 5 à 10.
+  A rep1 et A rep2 tournent des jours après T rep1 et T rep2 (et sous une
+  autre CLI) : E₄ sera aussi donné sur les paires 3 à 10.
+- **Mise en œuvre.** Aucun code du banc ne change : A est un bras à
+  consigne de méthode, comme M. La conduite est arrêtée au démarrage de la
+  trajectoire suivant M rep3, `cfg-net-o` est retiré du manifeste et
+  `cfg-net-a` ajouté, puis la conduite est relancée.

@@ -39,6 +39,7 @@ Then pin the CLI version and model in `configs/pilot.yaml` (`claude.cli_version`
 | `uv run scb-atdd doctor --probe` | **Yes, 1 short call.** Connectivity and JSON-output check, then auth re-check. Only after your approval. |
 | `uv run scb-atdd doctor --probe-isolation` | **Yes, 1 short call.** Canary test proving protected paths are unreadable. Only after your approval. |
 | `uv run scb-atdd doctor --probe-resume` | **Yes, 2 short calls.** How the CLI continues a session (protocol 0.5.0): same id, context kept, turn limit per call, per-call usage. Only after your approval. |
+| `uv run scb-atdd repin --reason "..." [--yes]` | No. Moves a started study to the account now logged in to the bench's config dir, recorded in `account.json` and in the report (without `--yes`: preview only). |
 | `uv run scb-atdd inspect --upstream --problems` | No. Shows pinned SHAs and the 36 problems / 196 checkpoints. |
 | `uv run scb-atdd run --dry-run` | No. Shows the schedule, planned call count, model and budget, then runs preflight. |
 | `uv run scb-atdd run --yes [--workers N]` | **Yes.** Requires `--yes` **and** `safeguards.max_total_calls` > 0. Only after your approval. `--workers N` runs N trajectories at once in separate, mutually protected workspaces. |
@@ -47,7 +48,7 @@ Then pin the CLI version and model in `configs/pilot.yaml` (`claude.cli_version`
 | `uv run scb-atdd eval` | No. Official evaluation of submitted-but-unevaluated snapshots. |
 | `uv run scb-atdd report` | No. Production-only scb-check, problem-paired statistics, `report.md`/CSV/SVG in `runs/<study>/report/`. |
 | `uv run scb-atdd tokens` | No. Where tokens, cost and time go, per activity (Read, Write, Edit, thinking, Bash split into test/run/edit/explore/install...), per phase and per checkpoint: `token_breakdown.csv`, `token_summary.json`, `tokens.md` in `runs/<study>/report/` (also produced by `report`). Per-call totals are exact; the split is an estimate. |
-| `uv run pytest` | No. 340 model-free tests (fake `claude`; integration tests use the **real** official evaluator). |
+| `uv run pytest` | No. 342 model-free tests (fake `claude`; integration tests use the **real** official evaluator). |
 
 The probes run only if every offline check passes. They use a separate ledger (`runs/_probes/ledger.json`, max 5 per day).
 

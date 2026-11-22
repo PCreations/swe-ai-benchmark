@@ -169,3 +169,57 @@ def test_account_fingerprint_is_stable_one_way_and_case_insensitive():
     assert auth.classify_auth_status({**a, "orgId": "org-2"}, ["claude.ai"]).account_fingerprint != v.account_fingerprint
     assert v.account_label == "P***@Example.com" and "erson" not in v.account_label
     assert auth.classify_auth_status({"loggedIn": True, "authMethod": "claude.ai"}, ["claude.ai"]).account_fingerprint is None
+
+
+# ------------------------------------------------------------------ recorded account change (repin)
+
+def _verdict(email, ok=True):
+    payload = {"loggedIn": True, "authMethod": "claude.ai", "email": email, "orgId": "o", "subscriptionType": "max"}
+    return auth.classify_auth_status(payload, ["claude.ai"]) if ok else auth.AuthVerdict(False, "x", "not logged in")
+
+
+def test_repin_records_the_change_and_the_study_continues(tmp_path):
+    import json
+    from scb_atdd import study as st
+    from scb_atdd.claude_print import check_account_pin
+    from scb_atdd.config import StudyConfig
+    cfg = StudyConfig(project_root=tmp_path)
+    cfg.paths.runs_dir = tmp_path / "runs"
+    pin = st.account_pin_path(cfg)
+    old, new = _verdict("old@example.com"), _verdict("new@example.com")
+    with pytest.raises(st.RepinError, match="no call yet"):
+        st.repin_account(cfg, "quota exhausted on the first account", checker=lambda e: new)
+    check_account_pin(pin, old)  # the study's first call pins the old account
+    (pin.parent / "ledger.json").write_text(json.dumps({"total_calls": 812}))
+    with pytest.raises(auth.AuthError, match="repin"):
+        check_account_pin(pin, new)
+    with pytest.raises(st.RepinError, match="reason"):
+        st.repin_account(cfg, "", checker=lambda e: new)
+    with pytest.raises(st.RepinError, match="already"):
+        st.repin_account(cfg, "quota exhausted", checker=lambda e: old)
+    with pytest.raises(st.RepinError, match="not a usable"):
+        st.repin_account(cfg, "quota exhausted", checker=lambda e: _verdict("x", ok=False))
+    preview = st.repin_account(cfg, "quota exhausted on the first account", checker=lambda e: new)
+    assert preview["calls_before_change"] == 812 and json.loads(pin.read_text())["account_fingerprint"] == \
+        old.account_fingerprint  # dry run: nothing written
+    st.repin_account(cfg, "quota exhausted on the first account", checker=lambda e: new, apply=True)
+    data = json.loads(pin.read_text())
+    assert data["account_fingerprint"] == new.account_fingerprint
+    assert data["changes"][0]["from"] == old.account_fingerprint and data["changes"][0]["calls_before_change"] == 812
+    assert "new@example.com" not in pin.read_text() and "old@example.com" not in pin.read_text()
+    check_account_pin(pin, new)  # later calls pass
+    with pytest.raises(auth.AuthError, match="account_changed"):
+        check_account_pin(pin, old)  # and the old account is now refused
+
+
+def test_repin_refuses_while_the_study_is_running(tmp_path):
+    import os
+    from scb_atdd import study as st
+    from scb_atdd.config import StudyConfig
+    cfg = StudyConfig(project_root=tmp_path)
+    cfg.paths.runs_dir = tmp_path / "runs"
+    st.account_pin_path(cfg).parent.mkdir(parents=True)
+    st.account_pin_path(cfg).write_text('{"account_fingerprint": "aaaa"}')
+    (st.study_dir(cfg) / ".run.lock").write_text(str(os.getpid()))
+    with pytest.raises(st.RepinError, match="running"):
+        st.repin_account(cfg, "quota exhausted", checker=lambda e: _verdict("new@example.com"))

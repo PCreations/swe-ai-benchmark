@@ -115,7 +115,7 @@ def check_account_pin(path: Path, verdict: auth.AuthVerdict) -> None:
         raise auth.AuthError(
             f"account_changed: the logged-in Claude account (fingerprint {fp}) is not the one this study "
             f"started with ({pinned}). Log back in to the original account (`claude auth login`) and resume; "
-            "a different account needs a new study_id.")
+            "a different account needs a new study_id, or a recorded change: `scb-atdd repin`.")
 
 
 # ---------------------------------------------------------------- result

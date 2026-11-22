@@ -172,6 +172,19 @@ def strict_by_checkpoint_svg(rows: list[dict]) -> str:
     return "\n".join(parts + ["</svg>"]) + "\n"
 
 
+def _account_lines(cfg: StudyConfig) -> list[str]:
+    """Recorded account changes (``scb-atdd repin``): every call keeps the fingerprint it ran with."""
+    pin = study_dir(cfg) / "account.json"
+    changes = json.loads(pin.read_text()).get("changes", []) if pin.exists() else []
+    if not changes:
+        return [""]
+    out = ["", "### Account changes (recorded)"]
+    out += [f"- {c['at'][:16]}: `{c['from']}` → `{c['to']}` after {c['calls_before_change']} calls "
+            f"({c.get('subscription_type') or 'plan unknown'}); reason: {c['reason']}" for c in changes]
+    return out + ["- Same model and CLI before and after; each checkpoint lists the fingerprints of its calls "
+                  "(`account_fingerprints`).", ""]
+
+
 def render_markdown(cfg: StudyConfig, rows, trajs, stats, manifest: dict) -> str:
     p = stats["primary"]
     rate = p["metric"].endswith("_itt") or p["metric"].endswith("_rate")
@@ -188,6 +201,7 @@ def render_markdown(cfg: StudyConfig, rows, trajs, stats, manifest: dict) -> str
         f"prompt set `{manifest.get('prompt_set_sha256', '')[:12]}`, config `{manifest.get('config_sha256', '')[:12]}`.",
         f"- Unit = trajectory (problem, arm, repetition). Primary outcome (preregistered): `{p['metric']}`. "
         "Rates are over **planned** checkpoints (censored/unreached = not passed).", "",
+        *_account_lines(cfg),
         "## Flow",
         f"- Trajectories: {len(trajs)}; evaluated checkpoints: {len(rows)}; censored or unreached checkpoints: "
         f"{stats['censored_or_unreached_checkpoints']}.",

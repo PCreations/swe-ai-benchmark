@@ -188,6 +188,24 @@ def cmd_tokens(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_repin(args: argparse.Namespace) -> int:
+    from scb_atdd import study
+    cfg = _load(args.config)
+    try:
+        plan = study.repin_account(cfg, args.reason or "", apply=args.yes)
+    except study.RepinError as exc:
+        print(f"REFUSED: {exc}")
+        return 1
+    print(f"study {plan['study_id']}: account {plan['from']} -> {plan['to']} ({plan['account_label']})\n"
+          f"calls already made with the previous account: {plan['calls_before_change']}\n"
+          f"reason: {plan['reason']}")
+    if not args.yes:
+        print("\nNothing changed. Add --yes to record this change; the study then continues with this account.")
+        return 1
+    print("\nRecorded in account.json; resume the study now. No model call made.")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="scb-atdd", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -234,6 +252,11 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     r.add_argument("--no-quality", action="store_true", help="skip the production-only scb-check pass")
     r.set_defaults(func=cmd_report)
+    rp = sub.add_parser("repin", help="move a started study to the account now logged in, on the record (no model call)")
+    rp.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    rp.add_argument("--reason", required=True, help="why the account changes (stored with the study)")
+    rp.add_argument("--yes", action="store_true", help="record the change (without it: show what would change)")
+    rp.set_defaults(func=cmd_repin)
     tk = sub.add_parser("tokens", help="where tokens, cost and time go, per activity (no model call)")
     tk.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     tk.set_defaults(func=cmd_tokens)

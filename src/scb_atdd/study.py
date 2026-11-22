@@ -230,6 +230,62 @@ def account_pin_path(cfg: StudyConfig) -> Path:
     return study_dir(cfg) / "account.json"
 
 
+class RepinError(StudyError):
+    pass
+
+
+def repin_account(cfg: StudyConfig, reason: str, *, parent_env: Mapping[str, str] | None = None,
+                  checker=None, apply: bool = False) -> dict:
+    """Move a STARTED study to the account now logged in to the bench's config dir, on the record.
+
+    No model call: reads ``claude auth status`` (fingerprint only). Refuses unless the study is pinned,
+    the new login is a verified subscription session with an identity, it differs from the pin, no run
+    holds the study lock, and a reason is given. The change is appended to ``account.json``
+    (``changes``: from, to, when, reason, calls used so far); every later call records the new
+    fingerprint, so any analysis can split the study at that point.
+    """
+    import datetime as dt
+
+    from scb_atdd import auth
+    from scb_atdd.telemetry import atomic_write_text
+    if not reason or len(reason.strip()) < 5:
+        raise RepinError("give the reason for the change (--reason), it is stored with the study")
+    pin_path = account_pin_path(cfg)
+    if not pin_path.exists():
+        raise RepinError(f"study {cfg.study_id} has made no call yet: nothing to re-pin (the account is pinned "
+                         "at the first call)")
+    if (study_dir(cfg) / ".run.lock").exists():
+        pid = (study_dir(cfg) / ".run.lock").read_text().strip()
+        try:
+            os.kill(int(pid or 0), 0)
+            raise RepinError(f"study {cfg.study_id} is running (pid {pid}): stop it first (Ctrl-C), then re-pin")
+        except (ProcessLookupError, ValueError):
+            pass  # stale lock from a crashed run
+    env = cfg.child_env(dict(os.environ if parent_env is None else parent_env))
+    verdict = (checker or (lambda e: auth.check_subscription_auth(cfg.claude.binary, e,
+                                                                  cfg.claude.accepted_auth_methods)))(env)
+    if not verdict.ok:
+        raise RepinError(f"the account now logged in is not a usable subscription session: {verdict.message}")
+    if not verdict.account_fingerprint:
+        raise RepinError("`claude auth status` reports no account identity: the new account cannot be pinned")
+    pin = json.loads(pin_path.read_text())
+    old = pin.get("account_fingerprint")
+    if old == verdict.account_fingerprint:
+        raise RepinError("the account logged in is already the study's account: nothing to change")
+    ledger = study_dir(cfg) / "ledger.json"
+    used = json.loads(ledger.read_text()).get("total_calls", 0) if ledger.exists() else 0
+    change = {"from": old, "to": verdict.account_fingerprint,
+              "at": dt.datetime.now(dt.timezone.utc).isoformat(), "reason": reason.strip(),
+              "calls_before_change": used, "subscription_type": verdict.observed.get("subscriptionType")}
+    plan = {"study_id": cfg.study_id, "account_label": verdict.account_label, **change}
+    if apply:
+        new_pin = {**pin, "account_fingerprint": verdict.account_fingerprint,
+                   "subscription_type": verdict.observed.get("subscriptionType"),
+                   "changes": [*pin.get("changes", []), change]}
+        atomic_write_text(pin_path, json.dumps(new_pin, indent=2, sort_keys=True))
+    return plan
+
+
 def make_ledger(cfg: StudyConfig) -> UsageLedger:
     s = cfg.safeguards
     return UsageLedger(study_dir(cfg) / "ledger.json", max_total_calls=s.max_total_calls,

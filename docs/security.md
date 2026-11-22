@@ -91,6 +91,8 @@ Before every `claude -p` call the harness already checks that the session is a s
 
 **Dedicated login (`claude.config_dir`).** With several Anthropic accounts, give the bench its own Claude Code config directory (`configs/main.yaml`: `~/.claude-scb`) and log the bench account in there once (`CLAUDE_CONFIG_DIR=~/.claude-scb claude auth login`). The harness forces `CLAUDE_CONFIG_DIR` to it for every `claude` process it starts (`--version`, `auth status`, `-p`), whatever the shell has set, so logging in or out of your everyday account in `~/.claude` does not affect the bench. Both directories, and any `CLAUDE_CONFIG_DIR` of the calling shell, are protected paths for the agents. On macOS the login token lives in the Keychain; `doctor` and the account pin show whether the two logins really are separate on your CLI version (see the runbook).
 
+**Recorded account change (`scb-atdd repin`).** A started study refuses any other account. To finish a study with another account (e.g. the first one's usage is exhausted), log the new account in to the bench's config directory, stop the run, then `scb-atdd repin --reason "..."` (preview) and `--yes` (record). No model call: it checks the new login is a subscription session with an identity, appends `{from, to, at, reason, calls_before_change, subscription_type}` to `account.json`, and moves the pin. Later calls record the new fingerprint; `report.md` lists the change. Same model and CLI before and after.
+
 Limit: the check runs just before each call. A logout/login during a call does not change the token that call already holds; the next call sees the change.
 
 ## Residual risks (documented, not hidden)

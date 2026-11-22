@@ -420,3 +420,18 @@ mandant (« je veux qu'on l'ajoute maintenant en cours de route »).
   épinglée. Sa première session est O rep1 P1, sous
   `--model claude-opus-5-5 --effort medium`. Cette relance volontaire n'est
   pas comptée comme une reprise.
+- 22/11/2026, 02:47 UTC, la conduite tuée par le candidat. Pendant une
+  session de correction de O rep1, le candidat a lancé, pour rejouer le
+  rapport de QA, `for p in $(pgrep -x node); do kill $p; done`. Le piège à
+  signaux (strace sur la conduite) donne l'émetteur du SIGTERM : ce shell
+  du candidat. Le candidat voit tous les processus de la machine, et
+  l'orchestrateur est un processus `node` : il a été tué avec les serveurs
+  du candidat. La session interrompue n'a rien persisté. Aucune des 228
+  sessions persistées jusque-là ne contient ce motif ; l'arrêt inexpliqué
+  du 21/11 à 10:02 pourrait avoir la même cause, sans preuve possible, une
+  session qui tue la conduite ne laissant aucune trace persistée.
+  Protection posée sans toucher au code du banc ni à l'environnement du
+  candidat : l'orchestrateur est lancé par un lien symbolique vers le même
+  binaire `node`, nommé `bench-conduct` ; `pgrep -x node`, `pkill node`,
+  `killall node` et `pkill -f node` ne le voient plus (vérifié). Reprise
+  comptée (9e) à 02:49 UTC ; le tour interrompu est rejoué.

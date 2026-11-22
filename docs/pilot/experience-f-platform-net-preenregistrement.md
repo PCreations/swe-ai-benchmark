@@ -339,3 +339,17 @@ deux passages, sur le forfait du mandant.
   t apparié bilatéral, Holm appliqué à cette seule paire secondaire). H1 et
   H2 restent jugés sur la mesure pré-enregistrée ; le prix est rapporté à
   côté, comme critère secondaire déclaré après le début de la conduite.
+- 22/11/2026, écart constaté a posteriori : la version de la CLI a changé
+  pendant la conduite. Les événements `init` des 231 sessions persistées
+  donnent toutes le même modèle, le même effort (medium), le même mode de
+  permission (`dontAsk`) et les mêmes outils (Task, Bash, Edit, Glob, Grep,
+  Read, Write) ; aucune n'a lancé de sous-agent. Mais T rep1 (P1–P24) et
+  T rep2 (P1–P20) ont tourné sous Claude Code 2.1.328, et tout le reste
+  (T rep2 P21–P24, T rep3, T rep4, M et H) sous 2.1.329 : la CLI installée
+  a été mise à jour entre le 20/11 00:52 et 01:59 UTC, hors de la conduite,
+  vraisemblablement au redémarrage du conteneur. La version n'était ni
+  épinglée ni relevée par le banc. Comme M et H n'ont connu que 2.1.329,
+  la paire de la répétition 1 (et en partie la 2) compare deux versions :
+  E₁ doit être relu en excluant ou en isolant ces paires. Rien n'est écarté :
+  les répétitions 1 et 2 restent dans l'analyse principale, et le rapport
+  donnera E₁ aussi sur les seules paires 2.1.329.

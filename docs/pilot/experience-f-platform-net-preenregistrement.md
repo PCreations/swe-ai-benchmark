@@ -325,3 +325,17 @@ deux passages, sur le forfait du mandant.
   rejouée avant chaque lecture et avant l'analyse finale. Seules les suites
   T90 et T95 ont été rejouées (3 cas sur 3 chacune), sans re-preuve complète.
 
+- 22/11/2026, mesure secondaire ajoutée en cours de conduite : le prix réel.
+  La mesure pré-enregistrée (somme des jetons bruts) compte la lecture en
+  cache, environ 90 % des jetons, au même poids que l'entrée, la sortie et
+  l'écriture en cache. Décision du mandant : « ajoute le coût pondéré en
+  mesure secondaire, ce qu'on veut c'est avoir le vrai prix au final ». Prix
+  d'une session : jetons du grand livre au tarif catalogue du modèle, en
+  dollars par million — entrée 2, sortie 10, écriture en cache 4 (la CLI
+  n'écrit qu'en cache d'une heure : 0 jeton en cache de 5 minutes sur les
+  231 sessions persistées), lecture en cache 0,10. Vérifié sur ces 231
+  sessions : égal, à 10⁻⁴ $ près, au `total_cost_usd` que la CLI rapporte.
+  E₁ et E₂ sont recalculés sur ce prix (logarithme du rapport apparié, test
+  t apparié bilatéral, Holm appliqué à cette seule paire secondaire). H1 et
+  H2 restent jugés sur la mesure pré-enregistrée ; le prix est rapporté à
+  côté, comme critère secondaire déclaré après le début de la conduite.

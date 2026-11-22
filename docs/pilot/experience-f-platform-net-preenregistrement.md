@@ -365,3 +365,47 @@ deux passages, sur le forfait du mandant.
   l'épingle. Le tableau de bord compte les sessions postérieures à
   l'épinglage dans une autre version (`cli_hors_epingle`) ; toute valeur non
   nulle est signalée au mandant. Aucun code du banc n'a changé.
+
+## Extension : quatrième bras O (témoin en Opus 5.5)
+
+Enregistrée le 22/11/2026, avant toute session du bras O, à la demande du
+mandant (« je veux qu'on l'ajoute maintenant en cours de route »).
+
+- **Question.** À consigne égale (celle du témoin T), changer de modèle
+  change-t-il le prix réel d'une trajectoire ?
+- **Bras O.** Exactement le bras T (même prompt de livraison, aucune
+  consigne de méthode, pas de hook de tests), mais le candidat est
+  Claude Opus 5.5, effort `medium`, au lieu de Sonnet 5.5. Même CLI
+  épinglée (2.1.329), mêmes outils, même dépôt de départ.
+- **QA inchangée.** La porte QA n'est pas un agent : c'est le même code
+  déterministe pour tous les bras (scénarios ciblés, flux différentiels,
+  redémarrages), et ses graines ne dépendent que de la répétition et de la
+  période, donc O rejoue exactement les mêmes séquences que T, M et H de sa
+  répétition. Les sessions de correction après un retour QA sont, comme
+  pour les autres bras, menées par le candidat du bras, ici Opus 5.5.
+- **H3.** E₃ = ln(prix O / prix T), apparié par répétition, test t apparié
+  bilatéral, seuil 0,05. H3 forme sa propre famille : il n'entre pas dans
+  la correction de Holm de H1 et H2, qui restent inchangées. La mesure est
+  le prix en dollars et non les jetons, parce que les deux modèles n'ont ni
+  le même tarif ni nécessairement le même découpage en jetons. Prix d'une
+  session au tarif catalogue, en dollars par million : Sonnet 5.5 entrée 2,
+  sortie 10, écriture en cache (1 h) 4, lecture en cache 0,10 ; Opus 5.5
+  entrée 4, sortie 20, écriture en cache (1 h) 8, lecture en cache 0,20.
+- **Critères secondaires (descriptifs).** Jetons bruts par trajectoire,
+  retours QA par période et par trajectoire, temps par période,
+  ventilation du grand livre.
+- **Taille.** R = 10 paires (O, T). La variance de E₃ est inconnue :
+  aucune puissance n'est revendiquée pour H3.
+- **Ordre.** Le bras O est inséré dans la boucle existante (répétition en
+  boucle externe) : après H rep2, la conduite joue O rep1 et O rep2, puis
+  M, H et O pour les répétitions 3 et 4, puis T, M, H et O pour les
+  répétitions 5 à 10.
+- **Écarts connus d'avance.** O rep1 et O rep2 tournent plusieurs jours
+  après T rep1 et T rep2, qui ont en plus tourné en grande partie sous la
+  CLI 2.1.328. Aucune répétition n'est écartée : E₃ est rapporté sur les 10
+  paires, et aussi sur les seules paires 3 à 10.
+- **Mise en œuvre.** Le banc reçoit un modèle et un effort par bras (le
+  modèle global du manifeste reste celui de T, M et H), et `net-analysis`
+  calcule H3. La conduite est arrêtée entre deux périodes puis relancée sur
+  ce code ; le tour interrompu, s'il y en a un, est rejoué comme à toute
+  reprise.

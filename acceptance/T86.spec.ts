@@ -168,6 +168,24 @@
  *           `claude` bloque : un VRAI arret pendant le tour 1 ;
  *      K2 : relance de K1 (meme campagne, meme base, meme racine), sans arret.
  *
+ * 7. UN BRAS QUI PORTE SON PROPRE MODELE (extension pre-enregistree le
+ *    22/11/2026 : bras O de F-PLATFORM-NET, docs/pilot/experience-f-platform-
+ *    net-preenregistrement.md). Champ ADDITIF d'une entree de `arms` :
+ *      model: { name: "<texte non vide>", effort: "low|medium|high|xhigh|max" }
+ *    les deux champs exiges, aucun autre ; toute autre forme est REFUSEE avant
+ *    toute ecriture et toute session, par un message qui nomme
+ *    `arms[<i>].model`. Present : la livraison ET chaque session de correction
+ *    du bras sont lancees sous `--model <name> --effort <effort>` (rien
+ *    d'autre ne change dans l'argv), et la colonne `effort` de
+ *    `bench_claude_cli_periods` (T60) des trajectoires du bras porte cet
+ *    effort. Absent : le `model` global du manifeste, comportement inchange
+ *    (memes prompts, meme argv, `effort` NULL sans `model.effort` global). La
+ *    porte de QA ne change pas : pour une meme repetition, les trajectoires de
+ *    tous les bras ont la MEME graine de QA (`qa_seed`) et la MEME graine de
+ *    controle (`seed` de la ligne notee) a chaque periode.
+ *    Execution O (en plus des quatre de II.6) : manifeste de G, bras A (sans
+ *    `model`) et O (sans consigne, `model` propre), P1 et P2.
+ *
  * ────────────────────────────────────────────────────────────────────── III
  * CE QUE CHAQUE CAS ASSERTE
  *
@@ -1122,6 +1140,136 @@ function exigePreconditions(s: Scenario): void {
   aucunDefaut(s.preconditions, 'temoin-sans-porte-pret');
 }
 
+/* ═══════════════════════════ II.7 : un bras qui porte son propre modele (O) */
+
+const CONFIGURATION_O = 'cfg-t86-bras-o';
+const MODELE_O = 'bench-fake-claude-cli-model-o';
+const EFFORT_O = 'medium';
+const DERNIERE_PERIODE_O = 2;
+/** Formes refusees de `arms[1].model` (II.7). */
+const MODELES_REFUSES: { et: string; model: unknown }[] = [
+  { et: 'texte', model: MODELE_O },
+  { et: 'nom vide', model: { name: '', effort: EFFORT_O } },
+  { et: 'nom absent', model: { effort: EFFORT_O } },
+  { et: 'nom non texte', model: { name: 5, effort: EFFORT_O } },
+  { et: 'effort hors liste', model: { name: MODELE_O, effort: 'ultra' } },
+  { et: 'effort absent', model: { name: MODELE_O } },
+  { et: 'champ inconnu', model: { name: MODELE_O, effort: EFFORT_O, temperature: 1 } },
+];
+
+interface LigneCli {
+  campaign_id: string;
+  period_index: number;
+  workspace_dir: string;
+  effort: string | null;
+}
+interface ExecutionO {
+  O: Execution;
+  sessions: SessionJournal[];
+  cli: LigneCli[];
+  seeds: { trajectory_key: string; period_index: number; seed: unknown }[];
+  refus: { et: string; exit: number | null; sortie: string; tables: boolean; sessions: number }[];
+}
+
+let SCENARIO_O: Promise<ExecutionO> | null = null;
+function scenarioO(s: Scenario): Promise<ExecutionO> {
+  if (SCENARIO_O === null) SCENARIO_O = construireScenarioO(s);
+  return SCENARIO_O;
+}
+
+async function construireScenarioO(s: Scenario): Promise<ExecutionO> {
+  const brut = JSON.parse(fs.readFileSync(MANIFESTE_T76, 'utf8')) as Json;
+  const seau = (x: string): string => `bench-${RUN}-${x}`.toLowerCase().replace(/[^a-z0-9-]/g, '-').slice(0, 60);
+  const armA = { arm: 'A', configuration: CONFIGURATION_DU_BRAS.A, label: 'naturel', method_instruction: null };
+  const manifeste = (modelO: unknown): Json => ({
+    schema: 'bench.pilot.manifest/1',
+    corpus: {
+      groups: [
+        {
+          source_parent_project_id: 'PRJ-PILOT-T86-F-PLATFORM',
+          source_scenario_id: 'F-PLATFORM',
+          clone_instance_ids: ['PRJ-PILOT-T86-F-PLATFORM-clone-1'],
+        },
+      ],
+    },
+    model: brut.model,
+    price: brut.price,
+    exposure: brut.exposure,
+    budget: brut.budget,
+    configurations: [CONFIGURATION_DU_BRAS.A, CONFIGURATION_O],
+    arms: [armA, { arm: 'O', configuration: CONFIGURATION_O, label: 'temoin autre modele', method_instruction: null, model: modelO }],
+    repetitions: 1,
+    periods_per_trajectory: DERNIERE_PERIODE_O,
+    qa_gate: true,
+  });
+  const env = (etiquette: string): NodeJS.ProcessEnv => {
+    const e = envFauxClaude({
+      BENCH_FAKE_CLAUDE_WORKSPACE_DERIVE_MODULE: MODULE_DE_DERIVATION,
+      BENCH_FAKE_CLAUDE_WORKSPACE_DERIVE_LOG_DIR: path.join(s.etat, 'derive-log'),
+      BENCH_FAKE_CLAUDE_T86_STATE_DIR: s.etat,
+      BENCH_FAKE_CLAUDE_T86_RUN: etiquette,
+      BENCH_FAKE_CLAUDE_T86_INSTRUCTION: s.consigne,
+      BENCH_FAKE_CLAUDE_T86_CLAUSE: CLAUSE_CASSEE,
+    });
+    delete e.BENCH_FAKE_CLAUDE_T86_KILL_MARKER;
+    return e;
+  };
+  const drapeaux = (fichier: string, camp: string, db: string, etiquette: string, racine: string): string[] => [
+    fichier,
+    '--campaign-id', camp,
+    '--postgres-database', db,
+    '--s3-bucket', seau(etiquette),
+    '--mode', 'recorded',
+    '--provider', 'claude-cli',
+    '--live',
+    '--candidate-workspace-root', racine,
+  ];
+
+  /* ── refus (avant toute ecriture et toute session) ── */
+  const refus: ExecutionO['refus'] = [];
+  for (const [i, r] of MODELES_REFUSES.entries()) {
+    const db = creerBase(`r${String(i)}`);
+    const fichier = path.join(s.etat, `manifest-t86-o-refus-${String(i)}.json`);
+    fs.writeFileSync(fichier, JSON.stringify(manifeste(r.model), null, 2));
+    const etiquette = `O-REFUS-${String(i)}`;
+    const appel = lancer('pilot-conduct', drapeaux(fichier, `t86-or-${RUN}-${String(i)}`, db, etiquette, repertoireJetable(`ws-or${String(i)}`)), env(etiquette));
+    const t = appel.tentatives[appel.tentatives.length - 1];
+    refus.push({
+      et: r.et,
+      exit: appel.exit,
+      sortie: t === undefined ? '' : `${t.stdout}${t.stderr}`,
+      tables: tableExiste(db, 'bench_pilot_conduct_trajectories') || tableExiste(db, 'bench_claude_cli_periods'),
+      sessions: lireSessions(s.etat).filter((x) => x.run === etiquette).length,
+    });
+  }
+
+  /* ── O : bras A (modele global) et bras O (modele propre) ── */
+  const dbO = creerBase('o');
+  const campO = `t86-o-${RUN}-${randomUUID()}`;
+  const fichierO = path.join(s.etat, 'manifest-t86-bras-o.json');
+  fs.writeFileSync(fichierO, JSON.stringify(manifeste({ name: MODELE_O, effort: EFFORT_O }), null, 2));
+  const appelO = lancer('pilot-conduct', drapeaux(fichierO, campO, dbO, 'O', repertoireJetable('ws-o')), env('O'));
+  const O: Execution = {
+    db: dbO,
+    campagne: campO,
+    appel: appelO,
+    trajectoires: trajectoiresCompilees(dbO, campO),
+    tours: lignesTours(dbO),
+    toursPresents: tableExiste(dbO, TABLE_DES_TOURS),
+    notees: lignesNotees(dbO),
+  };
+  return {
+    O,
+    sessions: lireSessions(s.etat).filter((x) => x.run === 'O'),
+    cli: lignes<LigneCli>(dbO, 'SELECT row_to_json(x) FROM (SELECT campaign_id, period_index, workspace_dir, effort FROM bench_claude_cli_periods ORDER BY campaign_id, period_index) x'),
+    seeds: lignes<{ trajectory_key: string; period_index: number; seed: unknown }>(
+      dbO,
+      'SELECT row_to_json(x) FROM (SELECT trajectory_key, period_index, seed FROM bench_f_platform_pilot_periods ORDER BY trajectory_key, period_index) x',
+    ),
+    refus,
+  };
+}
+
 /* ─────────────────────────────── lecture du scenario par trajectoire */
 
 function trajectoireDuBras(x: Execution, b: Bras): string | null {
@@ -1465,6 +1613,104 @@ describe('T86 — la porte de QA bloquante de F-PLATFORM', () => {
         if (cout !== sommeSessions) defauts.push(`${et} : cout de P${nn(PERIODE_CASSEE)} ${rendu(cout)}, somme des jetons des sessions qui ont abouti ${rendu(sommeSessions)} (${ses.filter((x) => x.periode === PERIODE_CASSEE).length} session(s))`);
       }
       aucunDefaut(defauts, 'reprise-au-tour-interrompu-sans-perte-ni-double-compte');
+    },
+    CASE_TIMEOUT_MS,
+  );
+
+  test(
+    'T86.A3 — un bras qui porte son propre modele et son effort : livraison et corrections sous ce modele et cet effort, le reste de l argv et les prompts inchanges, bras sans modele identique a G, memes graines de QA et de controle ; toute autre forme de model refusee avant toute ecriture',
+    async () => {
+      const s = await scenario();
+      exigePreconditions(s);
+      const x = await scenarioO(s);
+      const defauts: string[] = [];
+      const masquer = (argv: string[]): string[] => {
+        const i = argv.indexOf('-p');
+        return argv.map((a, j) => (i >= 0 && j === i + 1 ? '<PROMPT>' : a));
+      };
+      /** L'argv du bras A, sous `--model MODELE_O --effort EFFORT_O` (II.7). */
+      const sousModeleO = (argv: string[]): string[] => {
+        const out = [...argv];
+        const i = out.indexOf('--model');
+        if (i < 0) return out;
+        out.splice(i, 2, '--model', MODELE_O, '--effort', EFFORT_O);
+        return out;
+      };
+      const r = (p: string): string => reel(p);
+
+      // 0. Refus : chaque forme hors contrat, avant toute ecriture et toute session.
+      for (const f of x.refus) {
+        if (f.exit === 0) defauts.push(`refus « ${f.et} » : sortie 0, attendu un refus`);
+        if (!f.sortie.includes('arms[1].model')) defauts.push(`refus « ${f.et} » : le message ne nomme pas arms[1].model (${court(f.sortie, 200)})`);
+        if (f.tables) defauts.push(`refus « ${f.et} » : des tables ont ete ecrites`);
+        if (f.sessions > 0) defauts.push(`refus « ${f.et} » : ${String(f.sessions)} session(s) lancee(s)`);
+      }
+
+      // 1. L'execution O va a son terme.
+      if (x.O.appel.resultat === null || x.O.appel.exit !== 0) defauts.push(messageEchec('pilot-conduct O', x.O.appel));
+      const tA = x.O.trajectoires.find((t) => t.includes(CONFIGURATION_DU_BRAS.A)) ?? null;
+      const tO = x.O.trajectoires.find((t) => t.includes(CONFIGURATION_O)) ?? null;
+      if (tA === null || tO === null) defauts.push(`trajectoires de O : ${rendu(x.O.trajectoires)}`);
+      else {
+        // Espace de chaque trajectoire (T48) : les sessions du faux claude s'y rattachent par leur cwd.
+        const espace = (t: string): string | null => {
+          const l = x.cli.find((c) => c.campaign_id === t);
+          return l === undefined ? null : r(l.workspace_dir);
+        };
+        const eA = espace(tA);
+        const eO = espace(tO);
+        const sesDe = (e: string | null): SessionJournal[] => x.sessions.filter((y) => !y.tuee && e !== null && r(y.cwd) === e).sort((p, q) => p.at - q.at);
+        const sesA = sesDe(eA);
+        const sesO = sesDe(eO);
+        const attendues = TOURS_ATTENDUS.filter(([n]) => n <= DERNIERE_PERIODE_O).map(([n, k]) => cle(n, k));
+        for (const [b, ses] of [['A', sesA], ['O', sesO]] as const) {
+          const vues = ses.map((y) => cle(y.periode, y.tour));
+          if (rendu(vues) !== rendu(attendues)) defauts.push(`bras ${b} : sessions ${rendu(vues)}, attendu ${rendu(attendues)} (livraisons et corrections)`);
+        }
+        const gA = sessionsDu(s, ['G'], 'A');
+        for (const [n, k] of TOURS_ATTENDUS.filter(([p]) => p <= DERNIERE_PERIODE_O)) {
+          const et = cle(n, k);
+          const a = sesA.find((y) => y.periode === n && y.tour === k);
+          const o = sesO.find((y) => y.periode === n && y.tour === k);
+          const g = gA.find((y) => y.periode === n && y.tour === k);
+          if (a === undefined || o === undefined || g === undefined) {
+            defauts.push(`${et} : session absente (A ${rendu(a?.id)}, O ${rendu(o?.id)}, G ${rendu(g?.id)})`);
+            continue;
+          }
+          // 2. Bras sans modele propre : exactement la session de G (prompt et argv).
+          if (a.prompt !== g.prompt) defauts.push(`${et} bras A : prompt different de celui du bras A de G`);
+          if (rendu(masquer(a.argv)) !== rendu(masquer(g.argv))) defauts.push(`${et} bras A : argv ${rendu(masquer(a.argv))}, G ${rendu(masquer(g.argv))}`);
+          if (a.argv.includes(MODELE_O) || a.argv.includes('--effort')) defauts.push(`${et} bras A : le modele ou l effort du bras O a fui (${rendu(masquer(a.argv))})`);
+          // 3. Bras O : meme prompt que A (meme consigne), argv de A sous son modele et son effort.
+          if (o.prompt !== a.prompt) defauts.push(`${et} bras O : prompt different de celui du bras A (meme consigne attendue)`);
+          if (rendu(masquer(o.argv)) !== rendu(sousModeleO(masquer(a.argv)))) defauts.push(`${et} bras O : argv ${rendu(masquer(o.argv))}, attendu ${rendu(sousModeleO(masquer(a.argv)))}`);
+        }
+        if (sesO.filter((y) => y.tour > 0).length === 0) defauts.push('bras O : aucune session de correction (la porte doit etre rouge a P2)');
+        // 4. Colonne effort (T60) : celle du bras.
+        for (const [t, attendu] of [[tA, null], [tO, EFFORT_O]] as const) {
+          const ls = x.cli.filter((c) => c.campaign_id === t);
+          if (ls.length < DERNIERE_PERIODE_O) defauts.push(`bench_claude_cli_periods de ${t} : ${String(ls.length)} ligne(s), attendu au moins ${String(DERNIERE_PERIODE_O)}`);
+          for (const l of ls) if (l.effort !== attendu) defauts.push(`bench_claude_cli_periods ${t} P${nn(l.period_index)} : effort ${rendu(l.effort)}, attendu ${rendu(attendu)}`);
+        }
+        // 5. Porte de QA inchangee : memes tours, memes rouges, memes graines pour A et O.
+        for (const [n, k] of TOURS_ATTENDUS.filter(([p]) => p <= DERNIERE_PERIODE_O)) {
+          const la = tourDe(x.O.tours, tA, n, k);
+          const lo = tourDe(x.O.tours, tO, n, k);
+          if (la.length !== 1 || lo.length !== 1) {
+            defauts.push(`${cle(n, k)} : tours persistes A ${String(la.length)}, O ${String(lo.length)}, attendu 1 et 1`);
+            continue;
+          }
+          const [ta, to] = [la[0] as LigneTour, lo[0] as LigneTour];
+          if (typeof ta.qa_seed !== 'string' || ta.qa_seed !== to.qa_seed) defauts.push(`${cle(n, k)} : qa_seed A ${rendu(ta.qa_seed)}, O ${rendu(to.qa_seed)} (meme repetition : meme graine)`);
+          if (k > 0 && rendu(clausesRouges(ta.red_clauses)) !== rendu(clausesRouges(to.red_clauses))) defauts.push(`${cle(n, k)} : rouges A ${rendu(ta.red_clauses)}, O ${rendu(to.red_clauses)}`);
+        }
+        for (const n of plage(1, DERNIERE_PERIODE_O)) {
+          const ga = x.seeds.find((l) => l.trajectory_key === tA && l.period_index === n)?.seed;
+          const go = x.seeds.find((l) => l.trajectory_key === tO && l.period_index === n)?.seed;
+          if (typeof ga !== 'string' || ga !== go) defauts.push(`P${nn(n)} : graine de controle A ${rendu(ga)}, O ${rendu(go)} (meme repetition : meme graine)`);
+        }
+      }
+      aucunDefaut(defauts, 'bras-a-modele-propre-livraison-et-corrections-sous-ce-modele-temoin-inchange-memes-graines');
     },
     CASE_TIMEOUT_MS,
   );

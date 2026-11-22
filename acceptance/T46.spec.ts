@@ -285,9 +285,25 @@
  *  • Elle n'exerce ni `TRAJECTORY_IDENTITY_CONFLICT` (T45.A3 seul) ni le
  *    comportement de `bench campaign`/`bench pilot --execute` existants
  *    (T39/T41) : T46 AJOUTE une porte, elle n'en modifie aucune.
- *  • Elle ne fixe aucune valeur precise pour `trajectory_key` : seulement
+ *  • Hors du cas « configuration ajoutee en cours de campagne » ci-dessous,
+ *    elle ne fixe aucune valeur precise pour `trajectory_key` : seulement
  *    qu'il identifie, de facon STABLE entre invocations, une trajectoire
  *    REELLEMENT retrouvable par `run-period`.
+ *
+ * AJOUT (22/11/2026, quatrieme bras O de F-PLATFORM-NET, ajoute en cours
+ * d'experience : docs/pilot/experience-f-platform-net-preenregistrement.md,
+ * « Extension : quatrieme bras O »). Une campagne de trois configurations
+ * (t, m, h) et dix repetitions, interrompue apres cinq periodes, est relancee
+ * avec une quatrieme configuration (o) ajoutee APRES les trois autres :
+ *   - les trente cles de trajectoire de la campagne a trois configurations
+ *     sont FIGEES ici, mot pour mot (`<campagne>--g0--<clone>--<configuration>
+ *     --rep<r>`), et restent celles de la campagne relancee ; les dix
+ *     nouvelles sont celles de o ; aucune n'est dupliquee ;
+ *   - la conduite suit le manifeste repetition apres repetition, configurations
+ *     a l'interieur, dans l'ordre declare (t1 m1 h1 o1 t2 ...) : apres les cinq
+ *     periodes deja persistees (t1 m1 h1 t2 m2), la relance joue o1, h2, o2,
+ *     puis t, m, h, o pour chaque repetition suivante (ordre de `created_at`
+ *     des lignes de periode) ; chaque trajectoire a exactement une periode.
  *  • Elle n'exige aucun credential reel : `--provider fake`, jamais un reseau
  *    reel (meme discipline que T39/T41/T45).
  */
@@ -1252,6 +1268,92 @@ describe('T46 — conduire un pilote longitudinal reel', () => {
         'meme-ensemble-de-trajectory_key-a-la-seconde-invocation (campagne persistee, pas recompilee)',
         `premiere=${rendu([...clesTrajectoires])} seconde=${rendu([...clesSecond])}`,
       );
+    },
+    CASE_TIMEOUT_MS,
+  );
+
+  test(
+    'T46.A2 une configuration ajoutee apres les autres en cours de campagne (bras O) laisse inchangees les trente cles existantes et s insere dans chaque repetition ; la relance reprend sans periode dupliquee ni sautee',
+    () => {
+      const ctx = nouveauContexte('o');
+      const clone = 'PRJ-PILOT-T46-NET-clone-1';
+      const socle: Json = {
+        ...MANIFEST_SMALL_JSON,
+        corpus: { groups: [{ source_parent_project_id: 'PRJ-PILOT-T46-NET', source_scenario_id: 'SCN-PILOT-SMALL', clone_instance_ids: [clone] }] },
+        budget: { unbounded: true },
+        repetitions: 10,
+        periods_per_trajectory: 1,
+      };
+      const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 't46-bras-o-')));
+      const trois = path.join(dir, 'manifest-trois.json');
+      const quatre = path.join(dir, 'manifest-quatre.json');
+      fs.writeFileSync(trois, JSON.stringify({ ...socle, configurations: ['cfg-net-t', 'cfg-net-m', 'cfg-net-h'] }));
+      fs.writeFileSync(quatre, JSON.stringify({ ...socle, configurations: ['cfg-net-t', 'cfg-net-m', 'cfg-net-h', 'cfg-net-o'] }));
+      try {
+        // Les trente cles de la campagne a trois configurations, FIGEES (suffixe apres l'identite de campagne).
+        const FIGEES = [
+          '--g0--PRJ-PILOT-T46-NET-clone-1--cfg-net-t--rep1', '--g0--PRJ-PILOT-T46-NET-clone-1--cfg-net-m--rep1', '--g0--PRJ-PILOT-T46-NET-clone-1--cfg-net-h--rep1',
+          '--g0--PRJ-PILOT-T46-NET-clone-1--cfg-net-t--rep2', '--g0--PRJ-PILOT-T46-NET-clone-1--cfg-net-m--rep2', '--g0--PRJ-PILOT-T46-NET-clone-1--cfg-net-h--rep2',
+          '--g0--PRJ-PILOT-T46-NET-clone-1--cfg-net-t--rep3', '--g0--PRJ-PILOT-T46-NET-clone-1--cfg-net-m--rep3', '--g0--PRJ-PILOT-T46-NET-clone-1--cfg-net-h--rep3',
+          '--g0--PRJ-PILOT-T46-NET-clone-1--cfg-net-t--rep4', '--g0--PRJ-PILOT-T46-NET-clone-1--cfg-net-m--rep4', '--g0--PRJ-PILOT-T46-NET-clone-1--cfg-net-h--rep4',
+          '--g0--PRJ-PILOT-T46-NET-clone-1--cfg-net-t--rep5', '--g0--PRJ-PILOT-T46-NET-clone-1--cfg-net-m--rep5', '--g0--PRJ-PILOT-T46-NET-clone-1--cfg-net-h--rep5',
+          '--g0--PRJ-PILOT-T46-NET-clone-1--cfg-net-t--rep6', '--g0--PRJ-PILOT-T46-NET-clone-1--cfg-net-m--rep6', '--g0--PRJ-PILOT-T46-NET-clone-1--cfg-net-h--rep6',
+          '--g0--PRJ-PILOT-T46-NET-clone-1--cfg-net-t--rep7', '--g0--PRJ-PILOT-T46-NET-clone-1--cfg-net-m--rep7', '--g0--PRJ-PILOT-T46-NET-clone-1--cfg-net-h--rep7',
+          '--g0--PRJ-PILOT-T46-NET-clone-1--cfg-net-t--rep8', '--g0--PRJ-PILOT-T46-NET-clone-1--cfg-net-m--rep8', '--g0--PRJ-PILOT-T46-NET-clone-1--cfg-net-h--rep8',
+          '--g0--PRJ-PILOT-T46-NET-clone-1--cfg-net-t--rep9', '--g0--PRJ-PILOT-T46-NET-clone-1--cfg-net-m--rep9', '--g0--PRJ-PILOT-T46-NET-clone-1--cfg-net-h--rep9',
+          '--g0--PRJ-PILOT-T46-NET-clone-1--cfg-net-t--rep10', '--g0--PRJ-PILOT-T46-NET-clone-1--cfg-net-m--rep10', '--g0--PRJ-PILOT-T46-NET-clone-1--cfg-net-h--rep10',
+        ].map((s) => `${ctx.campaignId}${s}`);
+        const cleDe = (cfg: string, r: number): string => `${ctx.campaignId}--g0--${clone}--cfg-net-${cfg}--rep${String(r)}`;
+        const trajectoires = (): { trajectory_key: string; configuration_id: string }[] => {
+          const r = psql(ctx.db, `SELECT row_to_json(x) FROM (SELECT trajectory_key, configuration_id FROM bench_pilot_conduct_trajectories WHERE campaign_id = '${ctx.campaignId}' ORDER BY trajectory_key) x`);
+          const ls = r.ok && r.out !== '' ? r.out.split('\n').map((l) => JSON.parse(l) as { trajectory_key: string; configuration_id: string }) : [];
+          return ls.sort((a, b) => (a.trajectory_key < b.trajectory_key ? -1 : a.trajectory_key > b.trajectory_key ? 1 : 0));
+        };
+        const periodesDansLOrdre = (): string[] => {
+          const r = psql(ctx.db, `SELECT trajectory_key FROM bench_pilot_conduct_periods WHERE campaign_id = '${ctx.campaignId}' ORDER BY created_at, trajectory_key`);
+          return r.ok && r.out !== '' ? r.out.split('\n').map((l) => l.trim()) : [];
+        };
+
+        // 1. Trois configurations, arret apres cinq periodes : t1 m1 h1 t2 m2.
+        const premier = conduire(ctx, trois, [DRAPEAU_ARRET_PERIODES, '5']);
+        exige(premier.resultat !== null, 'pilot-conduct-trois-configurations-executee', messageEchec('pilot-conduct(trois)', premier));
+        const t3 = trajectoires();
+        exige(
+          rendu(t3.map((t) => t.trajectory_key)) === rendu([...FIGEES].sort()),
+          'trente-cles-de-trajectoire-figees',
+          `cles ${rendu(t3.map((t) => t.trajectory_key))}, attendu ${rendu([...FIGEES].sort())}`,
+        );
+        const avant = periodesDansLOrdre();
+        exige(
+          rendu(avant) === rendu([cleDe('t', 1), cleDe('m', 1), cleDe('h', 1), cleDe('t', 2), cleDe('m', 2)]),
+          'cinq-premieres-periodes-repetition-apres-repetition',
+          `periodes ${rendu(avant)}`,
+        );
+
+        // 2. Relance avec la quatrieme configuration, ajoutee apres les trois autres.
+        const second = conduire(ctx, quatre);
+        exige(second.resultat !== null, 'pilot-conduct-quatre-configurations-executee', messageEchec('pilot-conduct(quatre)', second));
+        exige(interrompuDe(second.resultat) === false, 'relance-allee-a-son-terme', `interrupted = ${rendu(interrompuDe(second.resultat))}`);
+        const t4 = trajectoires();
+        const nouvelles = Array.from({ length: 10 }, (_, i) => cleDe('o', i + 1));
+        exige(
+          rendu(t4.map((t) => t.trajectory_key)) === rendu([...FIGEES, ...nouvelles].sort()),
+          'cles-existantes-inchangees-et-dix-cles-de-o',
+          `cles ${rendu(t4.map((t) => t.trajectory_key))}`,
+        );
+        const malConfigurees = t4.filter((t) => !t.trajectory_key.includes(`--${t.configuration_id}--`));
+        exige(malConfigurees.length === 0, 'configuration-de-chaque-trajectoire-conforme-a-sa-cle', `ecarts ${rendu(malConfigurees)}`);
+        const apres = periodesDansLOrdre();
+        const attendu = [...avant, cleDe('o', 1), cleDe('h', 2), cleDe('o', 2)];
+        for (let r = 3; r <= 10; r += 1) for (const c of ['t', 'm', 'h', 'o']) attendu.push(cleDe(c, r));
+        exige(
+          rendu(apres) === rendu(attendu),
+          'relance-o-insere-dans-chaque-repetition-sans-doublon-ni-trou',
+          `periodes dans l ordre ${rendu(apres.map((k) => k.slice(ctx.campaignId.length)))}`,
+        );
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
     },
     CASE_TIMEOUT_MS,
   );

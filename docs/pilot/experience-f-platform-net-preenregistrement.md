@@ -409,3 +409,14 @@ mandant (« je veux qu'on l'ajoute maintenant en cours de route »).
   calcule H3. La conduite est arrêtée entre deux périodes puis relancée sur
   ce code ; le tour interrompu, s'il y en a un, est rejoué comme à toute
   reprise.
+- 22/11/2026, bras O mis en œuvre (bb68db18 : modèle et effort par bras,
+  pour la livraison et les corrections ; H3 et prix dans `net-analysis` ;
+  T95, T46 et T86 rejoués, 3/3, 5/5 et 4/4 ; T93 et T94 non rejoués, leurs
+  tests nettoyant les services de trajectoire du PostgreSQL partagé avec la
+  conduite). Bascule à 01:38 UTC, dès H rep2 notée : la conduite a été
+  arrêtée au démarrage de M rep3 P1 (session interrompue, rien de
+  persisté), le banc est passé à bb68db18, `cfg-net-o` et le bras O ont été
+  ajoutés au manifeste, et la conduite relancée à 01:38:32 UTC sous la CLI
+  épinglée. Sa première session est O rep1 P1, sous
+  `--model claude-opus-5-5 --effort medium`. Cette relance volontaire n'est
+  pas comptée comme une reprise.

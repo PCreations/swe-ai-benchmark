@@ -347,6 +347,15 @@ def priced(rows: list[dict]) -> tuple[list[dict], tuple[float, float, float] | N
     for r in rows:
         r["cost_usd"] = (r["new_input_tokens"] * prices[0] + r["cache_read_tokens"] * prices[1]
                          + r["output_tokens"] * prices[2]) if prices else None
+    # The fitted prices only weight token types; each call's split is then scaled to that call's
+    # exact cost (CLI figure), so every total is exact whatever the call's mix of cache tiers.
+    fitted: dict[str, float] = defaultdict(float)
+    for r in rows:
+        fitted[r["invocation"]] += r["cost_usd"] or 0.0
+    for r in rows:
+        exact, f = r.get("invocation_cost_usd"), fitted[r["invocation"]]
+        if exact is not None and f > 0 and r["cost_usd"] is not None:
+            r["cost_usd"] = r["cost_usd"] * float(exact) / f
     return rows, prices
 
 

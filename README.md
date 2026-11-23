@@ -9,7 +9,7 @@ This is an experimental extension of [SlopCodeBench](https://github.com/Sprocket
 - Protocol (prompts, execution and ATDD rules): [`docs/protocol.md`](docs/protocol.md)
 - Plan §12 test requirements → tests: [`docs/test-matrix.md`](docs/test-matrix.md)
 - **Running the pilot on your machine: [`docs/pilot-runbook.md`](docs/pilot-runbook.md)** (§11: the main study, `configs/main.yaml`)
-- Pilot analyses: [`docs/pilot-01-analysis.md`](docs/pilot-01-analysis.md), [`docs/check-02-analysis.md`](docs/check-02-analysis.md); main study: [`docs/main-study-analysis.md`](docs/main-study-analysis.md)
+- Pilot analyses: [`docs/pilot-01-analysis.md`](docs/pilot-01-analysis.md), [`docs/check-02-analysis.md`](docs/check-02-analysis.md); main study: [`docs/main-study-analysis.md`](docs/main-study-analysis.md); QA study: [`docs/qa-study-analysis.md`](docs/qa-study-analysis.md)
 
 ## Setup (on your own machine, in a normal terminal — not inside Claude Code)
 

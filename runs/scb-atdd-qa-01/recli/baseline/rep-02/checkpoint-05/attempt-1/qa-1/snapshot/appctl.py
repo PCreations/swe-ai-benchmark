@@ -1,0 +1,2912 @@
+#!/usr/bin/env python3
+"""appctl - hierarchical command-line dispatcher."""
+
+import json
+import os
+import re
+import sys
+
+VERSION = "1.0.0"
+PROG = "appctl"
+
+# ---------------------------------------------------------------------------
+# Synopsis parsing
+# ---------------------------------------------------------------------------
+
+_RE_POSITIONAL = re.compile(r"^<([a-zA-Z0-9_|-]+)>$")
+_RE_ASSOC = re.compile(r"^--([a-zA-Z0-9_-]+)(\[)?=<([^<>]+)>(\])?$")
+_RE_FLAG = re.compile(r"^--(\[no-\])?([a-zA-Z0-9_-]+)$")
+_RE_GENERIC = re.compile(r"^--<([a-zA-Z0-9_-]+)>=<([a-zA-Z0-9_-]+)>$")
+
+
+def parse_synopsis(synopsis):
+    """Classify every token of a synopsis string."""
+    spec = []
+    for token in synopsis.split():
+        part = {"token": token, "optional": False, "repeating": False}
+        inner = token
+        m = re.match(r"^\[(.+)\]$", inner)
+        if m and not _RE_ASSOC.match(inner):
+            part["optional"] = True
+            inner = m.group(1)
+        if inner.endswith("..."):
+            part["repeating"] = True
+            inner = inner[:-3]
+
+        m = _RE_POSITIONAL.match(inner)
+        if m:
+            part.update(type="positional", name=m.group(1))
+            spec.append(part)
+            continue
+        m = _RE_GENERIC.match(inner)
+        if m:
+            part.update(type="generic", name=m.group(1), value=m.group(2))
+            spec.append(part)
+            continue
+        m = _RE_ASSOC.match(inner)
+        if m and bool(m.group(2)) == bool(m.group(4)):
+            part.update(type="assoc", name=m.group(1), value=m.group(3),
+                        value_optional=bool(m.group(2)))
+            spec.append(part)
+            continue
+        m = _RE_FLAG.match(inner)
+        if m:
+            part.update(type="flag", name=m.group(2), negatable=bool(m.group(1)))
+            spec.append(part)
+            continue
+        part.update(type="unknown", name=None)
+        spec.append(part)
+    return spec
+
+
+# ---------------------------------------------------------------------------
+# Command model
+# ---------------------------------------------------------------------------
+
+class Command(object):
+    def __init__(self, name, parent=None, synopsis="", desc="", alias=None,
+                 handler=None, defaults=None, longdesc=""):
+        self.name = name
+        self.parent = parent
+        self.synopsis = synopsis
+        self.desc = desc
+        self.alias = alias
+        self.handler = handler
+        self.defaults = defaults or {}
+        self.longdesc = longdesc
+        self.subcommands = {}
+
+    @property
+    def path(self):
+        parts = []
+        cmd = self
+        while cmd is not None and cmd.parent is not None:
+            parts.append(cmd.name)
+            cmd = cmd.parent
+        return " ".join(reversed(parts))
+
+    def add(self, cmd):
+        cmd.parent = self
+        self.subcommands[cmd.name] = cmd
+        return cmd
+
+    def sorted_subcommands(self):
+        return sorted(self.subcommands.values(),
+                      key=lambda c: (c.name.lower(), c.name))
+
+    def find_subcommand(self, token):
+        if token in self.subcommands:
+            return self.subcommands[token]
+        for sub in self.sorted_subcommands():
+            if sub.alias and sub.alias == token:
+                return sub
+        return None
+
+    def can_have_subcommands(self):
+        return bool(self.subcommands)
+
+    def usage_line(self):
+        line = "%s %s" % (PROG, self.path)
+        if self.synopsis:
+            line += " " + self.synopsis
+        return line.strip()
+
+
+# ---------------------------------------------------------------------------
+# Output helpers
+# ---------------------------------------------------------------------------
+
+class Exit(Exception):
+    def __init__(self, code):
+        Exception.__init__(self, code)
+        self.code = code
+
+
+import time as _time
+
+_START_TIME = _time.time()
+
+# Output state, configured from runtime parameters.
+STATE = {"color": "auto", "quiet": False, "debug": False}
+
+# Effective runtime configuration of the command being executed.
+RUNTIME = {}
+
+# File logging state.
+LOG = {"enabled": False, "fh": None, "secrets": []}
+
+REDACTED = "[REDACTED]"
+_SENSITIVE_RE = re.compile(r"(pass|pwd|secret|token|credential|api[_-]?key|"
+                           r"private[_-]?key|auth)", re.I)
+
+COLORS = {
+    "Error": "\033[1;31m",
+    "Warning": "\033[1;33m",
+    "Success": "\033[1;32m",
+    "Debug": "\033[1;34m",
+}
+RESET = "\033[0m"
+
+
+def _falsy(value):
+    return value is None or value is False or \
+        str(value).strip().lower() in ("", "false", "0", "no", "off")
+
+
+def color_enabled():
+    value = STATE.get("color", "auto")
+    if value is True:
+        return True
+    if value is False:
+        return False
+    text = str(value).strip().lower()
+    if text in ("true", "1", "yes", "on", "always", "force"):
+        return True
+    if text in ("false", "0", "no", "off", "never", ""):
+        return False
+    # auto
+    try:
+        tty = sys.stdout.isatty()
+    except (AttributeError, ValueError):
+        tty = False
+    return tty and os.name != "nt" and not sys.platform.startswith("win")
+
+
+def colorize_prefix(prefix):
+    """Return 'Prefix:' with the prefix colored when color is enabled."""
+    if color_enabled():
+        return "%s%s:%s" % (COLORS.get(prefix, ""), prefix, RESET)
+    return prefix + ":"
+
+
+def is_sensitive_name(name):
+    return bool(name) and bool(_SENSITIVE_RE.search(str(name)))
+
+
+def add_secret(value):
+    if value is None or value is True or value is False:
+        return
+    value = str(value)
+    if value.strip() and value not in LOG["secrets"]:
+        LOG["secrets"].append(value)
+        LOG["secrets"].sort(key=len, reverse=True)
+        stripped = value.strip()
+        if stripped != value:
+            add_secret(stripped)
+
+
+def scrub(text):
+    for secret in LOG["secrets"]:
+        text = text.replace(secret, REDACTED)
+    return text
+
+
+def _timestamp():
+    import datetime
+    now = datetime.datetime.now(datetime.timezone.utc)
+    return now.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def log_path():
+    return os.path.join(get_root_dir(), "logs", "%s.log" % PROG)
+
+
+def log_start(argv):
+    """Open the log file and write the invocation delimiter."""
+    LOG["enabled"] = True
+    try:
+        path = log_path()
+        directory = os.path.dirname(path)
+        if not os.path.isdir(directory):
+            os.makedirs(directory)
+        LOG["fh"] = open(path, "a")
+    except (IOError, OSError):
+        LOG["fh"] = None
+        return
+    shown = []
+    for arg in argv:
+        if arg.startswith("--") and "=" in arg:
+            key, value = arg[2:].split("=", 1)
+            if is_sensitive_name(key):
+                add_secret(value)
+                arg = "--%s=%s" % (key, REDACTED)
+        shown.append(arg)
+    _log_raw("=" * 72)
+    log_write("INVOKE", " ".join([PROG] + shown))
+
+
+def log_stop():
+    fh = LOG.get("fh")
+    if fh is not None:
+        try:
+            fh.close()
+        except (IOError, OSError):
+            pass
+    LOG["fh"] = None
+    LOG["enabled"] = False
+
+
+def _log_raw(line):
+    fh = LOG.get("fh")
+    if fh is None:
+        return
+    try:
+        fh.write(line + "\n")
+        fh.flush()
+    except (IOError, OSError):
+        pass
+
+
+def log_write(level, msg):
+    if not LOG["enabled"] or LOG.get("fh") is None:
+        return
+    ts = _timestamp()
+    for line in scrub(str(msg)).split("\n"):
+        _log_raw("[%s] %s: %s" % (ts, level, line))
+
+
+def out(msg=""):
+    sys.stdout.write(msg + "\n")
+
+
+def _flush():
+    try:
+        sys.stdout.flush()
+    except (IOError, ValueError):
+        pass
+
+
+def error(msg, code=1, sensitive=False):
+    _flush()
+    sys.stderr.write(colorize_prefix("Error") + " " + msg + "\n")
+    if sensitive:
+        log_write("ERROR", "[sensitive error message redacted]")
+    else:
+        log_write("ERROR", msg)
+    raise Exit(code)
+
+
+def error_multi_line(lines, code=1, sensitive=False):
+    """Display a multi-line error inside a highlighted box."""
+    if isinstance(lines, str):
+        lines = lines.split("\n")
+    lines = [str(l) for l in lines]
+    width = max([len(l) for l in lines] + [0])
+    border = "+" + "-" * (width + 2) + "+"
+    color = color_enabled()
+    box = [border] + ["| %s |" % l.ljust(width) for l in lines] + [border]
+    _flush()
+    sys.stderr.write(colorize_prefix("Error") + "\n")
+    for row in box:
+        if color:
+            row = "\033[41;37m" + row + RESET
+        sys.stderr.write(row + "\n")
+    if sensitive:
+        log_write("ERROR", "[sensitive error message redacted]")
+    else:
+        log_write("ERROR", "\n".join(lines))
+    raise Exit(code)
+
+
+def warning(msg):
+    if STATE.get("quiet"):
+        log_write("WARNING", msg)
+        return
+    _flush()
+    sys.stderr.write(colorize_prefix("Warning") + " " + msg + "\n")
+    log_write("WARNING", msg)
+
+
+def success(msg):
+    if STATE.get("quiet"):
+        return
+    out(colorize_prefix("Success") + " " + msg)
+
+
+def info(msg, sensitive=False):
+    """General informational output: STDOUT + log file."""
+    if STATE.get("quiet"):
+        return
+    out(msg)
+    if sensitive:
+        log_write("INFO", "[sensitive output redacted]")
+    else:
+        log_write("INFO", msg)
+
+
+def debug(msg, runtime=None, group=None):
+    flag = runtime.get("debug") if runtime is not None else STATE.get("debug")
+    if _falsy(flag):
+        return
+    active = None if flag is True or str(flag).lower() in ("true", "1") \
+        else str(flag)
+    if active is not None and group != active:
+        return
+    elapsed = "(%.3fs)" % (_time.time() - _START_TIME)
+    if active is not None:
+        label = "Debug"
+        if color_enabled():
+            label = COLORS["Debug"] + "Debug" + RESET
+        line = "%s (%s): %s %s" % (label, active, msg, elapsed)
+        logged = "(%s) %s %s" % (active, msg, elapsed)
+    else:
+        line = "%s %s %s" % (colorize_prefix("Debug"), msg, elapsed)
+        logged = "%s %s" % (msg, elapsed)
+    _flush()
+    sys.stderr.write(line + "\n")
+    log_write("DEBUG", logged)
+
+
+def prompt(question):
+    """Display a question and read one normalized line from STDIN."""
+    sys.stdout.write(question)
+    _flush()
+    try:
+        answer = sys.stdin.readline()
+    except (IOError, OSError, ValueError, AttributeError):
+        answer = ""
+    return (answer or "").strip().lower()
+
+
+def confirm(question, assoc=None):
+    if assoc and not _falsy(assoc.get("yes")):
+        return True
+    answer = prompt(question + " [y/n] ")
+    if answer != "y":
+        warning("Operation cancelled.")
+        return False
+    return True
+
+
+def read_stdin(first_timeout=0.5, timeout=10.0):
+    """Read STDIN without blocking forever when nothing is piped."""
+    try:
+        if sys.stdin is None or sys.stdin.isatty():
+            return None
+        fd = sys.stdin.fileno()
+    except (AttributeError, ValueError, OSError):
+        return None
+    chunks = []
+    try:
+        import select
+        wait = first_timeout
+        while True:
+            ready, _, _ = select.select([fd], [], [], wait)
+            if not ready:
+                break
+            data = os.read(fd, 65536)
+            if not data:
+                break
+            chunks.append(data)
+            wait = timeout
+    except (ImportError, OSError, ValueError):
+        try:
+            return sys.stdin.read()
+        except (IOError, OSError, ValueError):
+            return None
+    if not chunks:
+        return None
+    return b"".join(chunks).decode("utf-8", "replace")
+
+
+# ---------------------------------------------------------------------------
+# Suggestions
+# ---------------------------------------------------------------------------
+
+SYNONYMS = {
+    "add": "create",
+    "new": "create",
+    "make": "create",
+    "check": "check-update",
+    "clear": "flush",
+    "purge": "flush",
+    "del": "delete",
+    "remove": "delete",
+    "rm": "delete",
+    "trash": "delete",
+    "destroy": "delete",
+    "show": "get",
+    "view": "get",
+    "fetch": "get",
+    "ls": "list",
+    "upgrade": "update",
+    "edit": "update",
+    "enable": "activate",
+    "disable": "deactivate",
+    "exec": "eval",
+    "exec-file": "eval-file",
+    "v": "version",
+    "ver": "version",
+    "setting": "option",
+    "settings": "option",
+    "configuration": "config",
+    "conf": "config",
+    "extension": "plugin",
+    "extensions": "plugin",
+    "users": "user",
+    "sites": "site",
+    "plugins": "plugin",
+    "themes": "theme",
+    "posts": "post",
+    "options": "option",
+    "database": "db",
+}
+
+
+def levenshtein(a, b):
+    if a == b:
+        return 0
+    if not a:
+        return len(b)
+    if not b:
+        return len(a)
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1,
+                           prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+def get_suggestion(target, options, threshold=2, use_synonyms=True):
+    options = sorted(set(options), key=lambda o: (o.lower(), o))
+    if use_synonyms:
+        syn = SYNONYMS.get(target)
+        if syn is not None and syn in options:
+            return syn
+    best = None
+    best_dist = None
+    for opt in options:
+        d = levenshtein(target, opt)
+        if best_dist is None or d < best_dist:
+            best, best_dist = opt, d
+    if best is not None and best_dist <= threshold and best != target:
+        return best
+    return ""
+
+
+# ---------------------------------------------------------------------------
+# Argument parsing
+# ---------------------------------------------------------------------------
+
+def _p(runtime, file, default=None, value=False, deprecated=None,
+       hidden=False, multiple=False):
+    return {"runtime": runtime, "file": file, "default": default,
+            "value": value, "deprecated": deprecated, "hidden": hidden,
+            "multiple": multiple}
+
+
+# Full global-parameter specification.
+CONFIG_SPEC = {
+    # connection / bootstrap parameters
+    "path": _p(True, True, value=True),
+    "url": _p(True, True, value=True),
+    "ssh": _p(True, True, value=True),
+    "http": _p(True, True, value=True),
+    "user": _p(True, True, value=True),
+    "skip-plugins": _p(True, True, default=False),
+    "skip-themes": _p(True, True, default=False),
+    "skip-packages": _p(True, True, default=False),
+    "require": _p(True, True, value=True, default=[], multiple=True),
+    "exec": _p(True, True, value=True, default=[], multiple=True),
+    "context": _p(True, True, value=True),
+    "prompt": _p(True, False, default=False),
+    # deprecated / hidden
+    "blog": _p(True, True, value=True, deprecated="url", hidden=True),
+    # global configuration parameters
+    "disabled_commands": _p(False, True, default=[]),
+    "projects_path": _p(False, True),
+    "locale": _p(False, True, default="en_US"),
+    "cert-email": _p(False, True),
+    "env": _p(False, True),
+    "admin-email": _p(False, True),
+    "sysctl": _p(False, True),
+    "skip-tty": _p(False, True, default=False),
+    "custom-compose": _p(False, True),
+    "installer_version": _p(False, True, default="stable"),
+    "color": _p(True, True, default="auto"),
+    "debug": _p(True, False, default=False),
+    "quiet": _p(True, False, default=False),
+}
+
+# Runtime (command line) global parameters: name -> takes value?
+GLOBAL_PARAMS = dict((k, v["value"]) for k, v in CONFIG_SPEC.items()
+                     if v["runtime"])
+VISIBLE_GLOBAL_PARAMS = dict((k, v["value"]) for k, v in CONFIG_SPEC.items()
+                             if v["runtime"] and not v["hidden"])
+
+
+def parse_token(arg):
+    """Return ('positional', value) or ('assoc', key, value)."""
+    if arg.startswith("--") and len(arg) > 2:
+        body = arg[2:]
+        if "=" in body:
+            key, value = body.split("=", 1)
+            return ("assoc", key, value)
+        if body.startswith("no-") and len(body) > 3:
+            return ("assoc", body[3:], False, body)
+        return ("assoc", body, True)
+    return ("positional", arg)
+
+
+def split_args(argv):
+    """Split argv into positionals, command assoc args and global config."""
+    strict = bool(os.environ.get("APPCTL_STRICT_ARGS_MODE", ""))
+    positionals = []
+    assoc = []          # list of (key, value, raw_key)
+    runtime = {}
+    seen_positional = False
+    for arg in argv:
+        parsed = parse_token(arg)
+        if parsed[0] == "positional":
+            positionals.append(parsed[1])
+            seen_positional = True
+            continue
+        key, value = parsed[1], parsed[2]
+        raw_key = parsed[3] if len(parsed) > 3 else key
+        is_global = key in GLOBAL_PARAMS or raw_key in GLOBAL_PARAMS
+        if is_global and (not strict or not seen_positional):
+            gkey = raw_key if raw_key in GLOBAL_PARAMS else key
+            gvalue = value if gkey == key else True
+            spec = CONFIG_SPEC[gkey]
+            if spec["deprecated"]:
+                warning("The --%s global parameter is deprecated." % gkey)
+                runtime[gkey] = gvalue
+                gkey = spec["deprecated"]
+            if spec["multiple"] or CONFIG_SPEC[gkey]["multiple"]:
+                runtime.setdefault(gkey, []).append(gvalue)
+            else:
+                runtime[gkey] = gvalue
+            continue
+        assoc.append((key, value, raw_key))
+    return positionals, assoc, runtime
+
+
+# ---------------------------------------------------------------------------
+# Validation
+# ---------------------------------------------------------------------------
+
+def validate_and_prepare(cmd, args, assoc_list):
+    spec = parse_synopsis(cmd.synopsis)
+
+    unknown_parts = [p["token"] for p in spec if p["type"] == "unknown"]
+    if unknown_parts:
+        error("Invalid synopsis part: %s" % unknown_parts[0])
+
+    assoc = {}
+    for key, value, raw_key in assoc_list:
+        # A parameter literally named "no-..." keeps its raw form.
+        if value is False and raw_key != key and any(
+                p.get("name") == raw_key and p["type"] in ("flag", "assoc")
+                for p in spec):
+            assoc[raw_key] = True
+        else:
+            assoc[key] = value
+
+    positional_spec = [p for p in spec if p["type"] == "positional"]
+    required_pos = [p for p in positional_spec if not p["optional"]]
+    args = list(args)
+    stdin_fallback = False
+    if len(args) < len(positional_spec):
+        missing = positional_spec[len(args)]
+        if not missing["optional"] or (
+                missing["name"] not in cmd.defaults and
+                not missing["repeating"]):
+            stdin_fallback = True
+            raw = read_stdin()
+            if raw is not None and raw.strip():
+                fmt = assoc.get("format", cmd.defaults.get("format"))
+                if fmt == "json":
+                    try:
+                        args.append(json.loads(raw))
+                    except ValueError:
+                        error("Invalid JSON: %s" % raw.rstrip("\r\n"),
+                              sensitive=True)
+                else:
+                    args.append(raw.rstrip("\r\n"))
+    if len(args) < len(required_pos):
+        out("usage: " + cmd.usage_line())
+        raise Exit(1)
+    if not any(p["repeating"] for p in positional_spec):
+        extra = args[len(positional_spec):]
+        if extra:
+            error("Too many positional arguments: " + " ".join(extra))
+
+    errors = []      # list of (key, message)
+    warnings = []
+    known = []
+    has_generic = any(p["type"] == "generic" for p in spec)
+    if stdin_fallback and "format" not in known:
+        known.append("format")
+    for p in spec:
+        if p["type"] not in ("assoc", "flag"):
+            continue
+        key = p["name"]
+        known.append(key)
+        if p["type"] == "assoc":
+            if key not in assoc:
+                if not p["optional"]:
+                    errors.append((key, "missing --%s parameter" % key))
+            else:
+                value = assoc[key]
+                if value is True or value is False:
+                    if not p["value_optional"]:
+                        msg = "--%s parameter needs a value" % key
+                        if p["optional"]:
+                            warnings.append(msg)
+                            del assoc[key]
+                        else:
+                            errors.append((key, msg))
+                elif value == "" and not p["optional"]:
+                    errors.append((key, "missing --%s parameter" % key))
+
+    if not has_generic:
+        for key in list(dict.fromkeys(k for k, _, _ in assoc_list)):
+            name = key if key in assoc else None
+            if name is None:
+                # Raw "no-x" key retained.
+                continue
+            if name in known:
+                continue
+            msg = "unknown --%s parameter" % name
+            suggestion = get_suggestion(name, known, use_synonyms=False)
+            if suggestion:
+                msg += "\nDid you mean '--%s'?" % suggestion
+            errors.append((name, msg))
+
+    for w in warnings:
+        warning(w)
+    if errors:
+        text = "Parameter errors:"
+        for _, msg in errors:
+            text += "\n " + msg
+        error(text)
+
+    # Apply defaults.
+    for p in spec:
+        name = p.get("name")
+        if p["type"] in ("assoc", "flag") and name not in assoc \
+                and name in cmd.defaults:
+            assoc[name] = cmd.defaults[name]
+    pos_names = [p["name"] for p in positional_spec]
+    args = list(args)
+    for idx, name in enumerate(pos_names):
+        if idx >= len(args) and name in cmd.defaults:
+            args.append(cmd.defaults[name])
+        elif idx >= len(args):
+            break
+    return args, assoc
+
+
+# ---------------------------------------------------------------------------
+# Help
+# ---------------------------------------------------------------------------
+
+def format_listing(cmds):
+    if not cmds:
+        return []
+    width = max(len(c.name) for c in cmds)
+    lines = []
+    for c in cmds:
+        lines.append(("  %-*s  %s" % (width, c.name, c.desc)).rstrip())
+    return lines
+
+
+def show_help(cmd):
+    lines = ["NAME", ""]
+    if cmd.parent is None:
+        lines.append("  %s" % PROG)
+        lines += ["", "DESCRIPTION", "",
+                  "  Manage applications and sites from the command line.",
+                  "", "SYNOPSIS", "", "  %s <command>" % PROG,
+                  "", "SUBCOMMANDS", ""]
+        lines += format_listing(cmd.sorted_subcommands())
+        lines += ["", "GLOBAL PARAMETERS", ""]
+        lines += ["  --%s" % k + ("=<value>" if v else "")
+                  for k, v in sorted(VISIBLE_GLOBAL_PARAMS.items())]
+        lines += ["", "  See '%s help <command>' for more information on a "
+                      "specific command." % PROG]
+    else:
+        lines.append("  %s %s" % (PROG, cmd.path))
+        lines += ["", "DESCRIPTION", "", "  " + cmd.desc]
+        if cmd.longdesc:
+            lines += ["", "  " + cmd.longdesc]
+        lines += ["", "SYNOPSIS", ""]
+        if cmd.subcommands:
+            lines.append("  %s %s <command>" % (PROG, cmd.path))
+        else:
+            lines.append("  " + cmd.usage_line())
+        if cmd.alias:
+            lines += ["", "ALIAS", "", "  " + cmd.alias]
+        if cmd.subcommands:
+            lines += ["", "SUBCOMMANDS", ""]
+            lines += format_listing(cmd.sorted_subcommands())
+    for line in lines:
+        out(line)
+
+
+def show_composite_usage(cmd):
+    subs = cmd.sorted_subcommands()
+    for i, sub in enumerate(subs):
+        prefix = "usage: " if i == 0 else "   or: "
+        if sub.subcommands:
+            out(prefix + "%s %s <command>" % (PROG, sub.path))
+        else:
+            out(prefix + sub.usage_line())
+    out("")
+    out("See '%s help %s <command>' for more information on a specific "
+        "command." % (PROG, cmd.path))
+
+
+# ---------------------------------------------------------------------------
+# Command resolution
+# ---------------------------------------------------------------------------
+
+def resolve(root, positionals, disabled=None):
+    """Return (command, remaining positionals) or raise via error()."""
+    cmd = root
+    rest = list(positionals)
+    disabled = [" ".join(str(d).split()) for d in (disabled or [])]
+    typed = []
+    while rest and cmd.subcommands:
+        token = rest[0]
+        sub = cmd.find_subcommand(token)
+        if sub is None:
+            if cmd.handler is not None:
+                break
+            names = [c.name for c in cmd.subcommands.values()]
+            suggestion = get_suggestion(token, names)
+            if cmd.parent is None:
+                msg = ("'%s' is not a registered %s command. See '%s help' "
+                       "for available commands." % (token, PROG, PROG))
+            else:
+                msg = ("'%s' is not a registered subcommand of '%s'. See "
+                       "'%s help %s' for available subcommands."
+                       % (token, cmd.path, PROG, cmd.path))
+            if suggestion:
+                msg += "\nDid you mean '%s'?" % suggestion
+            error(msg)
+        cmd = sub
+        typed.append(rest.pop(0))
+        if disabled:
+            for candidate in (" ".join(typed), cmd.path):
+                if candidate in disabled:
+                    error("The '%s' command has been disabled." % candidate)
+    return cmd, rest
+
+
+# ---------------------------------------------------------------------------
+# Handlers
+# ---------------------------------------------------------------------------
+
+def generic_handler(cmd, args, assoc, runtime):
+    payload = {"command": cmd.path, "args": args, "assoc_args": assoc}
+    if not runtime.get("quiet"):
+        success("Ran '%s %s'." % (PROG, cmd.path))
+        sensitive = any(is_sensitive_name(k) for k in assoc)
+        info(json.dumps(payload, sort_keys=True), sensitive=sensitive)
+
+
+# ---------------------------------------------------------------------------
+# Formatter
+# ---------------------------------------------------------------------------
+
+FORMATS = ("table", "csv", "json", "yaml", "count", "ids")
+
+
+def stringify(value):
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (list, tuple, dict)):
+        return json.dumps(value)
+    return str(value)
+
+
+def render_table(headers, rows):
+    rows = [[stringify(c) for c in r] for r in rows]
+    widths = [len(h) for h in headers]
+    for row in rows:
+        for i, cell in enumerate(row):
+            widths[i] = max(widths[i], len(cell))
+    sep = "+" + "+".join("-" * (w + 2) for w in widths) + "+"
+
+    def line(cells):
+        return "| " + " | ".join(c.ljust(widths[i])
+                                 for i, c in enumerate(cells)) + " |"
+    lines = [sep, line(headers), sep]
+    lines += [line(r) for r in rows]
+    lines.append(sep)
+    return "\n".join(lines)
+
+
+def render_csv(headers, rows):
+    import csv
+    import io
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(headers)
+    for row in rows:
+        writer.writerow([stringify(c) for c in row])
+    return buf.getvalue().rstrip("\n")
+
+
+def render_yaml(data):
+    try:
+        import yaml
+        return yaml.safe_dump(data, default_flow_style=False,
+                              sort_keys=False, allow_unicode=True).rstrip("\n")
+    except ImportError:  # pragma: no cover
+        return json.dumps(data, indent=4)
+
+
+class Formatter(object):
+    """Render command results according to --format/--field/--fields."""
+
+    def __init__(self, assoc, fields, prefix=None, all_fields=None):
+        fmt = assoc.get("format")
+        self.format = fmt if isinstance(fmt, str) and fmt else "table"
+        field = assoc.get("field")
+        self.field = field if isinstance(field, str) and field else None
+        raw = assoc.get("fields")
+        if isinstance(raw, (list, tuple)):
+            raw = ",".join(raw)
+        self.requested = None
+        if isinstance(raw, str) and raw.strip():
+            self.requested = [f.strip() for f in raw.split(",") if f.strip()]
+        self.prefix = prefix
+        self.default_fields = list(fields)
+        self.all_fields = list(all_fields or fields)
+
+    def resolve_field(self, name, available):
+        if name in available:
+            return name
+        low = name.lower()
+        for key in available:
+            if key.lower() == low:
+                return key
+        if self.prefix:
+            prefixed = ("%s_%s" % (self.prefix, name)).lower()
+            for key in available:
+                if key.lower() == prefixed:
+                    return key
+        error("Invalid field: %s." % name)
+
+    def _available(self, items):
+        keys = list(self.all_fields)
+        for item in items:
+            for key in item:
+                if key not in keys:
+                    keys.append(key)
+        return keys
+
+    def columns(self, items):
+        available = self._available(items)
+        if self.requested:
+            return [self.resolve_field(f, available) for f in self.requested]
+        return list(self.default_fields)
+
+    def _id_of(self, item):
+        candidates = ["ID", "id"]
+        if self.prefix:
+            candidates += ["%s_id" % self.prefix, "%s_ID" % self.prefix]
+        for key in candidates:
+            if key in item:
+                return item[key]
+        lowered = dict((k.lower(), k) for k in item)
+        for key in candidates:
+            if key.lower() in lowered:
+                return item[lowered[key.lower()]]
+        for key in self.default_fields:
+            if key in item:
+                return item[key]
+        return ""
+
+    def _check_format(self):
+        if self.format not in FORMATS:
+            error("Invalid format: %s." % self.format)
+
+    def display_items(self, items, single=False):
+        items = list(items)
+        self._check_format()
+        available = self._available(items)
+        field = self.resolve_field(self.field, available) \
+            if self.field else None
+        cols = self.columns(items)
+        fmt = self.format
+        if fmt == "count":
+            out(str(len(items)))
+            return
+        if fmt == "ids":
+            out(" ".join(stringify(self._id_of(i)) for i in items))
+            return
+        if field is not None:
+            values = [item.get(field) for item in items]
+            if fmt == "json":
+                data = values[0] if single and values else values
+                out(json.dumps(data, indent=4))
+            elif fmt == "yaml":
+                data = values[0] if single and values else values
+                out(render_yaml(data))
+            else:
+                for value in values:
+                    out(stringify(value))
+            return
+        rows = [[item.get(c) for c in cols] for item in items]
+        if fmt == "json":
+            data = [dict((c, item.get(c)) for c in cols) for item in items]
+            if single and len(data) == 1:
+                data = data[0]
+            out(json.dumps(data, indent=4))
+        elif fmt == "yaml":
+            data = [dict((c, item.get(c)) for c in cols) for item in items]
+            if single and len(data) == 1:
+                data = data[0]
+            out(render_yaml(data))
+        elif fmt == "csv":
+            out(render_csv(cols, rows))
+        else:
+            if len(items) == 1:
+                out(render_table(["Field", "Value"],
+                                 [[c, items[0].get(c)] for c in cols]))
+            else:
+                out(render_table(cols, rows))
+
+    def display_item(self, item):
+        self.display_items([item], single=True)
+
+
+# ---------------------------------------------------------------------------
+# Sample data
+# ---------------------------------------------------------------------------
+
+DATA = {
+    "plugin": [
+        {"name": "akismet", "status": "active", "update": "none",
+         "version": "5.3", "update_version": "", "auto_update": "off",
+         "title": "Akismet Anti-spam: Spam Protection",
+         "author": "Automattic",
+         "description": "Used by millions, Akismet is quite possibly the "
+                        "best way in the world to protect your blog from "
+                        "spam."},
+        {"name": "classic-editor", "status": "active", "update": "available",
+         "version": "1.6.3", "update_version": "1.6.5", "auto_update": "on",
+         "title": "Classic Editor", "author": "WordPress Contributors",
+         "description": "Enables the previous \"classic\" editor."},
+        {"name": "hello", "status": "inactive", "update": "none",
+         "version": "1.7.2", "update_version": "", "auto_update": "off",
+         "title": "Hello Dolly", "author": "Matt Mullenweg",
+         "description": "This is not just a plugin, it symbolizes the hope "
+                        "and enthusiasm of an entire generation."},
+    ],
+    "theme": [
+        {"name": "twentytwentyfour", "status": "active", "update": "none",
+         "version": "1.0", "title": "Twenty Twenty-Four"},
+        {"name": "twentytwentythree", "status": "inactive", "update": "none",
+         "version": "1.3", "title": "Twenty Twenty-Three"},
+        {"name": "twentytwentytwo", "status": "inactive",
+         "update": "available", "version": "1.5",
+         "title": "Twenty Twenty-Two"},
+    ],
+    "user": [
+        {"ID": 1, "user_login": "admin", "display_name": "admin",
+         "user_email": "admin@example.com",
+         "user_registered": "2024-01-01 00:00:00",
+         "roles": ["administrator"], "user_nicename": "admin",
+         "user_url": ""},
+        {"ID": 2, "user_login": "editor", "display_name": "Ed Itor",
+         "user_email": "editor@example.com",
+         "user_registered": "2024-02-01 09:30:00",
+         "roles": ["editor"], "user_nicename": "editor", "user_url": ""},
+        {"ID": 3, "user_login": "author", "display_name": "Au Thor",
+         "user_email": "author@example.com",
+         "user_registered": "2024-03-15 12:00:00",
+         "roles": ["author", "contributor"], "user_nicename": "author",
+         "user_url": "https://author.example.com"},
+    ],
+    "post": [
+        {"ID": 1, "post_title": "Hello world!", "post_name": "hello-world",
+         "post_date": "2024-01-01 00:00:00", "post_status": "publish",
+         "post_type": "post", "post_author": 1,
+         "post_content": "Welcome to your site. This is your first post.",
+         "post_category": [1]},
+        {"ID": 2, "post_title": "Sample Page", "post_name": "sample-page",
+         "post_date": "2024-01-01 00:00:00", "post_status": "publish",
+         "post_type": "page", "post_author": 1,
+         "post_content": "This is an example page.", "post_category": []},
+        {"ID": 3, "post_title": "Draft, with \"quotes\"",
+         "post_name": "draft-with-quotes",
+         "post_date": "2024-04-02 10:20:30", "post_status": "draft",
+         "post_type": "post", "post_author": 2,
+         "post_content": "Work in progress.", "post_category": [1, 4]},
+    ],
+    "site": [
+        {"blog_id": 1, "name": "Main Site", "url": "https://example.com/",
+         "last_updated": "2024-05-01 00:00:00",
+         "registered": "2024-01-01 00:00:00", "site_id": 1,
+         "domain": "example.com", "path": "/", "public": 1, "archived": 0,
+         "status": "active", "tags": ["prod", "blue"],
+         "meta": {"owner": "ops"}},
+        {"blog_id": 2, "name": "Blog", "url": "https://example.com/blog/",
+         "last_updated": "2024-05-02 00:00:00",
+         "registered": "2024-02-01 00:00:00", "site_id": 1,
+         "domain": "example.com", "path": "/blog/", "public": 1,
+         "archived": 0, "status": "archived",
+         "tags": {"team": "blog", "tier": 2},
+         "meta": ["blog", "secondary"]},
+    ],
+    "option": [
+        {"option_name": "siteurl", "option_value": "https://example.com",
+         "autoload": "yes"},
+        {"option_name": "blogname", "option_value": "My Site",
+         "autoload": "yes"},
+        {"option_name": "active_plugins",
+         "option_value": ["akismet/akismet.php",
+                          "classic-editor/classic-editor.php"],
+         "autoload": "yes"},
+        {"option_name": "theme_mods_twentytwentyfour",
+         "option_value": {"custom_css_post_id": -1}, "autoload": "no"},
+        {"option_name": "_transient_doing_cron",
+         "option_value": "1700000000", "autoload": "yes"},
+    ],
+    "config": [
+        {"name": "DB_NAME", "value": "appdb", "type": "constant"},
+        {"name": "DB_USER", "value": "appuser", "type": "constant"},
+        {"name": "DB_HOST", "value": "localhost", "type": "constant"},
+        {"name": "DB_CHARSET", "value": "utf8mb4", "type": "constant"},
+        {"name": "table_prefix", "value": "wp_", "type": "variable"},
+    ],
+}
+
+# entity -> (default fields, prefix)
+ENTITY = {
+    "plugin": (["name", "status", "update", "version"], None),
+    "theme": (["name", "status", "update", "version"], None),
+    "user": (["ID", "user_login", "display_name", "user_email",
+              "user_registered", "roles"], "user"),
+    "post": (["ID", "post_title", "post_name", "post_date", "post_status"],
+             "post"),
+    "site": (["blog_id", "url", "last_updated", "registered"], "blog"),
+    "option": (["option_name", "option_value"], "option"),
+    "config": (["name", "value", "type"], None),
+}
+
+FORMATTER_KEYS = ("format", "field", "fields")
+
+
+def all_fields(entity):
+    keys = []
+    for item in DATA[entity]:
+        for k in item:
+            if k not in keys:
+                keys.append(k)
+    return keys
+
+
+def make_formatter(entity, assoc):
+    fields, prefix = ENTITY[entity]
+    return Formatter(assoc, fields, prefix, all_fields(entity))
+
+
+def _match_key(item, name, prefix):
+    if name in item:
+        return name
+    low = name.lower()
+    for key in item:
+        if key.lower() == low or (prefix and key.lower() ==
+                                  ("%s_%s" % (prefix, name)).lower()):
+            return key
+    for key in item:
+        if key.lower() == low + "s" and isinstance(item[key], list):
+            return key
+    return None
+
+
+def filter_items(items, assoc, prefix, skip=()):
+    result = []
+    for item in items:
+        keep = True
+        for name, value in assoc.items():
+            if name in FORMATTER_KEYS or name in skip:
+                continue
+            key = _match_key(item, name, prefix)
+            if key is None:
+                continue
+            if stringify(item[key]) != stringify(value) and not (
+                    isinstance(item[key], list) and
+                    str(value) in [stringify(v) for v in item[key]]):
+                keep = False
+                break
+        if keep:
+            result.append(item)
+    return result
+
+
+def list_handler(entity, skip=()):
+    def handler(cmd, args, assoc, runtime):
+        prefix = ENTITY[entity][1]
+        items = filter_items(DATA[entity], assoc, prefix, skip)
+        make_formatter(entity, assoc).display_items(items)
+    return handler
+
+
+def option_list(cmd, args, assoc, runtime):
+    import fnmatch
+    items = list(DATA["option"])
+    if not assoc.get("transients"):
+        items = [i for i in items
+                 if not i["option_name"].startswith("_transient")]
+    search = assoc.get("search")
+    if isinstance(search, str):
+        items = [i for i in items if fnmatch.fnmatchcase(i["option_name"],
+                                                         search)]
+    exclude = assoc.get("exclude")
+    if isinstance(exclude, str):
+        items = [i for i in items
+                 if not fnmatch.fnmatchcase(i["option_name"], exclude)]
+    autoload = assoc.get("autoload")
+    if isinstance(autoload, str):
+        want = "yes" if autoload in ("on", "yes") else "no"
+        items = [i for i in items if i["autoload"] == want]
+    make_formatter("option", assoc).display_items(items)
+
+
+def config_list(cmd, args, assoc, runtime):
+    items = list(DATA["config"])
+    if args:
+        strict = not _falsy(assoc.get("strict"))
+        items = [i for i in items if any(
+            (i["name"] == f) if strict else (f in i["name"]) for f in args)]
+        if not items:
+            error("No matching entries found.")
+    make_formatter("config", assoc).display_items(items)
+
+
+def plugin_get(cmd, args, assoc, runtime):
+    for item in DATA["plugin"]:
+        if item["name"] == args[0]:
+            fmt = Formatter(assoc, ["name", "title", "author", "version",
+                                    "description", "status"],
+                            None, all_fields("plugin"))
+            fmt.display_item(item)
+            return
+    error("The '%s' plugin could not be found." % args[0])
+
+
+def user_get(cmd, args, assoc, runtime):
+    key = str(args[0])
+    for item in DATA["user"]:
+        if key in (str(item["ID"]), item["user_login"], item["user_email"]):
+            make_formatter("user", assoc).display_item(item)
+            return
+    error("Invalid user ID, email or login: '%s'" % key)
+
+
+def post_get(cmd, args, assoc, runtime):
+    for item in DATA["post"]:
+        if str(item["ID"]) == str(args[0]):
+            fmt = Formatter(assoc, ["ID", "post_title", "post_name",
+                                    "post_date", "post_status", "post_type",
+                                    "post_author", "post_content"],
+                            "post", all_fields("post"))
+            fmt.display_item(item)
+            return
+    error("Could not find the post with ID %s." % args[0])
+
+
+def cli_check_update(cmd, args, assoc, runtime):
+    fmt = Formatter(assoc, ["version", "update_type", "package_url"])
+    if fmt.format == "table" and not fmt.field:
+        fmt.columns([])  # validate --fields
+        success("%s is at the latest version." % PROG)
+        return
+    fmt.display_items([])
+
+
+def user_create(cmd, args, assoc, runtime):
+    password = assoc.get("user_pass")
+    if isinstance(password, str) and len(password) < 8:
+        error("The password '%s' is too short: it must be at least 8 "
+              "characters." % password, sensitive=True)
+    generic_handler(cmd, args, assoc, runtime)
+
+
+def confirm_handler(question):
+    def handler(cmd, args, assoc, runtime):
+        q = question(args, assoc) if callable(question) else question
+        if not confirm(q, assoc):
+            raise Exit(1)
+        generic_handler(cmd, args, assoc, runtime)
+    return handler
+
+
+def cli_completions(root):
+    def handler(cmd, args, assoc, runtime):
+        line = assoc.get("line")
+        line = line if isinstance(line, str) else ""
+        point = assoc.get("point")
+        try:
+            line = line[:int(point)]
+        except (TypeError, ValueError):
+            pass
+        words = line.split()
+        if words and words[0] in (PROG, PROG + ".py"):
+            words = words[1:]
+        current = ""
+        if words and not line.endswith(" "):
+            current = words.pop()
+        node = root
+        for word in words:
+            if word.startswith("-"):
+                continue
+            sub = node.find_subcommand(word)
+            if sub is None:
+                break
+            node = sub
+        candidates = []
+        if node.subcommands:
+            candidates = [c.name + " " for c in node.sorted_subcommands()]
+        else:
+            for part in parse_synopsis(node.synopsis):
+                if part["type"] == "flag":
+                    candidates.append("--%s " % part["name"])
+                elif part["type"] == "assoc":
+                    candidates.append("--%s=" % part["name"])
+            candidates += ["--%s%s" % (k, "=" if v else " ")
+                           for k, v in sorted(VISIBLE_GLOBAL_PARAMS.items())]
+        for c in candidates:
+            if c.startswith(current):
+                out(c)
+    return handler
+
+
+def cli_version(cmd, args, assoc, runtime):
+    out("%s %s" % (PROG, VERSION))
+
+
+def cli_info(cmd, args, assoc, runtime):
+    info = [
+        ("OS", sys.platform),
+        ("Python binary", sys.executable),
+        ("Python version", sys.version.split()[0]),
+        ("%s version" % PROG, VERSION),
+        ("%s root dir" % PROG, get_root_dir()),
+        ("%s packages dir" % PROG, get_packages_dir()),
+        ("%s global config" % PROG, CONTEXT.get("global_path") or ""),
+        ("%s project config" % PROG, CONTEXT.get("project_path") or ""),
+    ]
+    if assoc.get("format") == "json":
+        out(json.dumps(dict(info), sort_keys=True))
+        return
+    width = max(len(k) for k, _ in info) + 1
+    for k, v in info:
+        out("%-*s %s" % (width, k + ":", v))
+
+
+def help_handler(root):
+    def handler(cmd, args, assoc, runtime):
+        target, rest = resolve(root, args)
+        if rest:
+            # Leftover tokens under a leaf command.
+            if target.parent is None:
+                pass
+            else:
+                error("'%s' is not a registered subcommand of '%s'. See "
+                      "'%s help %s' for available subcommands."
+                      % (rest[0], target.path, PROG, target.path))
+        show_help(target)
+    return handler
+
+
+# ---------------------------------------------------------------------------
+# Registry
+# ---------------------------------------------------------------------------
+
+def build_tree():
+    root = Command("")
+
+    def group(parent, name, desc, alias=None):
+        return parent.add(Command(name, desc=desc, alias=alias))
+
+    def leaf(parent, name, synopsis, desc, alias=None, handler=None,
+             defaults=None):
+        return parent.add(Command(name, synopsis=synopsis, desc=desc,
+                                  alias=alias,
+                                  handler=handler or generic_handler,
+                                  defaults=defaults))
+
+    # cache
+    cache = group(root, "cache", "Adds, removes, fetches, and flushes the object cache.")
+    leaf(cache, "add", "<key> <value> [<group>] [<expiration>]",
+         "Adds a value to the object cache.",
+         defaults={"group": "default", "expiration": "0"})
+    leaf(cache, "delete", "<key> [<group>]", "Removes a value from the object cache.",
+         defaults={"group": "default"})
+    leaf(cache, "flush", "", "Flushes the object cache.")
+    leaf(cache, "get", "<key> [<group>]", "Gets a value from the object cache.",
+         defaults={"group": "default"})
+    leaf(cache, "set", "<key> <value> [<group>] [<expiration>]",
+         "Sets a value to the object cache.",
+         defaults={"group": "default", "expiration": "0"})
+
+    # cli
+    cli = group(root, "cli", "Reviews current appctl info and checks for updates.")
+    leaf(cli, "info", "[--format=<format>]", "Prints various details about the environment.",
+         handler=cli_info, defaults={"format": "list"})
+    leaf(cli, "version", "", "Prints appctl version.", handler=cli_version)
+    leaf(cli, "check-update", "[--patch] [--minor] [--major] [--field=<field>] [--fields=<fields>] [--format=<format>]",
+         "Checks to see if there is a newer version of appctl available.",
+         handler=cli_check_update, defaults={"format": "table"})
+    leaf(cli, "update", "--archive=<archive-path> [--patch] [--minor] [--major] [--stable] [--nightly] [--yes] [--insecure]",
+         "Updates appctl to the latest release.", handler=cli_update)
+    leaf(cli, "completions", "--line=<line> [--point=<point>]",
+         "Generates tab completion strings.", handler=cli_completions(root))
+
+    # config
+    config = group(root, "config", "Generates and reads the configuration file.", alias="cfg")
+    leaf(config, "delete", "<name> [--type=<type>]", "Deletes a specific constant or variable.",
+         defaults={"type": "all"})
+    leaf(config, "get", "<name> [--type=<type>] [--format=<format>]",
+         "Gets the value of a specific constant or variable.",
+         defaults={"type": "all", "format": "var_export"})
+    leaf(config, "has", "<name> [--type=<type>]", "Checks whether a constant or variable exists.",
+         defaults={"type": "all"})
+    leaf(config, "list", "[<filter>...] [--fields=<fields>] [--format=<format>] [--strict]",
+         "Lists variables, constants, and file includes.", handler=config_list,
+         defaults={"format": "table"})
+    leaf(config, "set", "<name> <value> [--add] [--raw] [--anchor=<anchor>] [--type=<type>]",
+         "Sets the value of a specific constant or variable.",
+         defaults={"type": "all"})
+
+    # db
+    db = group(root, "db", "Performs basic database operations.")
+    leaf(db, "check", "", "Checks the current status of the database.")
+    leaf(db, "create", "", "Creates a new database.")
+    leaf(db, "drop", "[--yes]", "Deletes the existing database.",
+         handler=confirm_handler("Are you sure you want to drop the database?"))
+    leaf(db, "export", "[<file>] [--tables=<tables>] [--porcelain]", "Exports the database to a file.")
+    leaf(db, "import", "[<file>] [--skip-optimization]", "Imports a database from a file.")
+    leaf(db, "query", "[<sql>]", "Executes a SQL query against the database.")
+    leaf(db, "reset", "[--yes]", "Removes all tables from the database.",
+         handler=confirm_handler("Are you sure you want to reset the database?"))
+
+    # eval
+    leaf(root, "eval", "<code> [--skip-app]", "Executes arbitrary code.")
+    leaf(root, "eval-file", "<file> [<arg>...] [--skip-app] [--use-include]",
+         "Loads and executes a file.")
+
+    # help
+    leaf(root, "help", "[<command>...]", "Gets help on appctl, or on a specific command.",
+         handler=help_handler(root))
+
+    # option
+    option = group(root, "option", "Retrieves and sets site options.")
+    leaf(option, "add", "<key> [<value>] [--format=<format>] [--autoload=<autoload>]",
+         "Adds a new option value.", defaults={"format": "plaintext"})
+    leaf(option, "delete", "<key>...", "Deletes an option.")
+    leaf(option, "get", "<key> [--format=<format>]", "Gets the value for an option.",
+         defaults={"format": "var_export"})
+    leaf(option, "list", "[--search=<pattern>] [--exclude=<pattern>] [--autoload=<value>] "
+         "[--transients] [--unserialize] [--field=<field>] [--fields=<fields>] [--format=<format>]",
+         "Lists options and their values.", handler=option_list,
+         defaults={"format": "table"})
+    leaf(option, "update", "<key> [<value>] [--autoload=<autoload>] [--format=<format>]",
+         "Updates an option value.", defaults={"format": "plaintext"})
+
+    # plugin
+    plugin = group(root, "plugin", "Manages plugins, including installs, activations, and updates.")
+    leaf(plugin, "activate", "[<plugin>...] [--all] [--exclude=<name>] [--network]",
+         "Activates one or more plugins.")
+    leaf(plugin, "deactivate", "[<plugin>...] [--uninstall] [--all] [--exclude=<name>] [--network]",
+         "Deactivates one or more plugins.")
+    leaf(plugin, "delete", "[<plugin>...] [--all] [--exclude=<name>]",
+         "Deletes plugin files without deactivating or uninstalling.")
+    leaf(plugin, "get", "<plugin> [--field=<field>] [--fields=<fields>] [--format=<format>]",
+         "Gets details about an installed plugin.", handler=plugin_get,
+         defaults={"format": "table"})
+    leaf(plugin, "install", "<plugin|zip|url>... [--version=<version>] [--force] [--activate] "
+         "[--activate-network] [--insecure]",
+         "Installs one or more plugins.")
+    leaf(plugin, "is-installed", "<plugin>", "Checks if a given plugin is installed.")
+    leaf(plugin, "list", "[--<field>=<value>] [--field=<field>] [--fields=<fields>] [--format=<format>] [--status=<status>]",
+         "Gets a list of plugins.", handler=list_handler("plugin"),
+         defaults={"format": "table"})
+    leaf(plugin, "status", "[<plugin>]", "Reveals the status of one or all plugins.")
+    leaf(plugin, "uninstall", "[<plugin>...] [--deactivate] [--skip-delete] [--all] [--exclude=<name>]",
+         "Uninstalls one or more plugins.")
+    leaf(plugin, "update", "[<plugin>...] [--all] [--exclude=<name>] [--minor] [--patch] "
+         "[--format=<format>] [--version=<version>] [--dry-run] [--insecure]",
+         "Updates one or more plugins.", defaults={"format": "table"})
+
+    # post
+    post = group(root, "post", "Manages posts, content, and meta.")
+    leaf(post, "create", "[<file>] [--post_title=<post_title>] [--post_content=<post_content>] "
+         "[--post_status=<post_status>] [--post_type=<post_type>] [--porcelain]",
+         "Creates a new post.", defaults={"post_status": "draft", "post_type": "post"})
+    leaf(post, "delete", "<id>... [--force] [--defer-term-counting]", "Deletes an existing post.")
+    leaf(post, "get", "<id> [--field=<field>] [--fields=<fields>] [--format=<format>]",
+         "Gets details about a post.", handler=post_get,
+         defaults={"format": "table"})
+    leaf(post, "list", "[--<field>=<value>] [--field=<field>] [--fields=<fields>] [--format=<format>]",
+         "Gets a list of posts.", handler=list_handler("post"),
+         defaults={"format": "table"})
+    leaf(post, "update", "<id>... [<file>] --<field>=<value> [--defer-term-counting]",
+         "Updates one or more existing posts.")
+
+    # site
+    site = group(root, "site", "Creates, deletes, empties, moderates, and lists one or more sites.")
+    leaf(site, "activate", "<id>...", "Activates one or more sites.")
+    leaf(site, "create", "<site-name> --type=<type> [--slug=<slug>] [--title=<title>] [--email=<email>] "
+         "[--network_id=<network-id>] [--private] [--porcelain]",
+         "Creates a site in a multisite installation.",
+         defaults={"network_id": "1"})
+    leaf(site, "deactivate", "<id>...", "Deactivates one or more sites.")
+    leaf(site, "delete", "[<site-id>] [--slug=<slug>] [--yes] [--keep-tables]",
+         "Deletes a site in a multisite installation.",
+         handler=confirm_handler("Are you sure you want to delete the site?"))
+    leaf(site, "empty", "[--uploads] [--yes]",
+         "Empties a site of its content (posts, comments, terms, and meta).",
+         handler=confirm_handler("Are you sure you want to empty the site?"))
+    leaf(site, "list", "[--network=<id>] [--<field>=<value>] [--site__in=<value>] [--field=<field>] "
+         "[--fields=<fields>] [--format=<format>]",
+         "Lists all sites in a multisite installation.", alias="ls",
+         handler=list_handler("site", skip=("network", "site__in")),
+         defaults={"format": "table"})
+
+    # theme
+    theme = group(root, "theme", "Manages themes, including installs, activations, and updates.")
+    leaf(theme, "activate", "<theme>", "Activates a theme.")
+    leaf(theme, "delete", "[<theme>...] [--all] [--force]", "Deletes one or more themes.")
+    leaf(theme, "install", "<theme|zip|url>... [--version=<version>] [--force] [--activate] [--insecure]",
+         "Installs one or more themes.")
+    leaf(theme, "list", "[--<field>=<value>] [--field=<field>] [--fields=<fields>] [--format=<format>]",
+         "Gets a list of themes.", handler=list_handler("theme"),
+         defaults={"format": "table"})
+    leaf(theme, "status", "[<theme>]", "Reveals the status of one or all themes.")
+    leaf(theme, "update", "[<theme>...] [--all] [--exclude=<theme-names>] [--minor] [--patch] "
+         "[--format=<format>] [--version=<version>] [--dry-run] [--insecure]",
+         "Updates one or more themes.", defaults={"format": "table"})
+
+    # user
+    user = group(root, "user", "Manages users, along with their roles, capabilities, and meta.")
+    leaf(user, "create", "<user-login> <user-email> [--role=<role>] [--user_pass=<password>] "
+         "[--display_name=<name>] [--send-email] [--porcelain]",
+         "Creates a new user.", handler=user_create,
+         defaults={"role": "subscriber"})
+    leaf(user, "delete", "<user>... [--network] [--reassign=<user-id>] [--yes]",
+         "Deletes one or more users.",
+         handler=confirm_handler("Are you sure you want to delete the user(s)?"))
+    leaf(user, "get", "<user> [--field=<field>] [--fields=<fields>] [--format=<format>]",
+         "Gets details about a user.", handler=user_get,
+         defaults={"format": "table"})
+    leaf(user, "list", "[--role=<role>] [--<field>=<value>] [--network] [--field=<field>] "
+         "[--fields=<fields>] [--format=<format>]",
+         "Lists users.", handler=list_handler("user", skip=("network",)),
+         defaults={"format": "table"})
+    leaf(user, "update", "<user>... [--user_pass=<password>] [--user_nicename=<nice_name>] "
+         "[--user_url=<url>] [--user_email=<email>] [--display_name=<display_name>] "
+         "[--role=<role>] --<field>=<value> [--skip-email]",
+         "Updates an existing user.")
+
+    return root
+
+
+# ---------------------------------------------------------------------------
+# YAML
+# ---------------------------------------------------------------------------
+
+def _scalar(text):
+    text = text.strip()
+    if not text or text == "~" or text.lower() == "null":
+        return None
+    if text[0] in "\"'" and text[-1] == text[0] and len(text) > 1:
+        inner = text[1:-1]
+        if text[0] == '"':
+            try:
+                return json.loads(text)
+            except ValueError:
+                return inner
+        return inner.replace("''", "'")
+    if text[0] == "[" and text[-1] == "]":
+        return [_scalar(p) for p in _split_flow(text[1:-1])]
+    if text[0] == "{" and text[-1] == "}":
+        result = {}
+        for p in _split_flow(text[1:-1]):
+            k, _, v = p.partition(":")
+            result[_scalar(k)] = _scalar(v)
+        return result
+    low = text.lower()
+    if low in ("true", "yes", "on"):
+        return True
+    if low in ("false", "no", "off"):
+        return False
+    if re.match(r"^-?\d+$", text):
+        return int(text)
+    if re.match(r"^-?\d+\.\d+$", text):
+        return float(text)
+    return text
+
+
+def _split_flow(text):
+    parts, depth, cur, quote = [], 0, "", None
+    for ch in text:
+        if quote:
+            cur += ch
+            if ch == quote:
+                quote = None
+            continue
+        if ch in "\"'":
+            quote = ch
+        elif ch in "[{":
+            depth += 1
+        elif ch in "]}":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append(cur)
+            cur = ""
+            continue
+        cur += ch
+    if cur.strip():
+        parts.append(cur)
+    return [p.strip() for p in parts]
+
+
+def _strip_comment(line):
+    quote = None
+    for i, ch in enumerate(line):
+        if quote:
+            if ch == quote:
+                quote = None
+        elif ch in "\"'":
+            quote = ch
+        elif ch == "#" and (i == 0 or line[i - 1] in " \t"):
+            return line[:i]
+    return line
+
+
+def _split_key(text):
+    """Split 'key: value' respecting quotes; return (key, rest) or None."""
+    quote = None
+    for i, ch in enumerate(text):
+        if quote:
+            if ch == quote:
+                quote = None
+        elif ch in "\"'" and i == 0:
+            quote = ch
+        elif ch == ":" and (i + 1 == len(text) or text[i + 1] in " \t"):
+            return _scalar(text[:i]), text[i + 1:].strip()
+    return None
+
+
+def simple_yaml_load(text):
+    lines = []
+    for raw in text.splitlines():
+        line = _strip_comment(raw).rstrip()
+        if not line.strip() or line.strip() in ("---", "..."):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        lines.append((indent, line.strip()))
+
+    def parse_block(i, indent):
+        if i >= len(lines):
+            return None, i
+        if lines[i][1].startswith("- ") or lines[i][1] == "-":
+            result = []
+            while i < len(lines) and lines[i][0] == indent and \
+                    (lines[i][1].startswith("- ") or lines[i][1] == "-"):
+                item = lines[i][1][1:].strip()
+                i += 1
+                if not item:
+                    if i < len(lines) and lines[i][0] > indent:
+                        val, i = parse_block(i, lines[i][0])
+                    else:
+                        val = None
+                    result.append(val)
+                elif _split_key(item) is not None:
+                    sub_indent = indent + 2
+                    lines.insert(i, (sub_indent, item))
+                    val, i = parse_block(i, sub_indent)
+                    result.append(val)
+                else:
+                    result.append(_scalar(item))
+            return result, i
+        result = {}
+        while i < len(lines) and lines[i][0] == indent:
+            kv = _split_key(lines[i][1])
+            if kv is None:
+                raise ValueError("invalid line: %s" % lines[i][1])
+            key, rest = kv
+            i += 1
+            if rest:
+                result[key] = _scalar(rest)
+            elif i < len(lines) and (lines[i][0] > indent or (
+                    lines[i][0] == indent and lines[i][1].startswith("-"))):
+                result[key], i = parse_block(i, lines[i][0])
+            else:
+                result[key] = None
+        return result, i
+
+    if not lines:
+        return None
+    data, i = parse_block(0, lines[0][0])
+    if i < len(lines):
+        raise ValueError("unexpected indentation: %s" % lines[i][1])
+    return data
+
+
+def yaml_load(text):
+    try:
+        import yaml
+    except ImportError:  # pragma: no cover - fallback
+        return simple_yaml_load(text)
+    return yaml.safe_load(text)
+
+
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
+
+ALIAS_RE = re.compile(r"^@[A-Za-z0-9_.\-]+$")
+CONTEXT = {}
+
+
+def get_root_dir():
+    root = os.environ.get("APPCTL_ROOT_DIR")
+    if root:
+        return root.rstrip("/") or "/"
+    return os.path.join(os.path.expanduser("~"), ".appctl")
+
+
+def get_packages_dir():
+    packages = os.environ.get("APPCTL_PACKAGES_DIR")
+    if packages:
+        return packages.rstrip("/") or "/"
+    return os.path.join(get_root_dir(), "packages")
+
+
+def get_global_config_path():
+    path = os.environ.get("APPCTL_CONFIG_PATH")
+    if path:
+        return os.path.expanduser(path)
+    return os.path.join(get_root_dir(), "config", "config.yml")
+
+
+def find_project_config():
+    try:
+        cur = os.getcwd()
+    except OSError:
+        return None
+    while True:
+        for name in ("appctl.local.yml", "appctl.yml"):
+            candidate = os.path.join(cur, name)
+            if os.path.isfile(candidate):
+                return candidate
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return None
+        cur = parent
+
+
+def read_yaml_file(path):
+    try:
+        with open(path) as fh:
+            text = fh.read()
+    except (IOError, OSError) as exc:
+        error("Unable to read config file '%s': %s"
+              % (path, getattr(exc, "strerror", None) or exc))
+    try:
+        data = yaml_load(text)
+    except Exception as exc:  # noqa
+        error("Unable to parse config file '%s': %s" % (path, exc))
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        error("Invalid config file '%s': expected a mapping." % path)
+    return data
+
+
+def merge_values(base, override, merge):
+    if merge and isinstance(base, list) and isinstance(override, list):
+        return base + override
+    if merge and isinstance(base, dict) and isinstance(override, dict):
+        return merge_dicts(base, override, True)
+    return override
+
+
+def merge_dicts(base, override, merge):
+    result = dict(base)
+    for key, value in override.items():
+        if key in result:
+            result[key] = merge_values(result[key], value, merge)
+        else:
+            result[key] = value
+    return result
+
+
+def absolutize_alias_paths(data, base_dir):
+    for key, value in list(data.items()):
+        if isinstance(key, str) and ALIAS_RE.match(key) and \
+                isinstance(value, dict) and "path" in value and \
+                "ssh" not in value and isinstance(value["path"], str):
+            value = dict(value)
+            p = os.path.expanduser(value["path"])
+            value["path"] = os.path.normpath(os.path.join(base_dir, p))
+            data[key] = value
+    return data
+
+
+def load_config_file(path, seen=None):
+    """Load a config file resolving inheritance. Returns (data, merge)."""
+    path = os.path.abspath(path)
+    seen = set(seen or ())
+    if path in seen:
+        error("Circular inheritance detected in config file '%s'." % path)
+    seen.add(path)
+    data = dict(read_yaml_file(path))
+    meta = data.pop("_", None)
+    if not isinstance(meta, dict):
+        meta = {}
+    merge = bool(meta.get("merge"))
+    base_dir = os.path.dirname(path)
+    absolutize_alias_paths(data, base_dir)
+    if "require" in data and data["require"]:
+        reqs = data["require"] if isinstance(data["require"], list) \
+            else [data["require"]]
+        data["require"] = [os.path.normpath(os.path.join(
+            base_dir, os.path.expanduser(str(r)))) for r in reqs if r]
+    inherit = meta.get("inherit")
+    if inherit:
+        inherit_path = os.path.join(base_dir, os.path.expanduser(str(inherit)))
+        if not os.path.isfile(inherit_path):
+            error("Unable to read config file '%s' inherited from '%s'."
+                  % (inherit_path, path))
+        base, _ = load_config_file(inherit_path, seen)
+        data = merge_dicts(base, data, merge)
+    return data, merge
+
+
+def ensure_global_config(path):
+    """Auto-create locale / installer_version in the global config file."""
+    explicit = bool(os.environ.get("APPCTL_CONFIG_PATH") or
+                    os.environ.get("APPCTL_ROOT_DIR"))
+    existing = {}
+    content = ""
+    if os.path.exists(path):
+        if os.path.isdir(path):
+            if explicit:
+                error("Unable to write config file '%s': it is a directory."
+                      % path)
+            return
+        try:
+            with open(path) as fh:
+                content = fh.read()
+            existing = yaml_load(content) or {}
+        except Exception:  # noqa
+            # Leave unparseable files untouched; loading reports the error.
+            return
+        if not isinstance(existing, dict):
+            existing = {}
+    defaults = [("locale", "en_US"), ("installer_version", "stable")]
+    missing = [(k, v) for k, v in defaults if k not in existing]
+    if not missing:
+        return
+    addition = "".join("%s: %s\n" % (k, v) for k, v in missing)
+    if content and not content.endswith("\n"):
+        addition = "\n" + addition
+    new_content = content + addition
+    try:
+        check = yaml_load(new_content)
+        valid = isinstance(check, dict) and \
+            all(k in check for k, _ in defaults)
+    except Exception:  # noqa
+        valid = False
+    if not valid:
+        # Appending would produce invalid YAML (e.g. flow-style "{}"):
+        # rewrite the whole file from the parsed content instead.
+        data = dict(existing)
+        for k, v in missing:
+            data[k] = v
+        try:
+            import yaml
+            new_content = yaml.safe_dump(data, default_flow_style=False,
+                                         sort_keys=False)
+        except ImportError:  # pragma: no cover
+            new_content = json.dumps(data, indent=2) + "\n"
+    try:
+        directory = os.path.dirname(path)
+        if directory and not os.path.isdir(directory):
+            os.makedirs(directory)
+        with open(path, "w") as fh:
+            fh.write(new_content)
+    except (IOError, OSError) as exc:
+        if explicit:
+            error("Unable to write config file '%s': %s"
+                  % (path, getattr(exc, "strerror", None) or exc))
+
+
+def load_environment():
+    global_path = get_global_config_path()
+    ensure_global_config(global_path)
+    global_data, project_data = {}, {}
+    if os.path.isfile(global_path):
+        global_data, _ = load_config_file(global_path)
+    else:
+        global_path = None
+    project_path = find_project_config()
+    project_merge = False
+    if project_path:
+        project_data, project_merge = load_config_file(project_path)
+    combined = merge_dicts(global_data, project_data, project_merge)
+
+    config = {}
+    for name, spec in CONFIG_SPEC.items():
+        default = spec["default"]
+        config[name] = list(default) if isinstance(default, list) else default
+    for key, value in combined.items():
+        spec = CONFIG_SPEC.get(key)
+        if spec is None or not spec["file"]:
+            continue
+        if spec["deprecated"]:
+            config[spec["deprecated"]] = value
+        if spec["multiple"] and not isinstance(value, list):
+            value = [value]
+        config[key] = value
+    if not isinstance(config.get("disabled_commands"), list):
+        dc = config.get("disabled_commands")
+        config["disabled_commands"] = [dc] if dc else []
+
+    aliases = {}
+    for key, value in combined.items():
+        if isinstance(key, str) and ALIAS_RE.match(key):
+            aliases[key] = value
+    runtime_alias = os.environ.get("APPCTL_RUNTIME_ALIAS")
+    if runtime_alias:
+        try:
+            extra = json.loads(runtime_alias)
+        except ValueError:
+            error("APPCTL_RUNTIME_ALIAS must be a valid JSON object.")
+        if not isinstance(extra, dict):
+            error("APPCTL_RUNTIME_ALIAS must be a valid JSON object.")
+        extra = dict((k, v) for k, v in extra.items()
+                     if isinstance(k, str) and ALIAS_RE.match(k))
+        absolutize_alias_paths(extra, os.getcwd())
+        aliases.update(extra)
+    if aliases and "@all" not in aliases:
+        aliases["@all"] = sorted(
+            (k for k, v in aliases.items() if not isinstance(v, list)),
+            key=lambda k: (k.lower(), k))
+
+    CONTEXT.update(global_path=global_path, project_path=project_path,
+                   config=config, aliases=aliases)
+    return CONTEXT
+
+
+# ---------------------------------------------------------------------------
+# Alias execution
+# ---------------------------------------------------------------------------
+
+def parse_ssh(target):
+    m = re.match(r"^(?:(?P<scheme>[a-z][a-z0-9+.\-]*):(?://)?)?"
+                 r"(?:(?P<user>[^@:/]+)@)?(?P<host>\[[^\]]+\]|[^:/~]+)"
+                 r"(?::(?P<port>\d*))?(?P<path>[/~].*)?$", target)
+    if not m:
+        return {"scheme": "ssh", "user": None, "host": target,
+                "port": None, "path": None}
+    bits = m.groupdict()
+    bits["scheme"] = bits["scheme"] or "ssh"
+    return bits
+
+
+def run_remote(alias_def, argv):
+    import shlex
+    import subprocess
+    bits = parse_ssh(str(alias_def["ssh"]))
+    extra = []
+    path = alias_def.get("path") or bits.get("path")
+    if path:
+        extra.append("--path=%s" % path)
+    for key in ("url", "user", "http"):
+        if alias_def.get(key):
+            extra.append("--%s=%s" % (key, alias_def[key]))
+    pre = os.environ.get("APPCTL_SSH_PRE_CMD", "")
+    pre = pre.strip().rstrip(";").rstrip()
+    pre = (pre + " && ") if pre else ""
+    remote_cmd = pre + PROG + "".join(" " + shlex.quote(a)
+                                      for a in extra + list(argv))
+    scheme = bits["scheme"]
+    if scheme in ("docker", "docker-compose", "docker-compose-run"):
+        if scheme == "docker":
+            cmd = ["docker", "exec", "-i"]
+        elif scheme == "docker-compose":
+            cmd = ["docker-compose", "exec", "-T"]
+        else:
+            cmd = ["docker-compose", "run", "-T", "--rm"]
+        if bits.get("user"):
+            cmd += ["--user", bits["user"]]
+        cmd += [bits["host"], "sh", "-c", remote_cmd]
+    else:
+        cmd = ["ssh", "-q", "-T"]
+        if bits.get("port"):
+            cmd += ["-p", bits["port"]]
+        if alias_def.get("proxyjump"):
+            cmd += ["-J", str(alias_def["proxyjump"])]
+        if alias_def.get("key"):
+            cmd += ["-i", str(alias_def["key"])]
+        host = bits["host"]
+        if bits.get("user"):
+            host = bits["user"] + "@" + host
+        cmd += [host, remote_cmd]
+    import shutil
+    if shutil.which(cmd[0]) is None:
+        sys.stderr.write("Error: Cannot connect over SSH using provided "
+                         "configuration.\n")
+        return 255
+    sys.stdout.flush()
+    sys.stderr.flush()
+    debug("Running SSH command: %s" % _command_string(cmd), group="bootstrap")
+    result = run_process(cmd, stdin=False, passthrough=True)
+    code = result.return_code
+    if code == -1:
+        # Exit status unknown (warning already emitted); non-halting.
+        return 0
+    if code == 255:
+        sys.stderr.write("Error: Cannot connect over SSH using provided "
+                         "configuration.\n")
+    return code if code >= 0 else 128 - code
+
+
+def execute_alias_target(alias_def, argv):
+    if not isinstance(alias_def, dict):
+        alias_def = {}
+    if alias_def.get("ssh"):
+        return run_remote(alias_def, argv)
+    params = dict((k, v) for k, v in alias_def.items()
+                  if k in CONFIG_SPEC and CONFIG_SPEC[k]["runtime"])
+    try:
+        return run_command(argv, params)
+    except Exit as exc:
+        return exc.code
+
+
+def run_alias(name, argv):
+    aliases = CONTEXT["aliases"]
+    if name == "@all" and not aliases:
+        error("Cannot use '@all' when no aliases are registered.")
+    if name not in aliases:
+        msg = "Alias '%s' not found." % name
+        suggestion = get_suggestion(name, list(aliases), use_synonyms=False)
+        if suggestion:
+            msg += "\nDid you mean '%s'?" % suggestion
+        error(msg)
+    value = aliases[name]
+    if not isinstance(value, list):
+        return execute_alias_target(value, argv)
+
+    invalid = []
+    for member in value:
+        if not isinstance(member, str) or not ALIAS_RE.match(member) or \
+                member not in aliases or member == name:
+            if str(member) not in invalid:
+                invalid.append(str(member))
+    if invalid:
+        error("Group '%s' contains one or more invalid aliases: %s."
+              % (name, ", ".join(invalid)))
+
+    members = []
+
+    def expand(group, stack):
+        for member in group:
+            target = aliases[member]
+            if isinstance(target, list):
+                if member not in stack:
+                    expand(target, stack + [member])
+            elif member not in members:
+                members.append(member)
+
+    expand(value, [name])
+    final = 0
+    for member in members:
+        out(member)
+        sys.stdout.flush()
+        code = execute_alias_target(aliases[member], argv)
+        if code:
+            final = code
+    return final
+
+
+# ---------------------------------------------------------------------------
+# External process execution
+# ---------------------------------------------------------------------------
+
+OBFUSCATED = "******"
+
+
+class ProcessRun(object):
+    """Structured result of an external command execution."""
+
+    def __init__(self, stdout, stderr, return_code, command, cwd, env,
+                 run_time):
+        self.stdout = stdout
+        self.stderr = stderr
+        self.return_code = return_code
+        self.command = command
+        self.cwd = cwd
+        self.env = env
+        self.run_time = run_time
+
+    def __getitem__(self, key):
+        return getattr(self, key)
+
+    def __repr__(self):
+        return ("ProcessRun(return_code=%r, run_time=%.3f, stdout=%r, "
+                "stderr=%r)" % (self.return_code, self.run_time,
+                                self.stdout, self.stderr))
+
+
+def _command_string(command):
+    if isinstance(command, (list, tuple)):
+        import shlex
+        return " ".join(shlex.quote(str(c)) for c in command)
+    return str(command)
+
+
+def obfuscate(text, obfuscate_list=None):
+    text = str(text)
+    for item in sorted((str(s) for s in (obfuscate_list or []) if s),
+                       key=len, reverse=True):
+        text = text.replace(item, OBFUSCATED)
+    return text
+
+
+def _sigchld_ignored():
+    import signal
+    sigchld = getattr(signal, "SIGCHLD", None)
+    if sigchld is None:
+        return False
+    try:
+        return signal.getsignal(sigchld) == signal.SIG_IGN
+    except (ValueError, OSError):
+        return False
+
+
+def _signal_warning():
+    warning("The process exited with code -1. This usually indicates a "
+            "signal handling configuration problem (e.g. SIGCHLD being "
+            "ignored); the actual exit status could not be determined.")
+
+
+def run_process(command, cwd=None, env=None, obfuscate_list=None,
+                stdin=None, passthrough=False):
+    """Run a command and return a ProcessRun with outputs and runtime.
+
+    stdin: None -> no input, False -> inherit the parent's stdin,
+    str/bytes -> data fed to the process.
+    passthrough: echo captured stdout/stderr to our own streams.
+    """
+    import subprocess
+    shown = obfuscate(_command_string(command), obfuscate_list)
+    debug("Running command: %s" % shown, group="exec")
+    start = _time.time()
+    try:
+        proc = subprocess.Popen(command, shell=isinstance(command, str),
+                                cwd=cwd, env=env,
+                                stdin=None if stdin is False else
+                                subprocess.PIPE if stdin is not None
+                                else subprocess.DEVNULL,
+                                stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE)
+        data = stdin.encode() if isinstance(stdin, str) else stdin
+        if data is False:
+            data = None
+        raw_out, raw_err = proc.communicate(data)
+        code = proc.returncode
+        if _sigchld_ignored():
+            # Children are auto-reaped: the real exit status is lost (Python
+            # silently reports 0). Report it as unknown (-1).
+            code = -1
+    except OSError as exc:
+        raw_out, raw_err, code = b"", str(exc).encode(), 127
+        if _sigchld_ignored():
+            code = -1
+    run_time = _time.time() - start
+    stdout = raw_out.decode("utf-8", "replace")
+    stderr = raw_err.decode("utf-8", "replace")
+    if passthrough:
+        _flush()
+        sys.stdout.write(stdout)
+        sys.stdout.flush()
+        sys.stderr.write(stderr)
+        sys.stderr.flush()
+    if stdout:
+        debug("STDOUT: %s" % obfuscate(stdout.rstrip("\n"), obfuscate_list),
+              group="exec")
+    if stderr:
+        debug("STDERR: %s" % obfuscate(stderr.rstrip("\n"), obfuscate_list),
+              group="exec")
+    debug("Return code: %d" % code, group="exec")
+    if code == -1:
+        _signal_warning()
+    return ProcessRun(stdout, stderr, code, command, cwd, env, run_time)
+
+
+def run_process_success(command, cwd=None, env=None, obfuscate_list=None):
+    """Run a command and only report whether it succeeded."""
+    return run_process(command, cwd=cwd, env=env,
+                       obfuscate_list=obfuscate_list).return_code == 0
+
+
+def _runtime_flags(runtime):
+    flags = []
+    for key in sorted(GLOBAL_PARAMS):
+        if key not in (runtime or {}):
+            continue
+        spec = CONFIG_SPEC[key]
+        if spec["deprecated"]:
+            continue
+        value = runtime[key]
+        default = spec["default"]
+        if value == default or value is None:
+            continue
+        values = value if isinstance(value, list) else [value]
+        for v in values:
+            if v is True:
+                flags.append("--%s" % key)
+            elif v is False:
+                flags.append("--no-%s" % key)
+            else:
+                flags.append("--%s=%s" % (key, v))
+    return flags
+
+
+def run_appctl(command, runtime=None, return_mode="stdout", parse=None,
+               exit_on_error=True, obfuscate_list=None):
+    """Re-dispatch an appctl command as a child process.
+
+    return_mode: 'stdout', 'stderr', 'return_code' or 'all'.
+    parse: 'json' to decode stdout as JSON.
+    """
+    import shlex
+    args = shlex.split(command) if isinstance(command, str) \
+        else list(command)
+    if runtime is None:
+        runtime = RUNTIME
+    argv = [sys.executable, os.path.abspath(__file__)] + \
+        _runtime_flags(runtime) + args
+    env = dict(os.environ)
+    if CONTEXT.get("global_path"):
+        env["APPCTL_CONFIG_PATH"] = CONTEXT["global_path"]
+    result = run_process(argv, env=env, obfuscate_list=obfuscate_list)
+    if exit_on_error and result.return_code:
+        if result.stderr:
+            sys.stderr.write(result.stderr)
+        raise Exit(result.return_code)
+    if return_mode == "all":
+        return result
+    if return_mode == "return_code":
+        return result.return_code
+    value = result.stderr if return_mode == "stderr" else result.stdout
+    if parse == "json":
+        try:
+            return json.loads(value)
+        except ValueError:
+            return None
+    return value.rstrip("\n") if return_mode == "stdout" else value
+
+
+# ---------------------------------------------------------------------------
+# File cache
+# ---------------------------------------------------------------------------
+
+CACHE_TTL = 15552000            # 180 days
+CACHE_MAX_SIZE = 314572800      # 300 MiB
+
+
+def _env_int(name, default):
+    try:
+        value = int(os.environ.get(name, ""))
+        return value if value >= 0 else default
+    except ValueError:
+        return default
+
+
+def get_cache_dir():
+    path = os.environ.get("APPCTL_CACHE_DIR")
+    if path:
+        return os.path.expanduser(path)
+    return os.path.join(get_root_dir(), ".cache") + os.sep
+
+
+class FileCache(object):
+    def __init__(self, root, ttl=CACHE_TTL, max_size=CACHE_MAX_SIZE):
+        self.root = root.rstrip("/\\") or "/"
+        self.ttl = int(ttl)
+        self.max_size = int(max_size)
+        self.enabled = self._ensure_dir(self.root)
+
+    @staticmethod
+    def _ensure_dir(path):
+        if os.path.isdir(path):
+            return os.access(path, os.W_OK)
+        try:
+            os.makedirs(path)
+        except OSError as exc:
+            warning("Failed to create directory '%s': %s."
+                    % (path, getattr(exc, "strerror", None) or exc))
+            return False
+        return True
+
+    # -- keys --------------------------------------------------------------
+    @staticmethod
+    def sanitize_key(key):
+        import hashlib
+        key = str(key)
+        parts = []
+        for seg in re.split(r"[/\\]+", key):
+            clean = re.sub(r"[^A-Za-z0-9._-]+", "-", seg).strip("-")
+            clean = clean.lstrip(".")
+            if not clean:
+                continue
+            if clean != seg:
+                digest = hashlib.sha1(seg.encode("utf-8")).hexdigest()[:8]
+                clean = "%s-%s" % (clean[:200], digest)
+            parts.append(clean[:240])
+        if not parts:
+            parts = ["_" + hashlib.sha1(key.encode("utf-8")).hexdigest()]
+        return "/".join(parts)
+
+    def filename(self, key):
+        return os.path.join(self.root, *self.sanitize_key(key).split("/"))
+
+    # -- reading ------------------------------------------------------------
+    def has(self, key, ttl=None):
+        if not self.enabled:
+            return False
+        path = self.filename(key)
+        if not os.path.isfile(path):
+            return False
+        ttl = self.ttl if ttl is None else int(ttl)
+        if ttl > 0 and os.path.getmtime(path) + ttl < _time.time():
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            return False
+        return path
+
+    def read(self, key, ttl=None):
+        path = self.has(key, ttl)
+        if not path:
+            return False
+        try:
+            with open(path, "rb") as fh:
+                data = fh.read()
+        except (IOError, OSError):
+            return False
+        try:
+            return data.decode("utf-8")
+        except UnicodeDecodeError:
+            return data
+
+    get = read
+
+    # -- writing ------------------------------------------------------------
+    def write(self, key, contents):
+        if not self.enabled:
+            return False
+        path = self.filename(key)
+        if not self._ensure_dir(os.path.dirname(path)):
+            return False
+        if isinstance(contents, str):
+            contents = contents.encode("utf-8")
+        try:
+            with open(path, "wb") as fh:
+                fh.write(contents)
+            now = _time.time()
+            os.utime(path, (now, now))
+        except (IOError, OSError):
+            return False
+        return path
+
+    set = write
+
+    def import_file(self, key, source):
+        try:
+            with open(source, "rb") as fh:
+                return self.write(key, fh.read())
+        except (IOError, OSError):
+            return False
+
+    def export(self, key, target, ttl=None):
+        path = self.has(key, ttl)
+        if not path:
+            return False
+        import shutil
+        try:
+            shutil.copyfile(path, target)
+        except (IOError, OSError):
+            return False
+        return True
+
+    def remove(self, key):
+        path = self.filename(key)
+        if self.enabled and os.path.isfile(path):
+            try:
+                os.remove(path)
+                return True
+            except OSError:
+                return False
+        return False
+
+    # -- maintenance ----------------------------------------------------------
+    def _entries(self):
+        entries = []
+        for dirpath, dirnames, filenames in os.walk(self.root):
+            dirnames.sort()
+            for name in sorted(filenames):
+                path = os.path.join(dirpath, name)
+                try:
+                    st = os.stat(path)
+                except OSError:
+                    continue
+                entries.append((st.st_mtime, path, st.st_size))
+        return entries
+
+    def clean(self):
+        """Remove expired entries, then evict LRU entries above max size."""
+        if not self.enabled:
+            return 0
+        removed = 0
+        now = _time.time()
+        survivors = []
+        for mtime, path, size in self._entries():
+            if self.ttl > 0 and mtime + self.ttl < now:
+                try:
+                    os.remove(path)
+                    removed += 1
+                except OSError:
+                    survivors.append((mtime, path, size))
+            else:
+                survivors.append((mtime, path, size))
+        total = sum(s for _, _, s in survivors)
+        if total > self.max_size:
+            # Oldest (least recently written) first; ties by path.
+            for mtime, path, size in sorted(survivors):
+                if total <= self.max_size:
+                    break
+                try:
+                    os.remove(path)
+                    removed += 1
+                    total -= size
+                except OSError:
+                    pass
+        return removed
+
+    def clear(self):
+        if not self.enabled:
+            return False
+        for _, path, _ in self._entries():
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        return True
+
+
+_CACHE = {}
+
+
+def get_cache():
+    if "cache" not in _CACHE:
+        _CACHE["cache"] = FileCache(
+            get_cache_dir(),
+            ttl=_env_int("APPCTL_CACHE_EXPIRY", CACHE_TTL),
+            max_size=_env_int("APPCTL_CACHE_MAX_SIZE", CACHE_MAX_SIZE))
+    return _CACHE["cache"]
+
+
+# ---------------------------------------------------------------------------
+# Archive extraction
+# ---------------------------------------------------------------------------
+
+def _archive_type(path):
+    lower = path.lower()
+    if lower.endswith(".zip"):
+        return "zip"
+    if lower.endswith(".tar.gz"):
+        return "tar.gz"
+    return None
+
+
+def _extract_zip(archive, dest):
+    try:
+        import zipfile
+    except ImportError:
+        error("Extracting a zip file requires the zipfile extension.")
+    try:
+        with zipfile.ZipFile(archive) as zf:
+            zf.extractall(dest)
+    except (zipfile.BadZipfile, IOError, OSError, RuntimeError) as exc:
+        error("Failed to extract '%s': %s" % (archive, exc))
+
+
+def _extract_tarball(archive, dest):
+    try:
+        import tarfile
+        with tarfile.open(archive, "r:gz") as tf:
+            if hasattr(tarfile, "data_filter"):
+                tf.extractall(dest, filter="data")
+            else:
+                tf.extractall(dest)
+        return
+    except Exception as exc:  # noqa
+        warning("Native tar extraction of '%s' failed (%s). Retrying with "
+                "the system tar command." % (archive, exc))
+    result = run_process(["tar", "-xzf", archive, "-C", dest])
+    if result.return_code != 0:
+        error("Failed to extract '%s': %s"
+              % (archive, result.stderr.strip() or "tar failed"))
+
+
+def _copy_overwrite(source, dest):
+    import shutil
+    failed = []
+    for dirpath, dirnames, filenames in os.walk(source):
+        dirnames.sort()
+        rel_dir = os.path.relpath(dirpath, source)
+        target_dir = dest if rel_dir == "." else os.path.join(dest, rel_dir)
+        if not os.path.isdir(target_dir):
+            try:
+                os.makedirs(target_dir)
+            except OSError:
+                pass
+        for name in sorted(filenames):
+            src = os.path.join(dirpath, name)
+            rel = name if rel_dir == "." else os.path.join(rel_dir, name)
+            rel = rel.replace(os.sep, "/")
+            dst = os.path.join(target_dir, name)
+            ok = True
+            if os.path.lexists(dst) and (os.path.isdir(dst) or
+                                         not os.access(dst, os.W_OK)):
+                ok = False
+            if ok:
+                try:
+                    shutil.copyfile(src, dst)
+                    shutil.copymode(src, dst)
+                except (IOError, OSError):
+                    ok = False
+            if not ok:
+                warning("Unable to copy '%s' to current directory." % rel)
+                failed.append(rel)
+    return failed
+
+
+def extract_archive(archive, dest):
+    import shutil
+    import tempfile
+    kind = _archive_type(archive)
+    if kind is None:
+        error("Extraction only supported for '.zip' and '.tar.gz' file "
+              "types.")
+    if not os.path.isfile(archive):
+        error("Archive file '%s' does not exist." % archive)
+    if not os.path.isdir(dest):
+        try:
+            os.makedirs(dest)
+        except OSError as exc:
+            error("Failed to create directory '%s': %s."
+                  % (dest, getattr(exc, "strerror", None) or exc))
+    tmp = tempfile.mkdtemp(prefix="appctl-extract-")
+    try:
+        if kind == "zip":
+            _extract_zip(archive, tmp)
+        else:
+            _extract_tarball(archive, tmp)
+        failed = _copy_overwrite(tmp, dest)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    if failed:
+        error("There was an error overwriting existing files.")
+
+
+def cli_update(cmd, args, assoc, runtime):
+    archive = assoc.get("archive")
+    if not isinstance(archive, str) or not archive:
+        error("Missing --archive parameter.")
+    if _archive_type(archive) is None:
+        error("Extraction only supported for '.zip' and '.tar.gz' file "
+              "types.")
+    archive = os.path.abspath(os.path.expanduser(archive))
+    if not os.path.isfile(archive):
+        error("Archive file '%s' does not exist." % archive)
+    dest = runtime.get("path")
+    if not isinstance(dest, str) or not dest:
+        dest = os.getcwd()
+    dest = os.path.abspath(os.path.expanduser(dest))
+    extract_archive(archive, dest)
+    success("Extracted '%s' to '%s'." % (archive, dest))
+
+
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+
+def rewrite_args(argv):
+    argv = list(argv)
+    if "--help" in argv:
+        rest = [a for a in argv if a != "--help"]
+        positionals = [a for a in rest if not a.startswith("--")]
+        if positionals and positionals[0] == "help":
+            positionals = positionals[1:]
+        return ["help"] + positionals
+    if "--version" in argv:
+        positionals = [a for a in argv if not a.startswith("--")]
+        if not positionals:
+            return ["cli", "version"]
+    return argv
+
+
+def extract_alias(argv):
+    for idx, arg in enumerate(argv):
+        if arg.startswith("--") and len(arg) > 2:
+            continue
+        if arg.startswith("@") and ALIAS_RE.match(arg):
+            return arg, argv[:idx] + argv[idx + 1:]
+        break
+    return None, argv
+
+
+def is_completion(argv):
+    words = [a for a in argv if not a.startswith("--")]
+    if words and words[0].startswith("@"):
+        words = words[1:]
+    return words[:2] == ["cli", "completions"]
+
+
+def prescan_state(argv):
+    """Apply output-related global flags early (before full parsing)."""
+    for arg in argv:
+        parsed = parse_token(arg)
+        if parsed[0] != "assoc":
+            continue
+        key = parsed[3] if len(parsed) > 3 else parsed[1]
+        if key == "no-color":
+            STATE["color"] = False
+        elif parsed[1] == "color":
+            STATE["color"] = parsed[2]
+        elif parsed[1] == "quiet" and len(parsed) == 3:
+            STATE["quiet"] = not _falsy(parsed[2])
+        elif parsed[1] == "debug" and len(parsed) == 3:
+            STATE["debug"] = parsed[2]
+
+
+# ---------------------------------------------------------------------------
+# Persistent state database
+# ---------------------------------------------------------------------------
+
+DB_FILENAME = "appctl.sqlite"
+_DB = {}
+
+_DB_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS options ("
+    " key VARCHAR(255) PRIMARY KEY NOT NULL,"
+    " value TEXT NOT NULL,"
+    " modified_on TEXT NOT NULL"
+    " DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')))",
+    "CREATE TABLE IF NOT EXISTS migrations ("
+    " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+    " migration VARCHAR(255) NOT NULL,"
+    " type VARCHAR(255) NOT NULL,"
+    " modified_on TEXT NOT NULL"
+    " DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),"
+    " UNIQUE (migration, type))",
+)
+
+
+def get_db_dir():
+    return os.path.join(get_root_dir(), "db")
+
+
+def get_db_path():
+    return os.path.join(get_db_dir(), DB_FILENAME)
+
+
+def _db_now():
+    import time as _time
+    return _time.strftime("%Y-%m-%dT%H:%M:%SZ", _time.gmtime())
+
+
+def _db_details(exc):
+    return getattr(exc, "strerror", None) or str(exc) or exc.__class__.__name__
+
+
+def db_close():
+    conn = _DB.pop("conn", None)
+    _DB.pop("path", None)
+    if conn is not None:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def db():
+    """Return the (lazily initialized) sqlite connection for the store."""
+    path = get_db_path()
+    if _DB.get("conn") is not None and _DB.get("path") == path:
+        return _DB["conn"]
+    db_close()
+    import sqlite3
+    try:
+        directory = os.path.dirname(path)
+        if not os.path.isdir(directory):
+            os.makedirs(directory)
+        conn = sqlite3.connect(path, isolation_level=None)
+    except Exception as exc:
+        error("Unable to initialize connection to appctl sqlite database: %s"
+              % _db_details(exc))
+    try:
+        for statement in _DB_SCHEMA:
+            conn.execute(statement)
+    except Exception as exc:
+        try:
+            conn.close()
+        except Exception:
+            pass
+        error("Encountered Error while creating table: %s" % _db_details(exc))
+    _DB["conn"] = conn
+    _DB["path"] = path
+    return conn
+
+
+def get_option(key, default=False):
+    """Return the stored string for ``key``; ``default`` (False) if missing."""
+    row = db().execute("SELECT value FROM options WHERE key = ?",
+                       (str(key),)).fetchone()
+    if row is None:
+        return default
+    return str(row[0])
+
+
+def set_option(key, value):
+    """Upsert a string option."""
+    if isinstance(value, bool):
+        value = "true" if value else "false"
+    db().execute(
+        "INSERT INTO options (key, value, modified_on) VALUES (?, ?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value, "
+        "modified_on = excluded.modified_on",
+        (str(key), "" if value is None else str(value), _db_now()))
+    return True
+
+
+def delete_option(key):
+    cur = db().execute("DELETE FROM options WHERE key = ?", (str(key),))
+    return cur.rowcount > 0
+
+
+def get_options():
+    rows = db().execute(
+        "SELECT key, value, modified_on FROM options ORDER BY key ASC")
+    return [dict(key=r[0], value=str(r[1]), modified_on=r[2]) for r in rows]
+
+
+def get_migrations(migration_type=None):
+    sql = "SELECT id, migration, type, modified_on FROM migrations"
+    params = ()
+    if migration_type is not None:
+        sql += " WHERE type = ?"
+        params = (str(migration_type),)
+    sql += " ORDER BY id ASC, migration ASC"
+    return [dict(id=r[0], migration=r[1], type=r[2], modified_on=r[3])
+            for r in db().execute(sql, params)]
+
+
+def get_applied_migrations(migration_type=None):
+    return [m["migration"] for m in get_migrations(migration_type)]
+
+
+def migration_exists(migration, migration_type=None):
+    sql = "SELECT 1 FROM migrations WHERE migration = ?"
+    params = [str(migration)]
+    if migration_type is not None:
+        sql += " AND type = ?"
+        params.append(str(migration_type))
+    return db().execute(sql, params).fetchone() is not None
+
+
+def add_migration(migration, migration_type):
+    db().execute(
+        "INSERT OR REPLACE INTO migrations (migration, type, modified_on) "
+        "VALUES (?, ?, ?)",
+        (str(migration), str(migration_type), _db_now()))
+    return True
+
+
+def remove_migration(migration, migration_type=None):
+    sql = "DELETE FROM migrations WHERE migration = ?"
+    params = [str(migration)]
+    if migration_type is not None:
+        sql += " AND type = ?"
+        params.append(str(migration_type))
+    return db().execute(sql, params).rowcount > 0
+
+
+def run_migrations(migrations, migration_type="db"):
+    """Apply pending migrations in deterministic (name) order.
+
+    ``migrations`` maps names to objects/dicts providing ``up`` and optional
+    ``down`` callables.  Completed migrations are recorded; on failure,
+    migrations applied in this run are rolled back (records removed).
+    """
+    applied = []
+    items = migrations.items() if isinstance(migrations, dict) else migrations
+    for name, mig in sorted(items, key=lambda kv: str(kv[0])):
+        if migration_exists(name, migration_type):
+            continue
+        up = mig.get("up") if isinstance(mig, dict) else getattr(mig, "up")
+        try:
+            up()
+        except Exception:
+            for done_name, done in reversed(applied):
+                rollback_migration(done_name, done, migration_type)
+            raise
+        add_migration(name, migration_type)
+        applied.append((name, mig))
+    return [name for name, _ in applied]
+
+
+def rollback_migration(name, mig, migration_type="db"):
+    down = mig.get("down") if isinstance(mig, dict) else getattr(
+        mig, "down", None)
+    if down is not None:
+        down()
+    remove_migration(name, migration_type)
+
+
+def main(argv=None):
+    if argv is None:
+        argv = sys.argv[1:]
+    argv = list(argv)
+    prescan_state(argv)
+    if not is_completion(argv):
+        log_start(argv)
+    try:
+        try:
+            load_environment()
+            config = CONTEXT.get("config") or {}
+            if "color" in config and STATE["color"] == "auto":
+                STATE["color"] = config["color"]
+            prescan_state(argv)
+            if not is_completion(argv):
+                db()
+                get_cache().clean()
+            alias, argv = extract_alias(argv)
+            if alias:
+                return run_alias(alias, argv)
+            return run_command(argv)
+        except Exit as exc:
+            return exc.code
+    finally:
+        db_close()
+        _flush()
+        log_stop()
+
+
+def _user_namespace(filename):
+    module = sys.modules.get("appctl") or sys.modules.get(__name__)
+    ns = dict(module.__dict__ if module is not None else globals())
+    ns.update(__name__="__appctl_require__", __file__=filename,
+              appctl=module)
+    ns.pop("__builtins__", None)
+    return ns
+
+
+def load_requires(runtime):
+    requires = runtime.get("require") or []
+    if not isinstance(requires, list):
+        requires = [requires]
+    for path in requires:
+        path = os.path.abspath(os.path.expanduser(str(path)))
+        if not os.path.isfile(path):
+            error("Required file '%s' doesn't exist." % os.path.basename(path))
+        debug("Required file from config: %s" % path, runtime, "bootstrap")
+        with open(path) as fh:
+            code = compile(fh.read(), path, "exec")
+        exec(code, _user_namespace(path))
+    codes = runtime.get("exec") or []
+    if not isinstance(codes, list):
+        codes = [codes]
+    for snippet in codes:
+        exec(compile(str(snippet), "<exec>", "exec"),
+             _user_namespace("<exec>"))
+
+
+def check_requirements():
+    """Non-halting runtime requirements check (container engine).
+
+    Executed through the detailed process API so the command, its output
+    and its return code are logged at debug level; an exit code of -1
+    triggers the signal handling warning.
+    """
+    return run_process(["docker", "ps"]).return_code == 0
+
+
+def run_command(argv, alias_params=None):
+    root = build_tree()
+    try:
+        argv = rewrite_args(argv)
+        positionals, assoc_list, cli_runtime = split_args(argv)
+        runtime = dict(CONTEXT.get("config") or {})
+        runtime.update(alias_params or {})
+        runtime.update(cli_runtime)
+        if "no-color" in cli_runtime:
+            runtime["color"] = False
+        STATE.update(color=runtime.get("color", "auto"),
+                     quiet=not _falsy(runtime.get("quiet")),
+                     debug=runtime.get("debug", False))
+        debug("Using global config: %s"
+              % (CONTEXT.get("global_path") or "none"), runtime, "bootstrap")
+        debug("Using project config: %s"
+              % (CONTEXT.get("project_path") or "none"), runtime, "bootstrap")
+        debug("Packages directory: %s" % get_packages_dir(), runtime,
+              "bootstrap")
+        ssh = runtime.get("ssh")
+        if ssh and isinstance(ssh, str) and alias_params is None:
+            remote = dict((k, runtime[k]) for k in
+                          ("ssh", "path", "url", "user", "http", "proxyjump",
+                           "key") if runtime.get(k))
+            forward = [a for a in argv if not re.match(
+                r"^--(ssh|path|url|user|http)(=|$)", a)]
+            code = run_remote(remote, forward)
+            raise Exit(code)
+        RUNTIME.clear()
+        RUNTIME.update(runtime)
+        check_requirements()
+        load_requires(runtime)
+        if not positionals:
+            show_help(root)
+            return 0
+        cmd, rest = resolve(root, positionals,
+                            disabled=runtime.get("disabled_commands"))
+        if cmd.handler is None:
+            if rest:
+                # Unreachable: resolve() errors on unknown subcommands.
+                error("Too many positional arguments: " + " ".join(rest))
+            show_composite_usage(cmd)
+            return 0
+        args, assoc = validate_and_prepare(cmd, rest, assoc_list)
+        debug("Running command: %s" % cmd.path, runtime, "commands")
+        RUNTIME.clear()
+        RUNTIME.update(runtime)
+        cmd.handler(cmd, args, assoc, runtime)
+        return 0
+    except Exit as exc:
+        return exc.code
+
+
+if __name__ == "__main__":
+    sys.modules.setdefault("appctl", sys.modules[__name__])
+    sys.exit(main())

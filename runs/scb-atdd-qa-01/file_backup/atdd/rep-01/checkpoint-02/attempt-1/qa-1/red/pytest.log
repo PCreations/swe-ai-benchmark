@@ -1,0 +1,278 @@
+.................................F.F.....F.............FFFFFF........... [ 90%]
+........                                                                 [100%]
+=================================== FAILURES ===================================
+____________________ test_example1_full_and_verify[verify] _____________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkefebie/tmp/pytest-of-pierrec/pytest-0/test_example1_full_and_verify_1')
+kind = 'verify'
+
+    @pytest.mark.parametrize("kind", ["full", "verify"])
+    def test_example1_full_and_verify(tmp_path, kind):
+        mount = make_tree(tmp_path / "files", EXAMPLE_FILES)
+        sched = schedule(job_yaml("daily-home", kind, ["A/*", "*.py", "**/*.bin"]))
+        evs = run(tmp_path, sched, mount)
+        fe = FILE_EVENT[kind]
+        jid = "daily-home"
+    
+        def sel(p):
+            return [{"event": "FILE_SELECTED", "job_id": jid, "path": p},
+                    {"event": fe, "job_id": jid, "path": p, "size": 0, "checksum": EMPTY_SHA}]
+    
+        def exc(p, pat):
+            return [{"event": "FILE_EXCLUDED", "job_id": jid, "path": p, "pattern": pat}]
+    
+        expected = [
+            {"event": "SCHEDULE_PARSED", "timezone": "UTC", "jobs_total": 1},
+            {"event": "JOB_ELIGIBLE", "job_id": jid, "kind": "daily", "now_local": "2025-09-10T03:30:00Z"},
+            {"event": "JOB_STARTED", "job_id": jid, "exclude_count": 3},
+            {"event": "STRATEGY_SELECTED", "job_id": jid, "kind": kind},
+            *sel("A/B/C/D.py"),
+            *exc("A/B/E.bin", "**/*.bin"),
+            *exc("A/F/G.bin", "**/*.bin"),
+            *sel("A/F/H.py"),
+            *exc("A/I.py", "A/*"),
+            *exc("A/J.bin", "A/*"),
+            *exc("A/K.html", "A/*"),
+            *exc("A/L.md", "A/*"),
+            *exc("M.py", "*.py"),
+            *exc("N.py", "*.py"),
+            *sel("O.md"),
+        ]
+        assert evs[:-1] == expected
+        last = evs[-1]
+        assert last["event"] == "JOB_COMPLETED"
+        # QA round 1 (checkpoint 2): verify does not copy anything, so its
+        # JOB_COMPLETED carries no total_size; full reports total_size.
+        expected_done = {"event": "JOB_COMPLETED", "job_id": jid, "selected": 3, "excluded": 8}
+        if kind == "full":
+            expected_done["total_size"] = 0
+>       assert last == expected_done
+E       AssertionError: assert {'event': 'JO...cted': 3, ...} == {'event': 'JO...'selected': 3}
+E         
+E         Omitting 4 identical items, use -vv to show
+E         Left contains 1 more item:
+E         {'total_size': 0}
+E         Use -v to get more diff
+
+tests/acceptance/test_checkpoint2.py:141: AssertionError
+_________________ test_full_verify_sizes_and_checksums[verify] _________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkefebie/tmp/pytest-of-pierrec/pytest-0/test_full_verify_sizes_and_che1')
+kind = 'verify'
+
+    @pytest.mark.parametrize("kind", ["full", "verify"])
+    def test_full_verify_sizes_and_checksums(tmp_path, kind):
+        files = {"a.txt": b"hello world\n", "b/c.dat": bytes(range(256)) * 3, "d.skip": b"zzz"}
+        mount = make_tree(tmp_path / "files", files)
+        evs = run(tmp_path, schedule(job_yaml("j", kind, ["*.skip"])), mount)
+        fe = FILE_EVENT[kind]
+        got = [e for e in evs if e["event"] == fe]
+        assert got == [
+            {"event": fe, "job_id": "j", "path": "a.txt", "size": 12, "checksum": sha(files["a.txt"])},
+            {"event": fe, "job_id": "j", "path": "b/c.dat", "size": 768, "checksum": sha(files["b/c.dat"])},
+        ]
+        other = {"full": "FILE_VERIFIED", "verify": "FILE_BACKED_UP"}[kind]
+        assert not [e for e in evs if e["event"] in (other, "FILE_PACKED", "PACK_CREATED")]
+        done = evs[-1]
+        assert done["event"] == "JOB_COMPLETED"
+        assert done["selected"] == 2 and done["excluded"] == 1
+        if kind == "full":
+            assert done["total_size"] == 780
+        else:  # QA round 1: verify JOB_COMPLETED has no total_size
+>           assert "total_size" not in done
+E           AssertionError: assert 'total_size' not in {'event': 'JOB_COMPLETED', 'excluded': 1, 'job_id': 'j', 'selected': 2, ...}
+
+tests/acceptance/test_checkpoint2.py:163: AssertionError
+______________________ test_example2_pack_event_sequence _______________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkefebie/tmp/pytest-of-pierrec/pytest-0/test_example2_pack_event_seque0')
+
+    def test_example2_pack_event_sequence(tmp_path):
+        mount = make_tree(tmp_path / "files", PACK_FILES)
+        evs = run(tmp_path, pack_schedule(32), mount)
+        jid = "complete-archive"
+        simplified = []
+        for e in evs:
+            if e["event"] == "PACK_CREATED":
+                simplified.append(strip(e, "checksum", "tar_size"))
+            elif e["event"] == "JOB_COMPLETED":
+                simplified.append(e)
+            else:
+                simplified.append(e)
+        T = "2025-09-10T03:30:00Z"
+    
+        def pc(n, size):
+            return {"event": "PACK_CREATED", "job_id": jid, "name": f"pack-{n}.tar", "size": size, "timestamp": T}
+    
+        def fp(n, p, size):
+            return {"event": "FILE_PACKED", "job_id": jid, "pack_id": n, "path": p, "size": size}
+    
+        def fs(p):
+            return {"event": "FILE_SELECTED", "job_id": jid, "path": p}
+    
+>       assert simplified == [
+            {"event": "SCHEDULE_PARSED", "timezone": "UTC", "jobs_total": 1},
+            {"event": "JOB_ELIGIBLE", "job_id": jid, "kind": "daily", "now_local": T},
+            {"event": "JOB_STARTED", "job_id": jid, "exclude_count": 0},
+            {"event": "STRATEGY_SELECTED", "job_id": jid, "kind": "pack"},
+            fs("file1"), fp(1, "file1", 28),
+            fs("file2"), fp(1, "file2", 4),
+            fs("file3"), pc(1, 32), fp(2, "file3", 31),
+            # QA round 1: an oversized pack is finalized lazily, only when the
+            # next file arrives (or at job end), like any other pack.
+            fs("file4"), pc(2, 31), fp(3, "file4", 33),
+            fs("file5"), pc(3, 33), fp(4, "file5", 10), pc(4, 10),
+            {"event": "JOB_COMPLETED", "job_id": jid, "selected": 5, "excluded": 0,
+             "packs": 4, "total_size": 106},
+        ]
+E       AssertionError: assert [{'event': 'S...1', ...}, ...] == [{'event': 'S...1', ...}, ...]
+E         
+E         At index 14 diff: {'event': 'PACK_CREATED', 'job_id': 'complete-archive', 'name': 'pack-3.tar', 'size': 33, 'timestamp': '2025-09-10T03:30:00Z'} != {'event': 'FILE_SELECTED', 'job_id': 'complete-archive', 'path': 'file5'}
+E         Use -v to get more diff
+
+tests/acceptance/test_checkpoint2.py:279: AssertionError
+_____________ test_verify_example_job_completed_has_no_total_size ______________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkefebie/tmp/pytest-of-pierrec/pytest-0/test_verify_example_job_comple0')
+
+    def test_verify_example_job_completed_has_no_total_size(tmp_path):
+        files = {f: (f.encode() * 7) for f in EXAMPLE_FILES}
+        mount = make_tree(tmp_path / "files", files)
+        evs = run(tmp_path, schedule(job("daily-home", "verify", ["A/*", "*.py", "**/*.bin"])), mount)
+>       assert evs[-1] == {"event": "JOB_COMPLETED", "job_id": "daily-home",
+                           "selected": 3, "excluded": 8}
+E       AssertionError: assert {'event': 'JO...cted': 3, ...} == {'event': 'JO...'selected': 3}
+E         
+E         Omitting 4 identical items, use -vv to show
+E         Left contains 1 more item:
+E         {'total_size': 154}
+E         Use -v to get more diff
+
+tests/acceptance/test_cp2_qa_round1.py:96: AssertionError
+______________________ test_verify_no_files_job_completed ______________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkefebie/tmp/pytest-of-pierrec/pytest-0/test_verify_no_files_job_compl0')
+
+    def test_verify_no_files_job_completed(tmp_path):
+        mount = make_tree(tmp_path / "files", EXAMPLE_FILES)
+        evs = run(tmp_path, schedule(job("verify-empty", "verify", ["**"])), mount)
+>       assert evs[-1] == {"event": "JOB_COMPLETED", "job_id": "verify-empty",
+                           "selected": 0, "excluded": 11}
+E       AssertionError: assert {'event': 'JO...cted': 0, ...} == {'event': 'JO...'selected': 0}
+E         
+E         Omitting 4 identical items, use -vv to show
+E         Left contains 1 more item:
+E         {'total_size': 0}
+E         Use -v to get more diff
+
+tests/acceptance/test_cp2_qa_round1.py:103: AssertionError
+__________________ test_multi_strategy_jobs_completed_fields ___________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkefebie/tmp/pytest-of-pierrec/pytest-0/test_multi_strategy_jobs_compl0')
+
+    def test_multi_strategy_jobs_completed_fields(tmp_path):
+        files = {f: (b"x" * (i + 1)) for i, f in enumerate(EXAMPLE_FILES)}
+        mount = make_tree(tmp_path / "files", files)
+        sched = schedule(job("full-job", "full", ["**/*.bin"]),
+                         job("pack-job", "pack", ["**/*.bin"]),
+                         job("verify-job", "verify", ["**/*.bin"]))
+        evs = run(tmp_path, sched, mount)
+        sel_sizes = sum(len(files[f]) for f in EXAMPLE_FILES if not f.endswith(".bin"))
+        assert completed(evs, "full-job") == [{"event": "JOB_COMPLETED", "job_id": "full-job",
+                                               "selected": 8, "excluded": 3, "total_size": sel_sizes}]
+        assert completed(evs, "pack-job") == [{"event": "JOB_COMPLETED", "job_id": "pack-job",
+                                               "selected": 8, "excluded": 3, "packs": 1,
+                                               "total_size": sel_sizes}]
+>       assert completed(evs, "verify-job") == [{"event": "JOB_COMPLETED", "job_id": "verify-job",
+                                                 "selected": 8, "excluded": 3}]
+E       AssertionError: assert [{'event': 'J...ted': 8, ...}] == [{'event': 'J...selected': 8}]
+E         
+E         At index 0 diff: {'event': 'JOB_COMPLETED', 'job_id': 'verify-job', 'selected': 8, 'excluded': 3, 'total_size': 55} != {'event': 'JOB_COMPLETED', 'job_id': 'verify-job', 'selected': 8, 'excluded': 3}
+E         Use -v to get more diff
+
+tests/acceptance/test_cp2_qa_round1.py:120: AssertionError
+_____________________ test_pack_example2_full_event_stream _____________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkefebie/tmp/pytest-of-pierrec/pytest-0/test_pack_example2_full_event_0')
+
+    def test_pack_example2_full_event_stream(tmp_path):
+        jid = "complete-archive"
+        mount = make_tree(tmp_path / "files", PACK_FILES)
+        evs = run(tmp_path, schedule(job(jid, "pack", max_bytes=32)), mount)
+        F = PACK_FILES
+>       assert evs == head(jid) + [
+            fs(jid, "file1"), fp(jid, 1, "file1", 28),
+            fs(jid, "file2"), fp(jid, 1, "file2", 4),
+            fs(jid, "file3"), pc(jid, 1, [("file1", F["file1"]), ("file2", F["file2"])]),
+            fp(jid, 2, "file3", 31),
+            fs(jid, "file4"), pc(jid, 2, [("file3", F["file3"])]), fp(jid, 3, "file4", 33),
+            fs(jid, "file5"), pc(jid, 3, [("file4", F["file4"])]), fp(jid, 4, "file5", 10),
+            pc(jid, 4, [("file5", F["file5"])]),
+            {"event": "JOB_COMPLETED", "job_id": jid, "selected": 5, "excluded": 0,
+             "packs": 4, "total_size": 106},
+        ]
+E       AssertionError: assert [{'event': 'S...1', ...}, ...] == [{'event': 'S...1', ...}, ...]
+E         
+E         At index 14 diff: {'event': 'PACK_CREATED', 'job_id': 'complete-archive', 'name': 'pack-3.tar', 'size': 33, 'timestamp': '2025-09-10T03:30:00Z', 'checksum': 'sha256:1faab8b0c496dc4be9aa8a6ef13a322e1fb2a6d519b1099ed733cb1ae87dc0ae', 'tar_size': 10240} != {'event': 'FILE_SELECTED', 'job_id': 'complete-archive', 'path': 'file5'}
+E         Use -v to get more diff
+
+tests/acceptance/test_cp2_qa_round1.py:162: AssertionError
+___________________ test_pack_tiny_max_every_file_oversized ____________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkefebie/tmp/pytest-of-pierrec/pytest-0/test_pack_tiny_max_every_file_0')
+
+    def test_pack_tiny_max_every_file_oversized(tmp_path):
+        jid = "pack-tiny"
+        files = {"file1": b"a" * 28, "file2": b"b" * 4, "file3": b"c" * 31}
+        mount = make_tree(tmp_path / "files", files)
+        evs = run(tmp_path, schedule(job(jid, "pack", max_bytes=1)), mount)
+>       assert evs == head(jid) + [
+            fs(jid, "file1"), fp(jid, 1, "file1", 28),
+            fs(jid, "file2"), pc(jid, 1, [("file1", files["file1"])]), fp(jid, 2, "file2", 4),
+            fs(jid, "file3"), pc(jid, 2, [("file2", files["file2"])]), fp(jid, 3, "file3", 31),
+            pc(jid, 3, [("file3", files["file3"])]),
+            {"event": "JOB_COMPLETED", "job_id": jid, "selected": 3, "excluded": 0,
+             "packs": 3, "total_size": 63},
+        ]
+E       AssertionError: assert [{'event': 'S...1', ...}, ...] == [{'event': 'S...1', ...}, ...]
+E         
+E         At index 6 diff: {'event': 'PACK_CREATED', 'job_id': 'pack-tiny', 'name': 'pack-1.tar', 'size': 28, 'timestamp': '2025-09-10T03:30:00Z', 'checksum': 'sha256:a74e31781330020871a7def9e9cdf7f6cf70cb57cbc9df2f32ca003debf2ba88', 'tar_size': 10240} != {'event': 'FILE_SELECTED', 'job_id': 'pack-tiny', 'path': 'file2'}
+E         Use -v to get more diff
+
+tests/acceptance/test_cp2_qa_round1.py:180: AssertionError
+_______ test_pack_single_large_file_finalized_after_trailing_exclusions ________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkefebie/tmp/pytest-of-pierrec/pytest-0/test_pack_single_large_file_fi0')
+
+    def test_pack_single_large_file_finalized_after_trailing_exclusions(tmp_path):
+        jid = "large-file-pack"
+        big = bytes(range(256)) * 80  # 20480 bytes
+        files = {"a.big": big, "b.skip": b"1", "c.skip": b"22"}
+        mount = make_tree(tmp_path / "files", files)
+        evs = run(tmp_path, schedule(job(jid, "pack", ["*.skip"], max_bytes=1024)), mount)
+>       assert evs == head(jid, 1) + [
+            fs(jid, "a.big"), fp(jid, 1, "a.big", len(big)),
+            {"event": "FILE_EXCLUDED", "job_id": jid, "path": "b.skip", "pattern": "*.skip"},
+            {"event": "FILE_EXCLUDED", "job_id": jid, "path": "c.skip", "pattern": "*.skip"},
+            pc(jid, 1, [("a.big", big)]),
+            {"event": "JOB_COMPLETED", "job_id": jid, "selected": 1, "excluded": 2,
+             "packs": 1, "total_size": len(big)},
+        ]
+E       AssertionError: assert [{'event': 'S...g', ...}, ...] == [{'event': 'S...g', ...}, ...]
+E         
+E         At index 6 diff: {'event': 'PACK_CREATED', 'job_id': 'large-file-pack', 'name': 'pack-1.tar', 'size': 20480, 'timestamp': '2025-09-10T03:30:00Z', 'checksum': 'sha256:41d3839a9a3b58faec13bdc0c750f9ee2b1de730656b54e6dc520c5e7b4291ea', 'tar_size': 30720} != {'event': 'FILE_EXCLUDED', 'job_id': 'large-file-pack', 'path': 'b.skip', 'pattern': '*.skip'}
+E         Use -v to get more diff
+
+tests/acceptance/test_cp2_qa_round1.py:196: AssertionError
+- generated xml file: /var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkefebie/junit.xml -
+=========================== short test summary info ============================
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkefebie/ws/test_checkpoint2.py::test_example1_full_and_verify[verify]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkefebie/ws/test_checkpoint2.py::test_full_verify_sizes_and_checksums[verify]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkefebie/ws/test_checkpoint2.py::test_example2_pack_event_sequence
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkefebie/ws/test_cp2_qa_round1.py::test_verify_example_job_completed_has_no_total_size
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkefebie/ws/test_cp2_qa_round1.py::test_verify_no_files_job_completed
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkefebie/ws/test_cp2_qa_round1.py::test_multi_strategy_jobs_completed_fields
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkefebie/ws/test_cp2_qa_round1.py::test_pack_example2_full_event_stream
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkefebie/ws/test_cp2_qa_round1.py::test_pack_tiny_max_every_file_oversized
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wkefebie/ws/test_cp2_qa_round1.py::test_pack_single_large_file_finalized_after_trailing_exclusions
+9 failed, 71 passed in 5.03s

@@ -1,0 +1,685 @@
+"""hmock - a YAML-driven mock server (HTTP)."""
+import json
+import os
+import re
+import signal
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import unquote, urlsplit
+
+import yaml
+
+import gotemplate
+from gotemplate import TemplateError, render
+from redisstore import make_backend, make_redis_do
+
+# ---------------------------------------------------------------------------
+# Logging
+# ---------------------------------------------------------------------------
+
+LEVELS = {"debug": 10, "info": 20, "warn": 30, "warning": 30, "error": 40}
+_log_lock = threading.Lock()
+
+
+class Logger:
+    def __init__(self, level="info", stream=None):
+        self.stream = stream
+        self.threshold = LEVELS.get(str(level).strip().lower(), 20)
+
+    def log(self, level, msg, **fields):
+        if LEVELS[level] < self.threshold:
+            return
+        entry = {"time": datetime.now(timezone.utc).isoformat(), "level": level, "msg": msg}
+        entry.update(fields)
+        line = json.dumps(entry, default=str, separators=(",", ":"), sort_keys=True)
+        with _log_lock:
+            streams = [self.stream] if self.stream else [sys.stdout, sys.stderr]
+            for stream in streams:
+                try:
+                    stream.write(line + "\n")
+                    stream.flush()
+                except (OSError, ValueError):
+                    pass
+
+    def debug(self, msg, **f):
+        self.log("debug", msg, **f)
+
+    def info(self, msg, **f):
+        self.log("info", msg, **f)
+
+    def warn(self, msg, **f):
+        self.log("warn", msg, **f)
+
+    def error(self, msg, **f):
+        self.log("error", msg, **f)
+
+
+log = Logger(os.environ.get("HM_LOG_LEVEL", "info"))
+
+# ---------------------------------------------------------------------------
+# Durations
+# ---------------------------------------------------------------------------
+
+_DUR_UNITS = {"ns": 1e-9, "us": 1e-6, "µs": 1e-6, "μs": 1e-6, "ms": 1e-3, "s": 1.0, "m": 60.0, "h": 3600.0}
+_DUR_PART = re.compile(r"(\d+(?:\.\d*)?|\.\d+)(ns|us|µs|μs|ms|s|m|h)")
+
+
+def parse_duration(value):
+    """Parse a Go-style duration into seconds."""
+    if isinstance(value, bool):
+        raise ValueError("invalid duration %r" % value)
+    if isinstance(value, (int, float)):
+        if value == 0:
+            return 0.0
+        raise ValueError("missing unit in duration %r" % value)
+    s = str(value).strip()
+    sign = 1
+    if s[:1] in "+-":
+        sign = -1 if s[0] == "-" else 1
+        s = s[1:]
+    if s == "0":
+        return 0.0
+    if not s:
+        raise ValueError("invalid duration %r" % value)
+    total = 0.0
+    pos = 0
+    for m in _DUR_PART.finditer(s):
+        if m.start() != pos:
+            raise ValueError("invalid duration %r" % value)
+        total += float(m.group(1)) * _DUR_UNITS[m.group(2)]
+        pos = m.end()
+    if pos != len(s):
+        raise ValueError("invalid duration %r" % value)
+    return sign * total
+
+
+# ---------------------------------------------------------------------------
+# Mock loading / validation
+# ---------------------------------------------------------------------------
+
+class InvalidMock(Exception):
+    pass
+
+
+class Behavior:
+    def __init__(self, raw, source, templates_dir=None):
+        self.raw = raw
+        self.source = source
+        if not isinstance(raw, dict):
+            raise InvalidMock("mock must be a mapping")
+        key = raw.get("key")
+        if not isinstance(key, str) or key == "":
+            raise InvalidMock("key is required and must be a non-empty string")
+        self.key = key
+        self.kind = raw.get("kind") or "Behavior"
+        expect = raw.get("expect") or {}
+        if not isinstance(expect, dict):
+            raise InvalidMock("expect must be a mapping")
+        http = expect.get("http") or {}
+        if not isinstance(http, dict):
+            raise InvalidMock("expect.http must be a mapping")
+        self.method = str(http.get("method") or "").strip().upper()
+        self.path = str(http.get("path") or "").strip()
+        cond = expect.get("condition")
+        # Surrounding whitespace (e.g. the trailing newline kept by YAML block
+        # scalars) is not part of the condition expression.
+        self.condition = "" if cond is None else str(cond).strip()
+        self.path_re, self.param_names = compile_path(self.path) if self.path else (None, [])
+
+        actions = raw.get("actions") or []
+        if not isinstance(actions, list):
+            raise InvalidMock("actions must be a list")
+        self.actions = []
+        replies = 0
+        for a in actions:
+            if not isinstance(a, dict) or not a:
+                raise InvalidMock("invalid action %r" % (a,))
+            if "reply_http" in a:
+                replies += 1
+                r = a["reply_http"]
+                if not isinstance(r, dict):
+                    raise InvalidMock("reply_http must be a mapping")
+                if "status_code" not in r:
+                    raise InvalidMock("reply_http.status_code is required")
+                try:
+                    status = int(r["status_code"])
+                except (TypeError, ValueError):
+                    raise InvalidMock("reply_http.status_code must be an integer")
+                headers = r.get("headers") or {}
+                if not isinstance(headers, dict):
+                    raise InvalidMock("reply_http.headers must be a mapping")
+                body = r.get("body")
+                body = "" if body is None else str(body)
+                body_file = r.get("body_from_file")
+                if body == "" and body_file not in (None, ""):
+                    body = _read_body_file(templates_dir or os.path.dirname(source), str(body_file))
+                self.actions.append(("reply_http", {
+                    "status_code": status,
+                    "headers": {str(k): "" if v is None else str(v) for k, v in headers.items()},
+                    "body": body,
+                }))
+            elif "sleep" in a:
+                s = a["sleep"]
+                if not isinstance(s, dict) or "duration" not in s:
+                    raise InvalidMock("sleep.duration is required")
+                try:
+                    secs = parse_duration(s["duration"])
+                except ValueError as e:
+                    raise InvalidMock(str(e))
+                self.actions.append(("sleep", max(0.0, secs)))
+            elif "redis" in a:
+                items = a["redis"]
+                if items is None:
+                    items = []
+                if not isinstance(items, list):
+                    raise InvalidMock("redis must be a list of template strings")
+                self.actions.append(("redis", ["" if i is None else str(i) for i in items]))
+            elif "send_http" in a:
+                h = a["send_http"]
+                if not isinstance(h, dict):
+                    raise InvalidMock("send_http must be a mapping")
+                url = h.get("url")
+                if url in (None, ""):
+                    raise InvalidMock("send_http.url is required")
+                method = h.get("method")
+                if method in (None, ""):
+                    raise InvalidMock("send_http.method is required")
+                headers = h.get("headers") or {}
+                if not isinstance(headers, dict):
+                    raise InvalidMock("send_http.headers must be a mapping")
+                body = h.get("body")
+                body = "" if body is None else str(body)
+                body_file = h.get("body_from_file")
+                if body == "" and body_file not in (None, ""):
+                    body = _read_body_file(templates_dir or os.path.dirname(source), str(body_file))
+                self.actions.append(("send_http", {
+                    "url": str(url),
+                    "method": str(method).strip().upper(),
+                    "headers": {str(k): "" if v is None else str(v) for k, v in headers.items()},
+                    "body": body,
+                }))
+            else:
+                raise InvalidMock("unknown action %s" % ",".join(map(str, a.keys())))
+        if replies > 1:
+            raise InvalidMock("behavior has more than one reply_http action")
+
+
+def _read_body_file(templates_dir, rel):
+    """Load a body file once; the snapshot is kept for the loaded configuration."""
+    path = rel if os.path.isabs(rel) else os.path.join(templates_dir, rel)
+    try:
+        with open(path, "rb") as f:
+            return f.read().decode("utf-8", "replace")
+    except OSError as e:
+        log.error("failed to read body_from_file", file=path, error=str(e))
+        raise InvalidMock("cannot read body_from_file %s: %s" % (rel, e))
+
+
+def compile_path(path):
+    names = []
+    parts = []
+    for seg in path.split("/"):
+        if seg.startswith(":") and len(seg) > 1:
+            names.append(seg[1:])
+            parts.append("(?P<p%d>[^/]+)" % (len(names) - 1))
+        else:
+            parts.append(re.escape(seg))
+    return re.compile("^" + "/".join(parts) + "$"), names
+
+
+def _iter_yaml_files(root, _seen=None):
+    """Yield mock files in lexical walk order (entries of a directory sorted
+    by name, sub-directories visited where they sort)."""
+    if _seen is None:
+        _seen = set()
+    try:
+        real = os.path.realpath(root)
+        if real in _seen:
+            return
+        _seen.add(real)
+        names = sorted(os.listdir(root))
+    except OSError:
+        return
+    for name in names:
+        path = os.path.join(root, name)
+        if os.path.isdir(path):
+            yield from _iter_yaml_files(path, _seen)
+        elif name.lower().endswith((".yaml", ".yml")) and os.path.isfile(path):
+            yield path
+
+
+_YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+_LEADING_WS = re.compile(r"^[ \t]*")
+
+
+def _untab_line(line):
+    lead = _LEADING_WS.match(line).group(0)
+    return lead + line[len(lead):].replace("\t", " ")
+
+
+def _parse_yaml(text):
+    """Parse YAML documents.
+
+    Prefer libyaml. Both libyaml and the pure-Python loader reject tabs used
+    as separation whitespace in some positions (e.g. after "-"), so on a
+    parse error retry with non-indentation tabs turned into spaces
+    (templates normalize tabs to spaces anyway).
+    """
+    try:
+        return list(yaml.load_all(text, Loader=_YAML_LOADER))
+    except yaml.YAMLError as first_error:
+        error = first_error
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    # Whitespace-only lines are blank lines in YAML; libyaml chokes on tabs there.
+    lines = ["" if not line.strip(" \t") else line for line in text.split("\n")]
+    candidates = [
+        "\n".join(_untab_line(line) for line in lines),
+        "\n".join(_untab_line(_LEADING_WS.sub(lambda m: m.group(0).replace("\t", "  "), line))
+                  for line in lines),
+    ]
+    candidates.append(_reindent_tab_lines(lines))
+    candidates.append(_reindent_tab_lines(lines, continuation=True))
+    for fixed in candidates:
+        try:
+            return list(yaml.load_all(fixed, Loader=_YAML_LOADER))
+        except yaml.YAMLError:
+            continue
+    raise error
+
+
+_BLOCK_HEADER = re.compile(r"(^|[:\s-])\s*[|>][0-9+-]*\s*(#.*)?$")
+
+
+def _reindent_tab_lines(lines, continuation=False):
+    """Re-indent lines whose indentation contains tabs.
+
+    Inside a block scalar such a line gets the block's indentation;
+    elsewhere it gets the previous line's indentation (one level deeper
+    after a line opening a nested mapping).
+    """
+    out = []
+    prev_indent, prev_opens = "", False
+    header_indent = None   # indentation of a block scalar header just seen
+    block_indent = None    # indentation of the current block scalar content
+    for line in lines:
+        if not line.strip(" \t"):
+            out.append(line)
+            continue
+        lead = _LEADING_WS.match(line).group(0)
+        content = line[len(lead):]
+        if header_indent is not None:
+            if "\t" in lead:
+                block_indent = header_indent + "  "
+            elif len(lead) > len(header_indent):
+                block_indent = lead
+            header_indent = None
+            if block_indent is not None:
+                out.append(block_indent + content)
+                continue
+        elif block_indent is not None:
+            if "\t" in lead:
+                out.append(block_indent + content)
+                continue
+            if len(lead) >= len(block_indent):
+                out.append(line)
+                continue
+            block_indent = None
+        if "\t" in lead:
+            # With continuation=True a tab-indented line after "key: value"
+            # continues that (plain multi-line) scalar.
+            lead = prev_indent + ("  " if prev_opens or continuation else "")
+            content = content.replace("\t", " ")
+            line = lead + content
+        out.append(line)
+        if _BLOCK_HEADER.search(content):
+            header_indent = lead
+        prev_indent, prev_opens = lead, content.rstrip().endswith(":")
+    return "\n".join(out)
+
+
+_DOC_SEPARATOR = re.compile(r"^---(?=[ \t]|$)", re.M)
+
+
+def _parse_documents_individually(text, path):
+    """Load each YAML document of a file on its own so that one broken
+    document does not discard its valid siblings."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    bounds = [m.start() for m in _DOC_SEPARATOR.finditer(text)]
+    if not bounds:
+        return []
+    chunks = []
+    start = 0
+    for b in bounds:
+        chunks.append(text[start:b])
+        start = b
+    chunks.append(text[start:])
+    docs = []
+    for chunk in chunks:
+        if not chunk.strip():
+            continue
+        try:
+            docs.extend(_parse_yaml(chunk))
+        except yaml.YAMLError as e:
+            log.error("skipping invalid YAML document", file=path, error=str(e))
+    return docs
+
+
+class StartupError(Exception):
+    pass
+
+
+def load_behaviors(root):
+    by_key = {}
+    if not os.path.isdir(root):
+        log.warn("templates directory not found", dir=root)
+        return []
+    for path in _iter_yaml_files(root):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                text = f.read()
+        except OSError as e:
+            log.error("failed to load mock file", file=path, error=str(e))
+            continue
+        try:
+            docs = _parse_yaml(text)
+        except yaml.YAMLError as e:
+            log.error("failed to load mock file", file=path, error=str(e))
+            docs = _parse_documents_individually(text, path)
+        for doc in docs:
+            if doc is None:
+                continue
+            items = doc if isinstance(doc, list) else [doc]
+            for raw in items:
+                try:
+                    b = Behavior(raw, path, root)
+                except InvalidMock as e:
+                    key = raw.get("key") if isinstance(raw, dict) else None
+                    log.error("invalid mock rejected", file=path, key=key, error=str(e))
+                    raise StartupError("invalid mock in %s: %s" % (path, e))
+                if b.key in by_key:
+                    log.warn("duplicate mock key overrides previous definition",
+                             key=b.key, file=path, previous_file=by_key[b.key].source)
+                    del by_key[b.key]
+                by_key[b.key] = b
+    behaviors = list(by_key.values())
+    log.info("mocks loaded", count=len(behaviors), dir=root)
+    return behaviors
+
+
+# ---------------------------------------------------------------------------
+# Request context
+# ---------------------------------------------------------------------------
+
+class HeaderMap:
+    def __init__(self, pairs):
+        self._pairs = list(pairs)
+
+    def Get(self, name):
+        name = str(name).lower()
+        for k, v in self._pairs:
+            if k.lower() == name:
+                return v
+        return ""
+
+    def Values(self, name):
+        name = str(name).lower()
+        return [v for k, v in self._pairs if k.lower() == name]
+
+    def __str__(self):
+        groups = {}
+        for k, v in self._pairs:
+            groups.setdefault(k.title(), []).append(v)
+        return "map[" + " ".join("%s:[%s]" % (k, " ".join(v)) for k, v in sorted(groups.items())) + "]"
+
+
+class URLInfo:
+    def __init__(self, path, raw_query, params):
+        self.Path = path
+        self.RawQuery = raw_query
+        self.Params = params
+
+    def __str__(self):
+        return self.Path + ("?" + self.RawQuery if self.RawQuery else "")
+
+
+def build_context(header_pairs, body, raw_path, params):
+    parts = urlsplit(raw_path)
+    return {
+        "HTTPHeader": HeaderMap(header_pairs),
+        "HTTPBody": body,
+        "HTTPPath": raw_path,
+        "HTTPQueryString": parts.query,
+        "HTTPURL": URLInfo(parts.path, parts.query, params),
+        "HTTPPathParams": params,
+    }
+
+
+def find_behavior(behaviors, method, raw_path, header_pairs, body):
+    path = urlsplit(raw_path).path
+    decoded = unquote(path)
+    for b in behaviors:
+        if b.method and b.method != method.upper():
+            continue
+        if b.path_re is None:
+            continue
+        m = b.path_re.match(path) or (decoded != path and b.path_re.match(decoded))
+        if not m:
+            continue
+        params = {name: m.group("p%d" % i) for i, name in enumerate(b.param_names)}
+        ctx = build_context(header_pairs, body, raw_path, params)
+        if not b.condition.strip():
+            return b, ctx
+        try:
+            out = render(b.condition, ctx)
+        except TemplateError as e:
+            log.debug("condition render failed", key=b.key, error=str(e))
+            continue
+        # Whitespace around the rendered result (e.g. from a multi-line
+        # template, after newline/tab normalization) is not significant.
+        if out.strip() == "true":
+            return b, ctx
+    return None, None
+
+
+# ---------------------------------------------------------------------------
+# Outbound HTTP
+# ---------------------------------------------------------------------------
+
+SEND_HTTP_TIMEOUT = 10.0
+
+
+_DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _opener_for(url):
+    """Outbound side effects always connect directly to their target.
+
+    Proxy settings in the environment (e.g. for package installation) must
+    not divert webhooks aimed at local or test-network endpoints such as
+    ``0.0.0.0``, the host name, or a service name.
+    """
+    return _DIRECT_OPENER
+
+
+def send_http(key, spec, ctx):
+    """Perform an outbound request; failures are logged and otherwise ignored."""
+    try:
+        url = render(spec["url"], ctx).strip()
+        headers = {k: render(v, ctx) for k, v in spec["headers"].items()}
+        body = render(spec["body"], ctx) if spec["body"] else ""
+    except TemplateError as e:
+        log.error("send_http render failed", key=key, error=str(e))
+        return
+    data = body.encode("utf-8") if body != "" else None
+    try:
+        req = urllib.request.Request(url, data=data, method=spec["method"])
+        for k, v in headers.items():
+            req.add_header(k, v)
+        if data is None and spec["method"] not in ("GET", "HEAD") \
+                and not any(k.lower() in ("content-length", "transfer-encoding") for k in headers):
+            # Bodiless requests with methods that may carry a body announce
+            # an explicit empty body.
+            req.add_header("Content-Length", "0")
+        with _opener_for(url).open(req, timeout=SEND_HTTP_TIMEOUT) as resp:
+            status = resp.status
+    except urllib.error.HTTPError as e:
+        status = e.code
+    except Exception as e:  # noqa: BLE001
+        log.error("send_http failed", key=key, url=url, method=spec["method"], error=str(e))
+        return
+    log.info("send_http", key=key, url=url, method=spec["method"], status=status)
+
+
+# ---------------------------------------------------------------------------
+# HTTP server
+# ---------------------------------------------------------------------------
+
+def make_handler(behaviors):
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        server_version = "hmock"
+        sys_version = ""
+
+        def log_message(self, fmt, *args):  # silence default stderr logging
+            pass
+
+        def _handle(self):
+            raw_body = self._read_body()
+            body = raw_body.decode("utf-8", "replace")
+            header_pairs = list(self.headers.items())
+            method = self.command
+            behavior, ctx = find_behavior(behaviors, method, self.path, header_pairs, body)
+
+            status, headers, resp_body = 404, {"Content-Type": "text/plain; charset=utf-8"}, b"not found"
+            key = None
+            log_path = urlsplit(self.path).path
+            if behavior is not None:
+                key = behavior.key
+                # The log reports the matched route (e.g. "/users/:id").
+                log_path = behavior.path
+                status, headers, resp_body = self._run_actions(behavior, ctx)
+
+            log.info("http request", key=key, http_path=log_path, http_method=method,
+                     http_host=self.headers.get("Host", ""), http_req=body, http_res=resp_body.decode("utf-8", "replace"),
+                     http_status=status)
+            self._send(status, headers, resp_body)
+
+        def _read_body(self):
+            te = (self.headers.get("Transfer-Encoding") or "").lower()
+            if "chunked" in te:
+                chunks = []
+                while True:
+                    line = self.rfile.readline(65537)
+                    if not line:
+                        break
+                    try:
+                        size = int(line.split(b";", 1)[0].strip() or b"0", 16)
+                    except ValueError:
+                        break
+                    if size <= 0:
+                        # Skip trailers up to the terminating empty line.
+                        while True:
+                            t = self.rfile.readline(65537)
+                            if not t or t in (b"\r\n", b"\n"):
+                                break
+                        break
+                    chunks.append(self.rfile.read(size))
+                    self.rfile.readline(65537)  # CRLF after chunk data
+                return b"".join(chunks)
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+            return self.rfile.read(length) if length > 0 else b""
+
+        def _run_actions(self, behavior, ctx):
+            status, headers, resp_body = 200, {"Content-Type": "application/json"}, b""
+            for kind, spec in behavior.actions:
+                if kind == "sleep":
+                    if spec > 0:
+                        time.sleep(spec)
+                elif kind == "redis":
+                    for item in spec:
+                        try:
+                            render(item, ctx)
+                        except TemplateError as e:
+                            log.error("redis action failed", key=behavior.key, error=str(e))
+                elif kind == "send_http":
+                    send_http(behavior.key, spec, ctx)
+                elif kind == "reply_http":
+                    try:
+                        hdrs = {"Content-Type": "application/json"}
+                        for k, v in spec["headers"].items():
+                            for existing in list(hdrs):
+                                if existing.lower() == k.lower():
+                                    del hdrs[existing]
+                            hdrs[k] = render(v, ctx)
+                        rendered = render(spec["body"], ctx)
+                        status, headers, resp_body = spec["status_code"], hdrs, rendered.encode("utf-8")
+                    except TemplateError as e:
+                        log.error("template render failed", key=behavior.key, error=str(e))
+                        status = 500
+                        headers = {"Content-Type": "text/plain; charset=utf-8"}
+                        resp_body = ("template error: %s" % e).encode("utf-8")
+            return status, headers, resp_body
+
+        def _send(self, status, headers, body):
+            self.send_response(status)
+            for k, v in headers.items():
+                if k.lower() == "content-length":
+                    continue
+                self.send_header(k, v)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+            self.wfile.flush()
+
+        def __getattr__(self, name):
+            if name.startswith("do_"):
+                return self._handle
+            raise AttributeError(name)
+
+    return Handler
+
+
+def main():
+    templates = os.environ.get("HM_TEMPLATES_DIR", "./templates")
+    host = os.environ.get("HM_HTTP_HOST", "0.0.0.0")
+    port = int(os.environ.get("HM_HTTP_PORT", "9999"))
+    backend = make_backend(os.environ.get("HM_REDIS_TYPE", "memory"),
+                           os.environ.get("HM_REDIS_URL", "redis://redis:6379"))
+    gotemplate.FUNCS["redisDo"] = make_redis_do(backend)
+    try:
+        behaviors = load_behaviors(templates)
+    except StartupError as e:
+        log.error("failed to load mocks, aborting startup", error=str(e))
+        sys.exit(1)
+    ThreadingHTTPServer.daemon_threads = True
+    ThreadingHTTPServer.allow_reuse_address = True
+    try:
+        server = ThreadingHTTPServer((host, port), make_handler(behaviors))
+    except OSError as e:
+        log.error("failed to start http server", host=host, port=port, error=str(e))
+        sys.exit(1)
+
+    def _stop(signum, frame):
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+    log.info("http server listening", host=host, port=port)
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
+        log.info("http server stopped")
+
+
+if __name__ == "__main__":
+    main()

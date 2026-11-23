@@ -1,0 +1,263 @@
+.........................................................FFFFFFFFFF.F... [ 67%]
+...................................                                      [100%]
+=================================== FAILURES ===================================
+________________ test_all_unchanged_spec_example_full_sequence _________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-77u1ij_9/tmp/pytest-of-pierrec/pytest-0/test_all_unchanged_spec_exampl0')
+
+    def test_all_unchanged_spec_example_full_sequence(tmp_path):
+        mount, backup = setup(tmp_path)
+        raws = write_packs(backup / JOB, initial_packs())
+        r = invoke(tmp_path, schedule(), mount, backup=backup)
+        check_compact(r)
+    
+        def unchanged(name):
+            return {"event": "PACK_UNCHANGED", "job_id": JOB, "name": name,
+                    "checksum": sha(raws[name])}
+    
+        expected = HEAD + [
+            loaded("pack-1.tar", raws["pack-1.tar"], 2),
+            loaded("pack-2.tar", raws["pack-2.tar"], 1),
+            loaded("pack-3.tar", raws["pack-3.tar"], 2),
+            sel("A"), skip(1, "A", SRC["A"]),
+            sel("B"), skip(1, "B", SRC["B"]),
+            unchanged("pack-1.tar"),
+            sel("C"), skip(2, "C", SRC["C"]),
+            unchanged("pack-2.tar"),
+            sel("D"), skip(3, "D", SRC["D"]),
+            sel("E"), skip(3, "E", SRC["E"]),
+            unchanged("pack-3.tar"),
+            {"event": "JOB_COMPLETED", "job_id": JOB, "selected": 5, "excluded": 0,
+             "packs": 3, "total_size": 9, "files_skipped_unchanged": 5,
+             "dest_state_files": 0},
+        ]
+>       assert r.events == expected
+E       AssertionError: assert [{'event': 'S...A', ...}, ...] == [{'event': 'S...e', ...}, ...]
+E         
+E         At index 4 diff: {'event': 'FILE_SELECTED', 'job_id': 'dummy-archive', 'path': 'A'} != {'event': 'PACK_LOADED', 'job_id': 'dummy-archive', 'name': 'pack-1.tar', 'files_total': 2, 'checksum': 'sha256:bd2e0962ba1cd82cc519699fac6707b999f8a4bb686b682a35c6e7f41b7e4502'}
+E         Right contains 3 more items, first extra item: {'event': 'PACK_SKIP_UNCHANGED', 'hash': 'sha256:3f79bb7b435b05321651daefd374cdc681dc06faa65e374e38337b88ca046dea', 'job_id': 'dummy-archive', 'pack_id': 3, ...}
+E         Use -v to get more diff
+
+tests/acceptance/test_pack_incremental.py:200: AssertionError
+_____________ test_all_unchanged_emits_no_created_or_packed_events _____________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-77u1ij_9/tmp/pytest-of-pierrec/pytest-0/test_all_unchanged_emits_no_cr0')
+
+    def test_all_unchanged_emits_no_created_or_packed_events(tmp_path):
+        mount, backup = setup(tmp_path)
+        write_packs(backup / JOB, initial_packs())
+        r = invoke(tmp_path, schedule(), mount, backup=backup)
+>       assert r.of("PACK_CREATED") == []
+E       AssertionError: assert [{'checksum':...-3.tar', ...}] == []
+E         
+E         Left contains 3 more items, first extra item: {'checksum': 'sha256:bd2e0962ba1cd82cc519699fac6707b999f8a4bb686b682a35c6e7f41b7e4502', 'event': 'PACK_CREATED', 'job_id': 'dummy-archive', 'name': 'pack-1.tar', ...}
+E         Use -v to get more diff
+
+tests/acceptance/test_pack_incremental.py:207: AssertionError
+_________________ test_some_changed_spec_example_full_sequence _________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-77u1ij_9/tmp/pytest-of-pierrec/pytest-0/test_some_changed_spec_example0')
+
+    def test_some_changed_spec_example_full_sequence(tmp_path):
+        mount, backup = setup(tmp_path)
+        old_a, old_c = b"AAA", b"CCCC"
+        raws = write_packs(backup / JOB, {
+            "pack-1.tar": [("A", old_a)],
+            "pack-2.tar": [("C", old_c)],
+            "pack-3.tar": [("D", SRC["D"]), ("E", SRC["E"])],
+        })
+        r = invoke(tmp_path, schedule(), mount, backup=backup)
+        check_compact(r)
+    
+        new1 = tar_bytes([("A", SRC["A"]), ("B", SRC["B"])])
+        new2 = tar_bytes([("C", SRC["C"])])
+    
+        def updated(name, size, new_raw, old_size):
+            return {"event": "PACK_UPDATED", "job_id": JOB, "name": name, "size": size,
+                    "checksum": sha(new_raw), "timestamp": NOW, "tar_size": len(new_raw),
+                    "old_size": old_size, "old_checksum": sha(raws[name])}
+    
+        expected = HEAD + [
+            loaded("pack-1.tar", raws["pack-1.tar"], 1),
+            loaded("pack-2.tar", raws["pack-2.tar"], 1),
+            loaded("pack-3.tar", raws["pack-3.tar"], 2),
+            sel("A"), packed(1, "A", SRC["A"]),
+            sel("B"), packed(1, "B", SRC["B"]),
+            sel("C"),
+            updated("pack-1.tar", 3, new1, 3),
+            packed(2, "C", SRC["C"]),
+            sel("D"),
+            updated("pack-2.tar", 2, new2, 4),
+            skip(3, "D", SRC["D"]),
+            sel("E"), skip(3, "E", SRC["E"]),
+            {"event": "PACK_UNCHANGED", "job_id": JOB, "name": "pack-3.tar",
+             "checksum": sha(raws["pack-3.tar"])},
+            {"event": "JOB_COMPLETED", "job_id": JOB, "selected": 5, "excluded": 0,
+             "packs": 3, "total_size": 9, "files_skipped_unchanged": 2,
+             "dest_state_files": 0},
+        ]
+>       assert r.events == expected
+E       AssertionError: assert [{'event': 'S...A', ...}, ...] == [{'event': 'S...e', ...}, ...]
+E         
+E         At index 4 diff: {'event': 'FILE_SELECTED', 'job_id': 'dummy-archive', 'path': 'A'} != {'event': 'PACK_LOADED', 'job_id': 'dummy-archive', 'name': 'pack-1.tar', 'files_total': 1, 'checksum': 'sha256:31e928320d907be1c70d426b6fb1beeff24cc1ecc8d6254f555e6559721745ae'}
+E         Right contains 3 more items, first extra item: {'event': 'PACK_SKIP_UNCHANGED', 'hash': 'sha256:3f79bb7b435b05321651daefd374cdc681dc06faa65e374e38337b88ca046dea', 'job_id': 'dummy-archive', 'pack_id': 3, ...}
+E         Use -v to get more diff
+
+tests/acceptance/test_pack_incremental.py:254: AssertionError
+_________________ test_updated_pack_fields_match_tar_contents __________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-77u1ij_9/tmp/pytest-of-pierrec/pytest-0/test_updated_pack_fields_match0')
+
+    def test_updated_pack_fields_match_tar_contents(tmp_path):
+        src = dict(SRC, B=b"XY")  # B changed content, same size
+        mount, backup = setup(tmp_path, src)
+        raws = write_packs(backup / JOB, initial_packs())
+        r = invoke(tmp_path, schedule(), mount, backup=backup)
+        check_compact(r)
+        ups = r.of("PACK_UPDATED")
+>       assert len(ups) == 1
+E       assert 0 == 1
+E        +  where 0 = len([])
+
+tests/acceptance/test_pack_incremental.py:264: AssertionError
+___________________ test_pack_with_removed_member_is_updated ___________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-77u1ij_9/tmp/pytest-of-pierrec/pytest-0/test_pack_with_removed_member_0')
+
+    def test_pack_with_removed_member_is_updated(tmp_path):
+        mount, backup = setup(tmp_path)
+        packs = initial_packs()
+        packs["pack-3.tar"] = [("D", SRC["D"]), ("E", SRC["E"]), ("Z", b"")]
+        raws = write_packs(backup / JOB, packs)
+        r = invoke(tmp_path, schedule(), mount, backup=backup)
+        ups = r.of("PACK_UPDATED")
+>       assert [e["name"] for e in ups] == ["pack-3.tar"]
+E       AssertionError: assert [] == ['pack-3.tar']
+E         
+E         Right contains one more item: 'pack-3.tar'
+E         Use -v to get more diff
+
+tests/acceptance/test_pack_incremental.py:286: AssertionError
+________________________ test_new_file_creates_new_pack ________________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-77u1ij_9/tmp/pytest-of-pierrec/pytest-0/test_new_file_creates_new_pack0')
+
+    def test_new_file_creates_new_pack(tmp_path):
+        src = dict(SRC, F=b"f")
+        mount, backup = setup(tmp_path, src)
+        write_packs(backup / JOB, initial_packs())
+        r = invoke(tmp_path, schedule(), mount, backup=backup)
+        check_compact(r)
+>       assert [e["name"] for e in r.of("PACK_UNCHANGED")] == [
+            "pack-1.tar", "pack-2.tar", "pack-3.tar"]
+E       AssertionError: assert [] == ['pack-1.tar'... 'pack-3.tar']
+E         
+E         Right contains 3 more items, first extra item: 'pack-1.tar'
+E         Use -v to get more diff
+
+tests/acceptance/test_pack_incremental.py:301: AssertionError
+_______________ test_max_pack_bytes_still_applies_when_updating ________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-77u1ij_9/tmp/pytest-of-pierrec/pytest-0/test_max_pack_bytes_still_appl0')
+
+    def test_max_pack_bytes_still_applies_when_updating(tmp_path):
+        mount, backup = setup(tmp_path)
+        write_packs(backup / JOB, initial_packs())
+        # Smaller limit: A(1) | B(2) | C(2) | D(3) | E(1) -> D+E=4 > 3
+        r = invoke(tmp_path, schedule(limit=3), mount, backup=backup)
+        check_compact(r)
+        per_file = {e["path"]: e["pack_id"]
+                    for e in r.of("FILE_PACKED") + r.of("PACK_SKIP_UNCHANGED")}
+        assert per_file == {"A": 1, "B": 1, "C": 2, "D": 3, "E": 4}
+        # A+B = 3 fits; pack-1 and pack-2 keep their contents.
+>       assert {e["name"] for e in r.of("PACK_UNCHANGED")} >= {"pack-1.tar", "pack-2.tar"}
+E       AssertionError: assert set() >= {'pack-1.tar', 'pack-2.tar'}
+E         
+E         Extra items in the right set:
+E         'pack-2.tar'
+E         'pack-1.tar'
+
+tests/acceptance/test_pack_incremental.py:327: AssertionError
+__________________ test_shrinking_limit_splits_existing_pack ___________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-77u1ij_9/tmp/pytest-of-pierrec/pytest-0/test_shrinking_limit_splits_ex0')
+
+    def test_shrinking_limit_splits_existing_pack(tmp_path):
+        mount, backup = setup(tmp_path)
+        raws = write_packs(backup / JOB, initial_packs())
+        # limit 2: A | B | C | D (oversized alone) | E
+        r = invoke(tmp_path, schedule(limit=2), mount, backup=backup)
+        per_file = {e["path"]: e["pack_id"]
+                    for e in r.of("FILE_PACKED") + r.of("PACK_SKIP_UNCHANGED")}
+        assert per_file == {"A": 1, "B": 2, "C": 3, "D": 4, "E": 5}
+>       p1 = next(e for e in r.of("PACK_UPDATED") if e["name"] == "pack-1.tar")
+E       StopIteration
+
+tests/acceptance/test_pack_incremental.py:345: StopIteration
+_______ test_pack_loaded_after_strategy_selected_with_tar_file_checksum ________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-77u1ij_9/tmp/pytest-of-pierrec/pytest-0/test_pack_loaded_after_strateg0')
+
+    def test_pack_loaded_after_strategy_selected_with_tar_file_checksum(tmp_path):
+        mount, backup = setup(tmp_path)
+        raws = write_packs(backup / JOB, initial_packs())
+        r = invoke(tmp_path, schedule(), mount, backup=backup)
+        kinds = [e["event"] for e in r.events]
+>       first_loaded = kinds.index("PACK_LOADED")
+E       ValueError: 'PACK_LOADED' is not in list
+
+tests/acceptance/test_pack_incremental.py:361: ValueError
+_______ test_packs_loaded_from_destination_subdirectory_only_for_own_job _______
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-77u1ij_9/tmp/pytest-of-pierrec/pytest-0/test_packs_loaded_from_destina0')
+
+    def test_packs_loaded_from_destination_subdirectory_only_for_own_job(tmp_path):
+        mount, backup = setup(tmp_path)
+        write_packs(backup / "store" / "other-job", initial_packs())
+        r = invoke(tmp_path, schedule(destination="backup://store"), mount, backup=backup)
+        assert r.of("PACK_LOADED") == []
+        assert len(r.of("PACK_CREATED")) == 3
+    
+        write_packs(backup / "store" / JOB, initial_packs())
+        r = invoke(tmp_path, schedule(destination="backup://store"), mount, backup=backup)
+>       assert len(r.of("PACK_LOADED")) == 3
+E       AssertionError: assert 0 == 3
+E        +  where 0 = len([])
+E        +    where [] = of('PACK_LOADED')
+E        +      where of = <conftest.Result object at 0x10673d2b0>.of
+
+tests/acceptance/test_pack_incremental.py:382: AssertionError
+__________________ test_incremental_pack_run_is_deterministic __________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-77u1ij_9/tmp/pytest-of-pierrec/pytest-0/test_incremental_pack_run_is_d0')
+
+    def test_incremental_pack_run_is_deterministic(tmp_path):
+        src = dict(SRC, C=b"zz")
+        mount, _ = setup(tmp_path, src)
+        # separate, identical destinations: a run may rewrite packs in place
+        write_packs(tmp_path / "bk1" / JOB, initial_packs())
+        write_packs(tmp_path / "bk2" / JOB, initial_packs())
+        r1 = invoke(tmp_path, schedule(), mount, backup=tmp_path / "bk1")
+        r2 = invoke(tmp_path, schedule(), mount, backup=tmp_path / "bk2")
+        assert r1.stdout == r2.stdout
+>       assert [e["name"] for e in r1.of("PACK_UPDATED")] == ["pack-2.tar"]
+E       AssertionError: assert [] == ['pack-2.tar']
+E         
+E         Right contains one more item: 'pack-2.tar'
+E         Use -v to get more diff
+
+tests/acceptance/test_pack_incremental.py:404: AssertionError
+- generated xml file: /var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-77u1ij_9/junit.xml -
+=========================== short test summary info ============================
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-77u1ij_9/ws/test_pack_incremental.py::test_all_unchanged_spec_example_full_sequence
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-77u1ij_9/ws/test_pack_incremental.py::test_all_unchanged_emits_no_created_or_packed_events
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-77u1ij_9/ws/test_pack_incremental.py::test_some_changed_spec_example_full_sequence
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-77u1ij_9/ws/test_pack_incremental.py::test_updated_pack_fields_match_tar_contents
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-77u1ij_9/ws/test_pack_incremental.py::test_pack_with_removed_member_is_updated
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-77u1ij_9/ws/test_pack_incremental.py::test_new_file_creates_new_pack
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-77u1ij_9/ws/test_pack_incremental.py::test_max_pack_bytes_still_applies_when_updating
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-77u1ij_9/ws/test_pack_incremental.py::test_shrinking_limit_splits_existing_pack
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-77u1ij_9/ws/test_pack_incremental.py::test_pack_loaded_after_strategy_selected_with_tar_file_checksum
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-77u1ij_9/ws/test_pack_incremental.py::test_packs_loaded_from_destination_subdirectory_only_for_own_job
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-77u1ij_9/ws/test_pack_incremental.py::test_incremental_pack_run_is_deterministic
+11 failed, 96 passed in 7.08s

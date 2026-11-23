@@ -1,0 +1,388 @@
+{
+  "agent_explanation": "I wrote the acceptance tests in `tests/acceptance/`, but I couldn't run them with pytest in this sandbox, so none of them has actually been executed yet. Two things blocked it:\n- **pytest couldn't be installed.** Downloads from PyPI failed TLS certificate checks through the proxy (error `OSStatus -26276`), with both pip and uv.\n- **Local port binding is blocked**, so the local HTTP server that the `sync` tests use as the source can't start. You can allow it with `sandbox.network.allowLocalBinding: true` in your settings.\n\nThe only check I could do was confirm that all three files compile. I then deleted the temporary `.venv` and bytecode cache so nothing outside `tests/acceptance/` changed.\n\n**Files**\n- `conftest.py`: runs `python mvault.py` as a subprocess (30 s timeout, no stdin) from a temporary folder. It also starts a small web server on `127.0.0.1` on a free port, which serves whatever payload or HTTP status a test sets.\n- `test_cli_init.py`, 6 tests:\n  - `--help` exits 0 and lists `init` and `sync`.\n  - Running with no subcommand exits non-zero and prints usage to stderr.\n  - `init` writes exactly the specified catalog.\n  - Running `init` on an existing folder (non-empty, empty, or an earlier vault) fails, names the vault, and leaves the folder untouched.\n- `test_cli_sync.py`:\n  - **Errors:** missing vault, folder with no catalog, unreadable catalog, unreachable source, and bad responses (not JSON, a missing category, HTTP 500, an array instead of an object). Each must fail and leave `catalog.json` and `catalog.bak` unchanged.\n  - **Malformed source entries:** 19 cases covering each missing field and wrong types. Each must fail and leave the vault untouched.\n  - **First sync:** entries land in the right category, the fixed fields are stored, all six tracked fields get one history entry, date-only dates become `T00:00:00`, timestamps use the specified format, and non-ASCII titles are kept.\n  - **Order:** newest `published` first, ties broken by smaller `id`, including entries added on a later sync.\n  - **Updates:**\n    - A sync with no changes leaves the catalog identical.\n    - Only changed fields get a new history entry.\n    - Several syncs in quick succession get strictly increasing timestamps.\n    - `likes` moving between `null` and numbers records a change each time.\n    - Removing an entry records `true`; bringing it back records `false`; entries are never deleted.\n  - **Backup:** `catalog.bak` is a byte-for-byte copy of the previous `catalog.json`, and it replaces any older `catalog.bak`.\n  - **Pre-written catalogs:** the current value is taken from the latest timestamp, not the first key in the file. If an existing key is in the future (`2099-\u2026`), the new entry's timestamp still lands after it.\n\n**Expected result against the current code:** the workspace has no `mvault.py` yet, so every test should fail because the file can't be opened, not for a test bug. That includes the no-subcommand test, since Python's \"can't open file\" message doesn't contain \"usage\". No test is already satisfied.\n\n**Judgement calls to check:**\n- The timestamp test only requires the sync time to be within about a day of now, because the spec doesn't say whether it's local time or UTC.\n- I didn't test whether an entry that stays absent over several syncs keeps getting `removed: true` entries, because the spec is ambiguous on that.",
+  "production_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 48 (10 failed for a behavioral reason, 0 passed, 38 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 0 (0 passed).\n- test_cli_init::test_help_lists_subcommands \u2014 failed (behavioral): AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file\n- test_cli_init::test_no_subcommand_prints_usage_to_stderr \u2014 failed (behavioral): assert 'usage' in \"/opt/homebrew/cellar/python@3.12/3.12.13_2/frameworks/python.framework/versions/3.12/resources/python.app/contents/ma...lders/bs/ddptzpt12jb2\n- test_cli_init::test_init_creates_vault_with_exact_catalog \u2014 failed (behavioral): AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file\n- test_cli_init::test_init_existing_directory_fails_without_modification \u2014 failed (behavioral): assert 'existing' in \"/opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/Ma...lders/bs/ddptzpt12\n- test_cli_init::test_init_existing_empty_directory_fails \u2014 failed (behavioral): assert 'emptyvault' in \"/opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/Ma...lders/bs/ddptzpt\n- test_cli_init::test_init_second_time_fails_and_keeps_catalog \u2014 failed (behavioral): assert 2 == 0\n- test_cli_sync::test_sync_nonexistent_vault \u2014 failed (behavioral): assert 'nosuchvault' in \"/opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/Ma...lders/bs/ddptzp\n- test_cli_sync::test_sync_directory_without_catalog_is_invalid \u2014 failed (behavioral): assert 'brokenvault' in \"/opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/Ma...lders/bs/ddptzp\n- test_cli_sync::test_sync_vault_with_garbage_catalog_is_invalid \u2014 failed (behavioral): assert 'garbagevault' in \"/opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/Ma...lders/bs/ddptz\n- test_cli_sync::test_sync_unreachable_source_fails_and_leaves_vault \u2014 failed (behavioral): assert 2 == 0\n- test_cli_sync::test_sync_bad_source_response_fails_and_leaves_vault[non-json] \u2014 error (setup): failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/P\n- test_cli_sync::test_sync_bad_source_response_fails_and_leaves_vault[missing-category] \u2014 error (setup): failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/P\n- test_cli_sync::test_sync_bad_source_response_fails_and_leaves_vault[http-500] \u2014 error (setup): failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/P\n- test_cli_sync::test_sync_bad_source_response_fails_and_leaves_vault[not-object] \u2014 error (setup): failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/P\n- test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[missing-id] \u2014 error (setup): failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/P\n- test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[missing-published] \u2014 error (setup): failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/P\n- test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[missing-width] \u2014 error (setup): failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/P\n- test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[missing-height] \u2014 error (setup): failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/P\n- test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[missing-title] \u2014 error (setup): failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/P\n- test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[missing-description] \u2014 error (setup): failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/P\n- test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[missing-views] \u2014 error (setup): failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/P\n- test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[missing-likes] \u2014 error (setup): failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/P\n- test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[missing-preview] \u2014 error (setup): failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/P\n- test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[id-int] \u2014 error (setup): failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/P\n- test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[width-str] \u2014 error (setup): failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/P\n- test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[height-null] \u2014 error (setup): failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/P\n- test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[title-int] \u2014 error (setup): failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/P\n- test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[description-null] \u2014 error (setup): failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/P\n- test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[views-str] \u2014 error (setup): failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/P\n- test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[views-null] \u2014 error (setup): failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/P\n- test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[likes-str] \u2014 error (setup): failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/P\n- test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[preview-null] \u2014 error (setup): failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/P\n- test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[published-int] \u2014 error (setup): failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/P\n- test_cli_sync::test_sync_malformed_entry_after_prior_sync_leaves_vault \u2014 error (setup): failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/P\n- test_cli_sync::test_first_sync_creates_entries_with_full_history \u2014 error (setup): failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/P\n- test_cli_sync::test_sync_timestamp_reflects_execution_time \u2014 error (setup): failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/P\n- test_cli_sync::test_entries_sorted_by_published_desc_then_id \u2014 error (setup): failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/P\n- ... 11 more",
+  "run": {
+    "deps_installed": null,
+    "detail": null,
+    "duration_seconds": 20.633051624987274,
+    "exit_code": 1,
+    "finished_tests": 48,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_cli_init::test_help_lists_subcommands",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_init::test_no_subcommand_prints_usage_to_stderr",
+        "kind": "behavioral",
+        "message": "assert 'usage' in \"/opt/homebrew/cellar/python@3.12/3.12.13_2/frameworks/python.framework/versions/3.12/resources/python.app/contents/ma...lders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/t/scb-acceptance-f06yoluf/ws/mvault.py': [errno 2] no such file or directory\\n\"\n +  where \"/opt/homebrew/cellar/python@3.",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_init::test_init_creates_vault_with_exact_catalog",
+        "kind": "behavioral",
+        "message": "AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such file or directory\n  \nass",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_init::test_init_existing_directory_fails_without_modification",
+        "kind": "behavioral",
+        "message": "assert 'existing' in \"/opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/Ma...lders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such file or directory\\n\"\n +  where \"/opt/homebrew/Cellar/python",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_init::test_init_existing_empty_directory_fails",
+        "kind": "behavioral",
+        "message": "assert 'emptyvault' in \"/opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/Ma...lders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such file or directory\\n\"\n +  where \"/opt/homebrew/Cellar/pyth",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_init::test_init_second_time_fails_and_keeps_catalog",
+        "kind": "behavioral",
+        "message": "assert 2 == 0\n +  where 2 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/venv/bin/pyth...ders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such file or directory\\n\").returncode\n +    where Complete",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_sync::test_sync_nonexistent_vault",
+        "kind": "behavioral",
+        "message": "assert 'nosuchvault' in \"/opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/Ma...lders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such file or directory\\n\"\n +  where \"/opt/homebrew/Cellar/pyt",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_sync::test_sync_directory_without_catalog_is_invalid",
+        "kind": "behavioral",
+        "message": "assert 'brokenvault' in \"/opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/Ma...lders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such file or directory\\n\"\n +  where \"/opt/homebrew/Cellar/pyt",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_sync::test_sync_vault_with_garbage_catalog_is_invalid",
+        "kind": "behavioral",
+        "message": "assert 'garbagevault' in \"/opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/Ma...lders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such file or directory\\n\"\n +  where \"/opt/homebrew/Cellar/py",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_sync::test_sync_unreachable_source_fails_and_leaves_vault",
+        "kind": "behavioral",
+        "message": "assert 2 == 0\n +  where 2 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/venv/bin/pyth...ders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such file or directory\\n\").returncode\n +    where Complete",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_sync::test_sync_bad_source_response_fails_and_leaves_vault[non-json]",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such fi",
+        "outcome": "error"
+      },
+      {
+        "id": "test_cli_sync::test_sync_bad_source_response_fails_and_leaves_vault[missing-category]",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such fi",
+        "outcome": "error"
+      },
+      {
+        "id": "test_cli_sync::test_sync_bad_source_response_fails_and_leaves_vault[http-500]",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such fi",
+        "outcome": "error"
+      },
+      {
+        "id": "test_cli_sync::test_sync_bad_source_response_fails_and_leaves_vault[not-object]",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such fi",
+        "outcome": "error"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[missing-id]",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such fi",
+        "outcome": "error"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[missing-published]",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such fi",
+        "outcome": "error"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[missing-width]",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such fi",
+        "outcome": "error"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[missing-height]",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such fi",
+        "outcome": "error"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[missing-title]",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such fi",
+        "outcome": "error"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[missing-description]",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such fi",
+        "outcome": "error"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[missing-views]",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such fi",
+        "outcome": "error"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[missing-likes]",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such fi",
+        "outcome": "error"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[missing-preview]",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such fi",
+        "outcome": "error"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[id-int]",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such fi",
+        "outcome": "error"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[width-str]",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such fi",
+        "outcome": "error"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[height-null]",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such fi",
+        "outcome": "error"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[title-int]",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such fi",
+        "outcome": "error"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[description-null]",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such fi",
+        "outcome": "error"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[views-str]",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such fi",
+        "outcome": "error"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[views-null]",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such fi",
+        "outcome": "error"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[likes-str]",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such fi",
+        "outcome": "error"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[preview-null]",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such fi",
+        "outcome": "error"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[published-int]",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such fi",
+        "outcome": "error"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_entry_after_prior_sync_leaves_vault",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such fi",
+        "outcome": "error"
+      },
+      {
+        "id": "test_cli_sync::test_first_sync_creates_entries_with_full_history",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such fi",
+        "outcome": "error"
+      },
+      {
+        "id": "test_cli_sync::test_sync_timestamp_reflects_execution_time",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such fi",
+        "outcome": "error"
+      },
+      {
+        "id": "test_cli_sync::test_entries_sorted_by_published_desc_then_id",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such fi",
+        "outcome": "error"
+      },
+      {
+        "id": "test_cli_sync::test_new_entries_added_in_order_on_later_sync",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such fi",
+        "outcome": "error"
+      },
+      {
+        "id": "test_cli_sync::test_unchanged_sync_adds_no_history",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such fi",
+        "outcome": "error"
+      },
+      {
+        "id": "test_cli_sync::test_changed_fields_get_new_history_entries",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such fi",
+        "outcome": "error"
+      },
+      {
+        "id": "test_cli_sync::test_rapid_successive_changes_have_strictly_increasing_timestamps",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such fi",
+        "outcome": "error"
+      },
+      {
+        "id": "test_cli_sync::test_likes_null_transitions",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such fi",
+        "outcome": "error"
+      },
+      {
+        "id": "test_cli_sync::test_removed_and_restored_entries",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such fi",
+        "outcome": "error"
+      },
+      {
+        "id": "test_cli_sync::test_all_entries_removed_when_source_empty",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such fi",
+        "outcome": "error"
+      },
+      {
+        "id": "test_cli_sync::test_backup_is_copy_of_previous_catalog",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such fi",
+        "outcome": "error"
+      },
+      {
+        "id": "test_cli_sync::test_backup_overwrites_existing_bak",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such fi",
+        "outcome": "error"
+      },
+      {
+        "id": "test_cli_sync::test_current_value_is_chronologically_latest_key",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such fi",
+        "outcome": "error"
+      },
+      {
+        "id": "test_cli_sync::test_new_history_key_advances_past_non_newer_existing_key",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: /opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python: can't open file '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f06yoluf/ws/mvault.py': [Errno 2] No such fi",
+        "outcome": "error"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/conftest.py",
+      "tests/acceptance/test_cli_init.py",
+      "tests/acceptance/test_cli_sync.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 0,
+    "existing_tests": 0,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 10,
+    "new_passed": 0,
+    "new_skipped": 0,
+    "new_structural_or_setup": 38,
+    "new_test_ids": [
+      "test_cli_init::test_help_lists_subcommands",
+      "test_cli_init::test_init_creates_vault_with_exact_catalog",
+      "test_cli_init::test_init_existing_directory_fails_without_modification",
+      "test_cli_init::test_init_existing_empty_directory_fails",
+      "test_cli_init::test_init_second_time_fails_and_keeps_catalog",
+      "test_cli_init::test_no_subcommand_prints_usage_to_stderr",
+      "test_cli_sync::test_all_entries_removed_when_source_empty",
+      "test_cli_sync::test_backup_is_copy_of_previous_catalog",
+      "test_cli_sync::test_backup_overwrites_existing_bak",
+      "test_cli_sync::test_changed_fields_get_new_history_entries",
+      "test_cli_sync::test_current_value_is_chronologically_latest_key",
+      "test_cli_sync::test_entries_sorted_by_published_desc_then_id",
+      "test_cli_sync::test_first_sync_creates_entries_with_full_history",
+      "test_cli_sync::test_likes_null_transitions",
+      "test_cli_sync::test_new_entries_added_in_order_on_later_sync",
+      "test_cli_sync::test_new_history_key_advances_past_non_newer_existing_key",
+      "test_cli_sync::test_rapid_successive_changes_have_strictly_increasing_timestamps",
+      "test_cli_sync::test_removed_and_restored_entries",
+      "test_cli_sync::test_sync_bad_source_response_fails_and_leaves_vault[http-500]",
+      "test_cli_sync::test_sync_bad_source_response_fails_and_leaves_vault[missing-category]",
+      "test_cli_sync::test_sync_bad_source_response_fails_and_leaves_vault[non-json]",
+      "test_cli_sync::test_sync_bad_source_response_fails_and_leaves_vault[not-object]",
+      "test_cli_sync::test_sync_directory_without_catalog_is_invalid",
+      "test_cli_sync::test_sync_malformed_entry_after_prior_sync_leaves_vault",
+      "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[description-null]",
+      "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[height-null]",
+      "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[id-int]",
+      "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[likes-str]",
+      "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[missing-description]",
+      "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[missing-height]",
+      "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[missing-id]",
+      "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[missing-likes]",
+      "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[missing-preview]",
+      "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[missing-published]",
+      "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[missing-title]",
+      "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[missing-views]",
+      "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[missing-width]",
+      "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[preview-null]",
+      "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[published-int]",
+      "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[title-int]",
+      "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[views-null]",
+      "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[views-str]",
+      "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[width-str]",
+      "test_cli_sync::test_sync_nonexistent_vault",
+      "test_cli_sync::test_sync_timestamp_reflects_execution_time",
+      "test_cli_sync::test_sync_unreachable_source_fails_and_leaves_vault",
+      "test_cli_sync::test_sync_vault_with_garbage_catalog_is_invalid",
+      "test_cli_sync::test_unchanged_sync_adds_no_history"
+    ],
+    "new_tests": 48,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

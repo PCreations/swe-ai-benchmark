@@ -1,0 +1,886 @@
+{
+  "agent_explanation": "I wrote 15 acceptance tests in `tests/acceptance/test_profit.py`, but I couldn't run any of them, or the earlier suite. The sandbox blocks binding to a local port, so the `server` fixture fails with `PermissionError: [Errno 1] Operation not permitted` before the server starts. All 136 tests in the suite error that way, and that says nothing about the code. I only confirmed the new file loads and its 15 tests are picked up (`--collect-only`). If you want me to run them here, you'd need to set `sandbox.network.allowLocalBinding: true` in your settings.\n\n**What should happen against the current code:** each new test should fail for the right reason. The router in `market_tools.py` sends any unknown path to its `404 NOT_FOUND` branch (line 1247). That covers `/v1/volumes` and all three `/v1/profit/*` routes, so each test's first `status == 200` check would fail. None of the new behaviour exists yet. I worked this out from the code; I haven't seen it run.\n\n**What the tests check** (all fixtures are hand-built; the material yields came straight from the SDE files):\n- **`/v1/volumes`:** a 5-row upload returns `{\"status\": \"VOLUME_UPDATED\", \"count\": 5}`.\n- **`/v1/profit/reprocess`:** uses Radio S (sold as Pyerite) and Radio M (sold as Mexallon) at 0.5 scrap efficiency. It checks:\n  - quantity, cost, value, profit and `max_price` for each item, plus the totals;\n  - stopping at sell orders priced too high to profit;\n  - sorting by `profit` vs `roi`, and the `k` limit;\n  - tax applied to both sides: 4000\u00d70.9 \u2212 950\u00d71.1 = 2555;\n  - not buying more than the buy orders can absorb;\n  - ore (Veldspar) never being suggested;\n  - an empty list when nothing is profitable.\n- **`/v1/profit/haul`:** buys 1000 Tritanium in a Perimeter station one jump from Jita. It checks:\n  - the 4-significant-digit undercut: Jita's lowest sell of 12,000 becomes 11,990;\n  - sell competition counts of 1 / 2 / 3 for 5 minutes / 1 hour / 1 day, measured from the latest order's time;\n  - the capacity limit (5 m\u00b3 gives 500 units);\n  - `max_jumps=0` and a high `daily_value` both producing no purchases.\n- **`/v1/profit/trade`:** checks:\n  - buy and sell prices of 10,010 and 12,990;\n  - competition counts, including a 60-minute window;\n  - 30-day history with missing days counted as zero: 15 traded days of 20,000 give an average of 10,000 units and 120M a day;\n  - profit per unit (`ppu`) of 2980, and `daily_profit` matching the given formula;\n  - excluding items with a thin margin, no buy orders, too much competition or too little volume;\n  - sorting by `ppu` with `k=1`.\n\n**Readings of an unclear spec that the tests depend on:**\n- Sales tax is a fraction (`0.04`), and profit = revenue\u00d7(1\u2212tax) \u2212 cost\u00d7(1+tax).\n- The 30-day history window ends at the latest date in the uploaded file.\n- A haul buys every profitable unit that fits in the hold; it isn't capped by daily sales.\n- Trade `ppu` is sell price minus buy price.\n\nWhere the spec was too vague (trade margin formula, `roi` units, haul profit including shipping), the tests only check bounds or ordering, not exact values. I didn't write tests for the sort tiebreaker or for a second price upload overwriting the effective timestamp.",
+  "production_sha256": "f79b0639fc92bf8b36c35565702d1ab7a8dc5a686c12dd5bdd8707f6f418750d",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 15 (15 failed for a behavioral reason, 0 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 121 (121 passed).\n- test_profit::test_volume_upload_reports_row_count \u2014 failed (behavioral): AssertionError: {'details': 'No route for POST /v1/volumes', 'error': 'NOT_FOUND'}\n- test_profit::test_profit_reprocess_items_and_totals \u2014 failed (behavioral): AssertionError: {'details': 'No route for POST /v1/profit/reprocess', 'error': 'NOT_FOUND'}\n- test_profit::test_profit_reprocess_sorting_and_k \u2014 failed (behavioral): AssertionError: {'details': 'No route for POST /v1/profit/reprocess', 'error': 'NOT_FOUND'}\n- test_profit::test_profit_reprocess_applies_sales_tax_on_buy_and_sell \u2014 failed (behavioral): AssertionError: {'details': 'No route for POST /v1/profit/reprocess', 'error': 'NOT_FOUND'}\n- test_profit::test_profit_reprocess_respects_buy_order_volume \u2014 failed (behavioral): AssertionError: {'details': 'No route for POST /v1/profit/reprocess', 'error': 'NOT_FOUND'}\n- test_profit::test_profit_reprocess_ignores_non_scrap \u2014 failed (behavioral): AssertionError: {'details': 'No route for POST /v1/profit/reprocess', 'error': 'NOT_FOUND'}\n- test_profit::test_profit_reprocess_nothing_profitable \u2014 failed (behavioral): AssertionError: {'details': 'No route for POST /v1/profit/reprocess', 'error': 'NOT_FOUND'}\n- test_profit::test_haul_buys_nearby_and_undercuts_hub \u2014 failed (behavioral): assert 404 == 200\n- test_profit::test_haul_sell_competition_windows \u2014 failed (behavioral): assert 404 == 200\n- test_profit::test_haul_respects_capacity \u2014 failed (behavioral): assert 404 == 200\n- test_profit::test_haul_respects_max_jumps \u2014 failed (behavioral): assert 404 == 200\n- test_profit::test_haul_respects_daily_value \u2014 failed (behavioral): assert 404 == 200\n- test_profit::test_trade_filters_and_reports_item \u2014 failed (behavioral): assert 404 == 200\n- test_profit::test_trade_competition_window \u2014 failed (behavioral): assert 404 == 200\n- test_profit::test_trade_sorting_and_k \u2014 failed (behavioral): assert 404 == 200",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 168.62564204167575,
+    "exit_code": 1,
+    "finished_tests": 136,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_compress::test_single_ore_full_response",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_compress::test_hub_names_are_case_insensitive",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_compress::test_worked_example_scale",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_compress::test_respects_order_volumes_across_price_levels",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_compress::test_purchases_split_across_hubs",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_compress::test_unselected_hub_orders_are_ignored",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_compress::test_infeasible_when_volume_insufficient",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_compress::test_picks_cheapest_variant",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_compress::test_disabled_variant_is_not_used",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_compress::test_shipping_cost_drives_choice",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_compress::test_scrap_and_minerals_are_not_candidates",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_compress::test_gas_uses_gas_efficiency",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_compress::test_value_fields_and_byproduct_yields",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_compress::test_unknown_materials",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_compress::test_no_candidates",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_compress::test_combines_ores_for_multiple_targets",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_prices_upload_returns_count",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_prices_upload_with_market_and_mode_params",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_prices_missing_column_is_invalid_format",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_prices_extra_column_is_invalid_format",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_prices_not_gzip_is_400",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_prices_replace_mode_discards_previous_orders",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_prices_append_mode_upserts_newer_issued",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_prices_append_mode_keeps_newer_existing_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_prices_location_id_filter",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_stations_upload_returns_count",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_stations_missing_column_is_invalid_format",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_stations_not_gzip_is_400",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_region_overview",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_region_other_region",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_region_with_type_ids",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_region_hubs",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_region_hubs_limited",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_region_unknown_is_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_region_unknown_type_ids_is_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_type_detail",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_type_detail_spec_example_buy_5pct",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_type_detail_unknown_type_is_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_type_detail_unknown_region_is_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_hub_compare",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_hub_compare_only_jita_keys",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_hub_compare_no_data_is_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_profit::test_volume_upload_reports_row_count",
+        "kind": "behavioral",
+        "message": "AssertionError: {'details': 'No route for POST /v1/volumes', 'error': 'NOT_FOUND'}\nassert 404 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_profit::test_profit_reprocess_items_and_totals",
+        "kind": "behavioral",
+        "message": "AssertionError: {'details': 'No route for POST /v1/profit/reprocess', 'error': 'NOT_FOUND'}\nassert 404 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_profit::test_profit_reprocess_sorting_and_k",
+        "kind": "behavioral",
+        "message": "AssertionError: {'details': 'No route for POST /v1/profit/reprocess', 'error': 'NOT_FOUND'}\nassert 404 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_profit::test_profit_reprocess_applies_sales_tax_on_buy_and_sell",
+        "kind": "behavioral",
+        "message": "AssertionError: {'details': 'No route for POST /v1/profit/reprocess', 'error': 'NOT_FOUND'}\nassert 404 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_profit::test_profit_reprocess_respects_buy_order_volume",
+        "kind": "behavioral",
+        "message": "AssertionError: {'details': 'No route for POST /v1/profit/reprocess', 'error': 'NOT_FOUND'}\nassert 404 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_profit::test_profit_reprocess_ignores_non_scrap",
+        "kind": "behavioral",
+        "message": "AssertionError: {'details': 'No route for POST /v1/profit/reprocess', 'error': 'NOT_FOUND'}\nassert 404 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_profit::test_profit_reprocess_nothing_profitable",
+        "kind": "behavioral",
+        "message": "AssertionError: {'details': 'No route for POST /v1/profit/reprocess', 'error': 'NOT_FOUND'}\nassert 404 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_profit::test_haul_buys_nearby_and_undercuts_hub",
+        "kind": "behavioral",
+        "message": "assert 404 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_profit::test_haul_sell_competition_windows",
+        "kind": "behavioral",
+        "message": "assert 404 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_profit::test_haul_respects_capacity",
+        "kind": "behavioral",
+        "message": "assert 404 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_profit::test_haul_respects_max_jumps",
+        "kind": "behavioral",
+        "message": "assert 404 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_profit::test_haul_respects_daily_value",
+        "kind": "behavioral",
+        "message": "assert 404 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_profit::test_trade_filters_and_reports_item",
+        "kind": "behavioral",
+        "message": "assert 404 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_profit::test_trade_competition_window",
+        "kind": "behavioral",
+        "message": "assert 404 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_profit::test_trade_sorting_and_k",
+        "kind": "behavioral",
+        "message": "assert 404 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_qa_cp3_round1::test_yield_is_sum_of_per_item_floors_and_meets_target[1486]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round1::test_yield_is_sum_of_per_item_floors_and_meets_target[1485]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round1::test_yield_is_sum_of_per_item_floors_and_meets_target[5000]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round1::test_tight_mix_reports_per_item_floor_yield",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round1::test_raw_ship_includes_collateral_tax_on_material_value[0.01]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round1::test_raw_ship_includes_collateral_tax_on_material_value[0.05]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round1::test_raw_ship_without_tax_is_volume_only",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round1::test_reprocess_without_market_prices_from_all_loaded_orders[payload0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round1::test_reprocess_without_market_prices_from_all_loaded_orders[payload1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round2::test_named_hub_without_orders_falls_back_to_loaded_orders[payload0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round2::test_named_hub_without_orders_falls_back_to_loaded_orders[payload1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round2::test_named_hub_without_orders_falls_back_to_hub_with_data",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round2::test_named_hub_with_nothing_loaded_still_null",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round2::test_5pct_depth_uses_all_loaded_orders_best_prices_stay_hub",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round2::test_5pct_pooled_depth_with_market_omitted",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round3::test_chunked_price_upload_is_accepted",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round3::test_reprocess_priced_after_chunked_upload[payload0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round3::test_reprocess_priced_after_chunked_upload[payload1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round3::test_chunked_upload_then_regular_request_on_server",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round3::test_reprocess_5pct_depth_counts_outlier_volume",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round3::test_reprocess_5pct_buy_below_best_with_lowball_orders",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_region_overview_excludes_outliers_vs_region_best_prices",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_region_hubs_exclude_outliers_vs_region_best_prices",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_region_type_ids_counts_exclude_outliers",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_type_detail_thresholds_from_region_best_prices",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_type_detail_total_value_in_billions",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_hub_compare_ignores_non_hub_orders_in_market_book",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round2_pricing::test_market_omitted_priced_when_data_only_at_non_jita_hub",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round2_pricing::test_market_omitted_with_drill_down_priced_from_hub_with_data",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round2_pricing::test_market_null_priced_when_data_only_at_non_jita_hub",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round2_pricing::test_5pct_uses_pooled_depth_not_hub_station",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round2_pricing::test_5pct_matches_hub_compare_hub_prices",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round2_reprocess::test_market_null_still_priced_with_loaded_data",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round2_reprocess::test_market_null_with_drill_down_and_efficiency_priced",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round2_reprocess::test_5pct_goes_deeper_than_hub_station_top_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round3_hub_system::test_market_omitted_priced_from_hub_system_orders",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round3_hub_system::test_market_null_drill_down_priced_from_hub_system_orders",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round3_hub_system::test_market_jita_priced_from_hub_system_orders",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round3_hub_system::test_market_amarr_priced_from_amarr_system_orders",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round3_hub_system::test_orders_outside_hub_system_still_price_as_fallback",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round3_hub_system::test_5pct_depth_uses_all_loaded_orders",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_radio_s_at_half_scrap",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_response_shape_and_null_prices_without_market_data",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_rounding_happens_after_aggregating_portions",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_default_efficiencies_and_ore_portion_leftovers",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_default_scrap_efficiency_is_55_percent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_less_than_one_portion_is_returned_unchanged",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_compressed_ore_uses_ore_efficiency",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_ice_uses_ore_efficiency",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_compressed_gas_uses_gas_efficiency",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_ships_use_scrap_efficiency_and_packaged_volume",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_non_reprocessable_item_passes_through",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_materials_rounding_to_zero_are_omitted",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_without_drill_down_components_are_kept",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_drill_down_reprocesses_outputs",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_unknown_items_404_sorted",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_non_positive_quantity_rejected[0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_non_positive_quantity_rejected[-5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_bad_api_key_401",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_config_empty_returns_key",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_config_full_returns_key",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_config_nulls_allowed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_config_invalid_enum_404[payload0-type]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_config_invalid_enum_404[payload1-rig]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_config_invalid_enum_404[payload2-security]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_config_invalid_enum_404[payload3-implant]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_default_config_key_gives_50_percent_ore",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_default_config_key_gives_50_percent_scrap",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_max_config_ore_yield_with_processing_skill",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_ore_yield_without_matching_processing_skill",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_mixed_config_ore_yield",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_ice_yield_uses_ice_processing_skill",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_scrap_ignores_structure_and_uses_scrapmetal_skill",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_scrap_with_structure_but_no_scrap_skill_is_50",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_api_key_drill_down_uses_config_yields",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_api_key_is_reusable",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_prices_use_hub_prices",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_market_null_with_data_uses_jita",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_market_without_data_gives_null_prices",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/.pytest_cache/.gitignore",
+      "tests/acceptance/.pytest_cache/CACHEDIR.TAG",
+      "tests/acceptance/.pytest_cache/README.md",
+      "tests/acceptance/.pytest_cache/v/cache/lastfailed",
+      "tests/acceptance/.pytest_cache/v/cache/nodeids",
+      "tests/acceptance/test_profit.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 121,
+    "existing_tests": 121,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 15,
+    "new_passed": 0,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_profit::test_haul_buys_nearby_and_undercuts_hub",
+      "test_profit::test_haul_respects_capacity",
+      "test_profit::test_haul_respects_daily_value",
+      "test_profit::test_haul_respects_max_jumps",
+      "test_profit::test_haul_sell_competition_windows",
+      "test_profit::test_profit_reprocess_applies_sales_tax_on_buy_and_sell",
+      "test_profit::test_profit_reprocess_ignores_non_scrap",
+      "test_profit::test_profit_reprocess_items_and_totals",
+      "test_profit::test_profit_reprocess_nothing_profitable",
+      "test_profit::test_profit_reprocess_respects_buy_order_volume",
+      "test_profit::test_profit_reprocess_sorting_and_k",
+      "test_profit::test_trade_competition_window",
+      "test_profit::test_trade_filters_and_reports_item",
+      "test_profit::test_trade_sorting_and_k",
+      "test_profit::test_volume_upload_reports_row_count"
+    ],
+    "new_tests": 15,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

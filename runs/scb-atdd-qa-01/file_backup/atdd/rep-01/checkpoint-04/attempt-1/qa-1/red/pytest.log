@@ -1,0 +1,177 @@
+........................................................................ [ 59%]
+...F.....................FFFFF...................                        [100%]
+=================================== FAILURES ===================================
+___________________________ test_spec_all_unchanged ____________________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-xm7yr74s/tmp/pytest-of-pierrec/pytest-0/test_spec_all_unchanged0')
+
+    def test_spec_all_unchanged(tmp_path):
+        mount = make_tree(tmp_path / "files", SRC)
+        backup = tmp_path / "backups"
+        raws = write_packs(backup / JID, [[(p, SRC[p]) for p in g] for g in LAYOUT])
+        evs = run(tmp_path, sched(), mount, backup)
+    
+        assert evs[:7] == [
+            {"event": "SCHEDULE_PARSED", "timezone": "UTC", "jobs_total": 1},
+            {"event": "JOB_ELIGIBLE", "job_id": JID, "kind": "daily", "now_local": NOW},
+            {"event": "JOB_STARTED", "job_id": JID, "exclude_count": 0},
+            {"event": "STRATEGY_SELECTED", "job_id": JID, "kind": "pack"},
+            loaded("pack-1.tar", raws[0], 2),
+            loaded("pack-2.tar", raws[1], 1),
+            loaded("pack-3.tar", raws[2], 2),
+        ]
+        assert evs[-1] == {"event": "JOB_COMPLETED", "job_id": JID, "selected": 5, "excluded": 0,
+                           "packs": 3, "total_size": 9, "files_skipped_unchanged": 5,
+                           "dest_state_files": 0}
+        assert of(evs, "FILE_PACKED") == []
+        assert of(evs, "PACK_CREATED") == []
+        assert of(evs, "PACK_UPDATED") == []
+        assert of(evs, "PACK_SKIP_UNCHANGED") == [
+            skip(1, "A", SRC["A"]), skip(1, "B", SRC["B"]), skip(2, "C", SRC["C"]),
+            skip(3, "D", SRC["D"]), skip(3, "E", SRC["E"])]
+        assert of(evs, "PACK_UNCHANGED") == [
+            {"event": "PACK_UNCHANGED", "job_id": JID, "name": f"pack-{i}.tar", "checksum": sha(r)}
+            for i, r in enumerate(raws, 1)]
+        # QA round 1 (no_changes): a pack is closed only when the next selected
+        # file does not fit, i.e. PACK_UNCHANGED comes after that file's
+        # FILE_SELECTED (same timing as PACK_UPDATED/PACK_CREATED).
+>       assert at(evs, "FILE_SELECTED", path="C") + 1 == at(evs, "PACK_UNCHANGED", name="pack-1.tar")
+E       AssertionError: assert (12 + 1) == 11
+E        +  where 12 = at([{'event': 'SCHEDULE_PARSED', 'jobs_total': 1, 'timezone': 'UTC'}, {'event': 'JOB_ELIGIBLE', 'job_id': 'dummy-archive'...e91ba953e4f3ce728e34df7fdfd717c36624a', 'event': 'PACK_LOADED', 'files_total': 1, 'job_id': 'dummy-archive', ...}, ...], 'FILE_SELECTED', path='C')
+E        +  and   11 = at([{'event': 'SCHEDULE_PARSED', 'jobs_total': 1, 'timezone': 'UTC'}, {'event': 'JOB_ELIGIBLE', 'job_id': 'dummy-archive'...e91ba953e4f3ce728e34df7fdfd717c36624a', 'event': 'PACK_LOADED', 'files_total': 1, 'job_id': 'dummy-archive', ...}, ...], 'PACK_UNCHANGED', name='pack-1.tar')
+
+tests/acceptance/test_checkpoint4.py:159: AssertionError
+________________________ test_no_changes_full_sequence _________________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-xm7yr74s/tmp/pytest-of-pierrec/pytest-0/test_no_changes_full_sequence0')
+
+    def test_no_changes_full_sequence(tmp_path):
+        jid = "dummy-archive"
+        mount = make_tree(tmp_path / "files", SRC)
+        backup = tmp_path / "backups"
+        raws = write_packs(backup / jid, [[("A", SRC["A"]), ("B", SRC["B"])],
+                                          [("C", SRC["C"])],
+                                          [("D", SRC["D"]), ("E", SRC["E"])]])
+        evs = run(tmp_path, sched(jid), mount, backup)
+>       assert evs == head(jid, 0) + [
+            loaded(jid, 1, raws[0], 2), loaded(jid, 2, raws[1], 1), loaded(jid, 3, raws[2], 2),
+            sel(jid, "A"), skip(jid, 1, "A", SRC["A"]),
+            sel(jid, "B"), skip(jid, 1, "B", SRC["B"]),
+            sel(jid, "C"), unchanged(jid, 1, raws[0]), skip(jid, 2, "C", SRC["C"]),
+            sel(jid, "D"), unchanged(jid, 2, raws[1]), skip(jid, 3, "D", SRC["D"]),
+            sel(jid, "E"), skip(jid, 3, "E", SRC["E"]),
+            unchanged(jid, 3, raws[2]),
+            {"event": "JOB_COMPLETED", "job_id": jid, "selected": 5, "excluded": 0,
+             "packs": 3, "total_size": 9, "files_skipped_unchanged": 5, "dest_state_files": 0},
+        ]
+E       AssertionError: assert [{'event': 'S...e', ...}, ...] == [{'event': 'S...e', ...}, ...]
+E         
+E         At index 11 diff: {'event': 'PACK_UNCHANGED', 'job_id': 'dummy-archive', 'name': 'pack-1.tar', 'checksum': 'sha256:bd2e0962ba1cd82cc519699fac6707b999f8a4bb686b682a35c6e7f41b7e4502'} != {'event': 'FILE_SELECTED', 'job_id': 'dummy-archive', 'path': 'C'}
+E         Use -v to get more diff
+
+tests/acceptance/test_cp4_qa_round1.py:154: AssertionError
+_____________ test_no_changes_mixed_with_updated_pack_same_timing ______________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-xm7yr74s/tmp/pytest-of-pierrec/pytest-0/test_no_changes_mixed_with_upd0')
+
+    def test_no_changes_mixed_with_updated_pack_same_timing(tmp_path):
+        # pack-1 unchanged, pack-2 updated: both are closed by the next FILE_SELECTED.
+        jid = "dummy-archive"
+        mount = make_tree(tmp_path / "files", SRC)
+        backup = tmp_path / "backups"
+        raws = write_packs(backup / jid, [[("A", SRC["A"]), ("B", SRC["B"])],
+                                          [("C", b"CCCC")],
+                                          [("D", SRC["D"]), ("E", SRC["E"])]])
+        evs = run(tmp_path, sched(jid), mount, backup)
+>       assert evs[4:] == [
+            loaded(jid, 1, raws[0], 2), loaded(jid, 2, raws[1], 1), loaded(jid, 3, raws[2], 2),
+            sel(jid, "A"), skip(jid, 1, "A", SRC["A"]),
+            sel(jid, "B"), skip(jid, 1, "B", SRC["B"]),
+            sel(jid, "C"), unchanged(jid, 1, raws[0]), packed(jid, 2, "C", SRC["C"]),
+            sel(jid, "D"), updated(jid, 2, [("C", SRC["C"])], raws[1], 4),
+            skip(jid, 3, "D", SRC["D"]),
+            sel(jid, "E"), skip(jid, 3, "E", SRC["E"]),
+            unchanged(jid, 3, raws[2]),
+            {"event": "JOB_COMPLETED", "job_id": jid, "selected": 5, "excluded": 0,
+             "packs": 3, "total_size": 9, "files_skipped_unchanged": 4, "dest_state_files": 0},
+        ]
+E       AssertionError: assert [{'checksum':...h': 'B'}, ...] == [{'checksum':...h': 'B'}, ...]
+E         
+E         At index 7 diff: {'event': 'PACK_UNCHANGED', 'job_id': 'dummy-archive', 'name': 'pack-1.tar', 'checksum': 'sha256:bd2e0962ba1cd82cc519699fac6707b999f8a4bb686b682a35c6e7f41b7e4502'} != {'event': 'FILE_SELECTED', 'job_id': 'dummy-archive', 'path': 'C'}
+E         Use -v to get more diff
+
+tests/acceptance/test_cp4_qa_round1.py:176: AssertionError
+_________________ test_exclusions_with_packs_empty_destination _________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-xm7yr74s/tmp/pytest-of-pierrec/pytest-0/test_exclusions_with_packs_emp0')
+
+    def test_exclusions_with_packs_empty_destination(tmp_path):
+        jid = "pack-exclude"
+        mount = make_tree(tmp_path / "files", SRC)
+        backup = tmp_path / "backups"
+        (backup / jid).mkdir(parents=True)
+        evs = run(tmp_path, sched(jid, exclude=["C"]), mount, backup)
+>       assert evs == head(jid, 1) + [
+            exc(jid, "C", "C"),
+            sel(jid, "A"), packed(jid, 1, "A", SRC["A"]),
+            sel(jid, "B"), packed(jid, 1, "B", SRC["B"]),
+            sel(jid, "D"), created(jid, 1, [("A", SRC["A"]), ("B", SRC["B"])]),
+            packed(jid, 2, "D", SRC["D"]),
+            sel(jid, "E"), packed(jid, 2, "E", SRC["E"]),
+            created(jid, 2, [("D", SRC["D"]), ("E", SRC["E"])]),
+            {"event": "JOB_COMPLETED", "job_id": jid, "selected": 4, "excluded": 1,
+             "packs": 2, "total_size": 7, "files_skipped_unchanged": 0, "dest_state_files": 0},
+        ]
+E       AssertionError: assert [{'event': 'S...A', ...}, ...] == [{'event': 'S...h': 'A'}, ...]
+E         
+E         At index 4 diff: {'event': 'FILE_SELECTED', 'job_id': 'pack-exclude', 'path': 'A'} != {'event': 'FILE_EXCLUDED', 'job_id': 'pack-exclude', 'path': 'C', 'pattern': 'C'}
+E         Use -v to get more diff
+
+tests/acceptance/test_cp4_qa_round1.py:200: AssertionError
+__________________ test_repack_after_exclusion_existing_packs __________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-xm7yr74s/tmp/pytest-of-pierrec/pytest-0/test_repack_after_exclusion_ex0')
+
+    def test_repack_after_exclusion_existing_packs(tmp_path):
+        # Previous run packed A,B | C | D,E. Now B is excluded: everything is
+        # repacked from scratch as A,C | D,E.
+        jid = "repack-excl"
+        mount = make_tree(tmp_path / "files", SRC)
+        backup = tmp_path / "backups"
+        raws = write_packs(backup / jid, [[("A", SRC["A"]), ("B", SRC["B"])],
+                                          [("C", SRC["C"])],
+                                          [("D", SRC["D"]), ("E", SRC["E"])]])
+        evs = run(tmp_path, sched(jid, exclude=["B"]), mount, backup)
+>       assert evs[:5] == head(jid, 1) + [exc(jid, "B", "B")]
+E       AssertionError: assert [{'event': 'S...k-excl', ...}] == [{'event': 'S...attern': 'B'}]
+E         
+E         At index 4 diff: {'event': 'PACK_LOADED', 'job_id': 'repack-excl', 'name': 'pack-1.tar', 'files_total': 2, 'checksum': 'sha256:bd2e0962ba1cd82cc519699fac6707b999f8a4bb686b682a35c6e7f41b7e4502'} != {'event': 'FILE_EXCLUDED', 'job_id': 'repack-excl', 'path': 'B', 'pattern': 'B'}
+E         Use -v to get more diff
+
+tests/acceptance/test_cp4_qa_round1.py:223: AssertionError
+____________ test_all_exclusions_reported_before_any_selected_file _____________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-xm7yr74s/tmp/pytest-of-pierrec/pytest-0/test_all_exclusions_reported_b0')
+
+    def test_all_exclusions_reported_before_any_selected_file(tmp_path):
+        jid = "pack-exclude"
+        mount = make_tree(tmp_path / "files", SRC)
+        backup = tmp_path / "backups"
+        write_packs(backup / jid, [[("A", SRC["A"]), ("B", SRC["B"])]])
+        evs = run(tmp_path, sched(jid, exclude=["B", "D"]), mount, backup)
+>       assert evs[4:6] == [exc(jid, "B", "B"), exc(jid, "D", "D")]
+E       AssertionError: assert [{'checksum':... 'path': 'A'}] == [{'event': 'F...attern': 'D'}]
+E         
+E         At index 0 diff: {'event': 'PACK_LOADED', 'job_id': 'pack-exclude', 'name': 'pack-1.tar', 'files_total': 2, 'checksum': 'sha256:bd2e0962ba1cd82cc519699fac6707b999f8a4bb686b682a35c6e7f41b7e4502'} != {'event': 'FILE_EXCLUDED', 'job_id': 'pack-exclude', 'path': 'B', 'pattern': 'B'}
+E         Use -v to get more diff
+
+tests/acceptance/test_cp4_qa_round1.py:243: AssertionError
+- generated xml file: /var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-xm7yr74s/junit.xml -
+=========================== short test summary info ============================
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-xm7yr74s/ws/test_checkpoint4.py::test_spec_all_unchanged
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-xm7yr74s/ws/test_cp4_qa_round1.py::test_no_changes_full_sequence
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-xm7yr74s/ws/test_cp4_qa_round1.py::test_no_changes_mixed_with_updated_pack_same_timing
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-xm7yr74s/ws/test_cp4_qa_round1.py::test_exclusions_with_packs_empty_destination
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-xm7yr74s/ws/test_cp4_qa_round1.py::test_repack_after_exclusion_existing_packs
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-xm7yr74s/ws/test_cp4_qa_round1.py::test_all_exclusions_reported_before_any_selected_file
+6 failed, 115 passed in 7.81s

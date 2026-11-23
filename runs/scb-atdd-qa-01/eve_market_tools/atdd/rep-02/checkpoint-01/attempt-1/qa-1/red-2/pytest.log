@@ -1,0 +1,148 @@
+........................F..FFFFFF                                        [100%]
+=================================== FAILURES ===================================
+_______________________________ test_type_detail _______________________________
+
+server = <conftest.Client object at 0x109118470>
+
+    def test_type_detail(server):
+        assert server.upload_orders(DETAIL_ROWS).status == 200
+        r = server.get("/v1/market/%d/34" % FORGE)
+        assert r.status == 200, r.body
+        d = r.json()
+        assert d["name"] == "Tritanium"
+        assert d["buy"] == pytest.approx(4_000_000.0)
+        assert d["sell"] == pytest.approx(5_000_000.0)
+        # buy: 5% of 400 = 20 units -> 10@4M + 10@3M
+        assert d["buy_5pct"] == pytest.approx(3_500_000.0)
+        # sell: 5% of 1000 = 50 units -> 40@5M + 10@6M
+        assert d["sell_5pct"] == pytest.approx(5_200_000.0)
+        assert d["buy_orders"] == 3
+        assert d["sell_orders"] == 3
+        assert d["buy_threshold"] == pytest.approx(400_000.0)
+        assert d["sell_threshold"] == pytest.approx(50_000_000.0)
+        assert d["buy_volume"] == 400
+        assert d["sell_volume"] == 1000
+        # total_value is reported in billions (QA round 1: 22.76 expected, not 22.76e9)
+>       assert d["total_value"] == pytest.approx(5.2, abs=1e-9)
+E       assert 5200000000.0 == 5.2 ± 1.0e-09
+E         
+E         comparison failed
+E         Obtained: 5200000000.0
+E         Expected: 5.2 ± 1.0e-09
+
+tests/acceptance/test_market.py:196: AssertionError
+______________ test_region_stats_use_region_wide_outlier_cutoffs _______________
+
+forge = <conftest.Client object at 0x109118a40>
+
+    def test_region_stats_use_region_wide_outlier_cutoffs(forge):
+        r = forge.get("/v1/market/%d" % FORGE)
+        assert r.status == 200, r.body
+        d = r.json()
+        assert d["name"] == "The Forge"
+>       assert d["sell_orders"] == 3
+E       assert 4 == 3
+
+tests/acceptance/test_qa_round1.py:55: AssertionError
+_______________ test_region_stats_types_use_region_wide_cutoffs ________________
+
+forge = <conftest.Client object at 0x109126510>
+
+    def test_region_stats_types_use_region_wide_cutoffs(forge):
+        r = forge.get("/v1/market/%d" % FORGE, params={"type_ids": "34"})
+        assert r.status == 200, r.body
+        d = r.json()
+>       assert d["sell_orders"] == 3
+E       assert 4 == 3
+
+tests/acceptance/test_qa_round1.py:66: AssertionError
+___________________ test_region_hubs_use_region_wide_cutoffs ___________________
+
+forge = <conftest.Client object at 0x109127110>
+
+    def test_region_hubs_use_region_wide_cutoffs(forge):
+        r = forge.get("/v1/market/%d" % FORGE, params={"hubs": "2"})
+        assert r.status == 200, r.body
+        d = r.json()
+>       assert d["sell_orders"] == 3
+E       assert 4 == 3
+
+tests/acceptance/test_qa_round1.py:80: AssertionError
+________________ test_type_detail_tritanium_region_wide_cutoffs ________________
+
+forge = <conftest.Client object at 0x109124920>
+
+    def test_type_detail_tritanium_region_wide_cutoffs(forge):
+        r = forge.get("/v1/market/%d/34" % FORGE)
+        assert r.status == 200, r.body
+        d = r.json()
+        assert d["name"] == "Tritanium"
+>       assert d["sell_threshold"] == pytest.approx(50.0)
+E       assert 100.0 == 50.0 ± 5.0e-05
+E         
+E         comparison failed
+E         Obtained: 100.0
+E         Expected: 50.0 ± 5.0e-05
+
+tests/acceptance/test_qa_round1.py:94: AssertionError
+___________________________ test_placid_region_stats ___________________________
+
+server = <conftest.Client object at 0x109125370>
+
+    def test_placid_region_stats(server):
+        hub = lambda oid, t, b, p: order(oid, t, b, p, 1000, location_id=PLACID_HUB,
+                                         system_id=PLACID_SYSTEM)
+        other = lambda oid, t, b, p: order(oid, t, b, p, 1000, location_id=PLACID_OTHER,
+                                           system_id=PLACID_SYSTEM)
+        rows = [
+            hub(1, 35, False, 100.0),
+            hub(2, 35, False, 900.0),     # > 10x region-wide lowest sell (80)
+            hub(3, 35, True, 90.0),
+            other(4, 35, False, 80.0),
+            other(5, 35, True, 1000.0),   # region-wide highest buy -> cutoff 100
+        ]
+        assert server.upload_orders(rows).status == 200
+        r = server.get("/v1/market/%d" % PLACID)
+        assert r.status == 200, r.body
+        d = r.json()
+        assert d["name"] == "Placid"
+>       assert d["sell_orders"] == 2
+E       assert 3 == 2
+
+tests/acceptance/test_qa_round1.py:119: AssertionError
+___________________ test_type_detail_total_value_in_billions ___________________
+
+server = <conftest.Client object at 0x109126840>
+
+    def test_type_detail_total_value_in_billions(server):
+        rows = [
+            order(1, VARGUR, False, 1_000_000_000.0, 10),
+            order(2, VARGUR, False, 1_200_000_000.0, 10),
+            order(3, VARGUR, True, 900_000_000.0, 5),
+        ]
+        assert server.upload_orders(rows).status == 200
+        r = server.get("/v1/market/%d/%d" % (FORGE, VARGUR))
+        assert r.status == 200, r.body
+        d = r.json()
+        assert d["name"] == "Vargur"
+        # 5% of 20 units = 1 unit @ 1.0B; 1.0B * 20 units = 20 B
+        assert d["sell_5pct"] == pytest.approx(1_000_000_000.0)
+        assert d["sell_volume"] == 20
+>       assert d["total_value"] == pytest.approx(20.0, abs=1e-9)
+E       assert 20000000000.0 == 20.0 ± 1.0e-09
+E         
+E         comparison failed
+E         Obtained: 20000000000.0
+E         Expected: 20.0 ± 1.0e-09
+
+tests/acceptance/test_qa_round1.py:137: AssertionError
+- generated xml file: /var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-hkpi0f4n/junit.xml -
+=========================== short test summary info ============================
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-hkpi0f4n/ws/test_market.py::test_type_detail
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-hkpi0f4n/ws/test_qa_round1.py::test_region_stats_use_region_wide_outlier_cutoffs
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-hkpi0f4n/ws/test_qa_round1.py::test_region_stats_types_use_region_wide_cutoffs
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-hkpi0f4n/ws/test_qa_round1.py::test_region_hubs_use_region_wide_cutoffs
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-hkpi0f4n/ws/test_qa_round1.py::test_type_detail_tritanium_region_wide_cutoffs
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-hkpi0f4n/ws/test_qa_round1.py::test_placid_region_stats
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-hkpi0f4n/ws/test_qa_round1.py::test_type_detail_total_value_in_billions
+7 failed, 26 passed in 18.78s

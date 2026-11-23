@@ -1,0 +1,160 @@
+........................................................................ [ 29%]
+........................................................................ [ 58%]
+........................................................................ [ 87%]
+.FF...........................                                           [100%]
+=================================== FAILURES ===================================
+_____________ test_build_profile_name_collisions_do_not_overwrite ______________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-488vqd8x/tmp/pytest-of-pierrec/pytest-0/test_build_profile_name_collis0')
+
+    def test_build_profile_name_collisions_do_not_overwrite(tmp_path):
+        home = tmp_path / "home"
+        home.mkdir()
+        cfg = tmp_path / "cfg"
+        profiles = {}
+        for prof in PROFILES:
+            m = _mod_name(prof)
+            (cfg / m).mkdir(parents=True)
+            (cfg / m / "rig.json").write_text(json.dumps({
+                "version": "1", "schema": "module",
+                "actions": [{"type": "copy", "source": m + ".txt",
+                             "destination": "~/%s.txt" % m}]}))
+            (cfg / m / (m + ".txt")).write_text(prof + "\n")
+            profiles[prof] = {"modules": [m]}
+        (cfg / "manifest.json").write_text(json.dumps(
+            {"version": "1", "schema": "manifest", "profiles": profiles}))
+        out = tmp_path / "out"
+    
+        r = _build(home, tmp_path, cfg, "--os", "macos", "--output", out,
+                   "--release")
+        assert r.returncode == 0, r.stderr
+        pkgs = json.loads(r.stdout)["packages"]
+        assert [p["profile"] for p in pkgs] == sorted(PROFILES)
+        dirs = {os.path.realpath(str(_abs(p["directory"], tmp_path))) for p in pkgs}
+        arcs = {os.path.realpath(str(_abs(p["archive"], tmp_path))) for p in pkgs}
+        assert len(dirs) == len(PROFILES)
+        assert len(arcs) == len(PROFILES)
+        assert not dirs & arcs
+    
+        # Also build the linux target for every profile into the same output
+        # directory: it must not clobber any macos artifact.
+        r2 = _build(home, tmp_path, cfg, "--os", "linux", "--output", out,
+                    "--release")
+        assert r2.returncode == 0, r2.stderr
+        pkgs2 = json.loads(r2.stdout)["packages"]
+        dirs2 = {os.path.realpath(str(_abs(p["directory"], tmp_path)))
+                 for p in pkgs2}
+        arcs2 = {os.path.realpath(str(_abs(p["archive"], tmp_path)))
+                 for p in pkgs2}
+        assert not (dirs | arcs) & (dirs2 | arcs2)
+    
+        for entry in pkgs + pkgs2:
+            prof = entry["profile"]
+            m = _mod_name(prof)
+            pkg = _abs(entry["directory"], tmp_path)
+            files = sorted(p.relative_to(pkg).as_posix()
+                           for p in pkg.rglob("*") if p.is_file())
+            inst = _installer(pkg).name
+            assert files == sorted([inst, "%s/%s.txt" % (m, m)]), (prof, files)
+            assert (pkg / m / (m + ".txt")).read_text() == prof + "\n"
+            # Extracting the archive must reproduce the package contents.
+            dest = tmp_path / "extract" / entry["os"] / (prof + "-release")
+            _extract(_abs(entry["archive"], tmp_path), dest)
+>           assert (dest / m / (m + ".txt")).read_text() == prof + "\n"
+
+tests/acceptance/test_qa_round1_build.py:107: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+/opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/lib/python3.12/pathlib.py:1027: in read_text
+    with self.open(mode='r', encoding=encoding, errors=errors) as f:
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-488vqd8x/tmp/pytest-of-pierrec/pytest-0/test_build_profile_name_collis0/extract/macos/alpha-release/alpha/alpha.txt')
+mode = 'r', buffering = -1, encoding = 'locale', errors = None, newline = None
+
+    def open(self, mode='r', buffering=-1, encoding=None,
+             errors=None, newline=None):
+        """
+        Open the file pointed to by this path and return a file object, as
+        the built-in open() function does.
+        """
+        if "b" not in mode:
+            encoding = io.text_encoding(encoding)
+>       return io.open(self, mode, buffering, encoding, errors, newline)
+E       FileNotFoundError: [Errno 2] No such file or directory: '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-488vqd8x/tmp/pytest-of-pierrec/pytest-0/test_build_profile_name_collis0/extract/macos/alpha-release/alpha/alpha.txt'
+
+/opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/lib/python3.12/pathlib.py:1013: FileNotFoundError
+____________ test_installer_executes_pyenv_runtime_plugin_and_venv _____________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-488vqd8x/tmp/pytest-of-pierrec/pytest-0/test_installer_executes_pyenv_0')
+
+    def test_installer_executes_pyenv_runtime_plugin_and_venv(tmp_path):
+        home = tmp_path / "home"
+        home.mkdir()
+        cfg = tmp_path / "cfg"
+        (cfg / "dev").mkdir(parents=True)
+        (cfg / "dev" / "module.yaml").write_text(
+            'version: "1"\nschema: "module"\n')
+        (cfg / "dev" / "environments.yaml").write_text(ENVS)
+    
+        r = _build(home, tmp_path, cfg, "--os", "linux", "--output",
+                   tmp_path / "out")
+        assert r.returncode == 0, r.stderr
+        pkg = _abs(json.loads(r.stdout)["packages"][0]["directory"], tmp_path)
+        inst = _installer(pkg)
+    
+        bindir = tmp_path / "bin"
+        bindir.mkdir()
+        for name, body in (("pyenv", FAKE_PYENV), ("git", FAKE_GIT)):
+            p = bindir / name
+            p.write_text(body)
+            p.chmod(0o755)
+        log = tmp_path / "log.txt"
+        pyenv_root = tmp_path / "pyenv-root"
+        env = dict(os.environ)
+        env["HOME"] = str(home)
+        env["PYENV_ROOT"] = str(pyenv_root)
+        env["RIG_TEST_LOG"] = str(log)
+        env["PATH"] = str(bindir) + os.pathsep + env.get("PATH", "")
+    
+        dry = subprocess.run([str(inst), "--dry-run"], capture_output=True,
+                             text=True, timeout=30, env=env, cwd=str(pkg),
+                             stdin=subprocess.DEVNULL)
+        assert dry.returncode == 0, dry.stderr
+        assert [l for l in dry.stdout.splitlines() if l.strip()] == [
+            "[rig] install_runtime pyenv python 3.11.2",
+            "[rig] install_plugin pyenv pyenv-virtualenv",
+            "[rig] create_virtual_env pyenv pyenv-virtualenv default-3.11",
+        ]
+        assert not log.exists()
+    
+        res = subprocess.run(["./" + inst.name], capture_output=True, text=True,
+                             timeout=30, env=env, cwd=str(pkg),
+                             stdin=subprocess.DEVNULL)
+>       assert res.returncode == 0, (res.stdout, res.stderr,
+                                     log.read_text() if log.exists() else "")
+E       AssertionError: ('', '[rig] install_runtime pyenv python 3.11.2
+E         [rig] install_plugin pyenv pyenv-virtualenv
+E         ', 'pyenv install -s 3.11.2
+E         pyenv root
+E         ')
+E       assert 88 == 0
+E        +  where 88 = CompletedProcess(args=['./install.sh'], returncode=88, stdout='', stderr='[rig] install_runtime pyenv python 3.11.2\n[rig] install_plugin pyenv pyenv-virtualenv\n').returncode
+
+tests/acceptance/test_qa_round1_build.py:191: AssertionError
+=============================== warnings summary ===============================
+test_build.py::test_release_archive_reproduces_package
+test_build.py::test_all_leaf_profiles_with_release
+test_build.py::test_all_leaf_profiles_with_release
+  /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-488vqd8x/ws/tests/acceptance/test_build.py:283: DeprecationWarning: Python 3.14 will, by default, filter extracted tar archives and reject files or modify their metadata. Use the filter argument to control this behavior.
+    tf.extractall(str(dest))
+
+test_qa_round1_build.py::test_build_profile_name_collisions_do_not_overwrite
+  /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-488vqd8x/ws/tests/acceptance/test_qa_round1_build.py:39: DeprecationWarning: Python 3.14 will, by default, filter extracted tar archives and reject files or modify their metadata. Use the filter argument to control this behavior.
+    tf.extractall(str(dest))
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+- generated xml file: /var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-488vqd8x/junit.xml -
+=========================== short test summary info ============================
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-488vqd8x/ws/test_qa_round1_build.py::test_build_profile_name_collisions_do_not_overwrite
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-488vqd8x/ws/test_qa_round1_build.py::test_installer_executes_pyenv_runtime_plugin_and_venv
+2 failed, 244 passed, 4 warnings in 19.93s

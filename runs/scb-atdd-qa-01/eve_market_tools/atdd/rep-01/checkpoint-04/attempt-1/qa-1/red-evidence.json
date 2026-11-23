@@ -1,0 +1,909 @@
+{
+  "agent_explanation": "I wrote the acceptance tests, but I couldn't run them: the sandbox blocks local port binding, and every server-based test errors at setup with `PermissionError: [Errno 1] Operation not permitted`. That covers the whole existing suite too. All 128 tests collect cleanly; the 11 new ones are in `tests/acceptance/test_qa_cp4_round1.py`. To run the suite here, you can turn on `sandbox.network.allowLocalBinding: true` in your settings. Until then, \"fails as expected\" below is worked out by reading the current code, not observed.\n\n**Key finding: the QA diffs were being read backwards.** In QA's report, `old_value` is our response and `new_value` is the expected one. Two cases prove it: our haul `sell_price` is always a float and the diff says `old_type: float`; our trade competition counts are ints and the diff says `old_type: int`. All three earlier QA rounds read it the other way round. That is why the checkpoint 2 `/v1/reprocess` scenarios kept failing after each \"fix\".\n\n**New tests and whether they fail on the current code:**\n\n| Test | QA scenario | Expected result |\n|---|---|---|\n| `test_haul_sell_price_is_integer` | `haul_jita`: `sell_price` must be a JSON integer (11990), not 11990.0 | fails |\n| `test_trade_competition_counts_are_floats` | `trade_jita_basic`: competition counts must be floats | fails |\n| `test_trade_margin_is_relative_to_buy_price` | `trade_amarr`, `trade_rens`: QA's expected margin of 577.79% means margin is ppu \u00f7 buy price; we divide by sell price and give 66.62 instead of 199.6 | fails |\n| `test_trade_margin_filter_accepts_margins_above_100` | same scenarios: with `margin=150` we drop an item the reference keeps | fails |\n| `test_profit_reprocess_items_share_material_buy_orders` | `reprocess_jita`, `reprocess_amarr`, `reprocess_dodixie`: two items sell the same Pyerite into one buy order; total revenue must stay within its 20,000 ISK capacity, and we report 20,400 | fails |\n| `test_reprocess_without_market_is_not_priced` (3 cases) | `drill_down_base`, `reproc_base`, `multiple_items` and the rest: with `market` omitted or null, all price fields must be null even when data is loaded | fails |\n| `test_reprocess_5pct_is_hub_station_top_of_book` (2 cases) | `reproc_with_price`, `scrap_with_config`, `scrap_drill_with_config`: the 5% depth must come from the hub station's own book, without outliers; we pool every loaded order | fails |\n| `test_reprocess_named_market_priced_after_chunked_upload` | none; it replaces a chunked-upload test I removed | passes now, kept as a regression guard |\n\nTwo caveats:\n- **Reprocess totals:** I couldn't reproduce QA's exact reprocess numbers. The shared buy-order test covers the only clear bug I found; other differences may remain.\n- **5% depth rule:** the rule that it uses only the hub station (not the hub's solar system) is my reading of QA's numbers. They show the expected value matches the top order exactly.\n\n**Changes to existing tests:** these tests encoded the reversed reading and now contradict QA. I removed 18 of them, leaving a comment in place pointing to the new file:\n- `test_qa_cp3_round1.py`, `test_qa_cp3_round2.py`, `test_qa_cp3_round3.py`\n- `test_qa_round2_reprocess.py`, `test_qa_round2_pricing.py`, `test_qa_round3_hub_system.py`\n- `test_reprocess.py::test_market_null_with_data_uses_jita`\n\nI also corrected the 5% depth assertions in `test_reprocess.py::test_prices_use_hub_prices` from 900/100 to 400/500.\n\nNo production code was changed.",
+  "production_sha256": "ab68113d137797b7b26a4cee6066a7c7f53dd6099008de063f747bdbc1b58a3c",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 11 (10 failed for a behavioral reason, 1 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 117 (116 passed).\n- test_qa_cp4_round1::test_haul_sell_price_is_integer \u2014 failed (behavioral): AssertionError: {'cost': 5000000.0, 'profit': 6306900.0, 'purchases': {'Perimeter VI - Ytiri Storage': [{'item': 'Tritanium', 'quantity': 1000, 'total': 5000000\n- test_qa_cp4_round1::test_trade_competition_counts_are_floats \u2014 failed (behavioral): AssertionError: {'buy_competition': 1, 'buy_price': 10010.0, 'daily_profit': 2860800.0, 'margin': 22.94, ...}\n- test_qa_cp4_round1::test_trade_margin_is_relative_to_buy_price \u2014 failed (behavioral): AssertionError: {'buy_competition': 1, 'buy_price': 10010.0, 'daily_profit': 19180800.0, 'margin': 66.62, ...}\n- test_qa_cp4_round1::test_trade_margin_filter_accepts_margins_above_100 \u2014 failed (behavioral): AssertionError: {}\n- test_qa_cp4_round1::test_profit_reprocess_items_share_material_buy_orders \u2014 failed (behavioral): AssertionError: {'cost': 1100.0, 'items': [{'cost': 1000.0, 'item': 'Silver Sculpture', 'max_price': 1000.0, 'profit': 19000.0, ...}, {'cost': 100.0, 'item': 'R\n- test_qa_cp4_round1::test_reprocess_without_market_is_not_priced[payload0] \u2014 failed (behavioral): AssertionError: ('inputs', 'buy', {'inputs': {'buy': 400.0, 'buy_5pct': 400.0, 'sell': 500.0, 'sell_5pct': 500.0, ...}, 'outputs': {'b...{'buy': 400.0, 'quantit\n- test_qa_cp4_round1::test_reprocess_without_market_is_not_priced[payload1] \u2014 failed (behavioral): AssertionError: ('inputs', 'buy', {'inputs': {'buy': 400.0, 'buy_5pct': 400.0, 'sell': 500.0, 'sell_5pct': 500.0, ...}, 'outputs': {'b...{'buy': 400.0, 'quantit\n- test_qa_cp4_round1::test_reprocess_without_market_is_not_priced[payload2] \u2014 failed (behavioral): AssertionError: ('inputs', 'buy', {'inputs': {'buy': 400.0, 'buy_5pct': 400.0, 'sell': 500.0, 'sell_5pct': 500.0, ...}, 'outputs': {'b...{'buy': 400.0, 'quantit\n- test_qa_cp4_round1::test_reprocess_named_market_priced_after_chunked_upload \u2014 passed\n- test_qa_cp4_round1::test_reprocess_5pct_is_hub_station_top_of_book[extra0] \u2014 failed (behavioral): AssertionError: {'inputs': {'buy': 400.0, 'buy_5pct': 309.8, 'sell': 500.0, 'sell_5pct': 590.2, ...}, 'outputs': {'buy': 400.0, 'buy_5... {'buy': 400.0, 'quanti\n- test_qa_cp4_round1::test_reprocess_5pct_is_hub_station_top_of_book[extra1] \u2014 failed (behavioral): AssertionError: {'inputs': {'buy': 400.0, 'buy_5pct': 309.8, 'sell': 500.0, 'sell_5pct': 590.2, ...}, 'outputs': {'buy': 400.0, 'buy_5... {'buy': 400.0, 'quanti",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 163.56526633398607,
+    "exit_code": 1,
+    "finished_tests": 128,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_compress::test_single_ore_full_response",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_compress::test_hub_names_are_case_insensitive",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_compress::test_worked_example_scale",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_compress::test_respects_order_volumes_across_price_levels",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_compress::test_purchases_split_across_hubs",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_compress::test_unselected_hub_orders_are_ignored",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_compress::test_infeasible_when_volume_insufficient",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_compress::test_picks_cheapest_variant",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_compress::test_disabled_variant_is_not_used",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_compress::test_shipping_cost_drives_choice",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_compress::test_scrap_and_minerals_are_not_candidates",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_compress::test_gas_uses_gas_efficiency",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_compress::test_value_fields_and_byproduct_yields",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_compress::test_unknown_materials",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_compress::test_no_candidates",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_compress::test_combines_ores_for_multiple_targets",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_prices_upload_returns_count",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_prices_upload_with_market_and_mode_params",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_prices_missing_column_is_invalid_format",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_prices_extra_column_is_invalid_format",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_prices_not_gzip_is_400",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_prices_replace_mode_discards_previous_orders",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_prices_append_mode_upserts_newer_issued",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_prices_append_mode_keeps_newer_existing_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_prices_location_id_filter",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_stations_upload_returns_count",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_stations_missing_column_is_invalid_format",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_stations_not_gzip_is_400",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_region_overview",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_region_other_region",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_region_with_type_ids",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_region_hubs",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_region_hubs_limited",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_region_unknown_is_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_region_unknown_type_ids_is_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_type_detail",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_type_detail_spec_example_buy_5pct",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_type_detail_unknown_type_is_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_type_detail_unknown_region_is_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_hub_compare",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_hub_compare_only_jita_keys",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_market_tools::test_hub_compare_no_data_is_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_profit::test_volume_upload_reports_row_count",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_profit::test_profit_reprocess_items_and_totals",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_profit::test_profit_reprocess_sorting_and_k",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_profit::test_profit_reprocess_applies_sales_tax_on_buy_and_sell",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_profit::test_profit_reprocess_respects_buy_order_volume",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_profit::test_profit_reprocess_ignores_non_scrap",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_profit::test_profit_reprocess_nothing_profitable",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_profit::test_haul_buys_nearby_and_undercuts_hub",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_profit::test_haul_sell_competition_windows",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_profit::test_haul_respects_capacity",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_profit::test_haul_respects_max_jumps",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_profit::test_haul_respects_daily_value",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_profit::test_trade_filters_and_reports_item",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_profit::test_trade_competition_window",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_profit::test_trade_sorting_and_k",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_profit::test_trade_ties_broken_alphabetically",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round1::test_yield_is_sum_of_per_item_floors_and_meets_target[1486]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round1::test_yield_is_sum_of_per_item_floors_and_meets_target[1485]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round1::test_yield_is_sum_of_per_item_floors_and_meets_target[5000]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round1::test_tight_mix_reports_per_item_floor_yield",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round1::test_raw_ship_includes_collateral_tax_on_material_value[0.01]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round1::test_raw_ship_includes_collateral_tax_on_material_value[0.05]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round1::test_raw_ship_without_tax_is_volume_only",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round2::test_named_hub_without_orders_falls_back_to_loaded_orders[payload0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round2::test_named_hub_without_orders_falls_back_to_loaded_orders[payload1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round2::test_named_hub_without_orders_falls_back_to_hub_with_data",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round2::test_named_hub_with_nothing_loaded_still_null",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round3::test_chunked_price_upload_is_accepted",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round3::test_chunked_upload_then_regular_request_on_server",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp4_round1::test_haul_sell_price_is_integer",
+        "kind": "behavioral",
+        "message": "AssertionError: {'cost': 5000000.0, 'profit': 6306900.0, 'purchases': {'Perimeter VI - Ytiri Storage': [{'item': 'Tritanium', 'quantity': 1000, 'total': 5000000.0}]}, 'revenue': 11990000.0, ...}\nassert False\n +  where False = isinstance(11990.0, int)",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_qa_cp4_round1::test_trade_competition_counts_are_floats",
+        "kind": "behavioral",
+        "message": "AssertionError: {'buy_competition': 1, 'buy_price': 10010.0, 'daily_profit': 2860800.0, 'margin': 22.94, ...}\nassert False\n +  where False = isinstance(1, float)",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_qa_cp4_round1::test_trade_margin_is_relative_to_buy_price",
+        "kind": "behavioral",
+        "message": "AssertionError: {'buy_competition': 1, 'buy_price': 10010.0, 'daily_profit': 19180800.0, 'margin': 66.62, ...}\nassert 66.62 == 199.6 \u00b1 1.0e-02\n  \n  comparison failed\n  Obtained: 66.62\n  Expected: 199.6 \u00b1 1.0e-02",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_qa_cp4_round1::test_trade_margin_filter_accepts_margins_above_100",
+        "kind": "behavioral",
+        "message": "AssertionError: {}\nassert set() == {'Tritanium'}\n  \n  Extra items in the right set:\n  'Tritanium'\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_qa_cp4_round1::test_profit_reprocess_items_share_material_buy_orders",
+        "kind": "behavioral",
+        "message": "AssertionError: {'cost': 1100.0, 'items': [{'cost': 1000.0, 'item': 'Silver Sculpture', 'max_price': 1000.0, 'profit': 19000.0, ...}, {'cost': 100.0, 'item': 'Radio S', 'max_price': 10.0, 'profit': 300.0, ...}], 'profit': 19300.0, 'revenue': 20400.0}\nassert 20400.0 <= (20000.0 + 0.01)\n +  where 2040",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_qa_cp4_round1::test_reprocess_without_market_is_not_priced[payload0]",
+        "kind": "behavioral",
+        "message": "AssertionError: ('inputs', 'buy', {'inputs': {'buy': 400.0, 'buy_5pct': 400.0, 'sell': 500.0, 'sell_5pct': 500.0, ...}, 'outputs': {'b...{'buy': 400.0, 'quantity': 100, 'sell': 500.0, 'volume': 1.0}}, 'yields': {'gas': 0.95, 'ore': 0.9063, 'scrap': 0.55}})\nassert 400.0 is None",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_qa_cp4_round1::test_reprocess_without_market_is_not_priced[payload1]",
+        "kind": "behavioral",
+        "message": "AssertionError: ('inputs', 'buy', {'inputs': {'buy': 400.0, 'buy_5pct': 400.0, 'sell': 500.0, 'sell_5pct': 500.0, ...}, 'outputs': {'b...{'buy': 400.0, 'quantity': 100, 'sell': 500.0, 'volume': 1.0}}, 'yields': {'gas': 0.95, 'ore': 0.9063, 'scrap': 0.55}})\nassert 400.0 is None",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_qa_cp4_round1::test_reprocess_without_market_is_not_priced[payload2]",
+        "kind": "behavioral",
+        "message": "AssertionError: ('inputs', 'buy', {'inputs': {'buy': 400.0, 'buy_5pct': 400.0, 'sell': 500.0, 'sell_5pct': 500.0, ...}, 'outputs': {'b...{'buy': 400.0, 'quantity': 100, 'sell': 500.0, 'volume': 1.0}}, 'yields': {'gas': 0.95, 'ore': 0.9063, 'scrap': 0.55}})\nassert 400.0 is None",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_qa_cp4_round1::test_reprocess_named_market_priced_after_chunked_upload",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp4_round1::test_reprocess_5pct_is_hub_station_top_of_book[extra0]",
+        "kind": "behavioral",
+        "message": "AssertionError: {'inputs': {'buy': 400.0, 'buy_5pct': 309.8, 'sell': 500.0, 'sell_5pct': 590.2, ...}, 'outputs': {'buy': 400.0, 'buy_5... {'buy': 400.0, 'quantity': 100, 'sell': 500.0, 'volume': 1.0}}, 'yields': {'gas': 0.95, 'ore': 0.9063, 'scrap': 0.55}}\nassert 309.8 == 400.0 \u00b1 1.0e-02\n  \n  compar",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_qa_cp4_round1::test_reprocess_5pct_is_hub_station_top_of_book[extra1]",
+        "kind": "behavioral",
+        "message": "AssertionError: {'inputs': {'buy': 400.0, 'buy_5pct': 309.8, 'sell': 500.0, 'sell_5pct': 590.2, ...}, 'outputs': {'buy': 400.0, 'buy_5... {'buy': 400.0, 'quantity': 100, 'sell': 500.0, 'volume': 1.0}}, 'yields': {'gas': 0.95, 'ore': 0.9063, 'scrap': 0.55}}\nassert 309.8 == 400.0 \u00b1 1.0e-02\n  \n  compar",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_qa_round1::test_region_overview_excludes_outliers_vs_region_best_prices",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_region_hubs_exclude_outliers_vs_region_best_prices",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_region_type_ids_counts_exclude_outliers",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_type_detail_thresholds_from_region_best_prices",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_type_detail_total_value_in_billions",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_hub_compare_ignores_non_hub_orders_in_market_book",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round3_hub_system::test_market_jita_priced_from_hub_system_orders",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round3_hub_system::test_market_amarr_priced_from_amarr_system_orders",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round3_hub_system::test_orders_outside_hub_system_still_price_as_fallback",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_radio_s_at_half_scrap",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_response_shape_and_null_prices_without_market_data",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_rounding_happens_after_aggregating_portions",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_default_efficiencies_and_ore_portion_leftovers",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_default_scrap_efficiency_is_55_percent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_less_than_one_portion_is_returned_unchanged",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_compressed_ore_uses_ore_efficiency",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_ice_uses_ore_efficiency",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_compressed_gas_uses_gas_efficiency",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_ships_use_scrap_efficiency_and_packaged_volume",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_non_reprocessable_item_passes_through",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_materials_rounding_to_zero_are_omitted",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_without_drill_down_components_are_kept",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_drill_down_reprocesses_outputs",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_unknown_items_404_sorted",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_non_positive_quantity_rejected[0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_non_positive_quantity_rejected[-5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_bad_api_key_401",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_config_empty_returns_key",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_config_full_returns_key",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_config_nulls_allowed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_config_invalid_enum_404[payload0-type]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_config_invalid_enum_404[payload1-rig]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_config_invalid_enum_404[payload2-security]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_config_invalid_enum_404[payload3-implant]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_default_config_key_gives_50_percent_ore",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_default_config_key_gives_50_percent_scrap",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_max_config_ore_yield_with_processing_skill",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_ore_yield_without_matching_processing_skill",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_mixed_config_ore_yield",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_ice_yield_uses_ice_processing_skill",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_scrap_ignores_structure_and_uses_scrapmetal_skill",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_scrap_with_structure_but_no_scrap_skill_is_50",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_api_key_drill_down_uses_config_yields",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_api_key_is_reusable",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reprocess::test_prices_use_hub_prices",
+        "kind": "behavioral",
+        "message": "AssertionError: {'inputs': {'buy': 400.0, 'buy_5pct': 900.0, 'sell': 500.0, 'sell_5pct': 100.0, ...}, 'outputs': {'buy': 400.0, 'buy_5... {'buy': 400.0, 'quantity': 100, 'sell': 500.0, 'volume': 1.0}}, 'yields': {'gas': 0.95, 'ore': 0.9063, 'scrap': 0.55}}\nassert 900.0 == 400.0 \u00b1 4.0e-04\n  \n  compar",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_reprocess::test_market_without_data_gives_null_prices",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/test_qa_cp3_round1.py",
+      "tests/acceptance/test_qa_cp3_round2.py",
+      "tests/acceptance/test_qa_cp3_round3.py",
+      "tests/acceptance/test_qa_cp4_round1.py",
+      "tests/acceptance/test_qa_round2_pricing.py",
+      "tests/acceptance/test_qa_round2_reprocess.py",
+      "tests/acceptance/test_qa_round3_hub_system.py",
+      "tests/acceptance/test_reprocess.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [
+    {
+      "flag": "deleted_test",
+      "test": "tests/acceptance/test_qa_cp3_round1.py::test_reprocess_without_market_prices_from_all_loaded_orders"
+    },
+    {
+      "flag": "deleted_test",
+      "test": "tests/acceptance/test_qa_cp3_round2.py::test_5pct_depth_uses_all_loaded_orders_best_prices_stay_hub"
+    },
+    {
+      "flag": "deleted_test",
+      "test": "tests/acceptance/test_qa_cp3_round2.py::test_5pct_pooled_depth_with_market_omitted"
+    },
+    {
+      "flag": "deleted_test",
+      "test": "tests/acceptance/test_qa_cp3_round3.py::test_reprocess_5pct_buy_below_best_with_lowball_orders"
+    },
+    {
+      "flag": "deleted_test",
+      "test": "tests/acceptance/test_qa_cp3_round3.py::test_reprocess_5pct_depth_counts_outlier_volume"
+    },
+    {
+      "flag": "deleted_test",
+      "test": "tests/acceptance/test_qa_cp3_round3.py::test_reprocess_priced_after_chunked_upload"
+    },
+    {
+      "flag": "deleted_file",
+      "test": "tests/acceptance/test_qa_round2_pricing.py::test_5pct_matches_hub_compare_hub_prices"
+    },
+    {
+      "flag": "deleted_file",
+      "test": "tests/acceptance/test_qa_round2_pricing.py::test_5pct_uses_pooled_depth_not_hub_station"
+    },
+    {
+      "flag": "deleted_file",
+      "test": "tests/acceptance/test_qa_round2_pricing.py::test_market_null_priced_when_data_only_at_non_jita_hub"
+    },
+    {
+      "flag": "deleted_file",
+      "test": "tests/acceptance/test_qa_round2_pricing.py::test_market_omitted_priced_when_data_only_at_non_jita_hub"
+    },
+    {
+      "flag": "deleted_file",
+      "test": "tests/acceptance/test_qa_round2_pricing.py::test_market_omitted_with_drill_down_priced_from_hub_with_data"
+    },
+    {
+      "flag": "deleted_file",
+      "test": "tests/acceptance/test_qa_round2_reprocess.py::test_5pct_goes_deeper_than_hub_station_top_order"
+    },
+    {
+      "flag": "deleted_file",
+      "test": "tests/acceptance/test_qa_round2_reprocess.py::test_market_null_still_priced_with_loaded_data"
+    },
+    {
+      "flag": "deleted_file",
+      "test": "tests/acceptance/test_qa_round2_reprocess.py::test_market_null_with_drill_down_and_efficiency_priced"
+    },
+    {
+      "flag": "deleted_test",
+      "test": "tests/acceptance/test_qa_round3_hub_system.py::test_5pct_depth_uses_all_loaded_orders"
+    },
+    {
+      "flag": "deleted_test",
+      "test": "tests/acceptance/test_qa_round3_hub_system.py::test_market_null_drill_down_priced_from_hub_system_orders"
+    },
+    {
+      "flag": "deleted_test",
+      "test": "tests/acceptance/test_qa_round3_hub_system.py::test_market_omitted_priced_from_hub_system_orders"
+    },
+    {
+      "flag": "deleted_test",
+      "test": "tests/acceptance/test_reprocess.py::test_market_null_with_data_uses_jita"
+    }
+  ],
+  "verdict": {
+    "existing_passed": 116,
+    "existing_tests": 117,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 10,
+    "new_passed": 1,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_qa_cp4_round1::test_haul_sell_price_is_integer",
+      "test_qa_cp4_round1::test_profit_reprocess_items_share_material_buy_orders",
+      "test_qa_cp4_round1::test_reprocess_5pct_is_hub_station_top_of_book[extra0]",
+      "test_qa_cp4_round1::test_reprocess_5pct_is_hub_station_top_of_book[extra1]",
+      "test_qa_cp4_round1::test_reprocess_named_market_priced_after_chunked_upload",
+      "test_qa_cp4_round1::test_reprocess_without_market_is_not_priced[payload0]",
+      "test_qa_cp4_round1::test_reprocess_without_market_is_not_priced[payload1]",
+      "test_qa_cp4_round1::test_reprocess_without_market_is_not_priced[payload2]",
+      "test_qa_cp4_round1::test_trade_competition_counts_are_floats",
+      "test_qa_cp4_round1::test_trade_margin_filter_accepts_margins_above_100",
+      "test_qa_cp4_round1::test_trade_margin_is_relative_to_buy_price"
+    ],
+    "new_tests": 11,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

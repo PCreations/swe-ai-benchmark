@@ -1,0 +1,526 @@
+#!/usr/bin/env python3
+"""Tiny local runner HTTP API.
+
+Endpoints:
+  POST /v1/execute
+  GET  /v1/stats/execution
+"""
+import argparse
+import bz2
+import csv
+import glob
+import gzip
+import io
+import json
+import math
+import os
+import shutil
+import signal
+import statistics
+import subprocess
+import tempfile
+import threading
+import time
+import uuid
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from socketserver import ThreadingMixIn
+
+DEFAULT_TIMEOUT = 10
+MAX_BODY_BYTES = 50 * 1024 * 1024
+
+
+class ApiError(Exception):
+    def __init__(self, status, code, message):
+        super().__init__(message)
+        self.status = status
+        self.code = code
+        self.message = message
+
+
+class Stats:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._durations = []
+
+    def record(self, duration):
+        with self._lock:
+            self._durations.append(duration)
+
+    def snapshot(self):
+        with self._lock:
+            d = list(self._durations)
+        if not d:
+            return {
+                "ran": 0,
+                "duration": {
+                    "average": None,
+                    "median": None,
+                    "max": None,
+                    "min": None,
+                    "stddev": None,
+                },
+            }
+        return {
+            "ran": len(d),
+            "duration": {
+                "average": round(sum(d) / len(d), 3),
+                "median": round(statistics.median(d), 3),
+                "max": round(max(d), 3),
+                "min": round(min(d), 3),
+                "stddev": round(statistics.pstdev(d), 3) if len(d) > 1 else 0.0,
+            },
+        }
+
+
+STATS = Stats()
+
+
+# ---------------------------------------------------------------- validation
+
+def _is_number(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def validate_request(body):
+    if not isinstance(body, dict):
+        raise ApiError(400, "INVALID_REQUEST", "request body must be a JSON object")
+
+    if "command" not in body or body["command"] is None:
+        raise ApiError(400, "MISSING_COMMAND", "field 'command' is required")
+    command = body["command"]
+    if not isinstance(command, str):
+        raise ApiError(400, "INVALID_COMMAND", "field 'command' must be a string")
+    if not command.strip():
+        raise ApiError(400, "INVALID_COMMAND", "field 'command' must be a non-empty string")
+
+    env = body.get("env", {})
+    if not isinstance(env, dict):
+        raise ApiError(400, "INVALID_ENV", "field 'env' must be an object of strings")
+    for k, v in env.items():
+        if not isinstance(k, str) or not k or "=" in k or "\x00" in k:
+            raise ApiError(400, "INVALID_ENV", "invalid environment variable name: %r" % k)
+        if not isinstance(v, str) or "\x00" in v:
+            raise ApiError(400, "INVALID_ENV", "environment variable %r must be a string" % k)
+
+    files = body.get("files", {})
+    if not isinstance(files, dict):
+        raise ApiError(400, "INVALID_FILES", "field 'files' must be an object of strings")
+    encoded = {}
+    for k, v in files.items():
+        _check_path(k)
+        encoded[k] = encode_file(k, v)
+    files = encoded
+
+    stdin = body.get("stdin")
+    if stdin is None:
+        stdin = ""
+    if isinstance(stdin, list):
+        for item in stdin:
+            if not isinstance(item, str):
+                raise ApiError(400, "INVALID_STDIN", "field 'stdin' array must contain only strings")
+        stdin = "\n".join(stdin)
+    elif not isinstance(stdin, str):
+        raise ApiError(400, "INVALID_STDIN", "field 'stdin' must be a string or an array of strings")
+
+    timeout = body.get("timeout")
+    if timeout is None:
+        timeout = DEFAULT_TIMEOUT
+    if not _is_number(timeout) or not math.isfinite(timeout) or timeout <= 0:
+        raise ApiError(400, "INVALID_TIMEOUT", "field 'timeout' must be a positive number of seconds")
+
+    track = body.get("track")
+    if track is None:
+        track = []
+    if not isinstance(track, list):
+        raise ApiError(400, "INVALID_TRACK", "field 'track' must be an array of glob strings")
+    for pattern in track:
+        _check_track_pattern(pattern)
+
+    return command, env, files, stdin, float(timeout), track
+
+
+def _check_track_pattern(pattern):
+    if not isinstance(pattern, str):
+        raise ApiError(400, "INVALID_TRACK", "track patterns must be strings")
+    if not pattern.strip() or "\x00" in pattern:
+        raise ApiError(400, "INVALID_TRACK", "invalid track pattern: %r" % (pattern,))
+    if pattern.startswith("/") or pattern.startswith("\\") or pattern.startswith("~"):
+        raise ApiError(400, "INVALID_TRACK", "track pattern must be relative: %r" % pattern)
+    parts = pattern.replace("\\", "/").split("/")
+    if any(p == ".." for p in parts):
+        raise ApiError(400, "INVALID_TRACK", "track pattern must not escape working directory: %r" % pattern)
+
+
+def _check_path(path):
+    if not isinstance(path, str) or not path or "\x00" in path:
+        raise ApiError(400, "INVALID_FILES", "invalid file path: %r" % (path,))
+    if path.startswith("/") or path.startswith("\\"):
+        raise ApiError(400, "INVALID_FILES", "file path must be relative: %r" % path)
+    parts = path.replace("\\", "/").split("/")
+    if any(p == ".." for p in parts):
+        raise ApiError(400, "INVALID_FILES", "file path must not escape working directory: %r" % path)
+    if all(p in ("", ".") for p in parts):
+        raise ApiError(400, "INVALID_FILES", "invalid file path: %r" % path)
+
+
+# ------------------------------------------------------- structured files
+
+COMPRESSIONS = (".gz", ".bz2")
+TABULAR = (".jsonl", ".ndjson", ".csv", ".tsv")
+
+
+def _split_ext(path):
+    """Return (base_ext, compression) for a file path."""
+    name = path.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    parts = name.split(".")
+    exts = ["." + p for p in parts[1:]] if len(parts) > 1 else []
+    compression = None
+    if exts and exts[-1] in COMPRESSIONS:
+        compression = exts.pop()
+        if exts and exts[-1] in COMPRESSIONS:
+            raise ApiError(400, "INVALID_FILES",
+                           "multiple compression extensions not allowed: %r" % path)
+    base = exts[-1] if exts else None
+    return base, compression
+
+
+def _to_rows(path, value):
+    """Normalize a dict-of-columns or list-of-rows into (columns, rows)."""
+    if isinstance(value, dict):
+        columns = sorted(value.keys())
+        cols = {}
+        for c in columns:
+            v = value[c]
+            if not isinstance(v, list):
+                raise ApiError(400, "INVALID_FILES",
+                               "column %r of file %r must be an array" % (c, path))
+            cols[c] = v
+        n = max((len(v) for v in cols.values()), default=0)
+        rows = []
+        for i in range(n):
+            row = {}
+            for c in columns:
+                if i < len(cols[c]):
+                    row[c] = cols[c][i]
+            rows.append(row)
+        return columns, rows
+    if isinstance(value, list):
+        keys = set()
+        for row in value:
+            if not isinstance(row, dict):
+                raise ApiError(400, "INVALID_FILES",
+                               "rows of file %r must be objects" % path)
+            keys.update(row.keys())
+        return sorted(keys), list(value)
+    raise ApiError(400, "INVALID_FILES",
+                   "content of file %r must be an array of rows or an object of columns" % path)
+
+
+def _cell(v):
+    if v is None:
+        return ""
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, str):
+        return v
+    if isinstance(v, (int, float)):
+        return json.dumps(v)
+    return json.dumps(v)
+
+
+def _encode_text(path, base, value):
+    if isinstance(value, str):
+        if value == "" and base in (".csv", ".tsv"):
+            return "\n"
+        return value
+    if base == ".json":
+        return json.dumps(value) + "\n"
+    if base in (".yaml", ".yml"):
+        import yaml
+        return yaml.safe_dump(value, sort_keys=False, allow_unicode=True,
+                              default_flow_style=False)
+    if base in (".jsonl", ".ndjson"):
+        if isinstance(value, dict):
+            _, rows = _to_rows(path, value)
+        elif isinstance(value, list):
+            rows = value
+        else:
+            raise ApiError(400, "INVALID_FILES",
+                           "content of file %r must be an array of rows or an object of columns" % path)
+        return "".join(json.dumps(r) + "\n" for r in rows)
+    if base in (".csv", ".tsv"):
+        columns, rows = _to_rows(path, value)
+        buf = io.StringIO()
+        writer = csv.writer(buf, delimiter="," if base == ".csv" else "\t",
+                            lineterminator="\n")
+        writer.writerow(columns)
+        for row in rows:
+            writer.writerow([_cell(row.get(c)) for c in columns])
+        return buf.getvalue()
+    raise ApiError(400, "INVALID_FILES", "content of file %r must be a string" % path)
+
+
+def encode_file(path, value):
+    """Return str (text) or bytes (compressed) content for a file entry."""
+    base, compression = _split_ext(path)
+    text = _encode_text(path, base, value)
+    if compression is None:
+        return text
+    data = text.encode("utf-8")
+    if compression == ".gz":
+        return gzip.compress(data, mtime=0)
+    return bz2.compress(data)
+
+
+# ------------------------------------------------------------------ execution
+
+def _write_files(workdir, files):
+    root = os.path.realpath(workdir)
+    for rel, content in files.items():
+        target = os.path.realpath(os.path.join(root, rel))
+        if not target.startswith(root + os.sep):
+            raise ApiError(400, "INVALID_FILES", "file path must not escape working directory: %r" % rel)
+        parent = os.path.dirname(target)
+        try:
+            os.makedirs(parent, exist_ok=True)
+            if isinstance(content, bytes):
+                with open(target, "wb") as fh:
+                    fh.write(content)
+            else:
+                with open(target, "w", encoding="utf-8", newline="") as fh:
+                    fh.write(content)
+        except OSError as exc:
+            raise ApiError(400, "INVALID_FILES", "could not write file %r: %s" % (rel, exc))
+
+
+def _collect_tracked(workdir, patterns):
+    root = os.path.realpath(workdir)
+    base = glob.escape(root)
+    found = {}
+    for pattern in patterns:
+        try:
+            matches = glob.glob(os.path.join(base, pattern), recursive=True)
+        except (OSError, ValueError, RecursionError):
+            continue
+        for match in matches:
+            real = os.path.realpath(match)
+            if not real.startswith(root + os.sep):
+                continue
+            if not os.path.isfile(real):
+                continue
+            rel = os.path.relpath(os.path.normpath(match), root).replace(os.sep, "/")
+            if rel.startswith("../") or rel in found:
+                continue
+            try:
+                with open(real, "rb") as fh:
+                    data = fh.read()
+            except OSError:
+                continue
+            found[rel] = data.decode("utf-8", errors="replace")
+    return {k: found[k] for k in sorted(found)}
+
+
+def _kill_group(proc):
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+
+def run_command(command, env, files, stdin, timeout, track=None):
+    workdir = tempfile.mkdtemp(prefix="runner-")
+    try:
+        _write_files(workdir, files)
+        child_env = dict(os.environ)
+        child_env.update(env)
+        child_env["PWD"] = workdir
+
+        timed_out = False
+        start = time.monotonic()
+        proc = subprocess.Popen(
+            ["/bin/sh", "-c", command],
+            cwd=workdir,
+            env=child_env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
+        try:
+            out, err = proc.communicate(input=stdin.encode("utf-8"), timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            _kill_group(proc)
+            try:
+                out, err = proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                out, err = b"", b""
+        duration = time.monotonic() - start
+        # Clean up any lingering background processes from the group.
+        _kill_group(proc)
+        try:
+            proc.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            pass
+
+        if timed_out:
+            exit_code = -1
+        else:
+            rc = proc.returncode
+            exit_code = rc if rc is not None and rc >= 0 else (128 - rc if rc is not None else -1)
+
+        result = {
+            "id": str(uuid.uuid4()),
+            "stdout": (out or b"").decode("utf-8", errors="replace"),
+            "stderr": (err or b"").decode("utf-8", errors="replace"),
+            "exit_code": exit_code,
+            "duration": round(duration, 3),
+            "timed_out": timed_out,
+        }
+        if track:
+            result["files"] = _collect_tracked(workdir, track)
+        return result, duration
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
+# --------------------------------------------------------------------- server
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "LocalRunner/1.0"
+
+    def log_message(self, fmt, *args):  # keep quiet
+        pass
+
+    def _send_json(self, status, payload):
+        data = json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
+    def _send_error(self, status, code, message):
+        self._send_json(status, {"error": message, "code": code})
+
+    def _path(self):
+        return self.path.split("?", 1)[0].rstrip("/") or "/"
+
+    def _read_body(self):
+        length = self.headers.get("Content-Length")
+        if length is None:
+            if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
+                return self._read_chunked()
+            return b""
+        try:
+            n = int(length)
+        except ValueError:
+            raise ApiError(400, "INVALID_CONTENT_LENGTH", "invalid Content-Length header")
+        if n < 0:
+            raise ApiError(400, "INVALID_CONTENT_LENGTH", "invalid Content-Length header")
+        if n > MAX_BODY_BYTES:
+            raise ApiError(413, "PAYLOAD_TOO_LARGE", "request body too large")
+        return self.rfile.read(n)
+
+    def _read_chunked(self):
+        chunks = []
+        total = 0
+        while True:
+            line = self.rfile.readline().strip()
+            try:
+                size = int(line.split(b";")[0], 16)
+            except ValueError:
+                raise ApiError(400, "INVALID_BODY", "malformed chunked body")
+            if size == 0:
+                while self.rfile.readline().strip():
+                    pass
+                break
+            total += size
+            if total > MAX_BODY_BYTES:
+                raise ApiError(413, "PAYLOAD_TOO_LARGE", "request body too large")
+            chunks.append(self.rfile.read(size))
+            self.rfile.readline()
+        return b"".join(chunks)
+
+    def _dispatch(self, method):
+        try:
+            path = self._path()
+            if path == "/v1/execute":
+                if method != "POST":
+                    raise ApiError(405, "METHOD_NOT_ALLOWED", "method %s not allowed" % method)
+                self._handle_execute()
+            elif path == "/v1/stats/execution":
+                if method not in ("GET", "HEAD"):
+                    raise ApiError(405, "METHOD_NOT_ALLOWED", "method %s not allowed" % method)
+                self._send_json(200, STATS.snapshot())
+            else:
+                raise ApiError(404, "NOT_FOUND", "route not found: %s" % path)
+        except ApiError as exc:
+            self.close_connection = True if exc.status >= 500 else self.close_connection
+            self._send_error(exc.status, exc.code, exc.message)
+        except Exception as exc:  # pragma: no cover
+            self._send_error(500, "INTERNAL_ERROR", "internal server error: %s" % exc)
+
+    def _handle_execute(self):
+        raw = self._read_body()
+        if not raw.strip():
+            raise ApiError(400, "INVALID_JSON", "request body is required")
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            raise ApiError(400, "INVALID_JSON", "request body is not valid JSON")
+        command, env, files, stdin, timeout, track = validate_request(body)
+        try:
+            result, duration = run_command(command, env, files, stdin, timeout, track)
+        except ApiError:
+            raise
+        except OSError as exc:
+            raise ApiError(500, "EXECUTION_FAILED", "failed to execute command: %s" % exc)
+        STATS.record(duration)
+        self._send_json(201, result)
+
+    def do_GET(self):
+        self._dispatch("GET")
+
+    def do_HEAD(self):
+        self._dispatch("HEAD")
+
+    def do_POST(self):
+        self._dispatch("POST")
+
+    def do_PUT(self):
+        self._dispatch("PUT")
+
+    def do_DELETE(self):
+        self._dispatch("DELETE")
+
+    def do_PATCH(self):
+        self._dispatch("PATCH")
+
+
+class Server(ThreadingMixIn, HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Local runner execution server")
+    parser.add_argument("--port", type=int, default=8080)
+    parser.add_argument("--address", type=str, default="0.0.0.0")
+    args = parser.parse_args()
+    server = Server((args.address, args.port), Handler)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

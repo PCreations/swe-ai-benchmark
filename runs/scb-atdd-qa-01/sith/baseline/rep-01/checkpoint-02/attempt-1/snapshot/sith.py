@@ -1,0 +1,2464 @@
+#!/usr/bin/env python3
+"""sith - a small static Python code intelligence tool.
+
+Usage:
+    python sith.py complete <file> <line> <col> [--fuzzy]
+    python sith.py infer <file> <line> <col> [--project DIR]
+    python sith.py goto <file> <line> <col> [--project DIR]
+"""
+import ast
+import builtins
+import contextlib
+import importlib
+import inspect
+import io
+import json
+import keyword
+import os
+import sys
+
+MAX_DEPTH = 40
+KEYWORDS = sorted(k for k in keyword.kwlist if not k.startswith('_'))
+KEYWORD_SET = set(KEYWORDS)
+
+SAFE_SAMPLE_TYPES = (str, bytes, int, float, complex, bool, list, dict, set,
+                     frozenset, tuple, bytearray, type(None), range)
+FUNC_TYPE_NAMES = {'method-wrapper', 'wrapper_descriptor', 'method_descriptor',
+                   'classmethod_descriptor', 'builtin_function_or_method',
+                   'function', 'method'}
+
+
+class UsageError(Exception):
+    pass
+
+
+# ---------------------------------------------------------------------------
+# Parsing (error tolerant)
+# ---------------------------------------------------------------------------
+
+def _indent_of(line):
+    return line[:len(line) - len(line.lstrip(' \t'))]
+
+
+def _try_parse(lines):
+    src = '\n'.join(lines)
+    try:
+        return ast.parse(src), None
+    except SyntaxError as e:
+        return None, e
+    except (ValueError, MemoryError, RecursionError) as e:  # null bytes etc.
+        return None, SyntaxError(str(e))
+
+
+def _unclosed_bracket_line(lines, upto):
+    """Index of the line opening the outermost bracket still open before line `upto`."""
+    stack = []
+    quote = None
+    for li in range(min(upto, len(lines))):
+        line = lines[li]
+        i = 0
+        n = len(line)
+        while i < n:
+            c = line[i]
+            if quote:
+                if c == '\\':
+                    i += 2
+                    continue
+                if line.startswith(quote, i):
+                    i += len(quote)
+                    quote = None
+                    continue
+                i += 1
+                continue
+            if c == '#':
+                break
+            if c in '\'"':
+                q = line[i:i + 3] if line[i:i + 3] in ('"""', "\'\'\'") else c
+                quote = q
+                i += len(q)
+                continue
+            if c in '([{':
+                stack.append(li)
+            elif c in ')]}':
+                if stack:
+                    stack.pop()
+            i += 1
+        if quote and len(quote) == 1:
+            quote = None
+    return stack[0] if stack else None
+
+
+def _repair(lines, max_iter=None):
+    """Iteratively neutralise lines that cause syntax errors."""
+    lines = list(lines)
+    state = {}  # line index -> 'pass' | 'blank'
+    if max_iter is None:
+        max_iter = 3 * len(lines) + 20
+    for _ in range(max_iter):
+        tree, err = _try_parse(lines)
+        if tree is not None:
+            return tree, lines
+        lineno = getattr(err, 'lineno', None)
+        if not lineno or lineno < 1:
+            return None, lines
+        idx = min(lineno, len(lines)) - 1
+        # skip blank lines when pointing past real code
+        while idx > 0 and not lines[idx].strip() and state.get(idx) is None:
+            idx -= 1
+        ub = _unclosed_bracket_line(lines, idx + 1)
+        if ub is not None and ub < idx and state.get(ub) is None:
+            idx = ub
+        st = state.get(idx)
+        if st is None:
+            if lines[idx].strip() == 'pass':
+                state[idx] = 'pass'
+                lines[idx] = ''
+                state[idx] = 'blank'
+            else:
+                lines[idx] = _indent_of(lines[idx]) + 'pass'
+                state[idx] = 'pass'
+        elif st == 'pass':
+            lines[idx] = ''
+            state[idx] = 'blank'
+        else:
+            # Find a previous line that is still original and neutralise it.
+            j = idx - 1
+            while j >= 0 and (state.get(j) is not None or not lines[j].strip()
+                              or lines[j].lstrip().startswith('#')):
+                j -= 1
+            if j < 0:
+                return None, lines
+            lines[j] = _indent_of(lines[j]) + 'pass'
+            state[j] = 'pass'
+    return None, lines
+
+
+def parse_tolerant(lines, cursor_line=None):
+    tree, _ = _try_parse(lines)
+    if tree is not None:
+        return tree
+    attempts = [list(lines)]
+    if cursor_line is not None and 1 <= cursor_line <= len(lines):
+        l2 = list(lines)
+        cl = l2[cursor_line - 1]
+        if cl.strip():
+            l2[cursor_line - 1] = _indent_of(cl) + 'pass'
+            attempts.append(l2)
+    best = None
+    for att in attempts:
+        tree, fixed = _repair(att)
+        if tree is not None:
+            changed = sum(1 for a, b in zip(lines, fixed) if a != b)
+            if best is None or changed < best[0]:
+                best = (changed, tree)
+    if best is not None:
+        return best[1]
+    # Truncation fallback
+    if cursor_line is not None:
+        l3 = list(lines[:cursor_line - 1])
+        tree, _ = _repair(l3)
+        if tree is not None:
+            return tree
+    n = len(lines)
+    while n > 0:
+        n -= 1
+        tree, _ = _try_parse(lines[:n])
+        if tree is not None:
+            return tree
+    return ast.parse('')
+
+
+# ---------------------------------------------------------------------------
+# Scopes and bindings
+# ---------------------------------------------------------------------------
+
+class Binding(object):
+    __slots__ = ('name', 'line', 'kind', 'node', 'data', 'scope')
+
+    def __init__(self, name, line, kind, node, scope, **data):
+        self.name = name
+        self.line = line
+        self.kind = kind
+        self.node = node
+        self.scope = scope
+        self.data = data
+
+
+class Scope(object):
+    def __init__(self, node, parent, ctx, kind):
+        self.node = node
+        self.parent = parent
+        self.ctx = ctx
+        self.kind = kind  # 'module' | 'function' | 'class'
+        self.bindings = {}
+        self.stars = []  # list of (line, ImportFrom node)
+
+    def add(self, name, line, kind, node, **data):
+        self.bindings.setdefault(name, []).append(
+            Binding(name, line, kind, node, self, **data))
+
+
+FUNC_NODES = (ast.FunctionDef, ast.AsyncFunctionDef)
+SCOPE_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+
+
+class ModuleCtx(object):
+    def __init__(self, path, tree, lines):
+        self.path = path
+        self.dir = os.path.dirname(os.path.abspath(path)) if path else os.getcwd()
+        self.is_package = bool(path) and os.path.basename(path) == '__init__.py'
+        self.tree = tree
+        self.lines = lines
+        self.scopes = {}
+        self.root = Scope(tree, None, self, 'module')
+        self.scopes[tree] = self.root
+        _collect(tree.body, self.root)
+
+
+def _collect_walrus(expr, scope):
+    if expr is None:
+        return
+    for n in ast.walk(expr):
+        if isinstance(n, ast.NamedExpr) and isinstance(n.target, ast.Name):
+            scope.add(n.target.id, n.lineno, 'assign', n, value=n.value, target=n.target,
+                      vis=_endpos(n))
+
+
+def _endpos(n):
+    return (getattr(n, 'end_lineno', None) or n.lineno,
+            getattr(n, 'end_col_offset', None) or n.col_offset)
+
+
+def _startpos(n):
+    return (n.lineno, n.col_offset)
+
+
+def _add_target(scope, target, line, kind, node, value=None, vis=None):
+    if vis is None:
+        vis = _endpos(node)
+    if isinstance(target, ast.Name):
+        scope.add(target.id, line, kind, node, value=value, target=target, vis=vis)
+    elif isinstance(target, (ast.Tuple, ast.List)):
+        vals = None
+        if isinstance(value, (ast.Tuple, ast.List)) and len(value.elts) == len(target.elts) \
+                and not any(isinstance(e, ast.Starred) for e in target.elts):
+            vals = value.elts
+        for i, elt in enumerate(target.elts):
+            _add_target(scope, elt, line, kind, node, vals[i] if vals else None, vis)
+    elif isinstance(target, ast.Starred):
+        _add_target(scope, target.value, line, kind, node, None, vis)
+
+
+def _make_function_scope(st, scope):
+    fs = Scope(st, scope, scope.ctx, 'function')
+    scope.ctx.scopes[st] = fs
+    a = st.args
+    positional = list(getattr(a, 'posonlyargs', [])) + list(a.args)
+    ndef = len(a.defaults)
+    for i, arg in enumerate(positional):
+        d = None
+        j = i - (len(positional) - ndef)
+        if j >= 0:
+            d = a.defaults[j]
+        fs.add(arg.arg, 0, 'param', st, index=i, annotation=arg.annotation, default=d,
+               arg=arg, vis=(0, 0))
+    if a.vararg:
+        fs.add(a.vararg.arg, 0, 'param', st, index=-1, annotation=None, default=None,
+               star='tuple', arg=a.vararg, vis=(0, 0))
+    for i, arg in enumerate(a.kwonlyargs):
+        d = a.kw_defaults[i] if i < len(a.kw_defaults) else None
+        fs.add(arg.arg, 0, 'param', st, index=-1, annotation=arg.annotation, default=d,
+               arg=arg, vis=(0, 0))
+    if a.kwarg:
+        fs.add(a.kwarg.arg, 0, 'param', st, index=-1, annotation=None, default=None,
+               star='dict', arg=a.kwarg, vis=(0, 0))
+    _collect(st.body, fs)
+    return fs
+
+
+def _collect(stmts, scope):
+    for st in stmts:
+        line = getattr(st, 'lineno', 0)
+        if isinstance(st, FUNC_NODES):
+            scope.add(st.name, line, 'def', st, vis=_startpos(st))
+            _make_function_scope(st, scope)
+        elif isinstance(st, ast.ClassDef):
+            scope.add(st.name, line, 'class', st, vis=_startpos(st))
+            cs = Scope(st, scope, scope.ctx, 'class')
+            scope.ctx.scopes[st] = cs
+            _collect(st.body, cs)
+        elif isinstance(st, ast.Import):
+            for al in st.names:
+                if al.asname:
+                    scope.add(al.asname, line, 'import', st, modname=al.name, full=True,
+                              alias=al, vis=_endpos(st))
+                else:
+                    scope.add(al.name.split('.')[0], line, 'import', st,
+                              modname=al.name.split('.')[0], fullname=al.name,
+                              alias=al, vis=_endpos(st))
+        elif isinstance(st, ast.ImportFrom):
+            for al in st.names:
+                if al.name == '*':
+                    scope.stars.append((line, st))
+                else:
+                    scope.add(al.asname or al.name, line, 'importfrom', st,
+                              module=st.module, attr=al.name, level=st.level or 0,
+                              alias=al, vis=_endpos(st))
+        elif isinstance(st, ast.Assign):
+            _collect_walrus(st.value, scope)
+            for t in st.targets:
+                _add_target(scope, t, line, 'assign', st, st.value)
+        elif isinstance(st, ast.AnnAssign):
+            _collect_walrus(st.value, scope)
+            if isinstance(st.target, ast.Name):
+                scope.add(st.target.id, line, 'annassign', st, value=st.value,
+                          annotation=st.annotation, target=st.target, vis=_endpos(st))
+        elif isinstance(st, ast.AugAssign):
+            if isinstance(st.target, ast.Name) and st.target.id not in scope.bindings:
+                scope.add(st.target.id, line, 'assign', st, value=None, target=st.target,
+                          vis=_endpos(st))
+        elif isinstance(st, (ast.For, ast.AsyncFor)):
+            _collect_walrus(st.iter, scope)
+            _add_target(scope, st.target, line, 'for', st, None, _endpos(st.target))
+            _collect(st.body, scope)
+            _collect(st.orelse, scope)
+        elif isinstance(st, (ast.While, ast.If)):
+            _collect_walrus(st.test, scope)
+            _collect(st.body, scope)
+            _collect(st.orelse, scope)
+        elif isinstance(st, (ast.With, ast.AsyncWith)):
+            for item in st.items:
+                _collect_walrus(item.context_expr, scope)
+                if item.optional_vars is not None:
+                    _add_target(scope, item.optional_vars, line, 'with', st, None,
+                                _endpos(item.optional_vars))
+            _collect(st.body, scope)
+        elif isinstance(st, ast.Try) or type(st).__name__ == 'TryStar':
+            _collect(st.body, scope)
+            for h in st.handlers:
+                if h.name:
+                    scope.add(h.name, h.lineno, 'except', h, type=h.type,
+                              vis=(h.lineno, h.col_offset + 1))
+                _collect(h.body, scope)
+            _collect(st.orelse, scope)
+            _collect(st.finalbody, scope)
+        elif type(st).__name__ == 'Match':
+            for case in st.cases:
+                _collect(case.body, scope)
+        elif isinstance(st, (ast.Expr, ast.Return)):
+            _collect_walrus(st.value, scope)
+
+
+# ---------------------------------------------------------------------------
+# Values
+# ---------------------------------------------------------------------------
+
+class Val(object):
+    __slots__ = ('kind', 'obj', 'node', 'scope', 'ctx', 'cls', 'sample', 'has_sample', 'name')
+
+    def __init__(self, kind, obj=None, node=None, scope=None, ctx=None, cls=None,
+                 sample=None, has_sample=False, name=None):
+        self.kind = kind  # module | class | instance | function
+        self.obj = obj
+        self.node = node
+        self.scope = scope
+        self.ctx = ctx
+        self.cls = cls
+        self.sample = sample
+        self.has_sample = has_sample
+        self.name = name
+
+
+def from_obj(obj):
+    if inspect.ismodule(obj):
+        return Val('module', obj=obj)
+    if inspect.isclass(obj):
+        return Val('class', obj=obj)
+    if inspect.isroutine(obj) or type(obj).__name__ in FUNC_TYPE_NAMES:
+        return Val('function', obj=obj)
+    return Val('instance', cls=Val('class', obj=type(obj)), sample=obj, has_sample=True)
+
+
+def instance_of(cls_val):
+    if cls_val is None or cls_val.kind != 'class':
+        return None
+    return Val('instance', cls=cls_val)
+
+
+def class_name(cls_val):
+    if cls_val.obj is not None:
+        return getattr(cls_val.obj, '__name__', 'object')
+    if cls_val.node is not None:
+        return cls_val.node.name
+    return 'object'
+
+
+def describe_val(v, name):
+    if v is None:
+        return 'statement', 'statement'
+    if v.kind == 'module':
+        return 'module', 'module %s' % name
+    if v.kind == 'class':
+        return 'class', 'class %s' % name
+    if v.kind == 'function':
+        return 'function', 'def %s(...)' % name
+    if v.kind == 'instance':
+        return 'instance', 'instance of %s' % class_name(v.cls)
+    return 'statement', 'statement'
+
+
+def _vkey(v):
+    if v.kind == 'instance' and v.cls is not None:
+        c = v.cls
+        return ('i', id(c.obj) if c.obj is not None else None,
+                id(c.node) if c.node is not None else None)
+    return (v.kind, id(v.obj) if v.obj is not None else None,
+            id(v.node) if v.node is not None else None,
+            id(v.ctx) if v.ctx is not None else None, v.name)
+
+
+def _dedup(vals):
+    seen = set()
+    res = []
+    for v in vals:
+        if v is None:
+            continue
+        k = _vkey(v)
+        if k in seen:
+            continue
+        seen.add(k)
+        res.append(v)
+    return res
+
+
+class Src(object):
+    """A lazily evaluated source of a name: a binding or a value thunk."""
+    __slots__ = ('binding', 'thunk')
+
+    def __init__(self, binding=None, thunk=None):
+        self.binding = binding
+        self.thunk = thunk
+
+
+@contextlib.contextmanager
+def _silenced():
+    out, err = sys.stdout, sys.stderr
+    sys.stdout = io.StringIO()
+    sys.stderr = io.StringIO()
+    try:
+        yield
+    finally:
+        sys.stdout, sys.stderr = out, err
+
+
+class Engine(object):
+    def __init__(self):
+        self.ctx_cache = {}
+        self.in_progress = set()
+        self.depth = 0
+        self.attr_cache = {}
+        self.listing = set()
+        self.param_over = []
+
+    # -- modules ----------------------------------------------------------
+    def load_ctx(self, path):
+        path = os.path.abspath(path)
+        if path in self.ctx_cache:
+            return self.ctx_cache[path]
+        self.ctx_cache[path] = None
+        try:
+            with open(path, 'rb') as f:
+                text = f.read().decode('utf-8', errors='replace')
+        except OSError:
+            return None
+        lines = text.replace('\r\n', '\n').replace('\r', '\n').split('\n')
+        tree = parse_tolerant(lines)
+        ctx = ModuleCtx(path, tree, lines)
+        self.ctx_cache[path] = ctx
+        return ctx
+
+    def _local_module_path(self, base_dir, name):
+        cand = os.path.join(base_dir, name + '.py')
+        if os.path.isfile(cand):
+            return cand
+        cand = os.path.join(base_dir, name, '__init__.py')
+        if os.path.isfile(cand):
+            return cand
+        if os.path.isdir(os.path.join(base_dir, name)) and name.isidentifier():
+            return os.path.join(base_dir, name, '__init__.py')  # namespace pkg
+        return None
+
+    def local_module_val(self, path):
+        if not os.path.isfile(path):
+            # namespace package: empty module
+            return Val('module', name=os.path.basename(os.path.dirname(path)),
+                       ctx=None, node=path)
+        ctx = self.load_ctx(path)
+        if ctx is None:
+            return None
+        return Val('module', ctx=ctx, name=os.path.splitext(os.path.basename(path))[0])
+
+    def resolve_local(self, base_dir, dotted):
+        parts = dotted.split('.')
+        cur_dir = base_dir
+        val = None
+        for p in parts:
+            path = self._local_module_path(cur_dir, p)
+            if path is None:
+                return None
+            val = self.local_module_val(path)
+            cur_dir = os.path.dirname(path)
+        return val
+
+    def import_real(self, dotted):
+        try:
+            with _silenced():
+                mod = importlib.import_module(dotted)
+        except BaseException:
+            return None
+        return Val('module', obj=mod)
+
+    def resolve_module(self, dotted, ctx):
+        if not dotted:
+            return None
+        base = ctx.dir if ctx else os.getcwd()
+        v = self.resolve_local(base, dotted)
+        if v is not None:
+            return v
+        return self.import_real(dotted)
+
+    def resolve_from_module(self, module, level, ctx):
+        if level:
+            base = ctx.dir if ctx else os.getcwd()
+            for _ in range(level - 1):
+                base = os.path.dirname(base)
+            if module:
+                return self.resolve_local(base, module)
+            init = os.path.join(base, '__init__.py')
+            if os.path.isfile(init):
+                return self.local_module_val(init)
+            return Val('module', name=os.path.basename(base), node=init)
+        return self.resolve_module(module, ctx)
+
+    # -- scope lookup -----------------------------------------------------
+    def star_names(self, scope, maxline):
+        """name -> (line, Src) for star imports visible in scope."""
+        res = {}
+        for line, st in scope.stars:
+            if maxline is not None and line > maxline:
+                continue
+            key = ('star', id(st))
+            if key in self.listing:
+                continue
+            self.listing.add(key)
+            try:
+                mv = self.resolve_from_module(st.module, st.level or 0, scope.ctx)
+                if mv is None:
+                    continue
+                attrs = self.list_attrs(mv, public_only=True)
+            finally:
+                self.listing.discard(key)
+            for n, src in attrs.items():
+                res[n] = (line, src)
+        return res
+
+    def scope_names(self, scope, maxline):
+        res = {}
+        for name, bl in scope.bindings.items():
+            cands = [b for b in bl if (maxline is None or b.line <= maxline)]
+            if cands:
+                b = cands[-1]
+                res[name] = (b.line, Src(binding=b))
+        if scope.stars:
+            for n, (line, src) in self.star_names(scope, maxline).items():
+                if n not in res or res[n][0] < line:
+                    res[n] = (line, src)
+        return res
+
+    def get_in_scope(self, scope, name, maxline):
+        best = None
+        bl = scope.bindings.get(name)
+        if bl:
+            cands = [b for b in bl if (maxline is None or b.line <= maxline)
+                     and id(b) not in self.in_progress]
+            if cands:
+                best = (cands[-1].line, Src(binding=cands[-1]))
+        if scope.stars:
+            sn = self.star_names(scope, maxline)
+            if name in sn and (best is None or sn[name][0] > best[0]):
+                best = sn[name]
+        return best[1] if best else None
+
+    def lookup(self, name, scope, line):
+        s = scope
+        first = True
+        while s is not None:
+            if first or s.kind != 'class':
+                if s.kind == 'function' and not first:
+                    src = self.get_in_scope(s, name, None)
+                else:
+                    src = self.get_in_scope(s, name, line)
+                    if src is None:
+                        src = self.get_in_scope(s, name, None)
+                if src is not None:
+                    return src
+            first = False
+            s = s.parent
+        if hasattr(builtins, name) and name not in KEYWORD_SET:
+            obj = getattr(builtins, name)
+            return Src(thunk=lambda: from_obj(obj))
+        if name in ('None', 'True', 'False'):
+            obj = {'None': None, 'True': True, 'False': False}[name]
+            return Src(thunk=lambda: from_obj(obj))
+        return None
+
+    # -- flow sensitivity -------------------------------------------------
+    def _block_children(self, st):
+        """Yield (branch_key, stmts, start, end) for compound statements."""
+        if isinstance(st, ast.If):
+            yield ('body', st.body)
+            if st.orelse:
+                yield ('orelse', st.orelse)
+        elif isinstance(st, (ast.For, ast.AsyncFor, ast.While)):
+            yield ('loop', st.body)
+            if st.orelse:
+                yield ('loopelse', st.orelse)
+        elif isinstance(st, ast.Try) or type(st).__name__ == 'TryStar':
+            yield ('try', st.body)
+            for i, h in enumerate(st.handlers):
+                yield ('h%d' % i, [h])
+            if st.orelse:
+                yield ('tryelse', st.orelse)
+            if st.finalbody:
+                yield (None, st.finalbody)
+        elif isinstance(st, ast.ExceptHandler):
+            yield (None, st.body)
+        elif isinstance(st, (ast.With, ast.AsyncWith)):
+            yield (None, st.body)
+        elif type(st).__name__ == 'Match':
+            for i, c in enumerate(st.cases):
+                yield ('case%d' % i, c.body)
+
+    def path_at(self, scope, pos):
+        if pos is None:
+            return ()
+        node = scope.node
+        stmts = node.body if hasattr(node, 'body') else []
+        path = []
+        while stmts:
+            found = None
+            for st in stmts:
+                if _startpos(st) <= pos <= _endpos(st):
+                    found = st
+                    break
+            if found is None or isinstance(found, SCOPE_NODES):
+                break
+            nxt = None
+            blocks = list(self._block_children(found))
+            for key, blk in reversed(blocks):
+                if not blk:
+                    continue
+                first = blk[0]
+                start = (first.lineno, 0) if not isinstance(first, ast.ExceptHandler) \
+                    else _startpos(first)
+                if pos >= start:
+                    nxt = (key, blk)
+                    break
+            if nxt is None:
+                break
+            if nxt[0] is not None:
+                path.append((found, nxt[0]))
+            stmts = nxt[1]
+        return tuple(path)
+
+    def _bpath(self, b):
+        p = b.data.get('_path')
+        if p is None:
+            if b.kind == 'param':
+                p = ()
+            else:
+                n = b.node
+                p = self.path_at(b.scope, _startpos(n)) if hasattr(n, 'lineno') else ()
+            b.data['_path'] = p
+        return p
+
+    @staticmethod
+    def _is_prefix(a, b):
+        if len(a) > len(b):
+            return False
+        return all(x[0] is y[0] and x[1] == y[1] for x, y in zip(a, b))
+
+    @staticmethod
+    def _exclusive(a, b):
+        for x, y in zip(a, b):
+            if x[0] is not y[0]:
+                return False
+            if x[1] != y[1]:
+                node = x[0]
+                if isinstance(node, ast.If) or type(node).__name__ == 'Match':
+                    return True
+                if isinstance(node, ast.Try) or type(node).__name__ == 'TryStar':
+                    return 'try' not in (x[1], y[1])
+                return False
+        return False
+
+    def reaching(self, scope, name, pos):
+        """Bindings of `name` in `scope` that may reach position `pos`."""
+        bl = scope.bindings.get(name) or []
+        cands = [b for b in bl if id(b) not in self.in_progress and
+                 (pos is None or b.data.get('vis', (b.line, 0)) <= pos)]
+        cands.sort(key=lambda b: b.data.get('vis', (b.line, 0)))
+        cur = self.path_at(scope, pos)
+        live = []
+        for b in cands:
+            bp = self._bpath(b)
+            if self._exclusive(bp, cur):
+                continue
+            if self._is_prefix(bp, cur):
+                live = [b]
+            else:
+                live = [a for a in live if not self._is_prefix(bp, self._bpath(a))]
+                live.append(b)
+        res = [Src(binding=b) for b in live]
+        if scope.stars:
+            maxline = None if pos is None else pos[0]
+            sn = self.star_names(scope, maxline)
+            if name in sn:
+                sline, ssrc = sn[name]
+                if not live or max(b.line for b in live) < sline:
+                    res = [ssrc]
+        return res
+
+    def lookup_multi(self, name, scope, pos):
+        """Return (list of Src, scope found in)."""
+        s = scope
+        first = True
+        while s is not None:
+            if first or s.kind != 'class':
+                if first:
+                    srcs = self.reaching(s, name, pos)
+                    if not srcs:
+                        srcs = self.reaching(s, name, None)
+                else:
+                    srcs = self.reaching(s, name, None)
+                if srcs:
+                    return srcs
+            first = False
+            s = s.parent
+        if name in ('None', 'True', 'False'):
+            obj = {'None': None, 'True': True, 'False': False}[name]
+            return [Src(thunk=lambda: from_obj(obj))]
+        if hasattr(builtins, name) and name not in KEYWORD_SET:
+            obj = getattr(builtins, name)
+            return [Src(thunk=lambda: from_obj(obj), )]
+        return []
+
+    def _narrow_tests(self, test, name, positive):
+        """Yield ('isinstance', classes_expr, positive) / ('none', None, positive)."""
+        if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+            for t in self._narrow_tests(test.operand, name, not positive):
+                yield t
+            return
+        if isinstance(test, ast.BoolOp):
+            if (isinstance(test.op, ast.And) and positive) or \
+                    (isinstance(test.op, ast.Or) and not positive):
+                for v in test.values:
+                    for t in self._narrow_tests(v, name, positive):
+                        yield t
+            return
+        if isinstance(test, ast.Call) and isinstance(test.func, ast.Name) and \
+                test.func.id == 'isinstance' and len(test.args) == 2 and \
+                isinstance(test.args[0], ast.Name) and test.args[0].id == name:
+            yield ('isinstance', test.args[1], positive)
+            return
+        if isinstance(test, ast.Compare) and len(test.ops) == 1:
+            l, r = test.left, test.comparators[0]
+            op = test.ops[0]
+            isnone = lambda n: isinstance(n, ast.Constant) and n.value is None
+            isname = lambda n: isinstance(n, ast.Name) and n.id == name
+            if (isname(l) and isnone(r)) or (isnone(l) and isname(r)):
+                if isinstance(op, (ast.Is, ast.Eq)):
+                    yield ('none', None, positive)
+                elif isinstance(op, (ast.IsNot, ast.NotEq)):
+                    yield ('none', None, not positive)
+            return
+        if isinstance(test, ast.Name) and test.id == name and not positive:
+            # `if not x:` -> nothing certain; `else` of `if x:` may be None
+            return
+
+    def narrow(self, name, scope, pos, vals, srcs):
+        if pos is None:
+            return vals
+        path = self.path_at(scope, pos)
+        for node, branch in path:
+            if not isinstance(node, ast.If):
+                continue
+            # skip if rebound within this branch
+            rebound = False
+            for s in srcs:
+                if s.binding is not None and s.binding.scope is scope:
+                    for x in self._bpath(s.binding):
+                        if x[0] is node:
+                            rebound = True
+            if rebound:
+                continue
+            positive = branch == 'body'
+            for kind, expr, pos_ in self._narrow_tests(node.test, name, positive):
+                if kind == 'isinstance':
+                    exprs = expr.elts if isinstance(expr, ast.Tuple) else [expr]
+                    classes = []
+                    for e in exprs:
+                        for c in self.infer_multi(e, scope.parent if scope.kind == 'class'
+                                                  else scope, _startpos(node)):
+                            if c.kind == 'class':
+                                classes.append(c)
+                    if not classes:
+                        continue
+                    ckeys = set(_vkey(c) for c in classes)
+                    if pos_:
+                        vals = [instance_of(c) for c in classes]
+                    else:
+                        rest = [v for v in vals if not (v.kind == 'instance' and
+                                                        _vkey(v.cls) in ckeys)]
+                        vals = rest
+                elif kind == 'none':
+                    if pos_:
+                        vals = [from_obj(None)]
+                    else:
+                        vals = [v for v in vals if not (v.kind == 'instance' and
+                                                        v.cls.obj is type(None))]
+        return _dedup(vals)
+
+    # -- sources ----------------------------------------------------------
+    def infer_src_multi(self, src):
+        if src is None:
+            return []
+        if src.binding is not None:
+            return self.infer_binding(src.binding)
+        try:
+            v = src.thunk()
+        except Exception:
+            return []
+        return [v] if v is not None else []
+
+    def infer_src(self, src):
+        r = self.infer_src_multi(src)
+        return r[0] if r else None
+
+    def describe_src(self, src, name):
+        b = src.binding
+        if b is not None:
+            if b.kind == 'param':
+                return 'param', 'param %s' % name
+            if b.kind == 'import':
+                return 'module', 'module %s' % name
+            if b.kind == 'def':
+                return 'function', 'def %s(...)' % name
+            if b.kind == 'class':
+                return 'class', 'class %s' % name
+        try:
+            v = self.infer_src(src)
+        except RecursionError:
+            v = None
+        return describe_val(v, name)
+
+    # -- inference --------------------------------------------------------
+    def infer_binding(self, b):
+        key = id(b)
+        if key in self.in_progress or self.depth > MAX_DEPTH:
+            return []
+        self.in_progress.add(key)
+        self.depth += 1
+        try:
+            return _dedup(self._infer_binding(b))
+        except RecursionError:
+            return []
+        finally:
+            self.depth -= 1
+            self.in_progress.discard(key)
+
+    def _infer_binding(self, b):
+        k = b.kind
+        scope = b.scope
+        ctx = scope.ctx
+        pos = _startpos(b.node) if hasattr(b.node, 'lineno') else (b.line, 0)
+        if k == 'def':
+            return [Val('function', node=b.node, scope=ctx.scopes.get(b.node))]
+        if k == 'class':
+            return [Val('class', node=b.node, scope=ctx.scopes.get(b.node))]
+        if k == 'import':
+            modname = b.data.get('modname')
+            if b.data.get('full'):
+                v = self.resolve_module(modname, ctx)
+            else:
+                fullname = b.data.get('fullname') or modname
+                v = self.resolve_module(modname, ctx)
+                if fullname != modname and v is not None and v.obj is not None:
+                    self.import_real(fullname)
+            if v is None:
+                return [Val('module', name=modname)]
+            return [v]
+        if k == 'importfrom':
+            mv = self.resolve_from_module(b.data['module'], b.data['level'], ctx)
+            if mv is None:
+                return []
+            return self.get_attr_multi(mv, b.data['attr'])
+        if k == 'assign':
+            val = b.data.get('value')
+            if val is None:
+                return []
+            if isinstance(b.node, ast.NamedExpr):
+                pos = _startpos(val)
+            return self.infer_multi(val, scope, pos)
+        if k == 'annassign':
+            v = []
+            if b.data.get('value') is not None:
+                v = self.infer_multi(b.data['value'], scope, pos)
+            if not v and b.data.get('annotation') is not None:
+                v = self.infer_annotation_multi(b.data['annotation'], scope, pos)
+            return v
+        if k == 'for' and isinstance(b.node, (ast.For, ast.AsyncFor)) and \
+                isinstance(b.node.target, ast.Name):
+            it = b.node.iter
+            if isinstance(it, (ast.List, ast.Tuple, ast.Set)):
+                res = []
+                for e in it.elts:
+                    if not isinstance(e, ast.Starred):
+                        res.extend(self.infer_multi(e, scope, pos))
+                return res
+            if isinstance(it, ast.Call) and isinstance(it.func, ast.Name) and \
+                    it.func.id == 'range':
+                return [self._builtin_instance(int)]
+            for v in self.infer_multi(it, scope, pos):
+                if v.kind == 'instance' and v.cls.obj in (str, bytes):
+                    return [self._builtin_instance(v.cls.obj if v.cls.obj is str else int)]
+                if v.kind == 'instance' and v.cls.obj is range:
+                    return [self._builtin_instance(int)]
+            return []
+        if k == 'with' and isinstance(b.node, (ast.With, ast.AsyncWith)):
+            for item in b.node.items:
+                if isinstance(item.optional_vars, ast.Name) and item.optional_vars.id == b.name:
+                    res = []
+                    for v in self.infer_multi(item.context_expr, scope, pos):
+                        if v.kind == 'instance' and v.cls is not None and v.cls.node is not None:
+                            ent = self.get_attr_multi(v, '__enter__')
+                            if ent and ent[0].kind == 'function' and ent[0].node is not None:
+                                bound = self.infer_return(ent[0])
+                                res.extend(bound)
+                                continue
+                        res.append(v)
+                    return res
+            return []
+        if k == 'except':
+            t = b.data.get('type')
+            if t is None:
+                return []
+            elts = t.elts if isinstance(t, ast.Tuple) else [t]
+            res = []
+            for e in elts:
+                for c in self.infer_multi(e, scope, pos):
+                    if c.kind == 'class':
+                        res.append(instance_of(c))
+            return res
+        if k == 'param':
+            if self.param_over:
+                ov = self.param_over[-1].get((id(b.node), b.name))
+                if ov:
+                    return list(ov)
+            v = self.infer_param(b)
+            if isinstance(v, list):
+                return v
+            return [v] if v is not None else []
+        return []
+
+    def infer_param(self, b):
+        fn = b.node
+        fscope = b.scope
+        star = b.data.get('star')
+        if star == 'tuple':
+            return Val('instance', cls=Val('class', obj=tuple))
+        if star == 'dict':
+            return Val('instance', cls=Val('class', obj=dict))
+        parent = fscope.parent
+        if b.data.get('index') == 0 and parent is not None and parent.kind == 'class':
+            decos = [d.id if isinstance(d, ast.Name) else
+                     (d.attr if isinstance(d, ast.Attribute) else None)
+                     for d in fn.decorator_list]
+            cls_val = Val('class', node=parent.node, scope=parent)
+            if 'staticmethod' not in decos:
+                if 'classmethod' in decos or fn.name in ('__new__', '__init_subclass__',
+                                                          '__class_getitem__'):
+                    return cls_val
+                return Val('instance', cls=cls_val)
+        outer = fscope.parent
+        if b.data.get('annotation') is not None:
+            v = self.infer_annotation_multi(b.data['annotation'], outer, fn.lineno)
+            if v:
+                return v
+        d = b.data.get('default')
+        if d is not None and not (isinstance(d, ast.Constant) and d.value is None):
+            return self.infer_multi(d, outer, fn.lineno)
+        return None
+
+    def infer_annotation(self, ann, scope, line):
+        r = self.infer_annotation_multi(ann, scope, line)
+        return r[0] if r else None
+
+    def infer_annotation_multi(self, ann, scope, line, depth=0):
+        if ann is None or depth > 10:
+            return []
+        if isinstance(ann, ast.Constant) and isinstance(ann.value, str):
+            try:
+                ann = ast.parse(ann.value, mode='eval').body
+            except SyntaxError:
+                return []
+        if isinstance(ann, ast.Constant) and ann.value is None:
+            return [from_obj(None)]
+        if isinstance(ann, ast.BinOp) and isinstance(ann.op, ast.BitOr):
+            return _dedup(self.infer_annotation_multi(ann.left, scope, line, depth + 1) +
+                          self.infer_annotation_multi(ann.right, scope, line, depth + 1))
+        if isinstance(ann, ast.Subscript):
+            head = ann.value
+            hname = head.attr if isinstance(head, ast.Attribute) else \
+                (head.id if isinstance(head, ast.Name) else None)
+            sl = ann.slice
+            if isinstance(sl, ast.Index):  # py<3.9 compat
+                sl = sl.value
+            if hname in ('Optional', 'Union'):
+                elts = sl.elts if isinstance(sl, ast.Tuple) else [sl]
+                res = []
+                for e in elts:
+                    res.extend(self.infer_annotation_multi(e, scope, line, depth + 1))
+                if hname == 'Optional':
+                    res.append(from_obj(None))
+                return _dedup(res)
+            if hname in ('Annotated', 'Final', 'ClassVar'):
+                first = sl.elts[0] if isinstance(sl, ast.Tuple) and sl.elts else sl
+                return self.infer_annotation_multi(first, scope, line, depth + 1)
+            ann = head
+        res = []
+        for v in self.infer_multi(ann, scope, line):
+            if v.kind == 'class':
+                res.append(instance_of(v))
+        return res
+
+    def infer(self, node, scope, line):
+        r = self.infer_multi(node, scope, line)
+        return r[0] if r else None
+
+    def infer_multi(self, node, scope, pos):
+        if isinstance(pos, int):
+            pos = (pos, 10 ** 9)
+        if self.depth > MAX_DEPTH:
+            return []
+        self.depth += 1
+        try:
+            return _dedup(self._infer(node, scope, pos))
+        except RecursionError:
+            return []
+        finally:
+            self.depth -= 1
+
+    def _builtin_instance(self, typ):
+        return Val('instance', cls=Val('class', obj=typ))
+
+    def _infer(self, node, scope, pos):
+        if isinstance(node, ast.Constant):
+            return [from_obj(node.value)]
+        if isinstance(node, ast.JoinedStr):
+            return [self._builtin_instance(str)]
+        if isinstance(node, (ast.List, ast.ListComp)):
+            return [self._builtin_instance(list)]
+        if isinstance(node, (ast.Dict, ast.DictComp)):
+            return [self._builtin_instance(dict)]
+        if isinstance(node, (ast.Set, ast.SetComp)):
+            return [self._builtin_instance(set)]
+        if isinstance(node, ast.Tuple):
+            return [self._builtin_instance(tuple)]
+        if isinstance(node, ast.Name):
+            srcs = self.lookup_multi(node.id, scope, pos)
+            res = []
+            for s in srcs:
+                res.extend(self.infer_src_multi(s))
+            return self.narrow(node.id, scope, pos, res, srcs)
+        if isinstance(node, ast.Attribute):
+            res = []
+            for base in self.infer_multi(node.value, scope, pos):
+                res.extend(self.get_attr_multi(base, node.attr))
+            return res
+        if isinstance(node, ast.Call):
+            res = []
+            for f in self.infer_multi(node.func, scope, pos):
+                if f.kind == 'class':
+                    if f.obj is type and len(node.args) == 1:
+                        for v in self.infer_multi(node.args[0], scope, pos):
+                            if v.kind == 'instance':
+                                res.append(v.cls)
+                        continue
+                    res.append(instance_of(f))
+                elif f.kind == 'function' and f.node is not None:
+                    res.extend(self._call_return(f, node, scope, pos))
+            return res
+        if isinstance(node, ast.Lambda):
+            return [Val('function', node=node, scope=scope)]
+        if isinstance(node, ast.BinOp):
+            left = self.infer(node.left, scope, pos)
+            right = self.infer(node.right, scope, pos)
+            if left is not None and right is not None and left.kind == 'instance' \
+                    and right.kind == 'instance' and left.cls.obj in (int, bool) \
+                    and right.cls.obj in (float, complex):
+                return [right]
+            if left is not None and left.kind == 'instance' and left.cls.obj is bool \
+                    and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult)):
+                return [self._builtin_instance(int)]
+            if left is not None and left.kind == 'instance' and left.cls.obj is int \
+                    and isinstance(node.op, ast.Div):
+                return [self._builtin_instance(float)]
+            if left is not None and left.kind == 'instance':
+                return [Val('instance', cls=left.cls)]
+            return []
+        if isinstance(node, ast.BoolOp):
+            res = []
+            for v in node.values:
+                res.extend(self.infer_multi(v, scope, pos))
+            return res
+        if isinstance(node, ast.IfExp):
+            return self.infer_multi(node.body, scope, pos) + \
+                self.infer_multi(node.orelse, scope, pos)
+        if isinstance(node, ast.Compare):
+            return [self._builtin_instance(bool)]
+        if isinstance(node, ast.UnaryOp):
+            if isinstance(node.op, ast.Not):
+                return [self._builtin_instance(bool)]
+            return [Val('instance', cls=v.cls) for v in self.infer_multi(node.operand, scope, pos)
+                    if v.kind == 'instance']
+        if isinstance(node, ast.NamedExpr):
+            return self.infer_multi(node.value, scope, pos)
+        if isinstance(node, ast.Await):
+            return []
+        return []
+
+    def _call_return(self, f, call, scope, pos):
+        fn = f.node
+        if not isinstance(fn, FUNC_NODES) or f.scope is None:
+            return self.infer_return(f)
+        a = fn.args
+        params = [x.arg for x in list(getattr(a, 'posonlyargs', [])) + list(a.args)]
+        parent = f.scope.parent
+        if params and parent is not None and parent.kind == 'class' and \
+                isinstance(call.func, ast.Attribute):
+            decos = [d.id if isinstance(d, ast.Name) else
+                     (d.attr if isinstance(d, ast.Attribute) else None)
+                     for d in fn.decorator_list]
+            if 'staticmethod' not in decos:
+                params = params[1:]
+        bound = {}
+        for i, arg in enumerate(call.args):
+            if isinstance(arg, ast.Starred):
+                break
+            if i < len(params):
+                bound[params[i]] = arg
+        for kw in call.keywords:
+            if kw.arg:
+                bound[kw.arg] = kw.value
+        over = {}
+        for pname, expr in bound.items():
+            vals = self.infer_multi(expr, scope, pos)
+            if vals:
+                over[(id(fn), pname)] = vals
+        if not over:
+            return self.infer_return(f)
+        self.param_over.append(over)
+        try:
+            return self.infer_return(f)
+        finally:
+            self.param_over.pop()
+
+    def infer_return(self, fval):
+        fn = fval.node
+        if isinstance(fn, ast.Lambda):
+            return self.infer_multi(fn.body, fval.scope, _startpos(fn.body))
+        fscope = fval.scope
+        if fscope is None:
+            return []
+        if isinstance(fn, ast.AsyncFunctionDef):
+            return []
+        key = ('ret', id(fn))
+        if key in self.in_progress:
+            return []
+        self.in_progress.add(key)
+        try:
+            if fn.returns is not None:
+                v = self.infer_annotation_multi(fn.returns, fscope.parent, fn.lineno)
+                if v:
+                    return v
+            rets = list(self._returns(fn.body))
+            if not rets:
+                for n in self._walk_stmts(fn.body):
+                    for sub in ast.walk(n) if isinstance(n, ast.Expr) else ():
+                        if isinstance(sub, (ast.Yield, ast.YieldFrom)):
+                            return []
+                return [from_obj(None)]
+            res = []
+            for r in rets:
+                if r.value is None:
+                    res.append(from_obj(None))
+                else:
+                    res.extend(self.infer_multi(r.value, fscope, _startpos(r)))
+            return res
+        finally:
+            self.in_progress.discard(key)
+
+    def _returns(self, stmts):
+        stack = list(reversed(stmts))
+        while stack:
+            n = stack.pop()
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                continue
+            if isinstance(n, ast.Return):
+                yield n
+                continue
+            if isinstance(n, ast.stmt) or isinstance(n, (ast.excepthandler,)) \
+                    or type(n).__name__ == 'match_case':
+                for child in reversed(list(ast.iter_child_nodes(n))):
+                    if isinstance(child, (ast.stmt, ast.excepthandler)) or \
+                            type(child).__name__ == 'match_case':
+                        stack.append(child)
+
+    # -- attributes -------------------------------------------------------
+    def get_attr_src(self, v, name):
+        attrs = self.list_attrs(v, public_only=False)
+        return attrs.get(name)
+
+    def get_attr_multi(self, v, name):
+        src = self.get_attr_src(v, name)
+        if src is not None:
+            return self.infer_src_multi(src)
+        if v.kind == 'module' and v.obj is not None:
+            sub = self.import_real('%s.%s' % (v.obj.__name__, name))
+            return [sub] if sub is not None else []
+        return []
+
+    def get_attr(self, v, name):
+        r = self.get_attr_multi(v, name)
+        return r[0] if r else None
+
+    def _real_attrs(self, holder, public_only):
+        res = {}
+        try:
+            names = dir(holder)
+        except Exception:
+            return res
+        for n in names:
+            if public_only and n.startswith('_'):
+                continue
+
+            def thunk(n=n):
+                try:
+                    return from_obj(getattr(holder, n))
+                except Exception:
+                    return None
+            res[n] = Src(thunk=thunk)
+        return res
+
+    def _real_class_attrs(self, cls):
+        res = {}
+        try:
+            names = dir(cls)
+        except Exception:
+            return res
+        for n in names:
+            def thunk(n=n):
+                try:
+                    obj = inspect.getattr_static(cls, n)
+                except Exception:
+                    try:
+                        obj = getattr(cls, n)
+                    except Exception:
+                        return None
+                if isinstance(obj, (staticmethod, classmethod)):
+                    return Val('function', obj=obj)
+                if isinstance(obj, property) or type(obj).__name__ in (
+                        'getset_descriptor', 'member_descriptor'):
+                    return None
+                try:
+                    return from_obj(getattr(cls, n))
+                except Exception:
+                    return None
+            res[n] = Src(thunk=thunk)
+        return res
+
+    def list_attrs(self, v, public_only=False):
+        key = (id(v.obj) if v.obj is not None else None, id(v.node) if v.node is not None else None,
+               id(v.ctx) if v.ctx is not None else None, v.kind,
+               id(v.cls.obj) if (v.cls is not None and v.cls.obj is not None) else
+               (id(v.cls.node) if v.cls is not None else None), public_only,
+               id(v.sample) if v.has_sample else None)
+        if key in self.attr_cache:
+            return self.attr_cache[key]
+        if key in self.listing:
+            return {}
+        self.listing.add(key)
+        try:
+            res = self._list_attrs(v, public_only)
+        finally:
+            self.listing.discard(key)
+        self.attr_cache[key] = res
+        # keep v alive so ids stay unique
+        self.attr_cache[('keep', id(v))] = v
+        return res
+
+    def _list_attrs(self, v, public_only):
+        if v.kind == 'module':
+            if v.obj is not None:
+                return self._real_attrs(v.obj, public_only)
+            if v.ctx is not None:
+                res = {}
+                for n, (line, src) in self.scope_names(v.ctx.root, None).items():
+                    if public_only and n.startswith('_'):
+                        continue
+                    res[n] = src
+                if v.ctx.is_package:
+                    self._add_submodules(res, v.ctx.dir, public_only)
+                return res
+            if isinstance(v.node, str):  # namespace package
+                res = {}
+                self._add_submodules(res, os.path.dirname(v.node), public_only)
+                return res
+            return {}
+        if v.kind == 'class':
+            if v.obj is not None:
+                return self._real_class_attrs(v.obj)
+            return self._ast_class_attrs(v, set())
+        if v.kind == 'instance':
+            cls = v.cls
+            if cls is None:
+                return {}
+            if cls.obj is not None:
+                if v.has_sample:
+                    return self._real_attrs(v.sample, False)
+                if cls.obj in SAFE_SAMPLE_TYPES:
+                    try:
+                        sample = cls.obj()
+                        return self._real_attrs(sample, False)
+                    except Exception:
+                        pass
+                return self._real_class_attrs(cls.obj)
+            res = self._ast_class_attrs(cls, set())
+            res = dict(res)
+            res.update(self._init_attrs(cls, set()))
+            return res
+        if v.kind == 'function':
+            if v.obj is not None:
+                return self._real_attrs(v.obj, False)
+            return self._real_attrs(_sample_function, False)
+        return {}
+
+    def _add_submodules(self, res, pkg_dir, public_only):
+        try:
+            entries = os.listdir(pkg_dir)
+        except OSError:
+            return
+        for e in entries:
+            full = os.path.join(pkg_dir, e)
+            if e.endswith('.py') and e != '__init__.py' and os.path.isfile(full):
+                n = e[:-3]
+            elif os.path.isdir(full) and os.path.isfile(os.path.join(full, '__init__.py')):
+                n = e
+            else:
+                continue
+            if not n.isidentifier() or (public_only and n.startswith('_')) or n in res:
+                continue
+            path = self._local_module_path(pkg_dir, n)
+            res[n] = Src(thunk=lambda p=path: self.local_module_val(p))
+
+    def _class_bases(self, cls):
+        node = cls.node
+        scope = cls.scope
+        outer = scope.parent if scope is not None else None
+        bases = []
+        for bexpr in node.bases:
+            bv = self.infer(bexpr, outer, node.lineno) if outer is not None else None
+            if bv is not None and bv.kind == 'class':
+                bases.append(bv)
+        return bases
+
+    def _ast_class_attrs(self, cls, seen):
+        if id(cls.node) in seen or cls.scope is None:
+            return {}
+        seen.add(id(cls.node))
+        res = {}
+        for n, (line, src) in self.scope_names(cls.scope, None).items():
+            res[n] = src
+        for bv in self._class_bases(cls):
+            if bv.obj is not None:
+                if bv.obj is object:
+                    continue
+                battrs = self._real_class_attrs(bv.obj)
+            else:
+                battrs = self._ast_class_attrs(bv, seen)
+            for n, src in battrs.items():
+                if n not in res:
+                    res[n] = src
+        return res
+
+    def _init_attrs(self, cls, seen):
+        if id(cls.node) in seen or cls.scope is None:
+            return {}
+        seen.add(id(cls.node))
+        res = {}
+        methods = [st for st in cls.node.body if isinstance(st, FUNC_NODES)]
+        methods.sort(key=lambda m: 0 if m.name == '__init__' else 1)
+        for init in methods:
+            decos = [d.id if isinstance(d, ast.Name) else
+                     (d.attr if isinstance(d, ast.Attribute) else None)
+                     for d in init.decorator_list]
+            if 'staticmethod' in decos or 'classmethod' in decos:
+                continue
+            fscope = cls.scope.ctx.scopes.get(init)
+            args = list(getattr(init.args, 'posonlyargs', [])) + list(init.args.args)
+            if args and fscope is not None:
+                selfname = args[0].arg
+                for st in self._walk_stmts(init.body):
+                    targets = []
+                    value = None
+                    if isinstance(st, ast.Assign):
+                        targets, value = st.targets, st.value
+                    elif isinstance(st, ast.AnnAssign):
+                        targets, value = [st.target], st.value
+                    elif isinstance(st, ast.AugAssign):
+                        targets, value = [st.target], None
+                    flat = []
+                    for t in targets:
+                        if isinstance(t, (ast.Tuple, ast.List)):
+                            vals = value.elts if isinstance(value, (ast.Tuple, ast.List)) and \
+                                len(value.elts) == len(t.elts) else [None] * len(t.elts)
+                            flat.extend(zip(t.elts, vals))
+                        else:
+                            flat.append((t, value))
+                    for t, val in flat:
+                        if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) \
+                                and t.value.id == selfname:
+                            if t.attr in res:
+                                continue
+                            ann = st.annotation if isinstance(st, ast.AnnAssign) else None
+                            b = Binding(t.attr, st.lineno, 'annassign', st, fscope,
+                                        value=val, annotation=ann, target=t,
+                                        vis=_endpos(st), selfattr=True)
+                            res[t.attr] = Src(binding=b)
+        for bv in self._class_bases(cls):
+            if bv.obj is None:
+                for n, src in self._init_attrs(bv, seen).items():
+                    if n not in res:
+                        res[n] = src
+        return res
+
+    def _walk_stmts(self, stmts):
+        stack = list(reversed(stmts))
+        while stack:
+            n = stack.pop()
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            yield n
+            for field in ('body', 'orelse', 'finalbody', 'handlers', 'cases'):
+                sub = getattr(n, field, None)
+                if isinstance(sub, list):
+                    for c in reversed(sub):
+                        if isinstance(c, ast.AST):
+                            stack.append(c)
+
+
+def _sample_function():
+    pass
+
+
+# ---------------------------------------------------------------------------
+# Cursor analysis
+# ---------------------------------------------------------------------------
+
+def _lex_state(text, end):
+    """Return 'code', 'string' or 'comment' for the position `end` in text."""
+    i = 0
+    n = end
+    while i < n:
+        c = text[i]
+        if c == '#':
+            j = text.find('\n', i)
+            if j == -1 or j >= n:
+                return 'comment'
+            i = j + 1
+            continue
+        if c in '\'"':
+            # string prefix check is not necessary for state tracking
+            triple = text[i:i + 3] in ('"""', "'''")
+            q = text[i:i + 3] if triple else c
+            # raw strings: look back at prefix
+            k = i - 1
+            prefix = ''
+            while k >= 0 and text[k].isalpha() and len(prefix) < 3:
+                prefix = text[k] + prefix
+                k -= 1
+            raw = 'r' in prefix.lower() and all(ch in 'rRbBuUfF' for ch in prefix)
+            i += len(q)
+            closed = False
+            while i < n:
+                ch = text[i]
+                if ch == '\\' and not raw:
+                    i += 2
+                    continue
+                if ch == '\\' and raw:
+                    i += 2
+                    continue
+                if not triple and ch == '\n':
+                    closed = True
+                    i += 1
+                    break
+                if text.startswith(q, i):
+                    i += len(q)
+                    closed = True
+                    break
+                i += 1
+            if not closed and i >= n:
+                return 'string'
+            continue
+        i += 1
+    return 'code'
+
+
+def _is_ident_char(c):
+    return c == '_' or c.isalnum()
+
+
+def _match_bracket_back(s, i):
+    """s[i] is a closing bracket; return index of matching opener or -1."""
+    pairs = {')': '(', ']': '[', '}': '{'}
+    stack = [s[i]]
+    i -= 1
+    while i >= 0:
+        c = s[i]
+        if c in '\'"':
+            j = i - 1
+            while j >= 0 and not (s[j] == c and (j == 0 or s[j - 1] != '\\')):
+                j -= 1
+            if j < 0:
+                return -1
+            i = j - 1
+            continue
+        if c in ')]}':
+            stack.append(c)
+        elif c in '([{':
+            if not stack or pairs[stack[-1]] != c:
+                return -1
+            stack.pop()
+            if not stack:
+                return i
+        i -= 1
+    return -1
+
+
+def extract_expr(s):
+    """Return the primary expression that ends at the end of s ('' if none)."""
+    end = len(s)
+    i = end - 1
+    while i >= 0 and s[i] in ' \t':
+        i -= 1
+    if i < 0:
+        return ''
+    stop = i + 1
+    while i >= 0:
+        c = s[i]
+        if c in ')]}':
+            j = _match_bracket_back(s, i)
+            if j < 0:
+                return ''
+            i = j - 1
+            if c in ')]' and i >= 0 and (_is_ident_char(s[i]) or s[i] in ')]\'"'):
+                continue
+            break
+        elif c in '\'"':
+            j = i - 1
+            while j >= 0 and not (s[j] == c and (j == 0 or s[j - 1] != '\\')):
+                j -= 1
+            if j < 0:
+                return ''
+            i = j - 1
+            while i >= 0 and s[i] in 'rRbBuUfF':
+                i -= 1
+            break
+        elif _is_ident_char(c):
+            while i >= 0 and _is_ident_char(s[i]):
+                i -= 1
+            if i >= 0 and s[i] == '.':
+                i -= 1
+                continue
+            break
+        else:
+            return ''
+    return s[i + 1:stop].strip()
+
+
+def _body_start(node):
+    if node.body:
+        b = node.body[0]
+        return (b.lineno, b.col_offset)
+    return (node.lineno + 1, 0)
+
+
+def _contains(node, line, col, lines):
+    start = _body_start(node)
+    if (line, col) < start:
+        # one-liner bodies: allow cursor anywhere after the body start
+        return False
+    text = lines[line - 1] if line - 1 < len(lines) else ''
+    if start[0] == node.lineno and line == node.lineno:
+        return True
+    if text.strip():
+        eff = len(text) - len(text.lstrip(' \t'))
+    else:
+        eff = col
+    if eff <= node.col_offset:
+        return False
+    end = getattr(node, 'end_lineno', None) or node.lineno
+    if line <= end:
+        return True
+    for k in range(end, line - 1):
+        t = lines[k].strip() if k < len(lines) else ''
+        if t and not t.startswith('#'):
+            return False
+    return True
+
+
+def scope_chain(ctx, line, col):
+    nodes = []
+    for n in ast.walk(ctx.tree):
+        if isinstance(n, SCOPE_NODES) and n in ctx.scopes:
+            if _contains(n, line, col, ctx.lines):
+                nodes.append(n)
+    nodes.sort(key=lambda n: (n.lineno, n.col_offset))
+    chain = [ctx.root]
+    for n in nodes:
+        sc = ctx.scopes[n]
+        # ensure proper nesting
+        if sc.parent is chain[-1] or _is_ancestor(chain[-1], sc):
+            chain.append(sc)
+    return chain
+
+
+def _is_ancestor(a, s):
+    p = s.parent
+    while p is not None:
+        if p is a:
+            return True
+        p = p.parent
+    return False
+
+
+# ---------------------------------------------------------------------------
+# Matching / output
+# ---------------------------------------------------------------------------
+
+def matches(name, prefix, fuzzy):
+    if not prefix:
+        return True
+    nl = name.lower()
+    pl = prefix.lower()
+    if not fuzzy:
+        return nl.startswith(pl)
+    it = iter(nl)
+    return all(ch in it for ch in pl)
+
+
+def sort_key(item):
+    name, is_kw = item['name'], item['type'] == 'keyword'
+    if is_kw:
+        group = 3
+    elif name.startswith('__') and name.endswith('__') and len(name) >= 4:
+        group = 2
+    elif name.startswith('_'):
+        group = 1
+    else:
+        group = 0
+    return (group, name.lower(), name)
+
+
+def complete(path, line, col, fuzzy):
+    if not os.path.exists(path) or not os.path.isfile(path):
+        raise UsageError('file not found or not a regular file: %s' % path)
+    try:
+        with open(path, 'rb') as f:
+            raw = f.read()
+    except OSError as e:
+        raise UsageError('cannot read file: %s' % e)
+    try:
+        text = raw.decode('utf-8')
+    except UnicodeDecodeError:
+        raise UsageError('file is not valid UTF-8')
+    if text.startswith('\ufeff'):
+        text = text[1:]
+    text = text.replace('\r\n', '\n').replace('\r', '\n')
+    lines = text.split('\n')
+    if line < 1 or line > len(lines):
+        raise UsageError('line out of range')
+    cur = lines[line - 1]
+    if col < 0 or col > len(cur):
+        raise UsageError('column out of range')
+
+    offset = sum(len(l) + 1 for l in lines[:line - 1]) + col
+    if _lex_state(text, offset) != 'code':
+        return []
+
+    before = cur[:col]
+    i = col
+    while i > 0 and _is_ident_char(before[i - 1]):
+        i -= 1
+    prefix = before[i:]
+    if prefix and prefix[0].isdigit():
+        return []
+    head = before[:i]
+    j = len(head) - 1
+    while j >= 0 and head[j] in ' \t':
+        j -= 1
+    is_attr = j >= 0 and head[j] == '.'
+
+    tree = parse_tolerant(lines, line)
+    ctx = ModuleCtx(os.path.abspath(path), tree, lines)
+    engine = Engine()
+    engine.ctx_cache[ctx.path] = ctx
+    chain = scope_chain(ctx, line, col)
+    inner = chain[-1]
+
+    results = []
+    if is_attr:
+        expr_text = extract_expr(head[:j])
+        if not expr_text:
+            return []
+        if expr_text.isdigit():
+            return []
+        try:
+            expr = ast.parse(expr_text, mode='eval').body
+        except SyntaxError:
+            return []
+        try:
+            vals = engine.infer_multi(expr, inner, (line, col))
+        except RecursionError:
+            vals = []
+        if not vals:
+            return []
+        attrs = {}
+        for val in vals:
+            public_only = val.kind == 'module'
+            for n, src in engine.list_attrs(val, public_only=public_only).items():
+                attrs.setdefault(n, src)
+        for n, src in attrs.items():
+            if not matches(n, prefix, fuzzy):
+                continue
+            t, d = engine.describe_src(src, n)
+            results.append(_item(n, prefix, t, d))
+    else:
+        visible = {}
+        # innermost scope
+        for n, (l, src) in engine.scope_names(inner, line).items():
+            visible[n] = src
+        # enclosing function scopes
+        for sc in reversed(chain[1:-1]):
+            if sc.kind != 'function':
+                continue
+            for n, (l, src) in engine.scope_names(sc, None).items():
+                visible.setdefault(n, src)
+        if inner is not ctx.root:
+            for n, (l, src) in engine.scope_names(ctx.root, line).items():
+                visible.setdefault(n, src)
+        for n in dir(builtins):
+            if n in KEYWORD_SET:
+                continue
+            if n not in visible:
+                obj = getattr(builtins, n)
+                visible[n] = Src(thunk=lambda obj=obj: from_obj(obj))
+        for n, src in visible.items():
+            if n in KEYWORD_SET or not matches(n, prefix, fuzzy):
+                continue
+            t, d = engine.describe_src(src, n)
+            results.append(_item(n, prefix, t, d))
+        for kw in KEYWORDS:
+            if matches(kw, prefix, fuzzy):
+                results.append(_item(kw, prefix, 'keyword', kw))
+    results.sort(key=sort_key)
+    return results
+
+
+def _item(name, prefix, typ, desc):
+    return {'name': name, 'complete': name[len(prefix):], 'type': typ, 'description': desc}
+
+
+# ---------------------------------------------------------------------------
+# infer / goto
+# ---------------------------------------------------------------------------
+
+import re
+import tokenize
+
+_DEF_RE = re.compile(r'(?:async\s+)?def\s+|class\s+')
+
+
+def _byte_to_char(text, bcol):
+    try:
+        return len(text.encode('utf-8')[:bcol].decode('utf-8', errors='ignore'))
+    except Exception:
+        return bcol
+
+
+def _char_to_byte(text, ccol):
+    return len(text[:ccol].encode('utf-8'))
+
+
+def _seg(lines, node):
+    try:
+        l1, c1, l2, c2 = node.lineno, node.col_offset, node.end_lineno, node.end_col_offset
+    except AttributeError:
+        return ''
+    if l1 == l2:
+        t = lines[l1 - 1].encode('utf-8')
+        out = t[c1:c2].decode('utf-8', errors='replace')
+    else:
+        parts = [lines[l1 - 1].encode('utf-8')[c1:].decode('utf-8', errors='replace')]
+        parts.extend(lines[l1:l2 - 1])
+        parts.append(lines[l2 - 1].encode('utf-8')[:c2].decode('utf-8', errors='replace'))
+        out = '\n'.join(parts)
+    return re.sub(r'\s+', ' ', out).strip()
+
+
+def _first_line(lines, node):
+    t = lines[node.lineno - 1].encode('utf-8')[node.col_offset:].decode('utf-8', 'replace')
+    t = re.sub(r'#.*$', '', t)
+    return re.sub(r'\s+', ' ', t).strip()
+
+
+def _name_col(ctx, node):
+    """Column (char) of the name of a def/class node."""
+    text = ctx.lines[node.lineno - 1] if node.lineno - 1 < len(ctx.lines) else ''
+    c = _byte_to_char(text, node.col_offset)
+    m = _DEF_RE.match(text, c)
+    return m.end() if m else c
+
+
+def _import_tokens(ctx, st):
+    """List of NAME tokens (string, line, col) in an import statement."""
+    lines = ctx.lines[st.lineno - 1:st.end_lineno]
+    if not lines:
+        return []
+    first = lines[0]
+    c0 = _byte_to_char(first, st.col_offset)
+    src = '\n'.join([' ' * c0 + first[c0:]] + lines[1:]) + '\n'
+    toks = []
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(src).readline):
+            if tok.type == tokenize.NAME:
+                toks.append((tok.string, st.lineno + tok.start[0] - 1, tok.start[1]))
+            elif tok.type == tokenize.OP and tok.string == '.':
+                toks.append(('.', st.lineno + tok.start[0] - 1, tok.start[1]))
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        pass
+    return toks
+
+
+def import_layout(ctx, st):
+    """Return (module_parts, alias_entries).
+
+    module_parts: list of (dotted_prefix, line, col) for `from X` module names.
+    alias_entries: list of (alias, [(dotted_prefix, line, col)...], asname_pos).
+    """
+    toks = _import_tokens(ctx, st)
+    i = 0
+    mod_parts = []
+    if isinstance(st, ast.ImportFrom):
+        if i < len(toks) and toks[i][0] == 'from':
+            i += 1
+        dotted = ''
+        while i < len(toks) and toks[i][0] != 'import':
+            s, l, c = toks[i]
+            if s != '.':
+                dotted = (dotted + '.' + s) if dotted else s
+                mod_parts.append((dotted, l, c))
+            i += 1
+    while i < len(toks) and toks[i][0] != 'import':
+        i += 1
+    i += 1
+    entries = []
+    for al in st.names:
+        parts = []
+        if al.name == '*':
+            entries.append((al, parts, None))
+            continue
+        dotted = ''
+        for p in al.name.split('.'):
+            while i < len(toks) and toks[i][0] == '.':
+                i += 1
+            if i >= len(toks):
+                break
+            s, l, c = toks[i]
+            dotted = (dotted + '.' + s) if dotted else s
+            parts.append((dotted, l, c))
+            i += 1
+        asn = None
+        if al.asname:
+            if i < len(toks) and toks[i][0] == 'as':
+                i += 1
+            if i < len(toks):
+                asn = (toks[i][1], toks[i][2])
+                i += 1
+        entries.append((al, parts, asn))
+    return mod_parts, entries
+
+
+class Navigator(object):
+    def __init__(self, engine, ctx, root):
+        self.engine = engine
+        self.ctx = ctx
+        self.root = root
+
+    # -- naming -----------------------------------------------------------
+    def rel(self, path):
+        if not path:
+            return ''
+        try:
+            return os.path.relpath(path, self.root)
+        except ValueError:
+            return path
+
+    def modname(self, ctx):
+        if ctx is None or not ctx.path:
+            return ''
+        r = self.rel(ctx.path)
+        if r.startswith('..'):
+            r = os.path.basename(r)
+        r = r[:-3] if r.endswith('.py') else r
+        parts = [p for p in r.replace('\\', '/').split('/') if p]
+        if parts and parts[-1] == '__init__' and len(parts) > 1:
+            parts = parts[:-1]
+        return '.'.join(parts)
+
+    def qual(self, scope, name):
+        parts = [name]
+        s = scope
+        while s is not None and s.kind != 'module':
+            parts.append(s.node.name)
+            s = s.parent
+        mod = self.modname(scope.ctx if scope is not None else None)
+        if mod:
+            parts.append(mod)
+        return '.'.join(reversed(parts))
+
+    @staticmethod
+    def _mk(name, typ, full, path, line, col, desc, doc):
+        return {'name': name, 'type': typ, 'full_name': full, 'module_path': path,
+                'line': line, 'column': col, 'description': desc, 'docstring': doc or ''}
+
+    # -- definitions from values -----------------------------------------
+    def func_desc(self, node):
+        if isinstance(node, ast.Lambda):
+            return 'lambda %s' % ast.unparse(node.args) if hasattr(ast, 'unparse') else 'lambda'
+        try:
+            args = ast.unparse(node.args)
+        except Exception:
+            args = '...'
+        return 'def %s(%s)' % (node.name, args)
+
+    def obj_fullname(self, obj):
+        mod = getattr(obj, '__module__', None) or 'builtins'
+        qn = getattr(obj, '__qualname__', None) or getattr(obj, '__name__', '?')
+        return '%s.%s' % (mod, qn)
+
+    def val_def(self, v):
+        if v.kind == 'instance':
+            c = v.cls
+            if c is None:
+                return None
+            if c.node is not None and c.scope is not None:
+                d = self.class_node_def(c)
+                d['type'] = 'instance'
+                d['description'] = 'instance of %s' % c.node.name
+                return d
+            if c.obj is not None:
+                n = getattr(c.obj, '__name__', 'object')
+                return self._mk(n, 'instance', self.obj_fullname(c.obj), '', 0, 0,
+                                'instance of %s' % n, '')
+            return None
+        if v.kind == 'class':
+            if v.node is not None and v.scope is not None:
+                return self.class_node_def(v)
+            if v.obj is not None:
+                n = getattr(v.obj, '__name__', 'object')
+                return self._mk(n, 'class', self.obj_fullname(v.obj), '', 0, 0,
+                                'class %s' % n, '')
+            return None
+        if v.kind == 'function':
+            if v.node is not None:
+                node = v.node
+                scope = v.scope
+                if isinstance(node, ast.Lambda):
+                    ctx = scope.ctx if scope else self.ctx
+                    return self._mk('<lambda>', 'function', self.qual(scope, '<lambda>')
+                                    if scope else '<lambda>', self.rel(ctx.path), node.lineno,
+                                    _byte_to_char(ctx.lines[node.lineno - 1], node.col_offset),
+                                    self.func_desc(node), '')
+                fscope = scope.parent if scope is not None else None
+                ctx = scope.ctx if scope is not None else self.ctx
+                return self._mk(node.name, 'function',
+                                self.qual(fscope, node.name) if fscope else node.name,
+                                self.rel(ctx.path), node.lineno, _name_col(ctx, node),
+                                self.func_desc(node), ast.get_docstring(node) or '')
+            if v.obj is not None:
+                obj = v.obj
+                if isinstance(obj, (staticmethod, classmethod)):
+                    obj = obj.__func__
+                n = getattr(obj, '__name__', '?')
+                try:
+                    sig = str(inspect.signature(obj))
+                except Exception:
+                    sig = '(...)'
+                return self._mk(n, 'function', self.obj_fullname(obj), '', 0, 0,
+                                'def %s%s' % (n, sig), '')
+            return None
+        if v.kind == 'module':
+            if v.ctx is not None:
+                mn = self.modname(v.ctx)
+                doc = ast.get_docstring(v.ctx.tree) or ''
+                return self._mk(mn.split('.')[-1] if mn else (v.name or ''), 'module', mn,
+                                self.rel(v.ctx.path), 1, 0, 'module %s' % (v.name or mn), doc)
+            if v.obj is not None:
+                n = v.obj.__name__
+                return self._mk(n.split('.')[-1], 'module', n, '', 0, 0, 'module %s' % n, '')
+            n = v.name or ''
+            return self._mk(n, 'module', n, '', 0, 0, 'module %s' % n, '')
+        return None
+
+    def class_node_def(self, c):
+        node = c.node
+        scope = c.scope
+        outer = scope.parent
+        ctx = scope.ctx
+        return self._mk(node.name, 'class', self.qual(outer, node.name), self.rel(ctx.path),
+                        node.lineno, _name_col(ctx, node), 'class %s' % node.name,
+                        ast.get_docstring(node) or '')
+
+    # -- definitions from bindings ---------------------------------------
+    def binding_def(self, b):
+        ctx = b.scope.ctx
+        k = b.kind
+        node = b.node
+        full = self.qual(b.scope, b.name)
+        path = self.rel(ctx.path)
+        if k in ('def', 'class'):
+            v = self.engine.infer_binding(b)
+            if v:
+                d = self.val_def(v[0])
+                if d is not None:
+                    return d
+        if k == 'param':
+            arg = b.data.get('arg')
+            line = arg.lineno if arg is not None else node.lineno
+            col = _byte_to_char(ctx.lines[line - 1], arg.col_offset) if arg is not None else 0
+            return self._mk(b.name, 'param', full, path, line, col, 'param %s' % b.name, '')
+        if k in ('import', 'importfrom'):
+            line, col = node.lineno, _byte_to_char(ctx.lines[node.lineno - 1], node.col_offset)
+            al = b.data.get('alias')
+            fulln = full
+            try:
+                _, entries = import_layout(ctx, node)
+                for a, parts, asn in entries:
+                    if a is al:
+                        if asn is not None:
+                            line, col = asn
+                        elif parts:
+                            line, col = parts[0][1], parts[0][2]
+            except Exception:
+                pass
+            if k == 'import':
+                typ = 'module'
+                fulln = b.data.get('modname') if b.data.get('full') else b.name
+            else:
+                typ = 'module'
+                vals = self.engine.infer_binding(b)
+                if vals:
+                    typ = describe_val(vals[0], b.name)[0]
+                mod = b.data.get('module') or ''
+                fulln = (mod + '.' + b.data['attr']) if mod else b.data['attr']
+                if b.data.get('level'):
+                    try:
+                        mv = self.engine.resolve_from_module(b.data['module'], b.data['level'],
+                                                             ctx)
+                        mn = self.modname(mv.ctx) if mv is not None and mv.ctx else ''
+                        if mn:
+                            fulln = mn + '.' + b.data['attr']
+                    except Exception:
+                        pass
+            return self._mk(b.name, typ, fulln, path, line, col,
+                            re.sub(r'\s+', ' ', _seg(ctx.lines, node)), '')
+        target = b.data.get('target')
+        if b.data.get('selfattr') and target is not None:
+            cls_scope = b.scope.parent
+            full = self.qual(cls_scope, b.name) if cls_scope is not None else b.name
+            line = target.end_lineno
+            col = _byte_to_char(ctx.lines[line - 1], target.end_col_offset) - len(b.name)
+        elif target is not None:
+            line = target.lineno
+            col = _byte_to_char(ctx.lines[line - 1], target.col_offset)
+        elif k == 'except':
+            line = node.lineno
+            text = ctx.lines[line - 1]
+            m = re.search(r'\bas\s+(%s)\b' % re.escape(b.name), text)
+            col = m.start(1) if m else _byte_to_char(text, node.col_offset)
+        else:
+            line = getattr(node, 'lineno', 0)
+            col = 0
+        if k in ('assign', 'annassign') and isinstance(node, (ast.Assign, ast.AnnAssign,
+                                                               ast.NamedExpr)) \
+                and node.value is not None:
+            desc = _seg(ctx.lines, node.value)
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign, ast.Assign)):
+            desc = _seg(ctx.lines, node)
+        else:
+            desc = _first_line(ctx.lines, node)
+        return self._mk(b.name, 'statement', full, path, line, col, desc, '')
+
+    def src_defs(self, src):
+        if src.binding is not None:
+            d = self.binding_def(src.binding)
+            return [d] if d else []
+        return [d for d in (self.val_def(v) for v in self.engine.infer_src_multi(src)) if d]
+
+    def vals_defs(self, vals):
+        return [d for d in (self.val_def(v) for v in vals) if d]
+
+
+def _finish(defs):
+    seen = set()
+    out = []
+    for d in defs:
+        k = json.dumps(d, sort_keys=True)
+        if k in seen:
+            continue
+        seen.add(k)
+        out.append(d)
+    out.sort(key=lambda d: (d['module_path'], d['line'], d['column'], d['name']))
+    return out
+
+
+def _binding_index(ctx):
+    idx = {}
+    for scope in ctx.scopes.values():
+        for bl in scope.bindings.values():
+            for b in bl:
+                for key in ('target', 'arg'):
+                    n = b.data.get(key)
+                    if n is not None:
+                        idx[id(n)] = b
+                if b.kind in ('def', 'class'):
+                    idx[('def', id(b.node))] = b
+    return idx
+
+
+def _read_source(path):
+    if not os.path.exists(path) or not os.path.isfile(path):
+        raise UsageError('file not found or not a regular file: %s' % path)
+    try:
+        with open(path, 'rb') as f:
+            raw = f.read()
+    except OSError as e:
+        raise UsageError('cannot read file: %s' % e)
+    try:
+        text = raw.decode('utf-8')
+    except UnicodeDecodeError:
+        raise UsageError('file is not valid UTF-8')
+    if text.startswith('﻿'):
+        text = text[1:]
+    return text.replace('\r\n', '\n').replace('\r', '\n')
+
+
+def navigate(mode, path, line, col, project=None):
+    text = _read_source(path)
+    lines = text.split('\n')
+    if line < 1 or line > len(lines):
+        raise UsageError('line out of range')
+    cur = lines[line - 1]
+    if col < 0 or col > len(cur):
+        raise UsageError('column out of range')
+    s = col
+    while s > 0 and _is_ident_char(cur[s - 1]):
+        s -= 1
+    e = col
+    while e < len(cur) and _is_ident_char(cur[e]):
+        e += 1
+    word = cur[s:e]
+    if not word or word[0].isdigit() or not word.isidentifier():
+        raise UsageError('cursor is not on a name')
+    offset = sum(len(l) + 1 for l in lines[:line - 1]) + s
+    if _lex_state(text, offset) != 'code':
+        raise UsageError('cursor is not on a name')
+    if word in KEYWORD_SET and word not in ('None', 'True', 'False'):
+        raise UsageError('cursor is not on a name')
+
+    root = os.path.abspath(project) if project else os.path.dirname(os.path.abspath(path))
+    tree = parse_tolerant(lines, line)
+    ctx = ModuleCtx(os.path.abspath(path), tree, lines)
+    engine = Engine()
+    engine.ctx_cache[ctx.path] = ctx
+    nav = Navigator(engine, ctx, root)
+    bs = _char_to_byte(cur, s)
+    be = _char_to_byte(cur, e)
+    pos = (line, bs)
+    chain = scope_chain(ctx, line, s)
+    inner = chain[-1]
+
+    if word in ('None', 'True', 'False'):
+        if mode == 'goto':
+            return []
+        return _finish(nav.vals_defs([from_obj({'None': None, 'True': True,
+                                                'False': False}[word])]))
+
+    idx = _binding_index(ctx)
+    found = None
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Name) and n.lineno == line and n.col_offset == bs:
+            found = ('name', n)
+            break
+        if isinstance(n, ast.Attribute) and getattr(n, 'end_lineno', None) == line and \
+                n.end_col_offset == be and n.attr == word:
+            found = ('attr', n)
+            break
+        if isinstance(n, SCOPE_NODES) and n.lineno == line and n.name == word and \
+                _name_col(ctx, n) == s:
+            found = ('def', n)
+            break
+        if isinstance(n, ast.arg) and n.lineno == line and n.col_offset == bs:
+            found = ('arg', n)
+            break
+        if isinstance(n, (ast.Import, ast.ImportFrom)) and n.lineno <= line <= n.end_lineno:
+            r = _import_hit(nav, n, line, s)
+            if r is not None:
+                found = ('import', n, r)
+                break
+        if isinstance(n, ast.ExceptHandler) and n.name == word and n.lineno == line:
+            found = ('except', n)
+            break
+        if isinstance(n, ast.Call):
+            for kw in n.keywords:
+                if kw.arg == word and getattr(kw, 'lineno', None) == line and \
+                        kw.col_offset == bs:
+                    found = ('kwarg', n)
+                    break
+            if found is not None:
+                break
+
+    defs = []
+    if found is None:
+        # fallback: name or attribute reference in broken code
+        head = cur[:s].rstrip()
+        if head.endswith('.'):
+            expr_text = extract_expr(head[:-1])
+            try:
+                base = ast.parse(expr_text, mode='eval').body if expr_text else None
+            except SyntaxError:
+                base = None
+            if base is None:
+                return []
+            found = ('attr', ast.Attribute(value=base, attr=word, ctx=ast.Load()))
+        else:
+            found = ('name', ast.Name(id=word, ctx=ast.Load()))
+
+    kind = found[0]
+    node = found[1]
+    if kind == 'name':
+        b = idx.get(id(node))
+        if b is not None and not isinstance(node.ctx, ast.Load):
+            if mode == 'goto':
+                defs = [nav.binding_def(b)]
+            else:
+                defs = nav.vals_defs(engine.infer_binding(b))
+        else:
+            if isinstance(node.ctx, ast.Load) and hasattr(node, 'lineno'):
+                lpos = pos
+            else:
+                lpos = (line, 10 ** 9) if hasattr(node, 'lineno') else pos
+            if mode == 'goto':
+                for src in engine.lookup_multi(word, inner, lpos):
+                    defs.extend(nav.src_defs(src))
+            else:
+                defs = nav.vals_defs(engine.infer_multi(ast.Name(id=word, ctx=ast.Load()),
+                                                        inner, lpos))
+    elif kind == 'attr':
+        bases = engine.infer_multi(node.value, inner, pos)
+        for bv in bases:
+            if mode == 'goto':
+                src = engine.get_attr_src(bv, word)
+                if src is not None:
+                    defs.extend(nav.src_defs(src))
+                else:
+                    defs.extend(nav.vals_defs(engine.get_attr_multi(bv, word)))
+            else:
+                defs.extend(nav.vals_defs(engine.get_attr_multi(bv, word)))
+    elif kind == 'def':
+        b = idx.get(('def', id(node)))
+        if b is not None:
+            if mode == 'goto':
+                defs = [nav.binding_def(b)]
+            else:
+                defs = nav.vals_defs(engine.infer_binding(b))
+    elif kind == 'arg':
+        b = idx.get(id(node))
+        if b is not None:
+            if mode == 'goto':
+                defs = [nav.binding_def(b)]
+            else:
+                defs = nav.vals_defs(engine.infer_binding(b))
+    elif kind == 'kwarg':
+        for fv in engine.infer_multi(node.func, inner, pos):
+            if fv.kind == 'class' and fv.node is not None and fv.scope is not None:
+                inits = engine.get_attr_multi(fv, '__init__')
+                fv = inits[0] if inits else None
+            if fv is None or fv.kind != 'function' or fv.node is None or fv.scope is None \
+                    or not isinstance(fv.node, FUNC_NODES):
+                continue
+            for b in fv.scope.bindings.get(word, []):
+                if b.kind == 'param':
+                    if mode == 'goto':
+                        defs.append(nav.binding_def(b))
+                    else:
+                        defs.extend(nav.vals_defs(engine.infer_binding(b)))
+    elif kind == 'except':
+        for b in inner.bindings.get(word, []):
+            if b.node is node:
+                if mode == 'goto':
+                    defs = [nav.binding_def(b)]
+                else:
+                    defs = nav.vals_defs(engine.infer_binding(b))
+    elif kind == 'import':
+        r = found[2]
+        if r[0] == 'binding':
+            b = r[1]
+            if mode == 'goto':
+                if b.kind == 'importfrom':
+                    mv = engine.resolve_from_module(b.data['module'], b.data['level'], b.scope.ctx)
+                    src = engine.get_attr_src(mv, b.data['attr']) if mv is not None else None
+                    if src is not None:
+                        defs = nav.src_defs(src)
+                    elif mv is not None:
+                        defs = nav.vals_defs(engine.get_attr_multi(mv, b.data['attr']))
+                else:
+                    defs = nav.vals_defs(engine.infer_binding(b))
+            else:
+                defs = nav.vals_defs(engine.infer_binding(b))
+        else:
+            mv = r[1]
+            defs = nav.vals_defs([mv] if mv is not None else [])
+    return _finish(defs)
+
+
+def _import_hit(nav, st, line, col):
+    ctx = nav.ctx
+    engine = nav.engine
+    try:
+        mod_parts, entries = import_layout(ctx, st)
+    except Exception:
+        return None
+    for dotted, l, c in mod_parts:
+        name = dotted.split('.')[-1]
+        if l == line and c <= col <= c + len(name):
+            return ('module', engine.resolve_from_module(dotted, st.level or 0, ctx))
+    scope = None
+    for sc in ctx.scopes.values():
+        for bl in sc.bindings.values():
+            for b in bl:
+                if b.node is st:
+                    scope = sc
+    for al, parts, asn in entries:
+        bound = al.asname or (al.name.split('.')[0] if isinstance(st, ast.Import) else al.name)
+        binding = None
+        if scope is not None:
+            for b in scope.bindings.get(bound, []):
+                if b.node is st and b.data.get('alias') is al:
+                    binding = b
+        if asn is not None and asn[0] == line and asn[1] <= col <= asn[1] + len(al.asname):
+            return ('binding', binding) if binding else None
+        for k, (dotted, l, c) in enumerate(parts):
+            name = dotted.split('.')[-1]
+            if l == line and c <= col <= c + len(name):
+                if isinstance(st, ast.Import):
+                    if k == 0 and binding is not None and not al.asname:
+                        return ('binding', binding)
+                    return ('module', engine.resolve_module(dotted, ctx))
+                if binding is not None:
+                    return ('binding', binding)
+    return None
+
+
+def main(argv):
+    args = list(argv)
+    if args and args[0] in ('infer', 'goto'):
+        mode = args[0]
+        project = None
+        rest = []
+        i = 1
+        while i < len(args):
+            if args[i] == '--project' and i + 1 < len(args):
+                project = args[i + 1]
+                i += 2
+                continue
+            if args[i].startswith('--project='):
+                project = args[i].split('=', 1)[1]
+                i += 1
+                continue
+            rest.append(args[i])
+            i += 1
+        if len(rest) != 3:
+            sys.stderr.write('usage: python sith.py %s <file> <line> <col>\n' % mode)
+            return 1
+        try:
+            line = int(rest[1])
+            col = int(rest[2])
+        except ValueError:
+            sys.stderr.write('error: line and column must be integers\n')
+            return 1
+        try:
+            res = navigate(mode, rest[0], line, col, project)
+        except UsageError as e:
+            sys.stderr.write('error: %s\n' % e)
+            return 1
+        sys.__stdout__.write(json.dumps({'definitions': res}, separators=(',', ':')) + '\n')
+        sys.__stdout__.flush()
+        return 0
+    fuzzy = False
+    if '--fuzzy' in args:
+        fuzzy = True
+        args = [a for a in args if a != '--fuzzy']
+    if len(args) != 4 or args[0] != 'complete':
+        sys.stderr.write('usage: python sith.py complete <file> <line> <col> [--fuzzy]\n'
+                         '       python sith.py infer|goto <file> <line> <col>\n')
+        return 1
+    try:
+        line = int(args[2])
+        col = int(args[3])
+    except ValueError:
+        sys.stderr.write('error: line and column must be integers\n')
+        return 1
+    try:
+        res = complete(args[1], line, col, fuzzy)
+    except UsageError as e:
+        sys.stderr.write('error: %s\n' % e)
+        return 1
+    real_stdout = sys.stdout
+    real_stdout.write(json.dumps({'completions': res}, separators=(',', ':')) + '\n')
+    real_stdout.flush()
+    return 0
+
+
+if __name__ == '__main__':
+    sys.setrecursionlimit(max(sys.getrecursionlimit(), 5000))
+    _stdout = sys.stdout
+    try:
+        code = main(sys.argv[1:])
+    except Exception as exc:  # pragma: no cover - last resort
+        sys.stdout = _stdout
+        sys.stderr.write('error: %s\n' % exc)
+        code = 1
+    sys.exit(code)

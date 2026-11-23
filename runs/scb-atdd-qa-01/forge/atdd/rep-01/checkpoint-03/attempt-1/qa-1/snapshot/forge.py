@@ -1,0 +1,458 @@
+"""Forge: manage hardware-requirement blueprints from the command line."""
+
+import json
+import os
+import sys
+import tempfile
+import uuid as uuidlib
+from datetime import datetime, timezone
+
+STORE_FILE = "blueprints.json"
+REQ_SET_KEYS = {"resource_type", "resource_count", "capabilities"}
+
+
+class ForgeError(Exception):
+    def __init__(self, category, detail):
+        super().__init__(category)
+        self.category = category
+        self.detail = detail
+
+
+def emit(obj):
+    sys.stdout.write(json.dumps(obj, separators=(",", ":")) + "\n")
+
+
+# ---------------------------------------------------------------- storage
+
+def load(data_dir, store=STORE_FILE):
+    path = os.path.join(data_dir, store)
+    if not os.path.exists(path):
+        return []
+    with open(path, "r", encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def save(data_dir, blueprints, store=STORE_FILE):
+    os.makedirs(data_dir, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=data_dir, prefix=".bp-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(blueprints, fh)
+        os.replace(tmp, os.path.join(data_dir, store))
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+# ---------------------------------------------------------------- validation
+
+def is_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def validate(payload):
+    errors = []
+    if not isinstance(payload, dict):
+        return ["input must be a JSON object"]
+
+    name = payload.get("name")
+    if "name" not in payload:
+        errors.append("name must be a non-empty string (missing)")
+    elif not isinstance(name, str) or name == "":
+        errors.append("name must be a non-empty string")
+
+    sets = payload.get("requirement_sets")
+    if "requirement_sets" not in payload:
+        errors.append("requirement_sets must be a non-empty array (missing)")
+    elif not isinstance(sets, list) or len(sets) == 0:
+        errors.append("requirement_sets must be a non-empty array")
+    else:
+        for i, rs in enumerate(sets):
+            p = f"requirement_sets[{i}]"
+            if not isinstance(rs, dict):
+                errors.append(f"{p} must be an object")
+                continue
+            for key in sorted(k for k in rs if k not in REQ_SET_KEYS):
+                errors.append(f"{p}.{key} is not a supported key")
+            if "resource_type" not in rs:
+                errors.append(f"{p}.resource_type must be a string (missing)")
+            elif not isinstance(rs["resource_type"], str):
+                errors.append(f"{p}.resource_type must be a string")
+            if "resource_count" not in rs:
+                errors.append(f"{p}.resource_count must be a positive integer (missing)")
+            elif not is_int(rs["resource_count"]) or rs["resource_count"] < 1:
+                errors.append(f"{p}.resource_count must be a positive integer")
+            if "capabilities" in rs:
+                caps = rs["capabilities"]
+                if not isinstance(caps, list) or not all(isinstance(c, str) for c in caps):
+                    errors.append(f"{p}.capabilities must be an array of strings")
+    return errors
+
+
+# ---------------------------------------------------------------- commands
+
+def sort_key(bp):
+    return (bp["created_at"], bp["name"], bp["uuid"])
+
+
+def cmd_create(data_dir, args):
+    if args:
+        raise ForgeError("validation_error", "create takes no arguments")
+    raw = sys.stdin.read()
+    try:
+        payload = json.loads(raw)
+    except ValueError as exc:
+        raise ForgeError("validation_error", f"invalid JSON input: {exc}")
+    errors = validate(payload)
+    if errors:
+        raise ForgeError("validation_error", errors)
+
+    blueprints = load(data_dir)
+    name = payload["name"]
+    if any(b["name"] == name for b in blueprints):
+        raise ForgeError("conflict", f"blueprint with name '{name}' already exists")
+
+    existing = {b["uuid"] for b in blueprints}
+    new_id = str(uuidlib.uuid4())
+    while new_id in existing:
+        new_id = str(uuidlib.uuid4())
+
+    bp = {
+        "uuid": new_id,
+        "name": name,
+        "requirement_sets": [
+            {k: rs[k] for k in ("resource_type", "resource_count", "capabilities") if k in rs}
+            for rs in payload["requirement_sets"]
+        ],
+        "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    blueprints.append(bp)
+    save(data_dir, blueprints)
+    return bp
+
+
+def cmd_list(data_dir, args):
+    if args:
+        raise ForgeError("validation_error", "list takes no arguments")
+    return sorted(load(data_dir), key=sort_key)
+
+
+def cmd_get(data_dir, args):
+    if len(args) != 1:
+        raise ForgeError("validation_error", "usage: blueprint get <uuid>")
+    ident = args[0]
+    for bp in load(data_dir):
+        if bp["uuid"] == ident:
+            return bp
+    raise ForgeError("not_found", f"blueprint '{ident}' not found")
+
+
+def cmd_delete(data_dir, args):
+    if len(args) == 2 and args[0] == "--names":
+        return delete_by_names(data_dir, args[1])
+    if len(args) == 1 and args[0].startswith("--names="):
+        return delete_by_names(data_dir, args[0][len("--names="):])
+    if len(args) != 1 or args[0].startswith("--"):
+        raise ForgeError(
+            "validation_error",
+            "usage: blueprint delete <uuid> | blueprint delete --names <n1,n2,...>",
+        )
+    ident = args[0]
+    blueprints = load(data_dir)
+    remaining = [b for b in blueprints if b["uuid"] != ident]
+    if len(remaining) == len(blueprints):
+        raise ForgeError("not_found", f"blueprint '{ident}' not found")
+    save(data_dir, remaining)
+    return {"deleted": 1}
+
+
+def delete_by_names(data_dir, csv):
+    names = csv.split(",")
+    blueprints = load(data_dir)
+    known = {b["name"] for b in blueprints}
+    unresolved = []
+    for n in names:
+        if n not in known and n not in unresolved:
+            unresolved.append(n)
+    if unresolved:
+        raise ForgeError("not_found", {"unresolved_names": unresolved})
+    targets = set(names)
+    remaining = [b for b in blueprints if b["name"] not in targets]
+    save(data_dir, remaining)
+    return {"deleted": len(blueprints) - len(remaining)}
+
+
+COMMANDS = {
+    "create": cmd_create,
+    "list": cmd_list,
+    "get": cmd_get,
+    "delete": cmd_delete,
+}
+
+
+# ---------------------------------------------------------------- allocations
+
+ALLOC_STORE = "allocations.json"
+TYPE_A_CAPABILITY = "category=TYPE_A"
+
+
+def alloc_sort_key(a):
+    return (a["created_at"], a["uuid"])
+
+
+def cmd_alloc_create(data_dir, args):
+    if args:
+        raise ForgeError("validation_error", "allocation create takes no arguments")
+    raw = sys.stdin.read()
+    try:
+        payload = json.loads(raw)
+    except ValueError as exc:
+        raise ForgeError("validation_error", f"invalid JSON input: {exc}")
+    if not isinstance(payload, dict):
+        raise ForgeError("validation_error", ["input must be a JSON object"])
+    name = payload.get("blueprint_name")
+    if "blueprint_name" not in payload:
+        raise ForgeError("validation_error", ["blueprint_name must be a non-empty string (missing)"])
+    if not isinstance(name, str) or name == "":
+        raise ForgeError("validation_error", ["blueprint_name must be a non-empty string"])
+
+    blueprint = next((b for b in load(data_dir) if b["name"] == name), None)
+    if blueprint is None:
+        raise ForgeError("not_found", f"blueprint with name '{name}' not found")
+
+    allocations = load(data_dir, ALLOC_STORE)
+    used = {a["uuid"] for a in allocations}
+
+    def fresh_uuid():
+        while True:
+            u = str(uuidlib.uuid4())
+            if u not in used:
+                used.add(u)
+                return u
+
+    created_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    created = []
+    for index, rs in enumerate(blueprint["requirement_sets"]):
+        copies = 2 if TYPE_A_CAPABILITY in rs.get("capabilities", []) else 1
+        for _ in range(copies):
+            created.append({
+                "uuid": fresh_uuid(),
+                "blueprint_name": name,
+                "requirement_set_index": index,
+                "binding_status": "unbound",
+                "assignment_id": None,
+                "created_at": created_at,
+            })
+    allocations.extend(created)
+    save(data_dir, allocations, ALLOC_STORE)
+    return created
+
+
+def cmd_alloc_list(data_dir, args):
+    filters = {}
+    flags = {"--assignment": "assignment_id", "--status": "binding_status"}
+    i = 0
+    while i < len(args):
+        a = args[i]
+        key, value = a, None
+        if "=" in a and a.split("=", 1)[0] in flags:
+            key, value = a.split("=", 1)
+        if key not in flags:
+            raise ForgeError(
+                "validation_error",
+                "usage: allocation list [--assignment <id>] [--status <status>]",
+            )
+        if value is None:
+            if i + 1 >= len(args):
+                raise ForgeError("validation_error", f"{key} requires a value")
+            value = args[i + 1]
+            i += 1
+        filters[flags[key]] = value
+        i += 1
+    result = [
+        a for a in load(data_dir, ALLOC_STORE)
+        if all(a.get(field) == value for field, value in filters.items())
+    ]
+    return sorted(result, key=alloc_sort_key)
+
+
+def cmd_alloc_get(data_dir, args):
+    if len(args) != 1:
+        raise ForgeError("validation_error", "usage: allocation get <uuid>")
+    ident = args[0]
+    for a in load(data_dir, ALLOC_STORE):
+        if a["uuid"] == ident:
+            return a
+    raise ForgeError("not_found", f"allocation '{ident}' not found")
+
+
+BIND_OPS = ("add", "remove")
+
+
+def cmd_alloc_bind(data_dir, args):
+    if args:
+        raise ForgeError("validation_error", "allocation bind takes no arguments")
+    raw = sys.stdin.read()
+    try:
+        payload = json.loads(raw)
+    except ValueError as exc:
+        raise ForgeError("validation_error", f"invalid JSON input: {exc}")
+    if not isinstance(payload, dict):
+        raise ForgeError("validation_error", ["input must be a JSON object"])
+    errors = []
+    assignment = payload.get("assignment_id")
+    if "assignment_id" not in payload:
+        errors.append("assignment_id must be a non-empty string (missing)")
+    elif not isinstance(assignment, str) or assignment == "":
+        errors.append("assignment_id must be a non-empty string")
+    ops = payload.get("allocations")
+    if "allocations" not in payload:
+        errors.append("allocations must be a non-empty object (missing)")
+    elif not isinstance(ops, dict) or len(ops) == 0:
+        errors.append("allocations must be a non-empty object")
+    if errors:
+        raise ForgeError("validation_error", errors)
+
+    invalid = [k for k, v in ops.items() if not isinstance(v, str) or v not in BIND_OPS]
+    if invalid:
+        raise ForgeError(
+            "invalid_operation",
+            {
+                "message": "invalid operation value(s): "
+                + ", ".join(json.dumps(ops[k]) for k in invalid)
+                + "; allowed: add, remove",
+                "invalid_allocations": invalid,
+                "invalid_operations": {k: ops[k] for k in invalid},
+                "invalid_values": [ops[k] for k in invalid],
+                "allowed": list(BIND_OPS),
+            },
+        )
+
+    allocations = load(data_dir, ALLOC_STORE)
+    by_id = {a["uuid"]: a for a in allocations}
+    missing = [k for k in ops if k not in by_id]
+    if missing:
+        raise ForgeError("not_found", {"unresolved_uuids": missing})
+
+    if any(v == "add" for v in ops.values()) and any(
+        a.get("binding_status") == "bound" and a.get("assignment_id") == assignment
+        for a in allocations
+    ):
+        raise ForgeError(
+            "duplicate_assignment",
+            f"assignment '{assignment}' already has bound allocations",
+        )
+
+    changed = False
+    for uid, op in ops.items():
+        a = by_id[uid]
+        if op == "add":
+            a["binding_status"] = "bound"
+            a["assignment_id"] = assignment
+            changed = True
+        elif a.get("binding_status") != "unbound" or a.get("assignment_id") is not None:
+            a["binding_status"] = "unbound"
+            a["assignment_id"] = None
+            changed = True
+    if changed:
+        save(data_dir, allocations, ALLOC_STORE)
+    return {"status": "accepted"}
+
+
+def cmd_alloc_delete(data_dir, args):
+    usage = "usage: allocation delete --assignment <uuid> | allocation delete --ids <u1,u2,...>"
+    flags = {}
+    i = 0
+    while i < len(args):
+        a = args[i]
+        key, value = a, None
+        if "=" in a:
+            key, value = a.split("=", 1)
+        if key not in ("--assignment", "--ids") or key in flags:
+            raise ForgeError("validation_error", usage)
+        if value is None:
+            if i + 1 >= len(args):
+                raise ForgeError("validation_error", f"{key} requires a value")
+            value = args[i + 1]
+            i += 1
+        flags[key] = value
+        i += 1
+    if len(flags) != 1:
+        raise ForgeError("validation_error", usage)
+
+    allocations = load(data_dir, ALLOC_STORE)
+    if "--assignment" in flags:
+        target = flags["--assignment"]
+        remaining = [a for a in allocations if a.get("assignment_id") != target]
+    else:
+        ids = flags["--ids"].split(",")
+        known = {a["uuid"] for a in allocations}
+        unresolved = []
+        for u in ids:
+            if u not in known and u not in unresolved:
+                unresolved.append(u)
+        if unresolved:
+            raise ForgeError("not_found", {"unresolved_uuids": unresolved})
+        targets = set(ids)
+        remaining = [a for a in allocations if a["uuid"] not in targets]
+    deleted = len(allocations) - len(remaining)
+    if deleted:
+        save(data_dir, remaining, ALLOC_STORE)
+    return {"deleted": deleted}
+
+
+RESOURCES = {
+    "blueprint": COMMANDS,
+    "allocation": {
+        "create": cmd_alloc_create,
+        "list": cmd_alloc_list,
+        "get": cmd_alloc_get,
+        "bind": cmd_alloc_bind,
+        "delete": cmd_alloc_delete,
+    },
+}
+
+
+def parse_argv(argv):
+    data_dir = None
+    rest = []
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--data-dir" and data_dir is None:
+            if i + 1 >= len(argv):
+                raise ForgeError("validation_error", "--data-dir requires a value")
+            data_dir = argv[i + 1]
+            i += 2
+            continue
+        if a.startswith("--data-dir=") and data_dir is None:
+            data_dir = a[len("--data-dir="):]
+            i += 1
+            continue
+        rest.append(a)
+        i += 1
+    if not data_dir:
+        raise ForgeError("validation_error", "--data-dir is required")
+    if len(rest) < 2 or rest[0] not in RESOURCES or rest[1] not in RESOURCES[rest[0]]:
+        raise ForgeError(
+            "validation_error",
+            "usage: forge.py --data-dir <path> "
+            "{blueprint {create,list,get,delete} | allocation {create,list,get,bind,delete}} [args]",
+        )
+    return data_dir, RESOURCES[rest[0]][rest[1]], rest[2:]
+
+
+def main(argv):
+    try:
+        data_dir, command, args = parse_argv(argv)
+        result = command(data_dir, args)
+    except ForgeError as err:
+        emit({"error": err.category, "detail": err.detail})
+        return 1
+    emit(result)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

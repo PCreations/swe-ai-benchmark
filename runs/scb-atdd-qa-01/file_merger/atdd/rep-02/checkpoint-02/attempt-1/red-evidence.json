@@ -1,0 +1,652 @@
+{
+  "agent_explanation": "I added 47 acceptance tests for the new behaviour in `tests/acceptance/test_multiformat.py`. All 47 fail on the current code, as expected. The 44 tests from earlier checkpoints still pass and are unchanged. Two full runs of the suite gave the same result: 47 failed, 44 passed.\n\n**Fixtures.** The Parquet test files are pre-built and committed in `tests/acceptance/data/`, so the tests don't need pyarrow when they run. To build them I installed pyarrow into the project's `.venv`; `requirements.txt` is unchanged. The first install attempt failed on certificate checking inside the sandbox; it worked with pip's bundled certificates. The script that rebuilds them is `tests/acceptance/data/make_parquet_fixtures.py`. It is not a test, and it needs pyarrow to run.\n\n**Why each group fails on the current code:**\n- **TSV** (4 tests: tab separation, no quoting, an extra tab is error 5, forced `--input-format tsv`): the file is read as CSV, or the program exits 2 because it doesn't recognise the new flag.\n- **JSONL / NDJSON** (11 tests: typed values, blank lines, null literal, case-sensitive keys, int vs float, nested value is error 6, schema casting, `--on-type-error`): the file is read as CSV, so it exits 1 or gives wrong rows.\n- **gzip and format detection** (9 tests: `.csv.gz`, `.jsonl.gz`, `.tsv.gz`, forced gzip, mismatch is error 5, unclear extension is error 2, forced csv, Parquet found by its magic bytes): the program exits with the wrong code or doesn't accept the flag.\n- **Parquet** (8 tests: typed values and nulls, date and timestamp, nested data is error 6, a 30-row-group file at `--memory-limit-mb 64` with the temp dir cleaned up, provided schema): exits 1 because Parquet isn't supported.\n- **Mixed inputs** (7 tests: CSV + JSONL + Parquet column union, composite key, stable order ascending and descending, missing key is error 3, atomic output): the program can't read the formats, and a missing key exits 1 instead of 3.\n- **`--schema-strategy`** (7 tests: union, consensus, authoritative, a provided schema overriding the strategy): the flag isn't accepted, or the JSONL file is read as CSV.\n- **Output quoting** (1 test): the output must use the `--csv-quotechar` value. Today the JSONL input isn't read, and output always quotes with `\"`.\n\n**Choices I made where the spec is unclear.** The implementation will follow these, so they're worth checking:\n- **TSV error 5:** I read \"tab inside a field\" as a row with more tab-separated fields than the header.\n- **gzip error 5:** a `.gz` file whose content isn't gzip counts as a mismatch (exit 5), as does `--compression gzip` on a plain file.\n- **Authoritative strategy:** the type declared by Parquet or JSONL wins over CSV values.\n- **Consensus strategy:** the type most files agree on wins, and a value that doesn't fit becomes null.\n- **Union strategy:** int and float widen to float; anything else that conflicts becomes string.\n- **Typed values from JSONL and Parquet** are written the same way as in checkpoint 1: `true`/`false`, `YYYY-MM-DD`, and UTC timestamps ending in `Z`.\n- **Error message text:** the tests only check exit codes 2, 3, 5 and 6 and that stderr isn't empty, because the spec doesn't give the message format.",
+  "production_sha256": "a71b123e34ad821dd44083f28d6b26130cbcdf9a39bb74064c4b37e575a36444",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 47 (47 failed for a behavioral reason, 0 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 44 (44 passed).\n- test_multiformat::test_tsv_basic_merge_with_csv \u2014 failed (behavioral): AssertionError: assert [['city', 'id...is', '2', '']] == [['city', 'id...'3', 'carol']]\n- test_multiformat::test_tsv_has_no_quoting \u2014 failed (behavioral): AssertionError: exit=1\n- test_multiformat::test_tsv_extra_tab_in_row_is_error_5 \u2014 failed (behavioral): AssertionError: expected exit 5, got 1\n- test_multiformat::test_forced_tsv_format_on_unknown_extension \u2014 failed (behavioral): AssertionError: exit=2\n- test_multiformat::test_jsonl_basic_typed_values \u2014 failed (behavioral): AssertionError: exit=1\n- test_multiformat::test_ndjson_extension_and_blank_lines_ignored \u2014 failed (behavioral): AssertionError: exit=1\n- test_multiformat::test_jsonl_missing_keys_and_null_use_null_literal \u2014 failed (behavioral): AssertionError: exit=1\n- test_multiformat::test_jsonl_keys_are_case_sensitive \u2014 failed (behavioral): AssertionError: exit=1\n- test_multiformat::test_jsonl_numbers_int_vs_float \u2014 failed (behavioral): AssertionError: exit=1\n- test_multiformat::test_jsonl_int_column_sorts_numerically \u2014 failed (behavioral): AssertionError: exit=1\n- test_multiformat::test_jsonl_nested_value_is_error_6[value0] \u2014 failed (behavioral): AssertionError: expected exit 6, got 1\n- test_multiformat::test_jsonl_nested_value_is_error_6[value1] \u2014 failed (behavioral): AssertionError: expected exit 6, got 1\n- test_multiformat::test_jsonl_with_provided_schema_casts_and_fills \u2014 failed (behavioral): AssertionError: assert 'id,amount,missing\\n,,\\n' == 'id,amount,mi....5,\\n2,1.5,\\n'\n- test_multiformat::test_jsonl_cast_failure_fail_mode \u2014 failed (behavioral): assert 0 != 0\n- test_multiformat::test_jsonl_cast_failure_coerce_null \u2014 failed (behavioral): AssertionError: assert 'id,v\\n,\\n' == 'id,v\\n1,\\n2,7\\n'\n- test_multiformat::test_gzip_csv_auto_detected \u2014 failed (behavioral): AssertionError: exit=1\n- test_multiformat::test_gzip_jsonl_and_tsv_auto_detected \u2014 failed (behavioral): AssertionError: exit=1\n- test_multiformat::test_forced_tsv_and_gzip \u2014 failed (behavioral): AssertionError: exit=2\n- test_multiformat::test_forced_gzip_on_plain_file_is_error_5 \u2014 failed (behavioral): AssertionError: expected exit 5, got 2\n- test_multiformat::test_gz_extension_with_non_gzip_content_is_error_5 \u2014 failed (behavioral): AssertionError: expected exit 5, got 0\n- test_multiformat::test_compression_none_reads_plain_file \u2014 failed (behavioral): AssertionError: exit=2\n- test_multiformat::test_ambiguous_extension_non_parquet_is_error_2 \u2014 failed (behavioral): AssertionError: expected exit 2, got 0\n- test_multiformat::test_forced_csv_format_on_unknown_extension \u2014 failed (behavioral): AssertionError: exit=2\n- test_multiformat::test_parquet_detected_by_magic_bytes \u2014 failed (behavioral): AssertionError: exit=1\n- test_multiformat::test_parquet_flat_typed_values_and_nulls \u2014 failed (behavioral): AssertionError: exit=1\n- test_multiformat::test_parquet_null_literal \u2014 failed (behavioral): AssertionError: exit=1\n- test_multiformat::test_parquet_date_and_timestamp \u2014 failed (behavioral): AssertionError: exit=1\n- test_multiformat::test_parquet_sort_by_score_desc \u2014 failed (behavioral): AssertionError: exit=1\n- test_multiformat::test_parquet_nested_is_error_6[nested_struct.parquet] \u2014 failed (behavioral): AssertionError: expected exit 6, got 1\n- test_multiformat::test_parquet_nested_is_error_6[nested_list.parquet] \u2014 failed (behavioral): AssertionError: expected exit 6, got 1\n- test_multiformat::test_parquet_many_row_groups_low_memory \u2014 failed (behavioral): AssertionError: exit=2\n- test_multiformat::test_parquet_with_provided_schema \u2014 failed (behavioral): AssertionError: exit=1\n- test_multiformat::test_mixed_csv_jsonl_parquet_union_columns \u2014 failed (behavioral): AssertionError: exit=1\n- test_multiformat::test_mixed_composite_key_sort \u2014 failed (behavioral): AssertionError: exit=2\n- test_multiformat::test_stable_equal_keys_across_mixed_sources \u2014 failed (behavioral): AssertionError: exit=1\n- test_multiformat::test_stable_equal_keys_across_mixed_sources_desc \u2014 failed (behavioral): AssertionError: exit=1\n- test_multiformat::test_key_missing_from_resolved_schema_is_error_3 \u2014 failed (behavioral): AssertionError: expected exit 3, got 1\n- ... 10 more",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 5.725017792079598,
+    "exit_code": 1,
+    "finished_tests": 91,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_merge::test_infer_union_header_sorted_and_rows_sorted",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_output_uses_lf_line_endings_and_header_first",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_output_to_stdout",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_inferred_int_sorts_numerically",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_inferred_float_sorts_numerically",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_string_key_sorts_lexicographically",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_desc_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_composite_key_ascending",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_composite_key_desc_applies_to_all_keys",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_stable_for_equal_keys_across_files",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_stable_for_equal_keys_desc",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_nulls_first_ascending",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_nulls_last_descending",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_null_literal_override_for_missing_columns",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_strict_conflicting_types_across_files_fall_back_to_string",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_default_infer_is_strict",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_loose_numeric_with_empty_values",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_loose_non_parsing_value_falls_back_to_string",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_inferred_date_column_sorts_chronologically",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_schema_column_order_extra_ignored_missing_filled",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_schema_int_type_sorts_numerically",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_schema_string_type_sorts_lexicographically",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_schema_timestamp_normalized_to_utc_z",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_schema_timestamp_key_sorts_by_instant",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_schema_composite_desc_key",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_schema_date_kept_as_is",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_cast_failure_default_coerce_null",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_cast_failure_explicit_coerce_null_with_null_literal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_cast_failure_keep_string",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_cast_failure_fail_exits_nonzero",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_fail_mode_succeeds_when_all_cast",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_bool_accepts_standard_and_numeric_values",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_key_not_in_inferred_schema_is_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_key_not_in_provided_schema_is_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_output_quotes_fields_with_commas_and_quotes",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_custom_input_quotechar",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_custom_input_escapechar",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_large_input_with_small_memory_limit_and_temp_cleanup",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_tsv_basic_merge_with_csv",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [['city', 'id...is', '2', '']] == [['city', 'id...'3', 'carol']]\n  \n  At index 0 diff: ['city', 'id', 'id\\tname'] != ['city', 'id', 'name']\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_tsv_has_no_quoting",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1\n  stderr:\n  error: key column 'id' not in resolved schema\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a427800>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_tsv_extra_tab_in_row_is_error_5",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 5, got 1\n  stderr:\n  error: key column 'id' not in resolved schema\n  \nassert 1 == 5\n +  where 1 = <conftest.Result object at 0x10a426f60>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_forced_tsv_format_on_unknown_extension",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=2\n  stderr:\n  usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_MB]\n   ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_jsonl_basic_typed_values",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1\n  stderr:\n  error: key column 'id' not in resolved schema\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a4267b0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_ndjson_extension_and_blank_lines_ignored",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1\n  stderr:\n  error: key column 'id' not in resolved schema\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a426b40>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_jsonl_missing_keys_and_null_use_null_literal",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1\n  stderr:\n  error: key column 'id' not in resolved schema\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a424080>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_jsonl_keys_are_case_sensitive",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1\n  stderr:\n  error: key column 'id' not in resolved schema\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a426420>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_jsonl_numbers_int_vs_float",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1\n  stderr:\n  error: key column 'n' not in resolved schema\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a408b60>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_jsonl_int_column_sorts_numerically",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1\n  stderr:\n  error: key column 'n' not in resolved schema\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a4080e0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_jsonl_nested_value_is_error_6[value0]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 6, got 1\n  stderr:\n  error: key column 'id' not in resolved schema\n  \nassert 1 == 6\n +  where 1 = <conftest.Result object at 0x10a40b290>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_jsonl_nested_value_is_error_6[value1]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 6, got 1\n  stderr:\n  error: key column 'id' not in resolved schema\n  \nassert 1 == 6\n +  where 1 = <conftest.Result object at 0x10a408cb0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_jsonl_with_provided_schema_casts_and_fills",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'id,amount,missing\\n,,\\n' == 'id,amount,mi....5,\\n2,1.5,\\n'\n  \n    id,amount,missing\n  + ,,\n  - 1,2.5,\n  - 2,1.5,",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_jsonl_cast_failure_fail_mode",
+        "kind": "behavioral",
+        "message": "assert 0 != 0\n +  where 0 = <conftest.Result object at 0x10a50fa10>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_jsonl_cast_failure_coerce_null",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'id,v\\n,\\n' == 'id,v\\n1,\\n2,7\\n'\n  \n    id,v\n  - 1,\n  ? -\n  + ,\n  - 2,7",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_gzip_csv_auto_detected",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1\n  stderr:\n  error: input is not valid UTF-8: 'utf-8' codec can't decode byte 0x8b in position 1: invalid start byte\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a4f8c50>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_gzip_jsonl_and_tsv_auto_detected",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1\n  stderr:\n  error: input is not valid UTF-8: 'utf-8' codec can't decode byte 0x8b in position 1: invalid start byte\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a1a0710>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_forced_tsv_and_gzip",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=2\n  stderr:\n  usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_MB]\n   ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_forced_gzip_on_plain_file_is_error_5",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 5, got 2\n  stderr:\n  usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMO",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_gz_extension_with_non_gzip_content_is_error_5",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 5, got 0\n  stderr:\n  \nassert 0 == 5\n +  where 0 = <conftest.Result object at 0x10a40af00>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_compression_none_reads_plain_file",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=2\n  stderr:\n  usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_MB]\n   ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_ambiguous_extension_non_parquet_is_error_2",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 2, got 0\n  stderr:\n  \nassert 0 == 2\n +  where 0 = <conftest.Result object at 0x10a409a90>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_forced_csv_format_on_unknown_extension",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=2\n  stderr:\n  usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_MB]\n   ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_parquet_detected_by_magic_bytes",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1\n  stderr:\n  error: input is not valid UTF-8: 'utf-8' codec can't decode byte 0xf8 in position 138: invalid start byte\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a426f60>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_parquet_flat_typed_values_and_nulls",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1\n  stderr:\n  error: input is not valid UTF-8: 'utf-8' codec can't decode byte 0xf8 in position 138: invalid start byte\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a187cb0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_parquet_null_literal",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1\n  stderr:\n  error: input is not valid UTF-8: 'utf-8' codec can't decode byte 0xf8 in position 138: invalid start byte\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a1861b0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_parquet_date_and_timestamp",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1\n  stderr:\n  error: input is not valid UTF-8: 'utf-8' codec can't decode byte 0x88 in position 208: invalid start byte\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a217380>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_parquet_sort_by_score_desc",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1\n  stderr:\n  error: input is not valid UTF-8: 'utf-8' codec can't decode byte 0xf8 in position 138: invalid start byte\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a216bd0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_parquet_nested_is_error_6[nested_struct.parquet]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 6, got 1\n  stderr:\n  error: input is not valid UTF-8: 'utf-8' codec can't decode byte 0xbc in position 271: invalid start byte\n  \nassert 1 == 6\n +  where 1 = <conftest.Result object at 0x10a216390>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_parquet_nested_is_error_6[nested_list.parquet]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 6, got 1\n  stderr:\n  error: input is not valid UTF-8: 'utf-8' codec can't decode byte 0xbc in position 308: invalid start byte\n  \nassert 1 == 6\n +  where 1 = <conftest.Result object at 0x10a186ea0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_parquet_many_row_groups_low_memory",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=2\n  stderr:\n  usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_MB]\n   ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_parquet_with_provided_schema",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1\n  stderr:\n  error: input is not valid UTF-8: 'utf-8' codec can't decode byte 0xf8 in position 138: invalid start byte\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a409ac0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_mixed_csv_jsonl_parquet_union_columns",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1\n  stderr:\n  error: input is not valid UTF-8: 'utf-8' codec can't decode byte 0x8b in position 1: invalid start byte\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a409460>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_mixed_composite_key_sort",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=2\n  stderr:\n  usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_MB]\n   ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_stable_equal_keys_across_mixed_sources",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1\n  stderr:\n  error: input is not valid UTF-8: 'utf-8' codec can't decode byte 0xcc in position 253: invalid continuation byte\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a4f9af0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_stable_equal_keys_across_mixed_sources_desc",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1\n  stderr:\n  error: input is not valid UTF-8: 'utf-8' codec can't decode byte 0xcc in position 253: invalid continuation byte\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a2163c0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_key_missing_from_resolved_schema_is_error_3",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 3, got 1\n  stderr:\n  error: key column 'nope' not in resolved schema\n  \nassert 1 == 3\n +  where 1 = <conftest.Result object at 0x10a215280>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_key_missing_from_provided_schema_is_error_3",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 3, got 1\n  stderr:\n  error: key column 'id' not in resolved schema\n  \nassert 1 == 3\n +  where 1 = <conftest.Result object at 0x10a214f50>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_mixed_inputs_output_atomic_file",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1\n  stderr:\n  error: input is not valid UTF-8: 'utf-8' codec can't decode byte 0xcc in position 253: invalid continuation byte\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a27fdd0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_union_strategy_widens_int_and_float",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=2\n  stderr:\n  usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_MB]\n   ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_union_strategy_falls_back_to_string",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=2\n  stderr:\n  usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_MB]\n   ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_consensus_strategy_majority_type_wins",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=2\n  stderr:\n  usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_MB]\n   ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_consensus_strategy_with_fail_mode_errors",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'unrecognized arguments' not in 'usage: merg...h_f0/c.csv\\n'\n  \n  'unrecognized arguments' is contained here:\n    y: error: unrecognized arguments: --schema-strategy /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-mcwujnow/tmp/pytest-of-pierrec/pytest-0",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_authoritative_prefers_typed_parquet_string",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=2\n  stderr:\n  usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_MB]\n   ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_authoritative_is_default_and_prefers_jsonl_types",
+        "kind": "behavioral",
+        "message": "assert [[' \"src\": \"c...', 'abc', '']] == [['', 'a'], [..., ['10', 'b']]\n  \n  At index 0 diff: [' \"src\": \"c\"}', '', '', '{\"x\": 9'] != ['', 'a']\n  Right contains one more item: ['10', 'b']\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_provided_schema_overrides_strategy",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=2\n  stderr:\n  usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_MB]\n   ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_output_uses_configured_quotechar",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1\n  stderr:\n  error: key column 'id' not in resolved schema\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a40b500>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_qa_round1::test_inferred_bool_int_mix_coerces_to_bool",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_inferred_bool_int_mix_with_zero_coerces_to_bool",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_bool_nonstandard_value_fails_in_fail_mode[yes]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_bool_nonstandard_value_fails_in_fail_mode[no]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_bool_nonstandard_value_coerced_to_null[yes]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_bool_nonstandard_value_coerced_to_null[no]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/data/flat.parquet",
+      "tests/acceptance/data/flat_noext.bin",
+      "tests/acceptance/data/make_parquet_fixtures.py",
+      "tests/acceptance/data/many_groups.parquet",
+      "tests/acceptance/data/nested_list.parquet",
+      "tests/acceptance/data/nested_struct.parquet",
+      "tests/acceptance/data/stable.parquet",
+      "tests/acceptance/data/string_codes.parquet",
+      "tests/acceptance/data/temporal.parquet",
+      "tests/acceptance/test_multiformat.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 44,
+    "existing_tests": 44,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 47,
+    "new_passed": 0,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_multiformat::test_ambiguous_extension_non_parquet_is_error_2",
+      "test_multiformat::test_authoritative_is_default_and_prefers_jsonl_types",
+      "test_multiformat::test_authoritative_prefers_typed_parquet_string",
+      "test_multiformat::test_compression_none_reads_plain_file",
+      "test_multiformat::test_consensus_strategy_majority_type_wins",
+      "test_multiformat::test_consensus_strategy_with_fail_mode_errors",
+      "test_multiformat::test_forced_csv_format_on_unknown_extension",
+      "test_multiformat::test_forced_gzip_on_plain_file_is_error_5",
+      "test_multiformat::test_forced_tsv_and_gzip",
+      "test_multiformat::test_forced_tsv_format_on_unknown_extension",
+      "test_multiformat::test_gz_extension_with_non_gzip_content_is_error_5",
+      "test_multiformat::test_gzip_csv_auto_detected",
+      "test_multiformat::test_gzip_jsonl_and_tsv_auto_detected",
+      "test_multiformat::test_jsonl_basic_typed_values",
+      "test_multiformat::test_jsonl_cast_failure_coerce_null",
+      "test_multiformat::test_jsonl_cast_failure_fail_mode",
+      "test_multiformat::test_jsonl_int_column_sorts_numerically",
+      "test_multiformat::test_jsonl_keys_are_case_sensitive",
+      "test_multiformat::test_jsonl_missing_keys_and_null_use_null_literal",
+      "test_multiformat::test_jsonl_nested_value_is_error_6[value0]",
+      "test_multiformat::test_jsonl_nested_value_is_error_6[value1]",
+      "test_multiformat::test_jsonl_numbers_int_vs_float",
+      "test_multiformat::test_jsonl_with_provided_schema_casts_and_fills",
+      "test_multiformat::test_key_missing_from_provided_schema_is_error_3",
+      "test_multiformat::test_key_missing_from_resolved_schema_is_error_3",
+      "test_multiformat::test_mixed_composite_key_sort",
+      "test_multiformat::test_mixed_csv_jsonl_parquet_union_columns",
+      "test_multiformat::test_mixed_inputs_output_atomic_file",
+      "test_multiformat::test_ndjson_extension_and_blank_lines_ignored",
+      "test_multiformat::test_output_uses_configured_quotechar",
+      "test_multiformat::test_parquet_date_and_timestamp",
+      "test_multiformat::test_parquet_detected_by_magic_bytes",
+      "test_multiformat::test_parquet_flat_typed_values_and_nulls",
+      "test_multiformat::test_parquet_many_row_groups_low_memory",
+      "test_multiformat::test_parquet_nested_is_error_6[nested_list.parquet]",
+      "test_multiformat::test_parquet_nested_is_error_6[nested_struct.parquet]",
+      "test_multiformat::test_parquet_null_literal",
+      "test_multiformat::test_parquet_sort_by_score_desc",
+      "test_multiformat::test_parquet_with_provided_schema",
+      "test_multiformat::test_provided_schema_overrides_strategy",
+      "test_multiformat::test_stable_equal_keys_across_mixed_sources",
+      "test_multiformat::test_stable_equal_keys_across_mixed_sources_desc",
+      "test_multiformat::test_tsv_basic_merge_with_csv",
+      "test_multiformat::test_tsv_extra_tab_in_row_is_error_5",
+      "test_multiformat::test_tsv_has_no_quoting",
+      "test_multiformat::test_union_strategy_falls_back_to_string",
+      "test_multiformat::test_union_strategy_widens_int_and_float"
+    ],
+    "new_tests": 47,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

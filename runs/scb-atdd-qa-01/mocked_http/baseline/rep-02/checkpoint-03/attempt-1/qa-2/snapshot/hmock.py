@@ -1,0 +1,1097 @@
+#!/usr/bin/env python3
+"""hmock - a YAML driven mock server (HTTP)."""
+
+import atexit
+import datetime
+import http.client
+import json
+import os
+import queue
+import re
+import signal
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import yaml  # noqa: E402
+
+from gotemplate import TemplateError, render  # noqa: E402
+
+
+# ---------------------------------------------------------------------------
+# Logging
+# ---------------------------------------------------------------------------
+
+_LEVELS = {'debug': 10, 'info': 20, 'warn': 30, 'warning': 30, 'error': 40,
+           'fatal': 50, 'panic': 50}
+class _StreamWriter(object):
+    """Writes log lines to a stream from a dedicated thread. Callers wait a
+    bounded time for their line to be written, so logs are normally visible
+    before the response is sent, while an undrained pipe can never block
+    request handling for long."""
+
+    WAIT = 1.0
+
+    def __init__(self, getter, name):
+        self.getter = getter
+        self.queue = queue.Queue()
+        self.stuck = False
+        t = threading.Thread(target=self._run, name=name, daemon=True)
+        t.start()
+
+    def _run(self):
+        while True:
+            line, done = self.queue.get()
+            try:
+                stream = self.getter()
+                stream.write(line)
+                stream.flush()
+            except Exception:
+                pass
+            finally:
+                done.set()
+                self.queue.task_done()
+                if self.queue.unfinished_tasks == 0:
+                    self.stuck = False
+
+    def write(self, line):
+        done = threading.Event()
+        self.queue.put((line, done))
+        if not self.stuck and not done.wait(self.WAIT):
+            self.stuck = True
+
+    def drain(self, timeout):
+        deadline = time.time() + timeout
+        while self.queue.unfinished_tasks and time.time() < deadline:
+            time.sleep(0.01)
+
+
+def _same_file(a, b):
+    try:
+        sa, sb = os.fstat(a.fileno()), os.fstat(b.fileno())
+        return (sa.st_dev, sa.st_ino) == (sb.st_dev, sb.st_ino)
+    except Exception:
+        return False
+
+
+_WRITERS = [_StreamWriter(lambda: sys.stdout, 'stdout-log')]
+if not _same_file(sys.stdout, sys.stderr):
+    _WRITERS.append(_StreamWriter(lambda: sys.stderr, 'stderr-log'))
+_LOG_LOCK = threading.Lock()
+
+
+def _drain_logs(timeout=2.0):
+    for w in _WRITERS:
+        w.drain(timeout)
+
+
+atexit.register(_drain_logs)
+
+
+class Logger(object):
+    def __init__(self, level='info'):
+        self.level = _LEVELS.get(str(level).strip().lower(), 20)
+
+    def log(self, level, msg, **fields):
+        if _LEVELS[level] < self.level:
+            return
+        rec = {'level': 'warning' if level == 'warn' else level, 'msg': msg,
+               'time': datetime.datetime.now(datetime.timezone.utc).astimezone().isoformat()}
+        rec.update(fields)
+        line = json.dumps(rec, default=str, separators=(',', ':')) + '\n'
+        with _LOG_LOCK:
+            for w in _WRITERS:
+                w.write(line)
+
+    def debug(self, msg, **f):
+        self.log('debug', msg, **f)
+
+    def info(self, msg, **f):
+        self.log('info', msg, **f)
+
+    def warn(self, msg, **f):
+        self.log('warn', msg, **f)
+
+    def error(self, msg, **f):
+        self.log('error', msg, **f)
+
+
+log = Logger(os.environ.get('HM_LOG_LEVEL', 'info'))
+
+
+# ---------------------------------------------------------------------------
+# Template context objects
+# ---------------------------------------------------------------------------
+
+_TOKEN_CHARS = set("!#$%&'*+-.^_`|~0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+
+
+def canonical_header_key(k):
+    if not k or any(c not in _TOKEN_CHARS for c in k):
+        return k
+    out = []
+    upper = True
+    for c in k:
+        if upper and 'a' <= c <= 'z':
+            c = c.upper()
+        elif not upper and 'A' <= c <= 'Z':
+            c = c.lower()
+        out.append(c)
+        upper = c == '-'
+    return ''.join(out)
+
+
+class Header(dict):
+    """Emulates Go's http.Header (map[string][]string with Get/Values)."""
+    go_methods = ('Get', 'Values')
+
+    def Get(self, key):
+        v = dict.get(self, canonical_header_key(key))
+        return v[0] if v else ''
+
+    def Values(self, key):
+        return list(dict.get(self, canonical_header_key(key), []))
+
+    def add(self, key, value):
+        self.setdefault(canonical_header_key(key), []).append(value)
+
+
+class Values(dict):
+    """Emulates Go's url.Values."""
+    go_methods = ('Get', 'Has')
+
+    def Get(self, key):
+        v = dict.get(self, key)
+        return v[0] if v else ''
+
+    def Has(self, key):
+        return key in self
+
+
+class HTTPContext(object):
+    """A small subset of an echo.Context-like request context."""
+    go_methods = ('Param', 'ParamNames', 'ParamValues', 'QueryParam', 'QueryParams',
+                  'QueryString', 'Path', 'FormValue', 'RealIP', 'Scheme')
+    go_fields = ()
+
+    def __init__(self, route, params, query, raw_query, remote, body):
+        self._route = route
+        self._params = params
+        self._query = query
+        self._raw_query = raw_query
+        self._remote = remote
+        self._body = body
+
+    def Param(self, name):
+        return self._params.get(name, '')
+
+    def ParamNames(self):
+        return list(self._params.keys())
+
+    def ParamValues(self):
+        return list(self._params.values())
+
+    def QueryParam(self, name):
+        return self._query.Get(name)
+
+    def QueryParams(self):
+        return self._query
+
+    def QueryString(self):
+        return self._raw_query
+
+    def Path(self):
+        return self._route
+
+    def FormValue(self, name):
+        v = self._query.Get(name)
+        if v:
+            return v
+        try:
+            form = urllib.parse.parse_qs(self._body, keep_blank_values=True)
+            return form.get(name, [''])[0]
+        except Exception:
+            return ''
+
+    def RealIP(self):
+        return self._remote
+
+    def Scheme(self):
+        return 'http'
+
+
+class URLContext(object):
+    go_fields = ('Path', 'RawQuery', 'Params')
+    go_methods = ('Query', 'Param', 'String')
+
+    def __init__(self, path, raw_query, params, query, full):
+        self.Path = path
+        self.RawQuery = raw_query
+        self.Params = params
+        self._query = query
+        self._full = full
+
+    def Query(self):
+        return self._query
+
+    def Param(self, name):
+        return self.Params.get(name, '')
+
+    def String(self):
+        return self._full
+
+
+class Context(object):
+    go_fields = ('HTTPHeader', 'HTTPBody', 'HTTPPath', 'HTTPQueryString', 'HTTPContext',
+                 'HTTPParams', 'HTTPURL', 'HTTPMethod', 'Values')
+    go_methods = ()
+
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+
+
+# ---------------------------------------------------------------------------
+# Mock loading
+# ---------------------------------------------------------------------------
+
+class LoadError(Exception):
+    pass
+
+
+_DUR_RE = re.compile(r'(\d+(?:\.\d*)?|\.\d+)(ns|us|µs|μs|ms|s|m|h)')
+_DUR_UNITS = {'ns': 1e-9, 'us': 1e-6, 'µs': 1e-6, 'μs': 1e-6, 'ms': 1e-3,
+              's': 1.0, 'm': 60.0, 'h': 3600.0}
+
+
+def parse_duration(v):
+    """Parse a Go duration string; returns seconds."""
+    if isinstance(v, bool):
+        raise ValueError('invalid duration %r' % v)
+    if isinstance(v, (int, float)):
+        return float(v) / 1e9  # bare numbers are nanoseconds as in Go
+    s = str(v).strip()
+    if not s:
+        raise ValueError('invalid duration ""')
+    sign = 1.0
+    if s[0] in '+-':
+        if s[0] == '-':
+            sign = -1.0
+        s = s[1:]
+    if s == '0':
+        return 0.0
+    pos = 0
+    total = 0.0
+    while pos < len(s):
+        m = _DUR_RE.match(s, pos)
+        if not m:
+            raise ValueError('invalid duration %r' % v)
+        total += float(m.group(1)) * _DUR_UNITS[m.group(2)]
+        pos = m.end()
+    if pos == 0:
+        raise ValueError('invalid duration %r' % v)
+    return sign * total
+
+
+def compile_path(path):
+    """Compile an echo-style route (with :param and *) into a regex."""
+    names = []
+    out = ['^']
+    i = 0
+    n = len(path)
+    while i < n:
+        c = path[i]
+        if c == ':':
+            j = i + 1
+            while j < n and path[j] != '/':
+                j += 1
+            name = path[i + 1:j]
+            names.append(name)
+            out.append('(?P<p%d>[^/]*)' % (len(names) - 1))
+            i = j
+        elif c == '*':
+            names.append('*')
+            out.append('(?P<p%d>.*)' % (len(names) - 1))
+            i += 1
+        else:
+            out.append(re.escape(c))
+            i += 1
+    out.append('$')
+    return re.compile(''.join(out)), names
+
+
+def _to_text(v):
+    if v is None:
+        return ''
+    if isinstance(v, str):
+        return v
+    if isinstance(v, bool):
+        return 'true' if v else 'false'
+    if isinstance(v, (dict, list)):
+        return json.dumps(v)
+    return str(v)
+
+
+def _load_body_file(templates_dir, rel, key):
+    """Read a reply body file (resolved relative to the templates dir) once,
+    at load time, so a loaded configuration uses a stable snapshot."""
+    p = os.path.normpath(os.path.join(templates_dir, rel.lstrip('/\\')))
+    try:
+        with open(p, 'rb') as fh:
+            return fh.read().decode('utf-8', 'replace')
+    except OSError as e:
+        raise LoadError('mock %r: failed to load body_from_file %s: %s' % (key, p, e))
+
+
+class Behavior(object):
+    def __init__(self, raw, source, templates_dir='.'):
+        self.raw = raw
+        self.source = source
+        self.key = raw['key']
+        self.kind = raw.get('kind') or 'Behavior'
+        expect = raw.get('expect') or {}
+        if not isinstance(expect, dict):
+            raise LoadError('mock %r: expect must be a mapping' % self.key)
+        self.condition = _to_text(expect.get('condition'))
+        http = expect.get('http')
+        self.method = None
+        self.path = None
+        self.path_re = None
+        self.param_names = []
+        if http is not None:
+            if not isinstance(http, dict):
+                raise LoadError('mock %r: expect.http must be a mapping' % self.key)
+            self.method = str(http.get('method') or '').strip().upper()
+            self.path = str(http.get('path') or '')
+            self.path_re, self.param_names = compile_path(self.path)
+        actions = raw.get('actions') or []
+        if not isinstance(actions, list):
+            raise LoadError('mock %r: actions must be a list' % self.key)
+        self.actions = []
+        replies = 0
+        for a in actions:
+            if not isinstance(a, dict):
+                raise LoadError('mock %r: invalid action %r' % (self.key, a))
+            for name, spec in a.items():
+                if name == 'reply_http':
+                    replies += 1
+                    if replies > 1:
+                        raise LoadError('mock %r: only one reply_http action is allowed' % self.key)
+                    if not isinstance(spec, dict):
+                        raise LoadError('mock %r: reply_http must be a mapping' % self.key)
+                    sc = spec.get('status_code')
+                    try:
+                        if isinstance(sc, bool) or sc is None:
+                            raise ValueError()
+                        sc = int(sc)
+                    except (TypeError, ValueError):
+                        raise LoadError('mock %r: reply_http.status_code is required and must be an int'
+                                        % self.key)
+                    headers = spec.get('headers') or {}
+                    if not isinstance(headers, dict):
+                        raise LoadError('mock %r: reply_http.headers must be a mapping' % self.key)
+                    body = _to_text(spec.get('body'))
+                    bff = _to_text(spec.get('body_from_file'))
+                    if body == '' and bff != '':
+                        body = _load_body_file(templates_dir, bff, self.key)
+                    self.actions.append(('reply_http', {
+                        'status_code': sc,
+                        'headers': [(str(k), _to_text(v)) for k, v in headers.items()],
+                        'body': body,
+                    }))
+                elif name == 'sleep':
+                    if not isinstance(spec, dict) or 'duration' not in spec:
+                        raise LoadError('mock %r: sleep.duration is required' % self.key)
+                    try:
+                        d = parse_duration(spec['duration'])
+                    except ValueError as e:
+                        raise LoadError('mock %r: %s' % (self.key, e))
+                    self.actions.append(('sleep', d))
+                elif name == 'redis':
+                    if spec is None:
+                        spec = []
+                    if isinstance(spec, str):
+                        spec = [spec]
+                    if not isinstance(spec, list):
+                        raise LoadError('mock %r: redis must be a list of strings' % self.key)
+                    self.actions.append(('redis', [_to_text(x) for x in spec]))
+                elif name == 'send_http':
+                    if not isinstance(spec, dict):
+                        raise LoadError('mock %r: send_http must be a mapping' % self.key)
+                    url = _to_text(spec.get('url'))
+                    smethod = _to_text(spec.get('method')).strip().upper()
+                    if url == '':
+                        raise LoadError('mock %r: send_http.url is required' % self.key)
+                    if smethod == '':
+                        raise LoadError('mock %r: send_http.method is required' % self.key)
+                    headers = spec.get('headers') or {}
+                    if not isinstance(headers, dict):
+                        raise LoadError('mock %r: send_http.headers must be a mapping' % self.key)
+                    body = _to_text(spec.get('body'))
+                    bff = _to_text(spec.get('body_from_file'))
+                    if body == '' and bff != '':
+                        body = _load_body_file(templates_dir, bff, self.key)
+                    self.actions.append(('send_http', {
+                        'url': url,
+                        'method': smethod,
+                        'headers': [(str(k), _to_text(v)) for k, v in headers.items()],
+                        'body': body,
+                    }))
+                else:
+                    log.warn('unsupported action ignored', key=self.key, action=name)
+
+    def match_path(self, path):
+        if self.path_re is None:
+            return None
+        m = self.path_re.match(path)
+        if not m:
+            return None
+        params = {}
+        for i, name in enumerate(self.param_names):
+            params[name] = m.group('p%d' % i)
+        return params
+
+
+def _walk_files(root):
+    """Lexically ordered recursive walk (like Go's filepath.Walk)."""
+    try:
+        entries = sorted(os.listdir(root))
+    except OSError:
+        return
+    for e in entries:
+        p = os.path.join(root, e)
+        if os.path.isdir(p):
+            for f in _walk_files(p):
+                yield f
+        elif e.lower().endswith(('.yaml', '.yml')) and os.path.isfile(p):
+            yield p
+
+
+def _detab(text):
+    """Lenient fallback for YAML that PyYAML rejects because of tab characters
+    (which Go's YAML parser tolerates in more places, e.g. inside plain or
+    block scalars). Tabs are not significant for templates (they are turned
+    into spaces before parsing), so tab-led lines are re-indented so that they
+    stay inside the scalar they continue, and other tabs become spaces."""
+    block_re = re.compile(r'(?:^|:\s|^-\s)\s*[|>][-+0-9]*\s*(?:#.*)?$')
+    out = []
+    prev_indent = 0          # indent of previous non-blank line
+    block_parent = None      # indent of the line that opened a block scalar
+    block_indent = None      # indent of block scalar content
+    for line in text.split('\n'):
+        cr = line.endswith('\r')
+        if cr:
+            line = line[:-1]
+        stripped = line.lstrip(' \t')
+        lead = line[:len(line) - len(stripped)]
+        has_tab = '\t' in lead
+        indent = len(lead.expandtabs(8)) if has_tab else len(lead)
+        body = stripped.replace('\t', ' ')
+        if not stripped:
+            out.append('' if has_tab else line.replace('\t', ' '))
+            continue
+        if block_parent is not None:
+            if block_indent is None:
+                if indent <= block_parent:
+                    if has_tab:
+                        indent = block_parent + 2
+                    else:
+                        block_parent = None
+                if block_parent is not None:
+                    block_indent = indent
+            elif indent < block_indent:
+                if has_tab:
+                    indent = block_indent
+                else:
+                    block_parent = block_indent = None
+        elif has_tab and indent <= prev_indent:
+            indent = prev_indent + 1
+        if block_parent is not None:
+            # keep block content verbatim apart from indentation
+            body = stripped.replace('\t', ' ') if has_tab else stripped
+        out.append(' ' * indent + body + ('\r' if cr else ''))
+        prev_indent = indent if block_parent is None else prev_indent
+        if block_parent is None and block_re.search(body):
+            block_parent = indent
+            block_indent = None
+    return '\n'.join(out)
+
+
+_KEY_LINE_RE = re.compile(r'^(\s*)(?:-\s+)*(?:[^\s#\'"{\[][^#]*?|"[^"]*"|\'[^\']*\'):(?:\s|$)')
+_DASH_LINE_RE = re.compile(r'^(\s*)-(?:\s|$)')
+_BRACE_VALUE_RE = re.compile(r'^(\s*(?:-\s+)*[^\s#\'"{\[][^#]*?:[ \t]+)(\{\{.*?)[ \t]*$')
+
+
+def _repair_once(lines, err):
+    """Try to fix the region PyYAML complains about: re-indent scalar
+    continuation lines that are less indented than their owning key, or quote
+    an unquoted value starting with a template (`key: {{ ... }}`).
+    Returns True if something changed."""
+    mark = getattr(err, 'problem_mark', None) or getattr(err, 'context_mark', None)
+    if mark is None or mark.line >= len(lines):
+        return False
+    ln = mark.line
+    owner = None
+    for j in range(ln, -1, -1):
+        if j < ln and not lines[j].strip():
+            continue
+        if _KEY_LINE_RE.match(lines[j]) or (j < ln and _DASH_LINE_RE.match(lines[j])):
+            owner = j
+            break
+    if owner is None:
+        return False
+    pind = len(lines[owner]) - len(lines[owner].lstrip(' '))
+    want = pind + 2
+    changed = False
+    for k in range(owner + 1, ln + 1):
+        st = lines[k].lstrip(' ')
+        if not st:
+            continue
+        if len(lines[k]) - len(st) < want:
+            lines[k] = ' ' * want + st
+            changed = True
+    if changed:
+        return True
+    m = _BRACE_VALUE_RE.match(lines[owner])
+    if m:
+        last = owner
+        for k in range(owner + 1, len(lines)):
+            st = lines[k].lstrip(' ')
+            if not st:
+                continue
+            if len(lines[k]) - len(st) >= want or not (
+                    _KEY_LINE_RE.match(lines[k]) or _DASH_LINE_RE.match(lines[k])
+                    or st.startswith('#') or st.startswith('---')):
+                last = k
+            else:
+                break
+        seg = [m.group(2)] + [(' ' * want + x.lstrip(' ')) if x.strip() else x
+                              for x in lines[owner + 1:last + 1]]
+        seg = [x.replace("'", "''") for x in seg]
+        seg[0] = m.group(1) + "'" + seg[0]
+        seg[-1] = seg[-1].rstrip() + "'"
+        lines[owner:last + 1] = seg
+        return True
+    return False
+
+
+_FLOW_VALUE_RE = re.compile(r'^([ ]*(?:-[ ]+)*[^\s#\'"{\[][^#]*?:[ ]+)([{\[].*?)[ ]*$')
+_TPL_ACTION_RE = re.compile(r'\{\{.*?\}\}', re.S)
+_QUOTED_RE = re.compile(r'"(?:[^"\\]|\\.)*"|\'(?:[^\']|\'\')*\'')
+
+
+def _flow_balance(s):
+    s = _TPL_ACTION_RE.sub('', s)
+    s = _QUOTED_RE.sub('', s)
+    return s.count('{') + s.count('[') - s.count('}') - s.count(']')
+
+
+def _quote_flow_templates(text):
+    """Turn flow-looking values that embed template actions, such as
+        body: { "id": {{ .HTTPPath }},
+                "n": 1 }
+    into a single-quoted scalar holding the raw template text (YAML would
+    otherwise read them as flow collections with unhashable keys)."""
+    lines = text.split('\n')
+    out = []
+    i = 0
+    changed = False
+    while i < len(lines):
+        m = _FLOW_VALUE_RE.match(lines[i].rstrip('\r'))
+        if not m:
+            out.append(lines[i])
+            i += 1
+            continue
+        prefix, first = m.group(1), m.group(2)
+        owner_indent = len(prefix) - len(prefix.lstrip(' '))
+        seg = [first]
+        bal = _flow_balance(first)
+        j = i + 1
+        while bal > 0 and j < len(lines):
+            ln = lines[j].rstrip('\r')
+            st = ln.lstrip(' ')
+            ind = len(ln) - len(st)
+            if st and ind <= owner_indent and re.match(r'(?:-(?:\s|$)|[A-Za-z_][\w\-]*:(?:\s|$))', st):
+                break
+            seg.append(st)
+            if st:
+                bal += _flow_balance(st)
+            j += 1
+        if '{{' not in '\n'.join(seg) or bal > 0:
+            out.append(lines[i])
+            i += 1
+            continue
+        pad = ' ' * (owner_indent + 2)
+        seg = [s.replace("'", "''") for s in seg]
+        quoted = [prefix + "'" + seg[0]] + [(pad + s) if s else '' for s in seg[1:]]
+        quoted[-1] = quoted[-1].rstrip() + "'"
+        out.extend(quoted)
+        changed = True
+        i = j
+    return '\n'.join(out) if changed else None
+
+
+_EMPTY_KEY_RE = re.compile(r'^([ ]*(?:-[ ]+)*[^\s#\'"{\[][^#]*?:)[ ]*(?:#.*)?$')
+
+
+def _quote_next_line_templates(text):
+    """Handle values that start on the line after their key with a template
+    action, e.g.
+        body:
+          {{ .HTTPPath }}
+          more
+    by turning them into a single-quoted (line folded) scalar."""
+    lines = text.split('\n')
+    out = []
+    i = 0
+    changed = False
+    while i < len(lines):
+        m = _EMPTY_KEY_RE.match(lines[i].rstrip('\r'))
+        if not m:
+            out.append(lines[i])
+            i += 1
+            continue
+        owner_indent = len(m.group(1)) - len(m.group(1).lstrip(' '))
+        j = i + 1
+        while j < len(lines) and not lines[j].strip():
+            j += 1
+        if j >= len(lines):
+            out.append(lines[i])
+            i += 1
+            continue
+        first = lines[j].rstrip('\r')
+        st = first.lstrip(' ')
+        if len(first) - len(st) <= owner_indent or not st.startswith(('{', '[')):
+            out.append(lines[i])
+            i += 1
+            continue
+        seg = []
+        k = j
+        while k < len(lines):
+            ln = lines[k].rstrip('\r')
+            s = ln.lstrip(' ')
+            if s and len(ln) - len(s) <= owner_indent:
+                break
+            seg.append(s)
+            k += 1
+        while seg and not seg[-1]:
+            seg.pop()
+            k -= 1
+        if '{{' not in '\n'.join(seg):
+            out.append(lines[i])
+            i += 1
+            continue
+        pad = ' ' * (owner_indent + 2)
+        seg = [s.replace("'", "''") for s in seg]
+        quoted = [m.group(1) + " '" + seg[0]] + [(pad + s) if s else '' for s in seg[1:]]
+        quoted[-1] = quoted[-1].rstrip() + "'"
+        out.extend(quoted)
+        changed = True
+        i = k
+    return '\n'.join(out) if changed else None
+
+
+_BAD_CHARS_RE = re.compile(u'[\x00-\x08\x0e-\x1f\x7f-\x9f\u2028\u2029\ufffe\uffff]')
+
+
+def _lenient_load(text):
+    """Fallbacks for YAML that PyYAML rejects but more lenient parsers (such as
+    the Go one) accept. Only used when strict parsing failed."""
+    text = text.replace('\x0b', ' ').replace('\x0c', ' ')
+    if text.startswith(u'\ufeff'):
+        text = text[1:]
+    text = _BAD_CHARS_RE.sub(' ', text)
+    try:
+        return list(yaml.safe_load_all(text))
+    except yaml.YAMLError:
+        pass
+    candidates = [_detab(text)]
+    for base in (text.replace('\t', ' '), candidates[0]):
+        q = _quote_flow_templates(base)
+        if q is not None:
+            candidates.append(q)
+        q2 = _quote_next_line_templates(q if q is not None else base)
+        if q2 is not None:
+            candidates.append(q2)
+    for c in candidates:
+        try:
+            return list(yaml.safe_load_all(c))
+        except yaml.YAMLError:
+            pass
+    lines = candidates[0].split('\n')
+    for _ in range(200):
+        try:
+            return list(yaml.safe_load_all('\n'.join(lines)))
+        except yaml.YAMLError as e:
+            if not _repair_once(lines, e):
+                break
+    try:
+        return list(yaml.safe_load_all(text.replace('\t', ' ')))
+    except yaml.YAMLError:
+        return None
+
+
+def load_mocks(templates_dir):
+    raw_list = []
+    if not os.path.isdir(templates_dir):
+        log.warn('templates directory not found', dir=templates_dir)
+        return []
+    for path in _walk_files(templates_dir):
+        try:
+            with open(path, 'rb') as fh:
+                raw = fh.read()
+            try:
+                text = raw.decode('utf-8')
+            except UnicodeDecodeError:
+                text = raw.decode('utf-8', 'replace')
+            text = text.replace('\r\n', '\n')
+        except FileNotFoundError:
+            log.warn('template file vanished while loading, skipped', file=path)
+            continue
+        except OSError as e:
+            raise LoadError('failed to load %s: %s' % (path, e))
+        try:
+            docs = list(yaml.safe_load_all(text))
+        except yaml.YAMLError as e:
+            docs = _lenient_load(text)
+            if docs is None:
+                raise LoadError('failed to load %s: %s' % (path, e))
+        for doc in docs:
+            if doc is None:
+                continue
+            if isinstance(doc, dict):
+                doc = [doc]
+            if not isinstance(doc, list):
+                raise LoadError('%s: expected a list of mocks' % path)
+            for item in doc:
+                if not isinstance(item, dict):
+                    raise LoadError('%s: each mock must be a mapping' % path)
+                raw_list.append((item, path))
+        log.debug('loaded mock file', file=path)
+
+    ordered = []
+    index = {}
+    for item, path in raw_list:
+        key = item.get('key')
+        if not isinstance(key, str) or key == '':
+            raise LoadError('%s: mock key is required and must be a non-empty string' % path)
+        b = Behavior(item, path, templates_dir)
+        if key in index:
+            log.warn('duplicate mock key, overriding previous definition', key=key,
+                     file=path, previous_file=ordered[index[key]].source)
+            ordered[index[key]] = None
+        index[key] = len(ordered)
+        ordered.append(b)
+    return [b for b in ordered if b is not None]
+
+
+# ---------------------------------------------------------------------------
+# HTTP server
+# ---------------------------------------------------------------------------
+
+def _dump_request(method, target, version, headers, body):
+    lines = ['%s %s %s' % (method, target, version)]
+    for k, v in headers:
+        lines.append('%s: %s' % (k, v))
+    return '\r\n'.join(lines) + '\r\n\r\n' + body
+
+
+def _dump_response(status, reason, headers, body):
+    lines = ['HTTP/1.1 %d %s' % (status, reason)]
+    for k, v in headers:
+        lines.append('%s: %s' % (k, v))
+    return '\r\n'.join(lines) + '\r\n\r\n' + body
+
+
+def send_http(key, spec, ctx):
+    """Outbound HTTP side effect; failures are logged and otherwise ignored."""
+    try:
+        url = render(spec['url'], ctx).strip()
+        headers = {}
+        for k, v in spec['headers']:
+            headers[k] = render(v, ctx)
+        body = render(spec['body'], ctx)
+    except TemplateError as e:
+        log.error('failed to render send_http', key=key, error=str(e))
+        return
+    method = spec['method']
+    try:
+        if '://' not in url:
+            url = 'http://' + url.lstrip('/')
+        parts = urllib.parse.urlsplit(url)
+        scheme = (parts.scheme or 'http').lower()
+        if scheme not in ('http', 'https') or not parts.hostname:
+            raise ValueError('unsupported url %r' % url)
+        target = parts.path or '/'
+        if parts.query:
+            target += '?' + parts.query
+        target = urllib.parse.quote(target, safe="/?&=%:@!$'()*+,;~-._[]")
+        host = parts.hostname
+        port = parts.port
+        if scheme == 'https':
+            import ssl
+            conn = http.client.HTTPSConnection(host, port, timeout=10,
+                                               context=ssl._create_unverified_context())
+        else:
+            conn = http.client.HTTPConnection(host, port, timeout=10)
+        data = body.encode('utf-8')
+        # Connection-level failures (nothing sent yet) are retried briefly, so
+        # a target that is just starting up still receives the request.
+        for attempt in range(4):
+            try:
+                conn.connect()
+                break
+            except (ConnectionRefusedError, ConnectionResetError, ConnectionAbortedError):
+                conn.close()
+                if attempt == 3:
+                    raise
+                time.sleep(0.1 * (attempt + 1))
+        try:
+            names = set()
+            out_headers = []
+            for k, v in headers.items():
+                names.add(k.lower())
+                out_headers.append((k, v))
+            conn.putrequest(method, target, skip_host=("host" in names),
+                            skip_accept_encoding=True)
+            if 'user-agent' not in names:
+                conn.putheader('User-Agent', 'hmock')
+            for k, v in out_headers:
+                if k.lower() == 'content-length':
+                    continue
+                conn.putheader(k, v)
+            if data or method not in ('GET', 'HEAD', 'DELETE', 'OPTIONS', 'TRACE', 'CONNECT'):
+                conn.putheader('Content-Length', str(len(data)))
+            conn.endheaders(data if data else None)
+            resp = conn.getresponse()
+            status = resp.status
+            rbody = resp.read()
+        finally:
+            conn.close()
+        log.info('send_http', key=key, url=url, method=method, req=body,
+                 status_code=status, res=rbody.decode('utf-8', 'replace'))
+    except Exception as e:
+        log.error('send_http failed', key=key, url=url, method=method, error=str(e))
+
+
+class MockHandler(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+    server_version = 'hmock'
+    sys_version = ''
+    behaviors = []
+
+    def version_string(self):
+        return 'hmock'
+
+    def log_message(self, format, *args):  # silence default logging
+        pass
+
+    def __getattr__(self, name):
+        if name.startswith('do_'):
+            return self.handle_mock
+        raise AttributeError(name)
+
+    def _read_body(self):
+        te = (self.headers.get('Transfer-Encoding') or '').lower()
+        if 'chunked' in te:
+            chunks = []
+            while True:
+                line = self.rfile.readline()
+                if not line:
+                    break
+                size = int(line.split(b';')[0].strip() or b'0', 16)
+                if size == 0:
+                    while True:
+                        trailer = self.rfile.readline()
+                        if not trailer or trailer in (b'\r\n', b'\n'):
+                            break
+                    break
+                chunks.append(self.rfile.read(size))
+                self.rfile.readline()
+            return b''.join(chunks)
+        length = self.headers.get('Content-Length')
+        if length:
+            try:
+                n = int(length)
+            except ValueError:
+                n = 0
+            if n > 0:
+                return self.rfile.read(n)
+        return b''
+
+    def handle_mock(self):
+        method = self.command.upper()
+        target = self.path
+        if target.startswith(('http://', 'https://')):
+            parts = urllib.parse.urlsplit(target)
+            target = parts.path + (('?' + parts.query) if parts.query else '')
+        raw_path, sep, raw_query = target.partition('?')
+        path = urllib.parse.unquote(raw_path) or '/'
+        body_bytes = self._read_body()
+        body = body_bytes.decode('utf-8', 'replace')
+
+        header = Header()
+        for k, v in self.headers.items():
+            if k.lower() == 'host':
+                continue
+            header.add(k, v)
+        host = self.headers.get('Host', '')
+        query = Values()
+        for k, v in urllib.parse.parse_qsl(raw_query, keep_blank_values=True):
+            query.setdefault(k, []).append(v)
+
+        status, out_headers, out_body = None, None, None
+        matched = None
+        for b in self.behaviors:
+            if b.method != method:
+                continue
+            params = b.match_path(path)
+            if params is None:
+                continue
+            ctx = Context(
+                HTTPHeader=header,
+                HTTPBody=body,
+                HTTPPath=target,
+                HTTPQueryString=raw_query,
+                HTTPMethod=method,
+                HTTPParams=dict(params),
+                HTTPURL=URLContext(path, raw_query, dict(params), query, target),
+                HTTPContext=HTTPContext(b.path, dict(params), query, raw_query,
+                                        self.client_address[0] if self.client_address else '', body),
+                Values={},
+            )
+            if b.condition != '':
+                try:
+                    res = render(b.condition, ctx)
+                except TemplateError as e:
+                    log.debug('condition render failed', key=b.key, error=str(e))
+                    continue
+                if res.strip() != 'true':
+                    continue
+            matched = b
+            status, out_headers, out_body = self.run_actions(b, ctx)
+            break
+
+        if matched is None:
+            status = 404
+            out_body = 'not found'
+            out_headers = [('Content-Type', 'text/plain; charset=utf-8')]
+
+        self.send_reply(status, out_headers, out_body, method, target, host, body)
+
+    def run_actions(self, b, ctx):
+        status, headers, body = 200, [], ''
+        for kind, spec in b.actions:
+            if kind == 'sleep':
+                if spec > 0:
+                    time.sleep(spec)
+            elif kind == 'redis':
+                for item in spec:
+                    try:
+                        render(item, ctx)
+                    except TemplateError as e:
+                        log.error('failed to render redis action', key=b.key, error=str(e))
+            elif kind == 'send_http':
+                send_http(b.key, spec, ctx)
+            elif kind == 'reply_http':
+                try:
+                    hdrs = {'Content-Type': ('Content-Type', 'application/json')}
+                    for k, v in spec['headers']:
+                        ck = canonical_header_key(k)
+                        hdrs[ck] = (ck, render(v, ctx))
+                    rbody = render(spec['body'], ctx)
+                    status, headers, body = spec['status_code'], list(hdrs.values()), rbody
+                except TemplateError as e:
+                    log.error('failed to render reply_http', key=b.key, error=str(e))
+                    status = 500
+                    headers = [('Content-Type', 'text/plain; charset=utf-8')]
+                    body = str(e)
+        return status, headers, body
+
+    def send_reply(self, status, headers, body, method, target, host, req_body):
+        payload = (body or '').encode('utf-8')
+        no_body = method == 'HEAD' or status in (204, 304) or 100 <= status < 200
+        final_headers = [(k, v) for k, v in headers if k.lower() != 'content-length']
+        if not (100 <= status < 200):
+            final_headers.append(('Content-Length', str(len(payload))))
+        reason = self.responses.get(status, ('',))[0]
+        req_headers = [('Host', host)] + [(k, v) for k, v in self.headers.items()
+                                          if k.lower() != 'host']
+        raw_path, _, raw_query = (target or '/').partition('?')
+        log.info('http request', http_path=raw_path or '/',
+                 http_method=method, http_host=host,
+                 http_req=req_body or '', http_res=body or '',
+                 http_status=status, http_status_code=status,
+                 http_url=target or '/',
+                 http_uri=urllib.parse.unquote(raw_path) or '/',
+                 http_query=raw_query,
+                 http_proto=self.request_version,
+                 http_remote_addr=self.client_address[0] if self.client_address else '',
+                 http_req_header={k: v for k, v in req_headers},
+                 http_res_header={k: v for k, v in final_headers},
+                 http_req_dump=_dump_request(method, target, self.request_version, req_headers, req_body),
+                 http_res_dump=_dump_response(status, reason, final_headers, body or ''))
+        try:
+            self.send_response(status, reason)
+            for k, v in final_headers:
+                self.send_header(k, v)
+            self.end_headers()
+            if not no_body:
+                self.wfile.write(payload)
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def main():
+    templates_dir = os.environ.get('HM_TEMPLATES_DIR', './templates')
+    host = os.environ.get('HM_HTTP_HOST', '0.0.0.0')
+    try:
+        port = int(os.environ.get('HM_HTTP_PORT', '9999'))
+    except ValueError:
+        log.error('invalid HM_HTTP_PORT', value=os.environ.get('HM_HTTP_PORT'))
+        sys.exit(1)
+    try:
+        behaviors = load_mocks(templates_dir)
+    except LoadError as e:
+        log.error('failed to load mocks', error=str(e))
+        sys.exit(1)
+    http_behaviors = [b for b in behaviors if b.kind == 'Behavior' and b.method]
+    MockHandler.behaviors = http_behaviors
+    log.info('mocks loaded', count=len(behaviors), http_count=len(http_behaviors),
+             templates_dir=templates_dir)
+    try:
+        srv = Server((host, port), MockHandler)
+    except OSError as e:
+        log.error('failed to start http server', error=str(e))
+        sys.exit(1)
+    log.info('starting http server', host=host, port=port)
+
+    def _on_term(signum, frame):
+        _drain_logs(1.0)
+        os._exit(0)
+
+    try:
+        signal.signal(signal.SIGTERM, _on_term)
+    except (ValueError, OSError):
+        pass
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,802 @@
+{
+  "agent_explanation": "I wrote the acceptance tests for this checkpoint, but I couldn't run them against the current code: the sandbox blocks local port binding. Every test, old and new, stops at fixture setup with `PermissionError: [Errno 1] Operation not permitted` when `conftest.py:29` binds a socket. So I can't give you an observed pass/fail result for each test. The suite does collect cleanly (113 tests, 73 of them new).\n\n**What I changed (only inside `tests/acceptance/`):**\n- `conftest.py`: added a `/people.csv` source with 5 rows. Its scores include ties and the values 9 vs 20/30, so a text sort would give a different order than a numeric one. That lets the tests check numeric sorting and stability.\n- `test_controls.py` (new), covering:\n  - **`total`**: present by default as an integer; reflects the row count before pagination (150 when 100 rows are returned, and unchanged with `_size`/`_offset`).\n  - **Pagination**: `_size` smaller than, larger than and beyond the row count; `_offset` alone, combined with `_size`, at exactly the row count and past it (empty `rows`); pages that together cover all rows. Invalid `_size` values (`0`, `-1`, `abc`, `1.5`, empty, `1e2`, a space) and invalid `_offset` values all give 400.\n  - **Sorting**: ascending and descending, on numbers and text; ties keep source order in both directions; `_sort_desc` wins whichever order the two appear in; sorting happens before pagination; columns and stored order stay unchanged. Empty values, unknown columns and wrong-case names give 400.\n  - **Shape**: `lists` and `objects`; in objects, `rowid` is the 1-based number of the data row, it stays with its row after sorting and paging, and it is not in `columns`. `_rowid=hide` works in both shapes. Invalid `_shape` values give 400.\n  - **Toggles**: `_total=hide`, and both toggles together; any value other than `hide` gives 400 for either toggle.\n  - **Repeats**: each of the 7 control parameters repeated gives 400, including repeats with the same value. Error responses still carry the CORS header.\n\n**Expected results on the current code (from reading it, not from a run):**\n- These should already pass, because the current code ignores the new parameters: `test_offset_zero`, `test_shape_lists_default`, `test_rowid_hide_with_lists_shape`, `test_size_exceeding_rows_returns_all`'s 150-row case does not apply here (it fails, see below), and `test_sort_does_not_alter_stored_order` would fail only through its missing-`total`-free path, so it passes.\n- Everything else should fail for the expected reason. There's no `total` key, `_size`/`_offset`/`_sort` are ignored (the first 100 rows always come back in source order), there's no objects shape, and every invalid or repeated parameter returns 200 instead of 400.\n\n**Decisions to check:**\n- I assumed `rowid` 1 is the first data row, not the header line. \"Source-file row number\" in the spec could be read either way.\n- I dropped a case that expected `_sort=rowid` to return 400. The spec doesn't say whether `rowid` counts as a sortable column.\n\n**To run them yourself:** run `python -m pytest -q tests/acceptance` outside the sandbox, or allow `sandbox.network.allowLocalBinding: true` in your settings. One more thing: the `python` on PATH lives in a directory the sandbox doesn't let me read, so I couldn't use the project's virtual environment. For collection I used a temporary venv in `$TMPDIR` with Homebrew's Python 3.12 and pytest.",
+  "production_sha256": "9705cddde5f68e5c83b559c3153a594d0af7309f45a74a5d3d0ba27315b7e13e",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 73 (67 failed for a behavioral reason, 6 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 40 (40 passed).\n- test_controls::test_total_present_by_default \u2014 failed (behavioral): KeyError: 'total'\n- test_controls::test_total_is_count_before_pagination \u2014 failed (behavioral): KeyError: 'total'\n- test_controls::test_total_unchanged_by_size_and_offset \u2014 failed (behavioral): KeyError: 'total'\n- test_controls::test_size_limits_rows \u2014 failed (behavioral): AssertionError: assert [[1, 'row1'],... 'row6'], ...] == [[1, 'row1'],..., [3, 'row3']]\n- test_controls::test_size_larger_than_default \u2014 failed (behavioral): assert [1, 2, 3, 4, 5, 6, ...] == [1, 2, 3, 4, 5, 6, ...]\n- test_controls::test_size_exceeding_rows_returns_all \u2014 failed (behavioral): assert [1, 2, 3, 4, 5, 6, ...] == [1, 2, 3, 4, 5, 6, ...]\n- test_controls::test_offset_skips_rows \u2014 failed (behavioral): AssertionError: assert [[1, 'row1'],... 'row6'], ...] == [[11, 'row11'], [12, 'row12']]\n- test_controls::test_offset_with_default_size \u2014 failed (behavioral): assert [1, 2, 3, 4, 5, 6, ...] == [61, 62, 63, 64, 65, 66, ...]\n- test_controls::test_offset_zero \u2014 passed\n- test_controls::test_offset_beyond_rows_returns_empty \u2014 failed (behavioral): AssertionError: assert [['Dave', 30,..., 9, 'Paris']] == []\n- test_controls::test_offset_exactly_row_count_returns_empty \u2014 failed (behavioral): AssertionError: assert [['Dave', 30,..., 9, 'Paris']] == []\n- test_controls::test_pages_cover_all_rows \u2014 failed (behavioral): assert [1, 2, 3, 4, 5, 6, ...] == [1, 2, 3, 4, 5, 6, ...]\n- test_controls::test_invalid_size[0] \u2014 failed (behavioral): AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyo\n- test_controls::test_invalid_size[-1] \u2014 failed (behavioral): AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyo\n- test_controls::test_invalid_size[abc] \u2014 failed (behavioral): AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyo\n- test_controls::test_invalid_size[1.5] \u2014 failed (behavioral): AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyo\n- test_controls::test_invalid_size[] \u2014 failed (behavioral): AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyo\n- test_controls::test_invalid_size[1e2] \u2014 failed (behavioral): AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyo\n- test_controls::test_invalid_size[%20] \u2014 failed (behavioral): AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyo\n- test_controls::test_invalid_offset[-1] \u2014 failed (behavioral): AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyo\n- test_controls::test_invalid_offset[abc] \u2014 failed (behavioral): AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyo\n- test_controls::test_invalid_offset[1.5] \u2014 failed (behavioral): AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyo\n- test_controls::test_invalid_offset[] \u2014 failed (behavioral): AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyo\n- test_controls::test_invalid_offset[%20] \u2014 failed (behavioral): AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyo\n- test_controls::test_sort_ascending_numeric_and_stable \u2014 failed (behavioral): AssertionError: assert [['Dave', 30,..., 9, 'Paris']] == [['Bob', 9, '... 30, 'Paris']]\n- test_controls::test_sort_descending_numeric_and_stable \u2014 failed (behavioral): AssertionError: assert [['Dave', 30,..., 9, 'Paris']] == [['Dave', 30,..., 9, 'Paris']]\n- test_controls::test_sort_ascending_text \u2014 failed (behavioral): AssertionError: assert ['Dave', 'Bob...lice', 'Carl'] == ['Alice', 'Bo...'Dave', 'Eve']\n- test_controls::test_sort_descending_text \u2014 failed (behavioral): AssertionError: assert ['Dave', 'Bob...lice', 'Carl'] == ['Eve', 'Dave...Bob', 'Alice']\n- test_controls::test_sort_text_stable \u2014 failed (behavioral): AssertionError: assert ['Dave', 'Bob...lice', 'Carl'] == ['Bob', 'Alic...Dave', 'Carl']\n- test_controls::test_sort_desc_wins_over_sort \u2014 failed (behavioral): AssertionError: assert ['Dave', 'Bob...lice', 'Carl'] == ['Dave', 'Eve...'Bob', 'Carl']\n- test_controls::test_sort_applied_before_pagination \u2014 failed (behavioral): AssertionError: assert ['Dave', 'Bob...lice', 'Carl'] == ['Bob', 'Carl']\n- test_controls::test_sort_desc_numeric_large_dataset \u2014 failed (behavioral): AssertionError: assert [[1, 'row1'],... 'row6'], ...] == [[150, 'row15...48, 'row148']]\n- test_controls::test_sort_does_not_change_columns \u2014 passed\n- test_controls::test_sort_does_not_alter_stored_order \u2014 passed\n- test_controls::test_invalid_sort[_sort=] \u2014 failed (behavioral): AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyo\n- test_controls::test_invalid_sort[_sort_desc=] \u2014 failed (behavioral): AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyo\n- test_controls::test_invalid_sort[_sort=nope] \u2014 failed (behavioral): AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyo\n- ... 36 more",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 2.4870458748191595,
+    "exit_code": 1,
+    "finished_tests": 113,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_controls::test_total_present_by_default",
+        "kind": "behavioral",
+        "message": "KeyError: 'total'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_total_is_count_before_pagination",
+        "kind": "behavioral",
+        "message": "KeyError: 'total'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_total_unchanged_by_size_and_offset",
+        "kind": "behavioral",
+        "message": "KeyError: 'total'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_size_limits_rows",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [[1, 'row1'],... 'row6'], ...] == [[1, 'row1'],..., [3, 'row3']]\n  \n  Left contains 97 more items, first extra item: [4, 'row4']\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_size_larger_than_default",
+        "kind": "behavioral",
+        "message": "assert [1, 2, 3, 4, 5, 6, ...] == [1, 2, 3, 4, 5, 6, ...]\n  \n  Right contains 20 more items, first extra item: 101\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_size_exceeding_rows_returns_all",
+        "kind": "behavioral",
+        "message": "assert [1, 2, 3, 4, 5, 6, ...] == [1, 2, 3, 4, 5, 6, ...]\n  \n  Right contains 50 more items, first extra item: 101\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_offset_skips_rows",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [[1, 'row1'],... 'row6'], ...] == [[11, 'row11'], [12, 'row12']]\n  \n  At index 0 diff: [1, 'row1'] != [11, 'row11']\n  Left contains 98 more items, first extra item: [3, 'row3']\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_offset_with_default_size",
+        "kind": "behavioral",
+        "message": "assert [1, 2, 3, 4, 5, 6, ...] == [61, 62, 63, 64, 65, 66, ...]\n  \n  At index 0 diff: 1 != 61\n  Left contains 10 more items, first extra item: 91\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_offset_zero",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_offset_beyond_rows_returns_empty",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [['Dave', 30,..., 9, 'Paris']] == []\n  \n  Left contains 5 more items, first extra item: ['Dave', 30, 'Paris']\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_offset_exactly_row_count_returns_empty",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [['Dave', 30,..., 9, 'Paris']] == []\n  \n  Left contains 5 more items, first extra item: ['Dave', 30, 'Paris']\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_pages_cover_all_rows",
+        "kind": "behavioral",
+        "message": "assert [1, 2, 3, 4, 5, 6, ...] == [1, 2, 3, 4, 5, 6, ...]\n  \n  At index 100 diff: 1 != 101\n  Left contains 250 more items, first extra item: 51\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_invalid_size[0]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.001}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10ad38650>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_invalid_size[-1]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.001}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10ad39f70>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_invalid_size[abc]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.001}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10ada2000>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_invalid_size[1.5]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.001}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10ada1b50>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_invalid_size[]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.001}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10ac7c680>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_invalid_size[1e2]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.001}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10ad3a660>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_invalid_size[%20]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.001}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10ad3bef0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_invalid_offset[-1]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.001}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10ad3b440>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_invalid_offset[abc]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.001}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10ada06b0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_invalid_offset[1.5]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.001}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10ada04d0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_invalid_offset[]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.001}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10ada39b0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_invalid_offset[%20]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.001}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10ada04d0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_sort_ascending_numeric_and_stable",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [['Dave', 30,..., 9, 'Paris']] == [['Bob', 9, '... 30, 'Paris']]\n  \n  At index 0 diff: ['Dave', 30, 'Paris'] != ['Bob', 9, 'Lyon']\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_sort_descending_numeric_and_stable",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [['Dave', 30,..., 9, 'Paris']] == [['Dave', 30,..., 9, 'Paris']]\n  \n  At index 1 diff: ['Bob', 9, 'Lyon'] != ['Eve', 20, 'Nice']\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_sort_ascending_text",
+        "kind": "behavioral",
+        "message": "AssertionError: assert ['Dave', 'Bob...lice', 'Carl'] == ['Alice', 'Bo...'Dave', 'Eve']\n  \n  At index 0 diff: 'Dave' != 'Alice'\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_sort_descending_text",
+        "kind": "behavioral",
+        "message": "AssertionError: assert ['Dave', 'Bob...lice', 'Carl'] == ['Eve', 'Dave...Bob', 'Alice']\n  \n  At index 0 diff: 'Dave' != 'Eve'\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_sort_text_stable",
+        "kind": "behavioral",
+        "message": "AssertionError: assert ['Dave', 'Bob...lice', 'Carl'] == ['Bob', 'Alic...Dave', 'Carl']\n  \n  At index 0 diff: 'Dave' != 'Bob'\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_sort_desc_wins_over_sort",
+        "kind": "behavioral",
+        "message": "AssertionError: assert ['Dave', 'Bob...lice', 'Carl'] == ['Dave', 'Eve...'Bob', 'Carl']\n  \n  At index 1 diff: 'Bob' != 'Eve'\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_sort_applied_before_pagination",
+        "kind": "behavioral",
+        "message": "AssertionError: assert ['Dave', 'Bob...lice', 'Carl'] == ['Bob', 'Carl']\n  \n  At index 0 diff: 'Dave' != 'Bob'\n  Left contains 3 more items, first extra item: 'Eve'\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_sort_desc_numeric_large_dataset",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [[1, 'row1'],... 'row6'], ...] == [[150, 'row15...48, 'row148']]\n  \n  At index 0 diff: [1, 'row1'] != [150, 'row150']\n  Left contains 97 more items, first extra item: [4, 'row4']\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_sort_does_not_change_columns",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_sort_does_not_alter_stored_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_invalid_sort[_sort=]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.001}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10b792f00>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_invalid_sort[_sort_desc=]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.002}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10b72a510>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_invalid_sort[_sort=nope]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.001}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10b7291f0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_invalid_sort[_sort_desc=nope]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.001}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10ad43c50>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_invalid_sort[_sort=Name]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.001}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10ad3be30>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_invalid_sort[_sort=name&_sort_desc=]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.001}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10ada1640>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_shape_lists_default",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_shape_objects",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [['Dave', 30,..., 9, 'Paris']] == [{'city': 'Pa..., 'score': 9}]\n  \n  At index 0 diff: ['Dave', 30, 'Paris'] != {'rowid': 1, 'name': 'Dave', 'score': 30, 'city': 'Paris'}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_shape_objects_rowid_follows_source_after_sort",
+        "kind": "behavioral",
+        "message": "TypeError: list indices must be integers or slices, not str",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_shape_objects_rowid_with_pagination",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [[1, 'row1'],... 'row6'], ...] == [{'id': 121, ...'rowid': 122}]\n  \n  At index 0 diff: [1, 'row1'] != {'rowid': 121, 'id': 121, 'label': 'row121'}\n  Left contains 98 more items, first extra item: [3, 'row3']\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_shape_objects_rowid_hidden",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [['Dave', 30,..., 9, 'Paris']] == [{'city': 'Pa..., 'score': 9}]\n  \n  At index 0 diff: ['Dave', 30, 'Paris'] != {'name': 'Dave', 'score': 30, 'city': 'Paris'}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_rowid_hide_with_lists_shape",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_invalid_shape[]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.001}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10b790f80>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_invalid_shape[list]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.001}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10b71e2a0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_invalid_shape[object]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.001}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10b71f350>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_invalid_shape[OBJECTS]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.001}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10b71eea0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_invalid_shape[arrays]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.001}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10b71c560>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_total_hidden",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_total_and_rowid_hidden_together",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [['Dave', 30,..., 9, 'Paris']] == [{'city': 'Pa... 'score': 30}]\n  \n  At index 0 diff: ['Dave', 30, 'Paris'] != {'name': 'Dave', 'score': 30, 'city': 'Paris'}\n  Left contains 4 more items, first extra item: ['Bob', 9, 'Lyon']\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_invalid_toggle_value[-_rowid]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.003}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10ad43ec0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_invalid_toggle_value[-_total]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.002}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10b791640>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_invalid_toggle_value[show-_rowid]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.001}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10ad3a6c0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_invalid_toggle_value[show-_total]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.003}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10b71df40>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_invalid_toggle_value[HIDE-_rowid]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.001}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10b71f290>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_invalid_toggle_value[HIDE-_total]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.001}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10ad3a6c0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_invalid_toggle_value[true-_rowid]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.003}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10b790e90>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_invalid_toggle_value[true-_total]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.001}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10b729610>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_invalid_toggle_value[1-_rowid]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.001}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10b71f860>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_invalid_toggle_value[1-_total]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.001}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10b81a870>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_repeated_control_parameter[_size=2&_size=2]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.001}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10b81b950>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_repeated_control_parameter[_size=2&_size=3]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.001}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10b71eb40>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_repeated_control_parameter[_offset=0&_offset=0]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.001}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10ad40950>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_repeated_control_parameter[_shape=objects&_shape=objects]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.002}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10b819a00>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_repeated_control_parameter[_shape=lists&_shape=objects]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.001}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10b818050>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_repeated_control_parameter[_sort=name&_sort=name]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.001}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10b819160>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_repeated_control_parameter[_sort_desc=name&_sort_desc=score]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.001}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10b819ca0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_repeated_control_parameter[_rowid=hide&_rowid=hide]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.001}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10b81b650>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_repeated_control_parameter[_total=hide&_total=hide]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": true, \"columns\": [\"name\", \"score\", \"city\"], \"rows\": [[\"Dave\", 30, \"Paris\"], [\"Bob\", 9, \"Lyon\"], [\"Eve\", 20, \"Nice\"], [\"Alice\", 20, \"Lyon\"], [\"Carl\", 9, \"Paris\"]], \"query_ms\": 0.001}'\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x10b818950>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_controls::test_errors_keep_cors",
+        "kind": "behavioral",
+        "message": "assert 200 == 400\n +  where 200 = <conftest.Response object at 0x10b790e00>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_datagate::test_delimiter_inference[comma.csv]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_delimiter_inference[semicolon.csv]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_delimiter_inference[tab.csv]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_columns_and_rows_follow_source_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_type_inference",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_quoted_fields",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_query_ms_present_and_non_negative",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_row_limit_default_100",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_exactly_100_rows_all_returned",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_fewer_rows_than_limit_all_returned",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_repeated_query_is_stable",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_same_source_same_endpoint",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_different_sources_different_endpoints",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_same_source_same_endpoint_across_restarts",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_utf8_detected_without_charset",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_utf8_bom_not_part_of_first_column",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_explicit_latin1_charset",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_unsupported_or_malformed_charset[definitely-not-a-charset]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_unsupported_or_malformed_charset[utf 8 !!]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_unsupported_or_malformed_charset[??]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_missing_source",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_invalid_url[not-a-url]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_invalid_url[http://]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_invalid_url[://missing-scheme]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_remote_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_remote_500",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_unreachable_source",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_non_tabular_content[header_only.csv]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_non_tabular_content[empty.csv]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_non_tabular_content[binary.bin]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_unknown_dataset_id",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_unknown_route[/]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_unknown_route[/nope]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_unknown_route[/datasets]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_unknown_route[/convert/extra]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_responses_are_json",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_cors_headers_on_convert_and_dataset",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_cors_headers_on_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_preserves_header_and_time_whitespace",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_preserves_header_whitespace_semicolon",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/conftest.py",
+      "tests/acceptance/test_controls.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 40,
+    "existing_tests": 40,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 67,
+    "new_passed": 6,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_controls::test_errors_keep_cors",
+      "test_controls::test_invalid_offset[%20]",
+      "test_controls::test_invalid_offset[-1]",
+      "test_controls::test_invalid_offset[1.5]",
+      "test_controls::test_invalid_offset[]",
+      "test_controls::test_invalid_offset[abc]",
+      "test_controls::test_invalid_shape[OBJECTS]",
+      "test_controls::test_invalid_shape[]",
+      "test_controls::test_invalid_shape[arrays]",
+      "test_controls::test_invalid_shape[list]",
+      "test_controls::test_invalid_shape[object]",
+      "test_controls::test_invalid_size[%20]",
+      "test_controls::test_invalid_size[-1]",
+      "test_controls::test_invalid_size[0]",
+      "test_controls::test_invalid_size[1.5]",
+      "test_controls::test_invalid_size[1e2]",
+      "test_controls::test_invalid_size[]",
+      "test_controls::test_invalid_size[abc]",
+      "test_controls::test_invalid_sort[_sort=Name]",
+      "test_controls::test_invalid_sort[_sort=]",
+      "test_controls::test_invalid_sort[_sort=name&_sort_desc=]",
+      "test_controls::test_invalid_sort[_sort=nope]",
+      "test_controls::test_invalid_sort[_sort_desc=]",
+      "test_controls::test_invalid_sort[_sort_desc=nope]",
+      "test_controls::test_invalid_toggle_value[-_rowid]",
+      "test_controls::test_invalid_toggle_value[-_total]",
+      "test_controls::test_invalid_toggle_value[1-_rowid]",
+      "test_controls::test_invalid_toggle_value[1-_total]",
+      "test_controls::test_invalid_toggle_value[HIDE-_rowid]",
+      "test_controls::test_invalid_toggle_value[HIDE-_total]",
+      "test_controls::test_invalid_toggle_value[show-_rowid]",
+      "test_controls::test_invalid_toggle_value[show-_total]",
+      "test_controls::test_invalid_toggle_value[true-_rowid]",
+      "test_controls::test_invalid_toggle_value[true-_total]",
+      "test_controls::test_offset_beyond_rows_returns_empty",
+      "test_controls::test_offset_exactly_row_count_returns_empty",
+      "test_controls::test_offset_skips_rows",
+      "test_controls::test_offset_with_default_size",
+      "test_controls::test_offset_zero",
+      "test_controls::test_pages_cover_all_rows",
+      "test_controls::test_repeated_control_parameter[_offset=0&_offset=0]",
+      "test_controls::test_repeated_control_parameter[_rowid=hide&_rowid=hide]",
+      "test_controls::test_repeated_control_parameter[_shape=lists&_shape=objects]",
+      "test_controls::test_repeated_control_parameter[_shape=objects&_shape=objects]",
+      "test_controls::test_repeated_control_parameter[_size=2&_size=2]",
+      "test_controls::test_repeated_control_parameter[_size=2&_size=3]",
+      "test_controls::test_repeated_control_parameter[_sort=name&_sort=name]",
+      "test_controls::test_repeated_control_parameter[_sort_desc=name&_sort_desc=score]",
+      "test_controls::test_repeated_control_parameter[_total=hide&_total=hide]",
+      "test_controls::test_rowid_hide_with_lists_shape",
+      "test_controls::test_shape_lists_default",
+      "test_controls::test_shape_objects",
+      "test_controls::test_shape_objects_rowid_follows_source_after_sort",
+      "test_controls::test_shape_objects_rowid_hidden",
+      "test_controls::test_shape_objects_rowid_with_pagination",
+      "test_controls::test_size_exceeding_rows_returns_all",
+      "test_controls::test_size_larger_than_default",
+      "test_controls::test_size_limits_rows",
+      "test_controls::test_sort_applied_before_pagination",
+      "test_controls::test_sort_ascending_numeric_and_stable",
+      "test_controls::test_sort_ascending_text",
+      "test_controls::test_sort_desc_numeric_large_dataset",
+      "test_controls::test_sort_desc_wins_over_sort",
+      "test_controls::test_sort_descending_numeric_and_stable",
+      "test_controls::test_sort_descending_text",
+      "test_controls::test_sort_does_not_alter_stored_order",
+      "test_controls::test_sort_does_not_change_columns",
+      "test_controls::test_sort_text_stable",
+      "test_controls::test_total_and_rowid_hidden_together",
+      "test_controls::test_total_hidden",
+      "test_controls::test_total_is_count_before_pagination",
+      "test_controls::test_total_present_by_default",
+      "test_controls::test_total_unchanged_by_size_and_offset"
+    ],
+    "new_tests": 73,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

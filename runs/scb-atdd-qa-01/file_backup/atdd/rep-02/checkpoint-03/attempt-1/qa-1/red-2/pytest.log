@@ -1,0 +1,157 @@
+...................................FFFFFFF.............................. [ 80%]
+..................                                                       [100%]
+=================================== FAILURES ===================================
+_________________ test_verify_skips_unchanged_files_full_desto _________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-1ild5o25/tmp/pytest-of-pierrec/pytest-0/test_verify_skips_unchanged_fi0')
+
+    def test_verify_skips_unchanged_files_full_desto(tmp_path):
+        mount, files = source_tree(tmp_path)
+        backup = tmp_path / "bk"
+        # Source is a subtree; all of its files are already backed up unchanged.
+        sub = {"C/D.py": files["A/B/C/D.py"], "E.bin": files["A/B/E.bin"]}
+        write_files(backup / "store" / "verify-all", sub)
+        r = invoke(tmp_path, schedule(job_yaml("verify-all", "verify", [],
+                                               destination="backup://store",
+                                               source="mount://A/B")), mount, backup)
+        kinds = [e["event"] for e in r.events]
+>       assert kinds == [
+            "SCHEDULE_PARSED", "JOB_ELIGIBLE", "JOB_STARTED", "DEST_STATE_LOADED",
+            "STRATEGY_SELECTED",
+            "FILE_SELECTED", "FILE_SKIPPED_UNCHANGED",
+            "FILE_SELECTED", "FILE_SKIPPED_UNCHANGED",
+            "JOB_COMPLETED",
+        ]
+E       AssertionError: assert ['SCHEDULE_PA...ELECTED', ...] == ['SCHEDULE_PA...ELECTED', ...]
+E         
+E         At index 6 diff: 'FILE_VERIFIED' != 'FILE_SKIPPED_UNCHANGED'
+E         Use -v to get more diff
+
+tests/acceptance/test_cp3_qa_round1.py:118: AssertionError
+________________________ test_verify_partial_unchanged _________________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-1ild5o25/tmp/pytest-of-pierrec/pytest-0/test_verify_partial_unchanged0')
+
+    def test_verify_partial_unchanged(tmp_path):
+        mount, files = source_tree(tmp_path)
+        backup = tmp_path / "bk"
+        exclude = ["**/*.bin"]  # selected: 8 files
+        selected = [p for p in TREE if not p.endswith(".bin")]
+        unchanged = ["A/I.py", "A/K.html", "O.md"]
+        state = {p: files[p] for p in unchanged}
+        state["A/L.md"] = b"old content"  # changed since last backup
+        write_files(backup / "verify-partial", state)
+        r = invoke(tmp_path, schedule(job_yaml("verify-partial", "verify", exclude)),
+                   mount, backup)
+        assert r.of("DEST_STATE_LOADED") == [
+            {"event": "DEST_STATE_LOADED", "job_id": "verify-partial", "files_total": 4}]
+>       assert [(e["path"], e["hash"]) for e in r.of("FILE_SKIPPED_UNCHANGED")] == [
+            (p, sha(files[p])) for p in unchanged]
+E       AssertionError: assert [] == [('A/I.py', '...6e4057406ad')]
+E         
+E         Right contains 3 more items, first extra item: ('A/I.py', 'sha256:7aa0b85f7618f82191deed7c55a6e7cd3eb55f422a02445a1664c2923a996543')
+E         Use -v to get more diff
+
+tests/acceptance/test_cp3_qa_round1.py:149: AssertionError
+__________________ test_verify_all_new_with_unrelated_backup ___________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-1ild5o25/tmp/pytest-of-pierrec/pytest-0/test_verify_all_new_with_unrel0')
+
+    def test_verify_all_new_with_unrelated_backup(tmp_path):
+        mount, files = source_tree(tmp_path)
+        backup = tmp_path / "bk"
+        write_files(backup / "verify-new-job", {"old/gone.txt": b"stale"})
+        r = invoke(tmp_path, schedule(job_yaml("verify-new-job", "verify",
+                                               ["**/*.bin", "**/*.py"])), mount, backup)
+        assert r.of("FILE_SKIPPED_UNCHANGED") == []
+        assert len(r.of("FILE_VERIFIED")) == 3
+        done = completed(r, "verify-new-job")
+        assert (done["selected"], done["excluded"]) == (3, 8)
+>       assert done["files_skipped_unchanged"] == 0
+E       KeyError: 'files_skipped_unchanged'
+
+tests/acceptance/test_cp3_qa_round1.py:172: KeyError
+____________________ test_verify_all_new_empty_destination _____________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-1ild5o25/tmp/pytest-of-pierrec/pytest-0/test_verify_all_new_empty_dest0')
+
+    def test_verify_all_new_empty_destination(tmp_path):
+        mount, files = source_tree(tmp_path)
+        backup = tmp_path / "not-yet-created"
+        r = invoke(tmp_path, schedule(job_yaml("verify-new-job", "verify",
+                                               ["**/*.bin", "**/*.py"])), mount, backup)
+        assert r.of("DEST_STATE_LOADED") == []
+        assert len(r.of("FILE_VERIFIED")) == 3
+        done = completed(r, "verify-new-job")
+        assert (done["selected"], done["excluded"]) == (3, 8)
+>       assert done["files_skipped_unchanged"] == 0
+E       KeyError: 'files_skipped_unchanged'
+
+tests/acceptance/test_cp3_qa_round1.py:185: KeyError
+______________________ test_all_excluded_verify_with_dest ______________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-1ild5o25/tmp/pytest-of-pierrec/pytest-0/test_all_excluded_verify_with_0')
+
+    def test_all_excluded_verify_with_dest(tmp_path):
+        mount, files = source_tree(tmp_path)
+        backup = tmp_path / "bk"
+        r = invoke(tmp_path, schedule(job_yaml("all-excluded", "verify", ["**"])),
+                   mount, backup)
+        assert len(r.events) == 16
+        assert len(r.of("FILE_EXCLUDED")) == 11
+        done = r.events[15]
+        assert done["event"] == "JOB_COMPLETED"
+        assert (done["selected"], done["excluded"]) == (0, 11)
+>       assert done["files_skipped_unchanged"] == 0
+E       KeyError: 'files_skipped_unchanged'
+
+tests/acceptance/test_cp3_qa_round1.py:202: KeyError
+________________________ test_multi_jobs_different_dest ________________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-1ild5o25/tmp/pytest-of-pierrec/pytest-0/test_multi_jobs_different_dest0')
+
+    def test_multi_jobs_different_dest(tmp_path):
+        mount, files = source_tree(tmp_path)
+        backup = tmp_path / "bk"
+        # alpha's backups live in "a", beta's in "b"; each only sees its own.
+        write_files(backup / "a" / "alpha-job", {"O.md": files["O.md"]})
+        write_files(backup / "b" / "beta-job",
+                    {"M.py": files["M.py"], "N.py": b"changed", "A/I.py": files["A/I.py"]})
+        sched = schedule(
+            job_yaml("alpha-job", "full", ["**/*.bin", "**/*.py"], destination="backup://a"),
+            job_yaml("beta-job", "verify", ["A/B/**"], destination="backup://b"),
+        )
+        r = invoke(tmp_path, sched, mount, backup)
+        a = completed(r, "alpha-job")
+        assert a["files_skipped_unchanged"] == 1 and a["dest_state_files"] == 1
+>       assert [e["path"] for e in r.of("FILE_SKIPPED_UNCHANGED", "beta-job")] == ["A/I.py", "M.py"]
+E       AssertionError: assert [] == ['A/I.py', 'M.py']
+E         
+E         Right contains 2 more items, first extra item: 'A/I.py'
+E         Use -v to get more diff
+
+tests/acceptance/test_cp3_qa_round1.py:223: AssertionError
+_____________________ test_missing_destination_is_rejected _____________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-1ild5o25/tmp/pytest-of-pierrec/pytest-0/test_missing_destination_is_re0')
+
+    def test_missing_destination_is_rejected(tmp_path):
+        mount, files = source_tree(tmp_path)
+        backup = tmp_path / "bk"
+        proc = run_raw(tmp_path, schedule(job_yaml("no-dest", "full", [], destination=None)),
+                       mount, backup)
+>       assert proc.returncode != 0
+E       assert 0 != 0
+E        +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-1ild5o25/venv/bin/pyth..."no-dest","selected":11,"excluded":0,"total_size":3075,"files_skipped_unchanged":0,"dest_state_files":0}\n', stderr='').returncode
+
+tests/acceptance/test_cp3_qa_round1.py:238: AssertionError
+- generated xml file: /var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-1ild5o25/junit.xml -
+=========================== short test summary info ============================
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-1ild5o25/ws/test_cp3_qa_round1.py::test_verify_skips_unchanged_files_full_desto
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-1ild5o25/ws/test_cp3_qa_round1.py::test_verify_partial_unchanged
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-1ild5o25/ws/test_cp3_qa_round1.py::test_verify_all_new_with_unrelated_backup
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-1ild5o25/ws/test_cp3_qa_round1.py::test_verify_all_new_empty_destination
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-1ild5o25/ws/test_cp3_qa_round1.py::test_all_excluded_verify_with_dest
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-1ild5o25/ws/test_cp3_qa_round1.py::test_multi_jobs_different_dest
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-1ild5o25/ws/test_cp3_qa_round1.py::test_missing_destination_is_rejected
+7 failed, 83 passed in 5.97s

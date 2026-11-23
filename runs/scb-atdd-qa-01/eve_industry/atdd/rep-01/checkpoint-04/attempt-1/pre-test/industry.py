@@ -1,0 +1,406 @@
+#!/usr/bin/env python3
+"""EVE Online industry planning CLI built on the Static Data Export (SDE)."""
+import argparse
+import bz2
+import csv
+import math
+import sys
+from pathlib import Path
+
+MANUFACTURING = 1
+REACTIONS = 11
+REVERSE_ENGINEERING = 7
+INVENTION = 8
+INVENTION_ACTIVITIES = (REVERSE_ENGINEERING, INVENTION)
+BUILD_ACTIVITIES = (MANUFACTURING, REACTIONS)
+ACTIVITY_NAMES = {MANUFACTURING: "Manufacturing", REACTIONS: "Reactions"}
+TECH_LEVELS = {"Tech I", "Tech II", "Tech III"}
+
+
+def _none(value):
+    return None if value in (None, "", "None") else value
+
+
+def read_csv(sde_dir, name):
+    path = Path(sde_dir) / f"{name}.csv.bz2"
+    with bz2.open(path, "rt", encoding="utf-8", newline="") as fh:
+        return list(csv.DictReader(fh))
+
+
+def read_simple_yaml(path):
+    """Parse a flat `key: value` YAML mapping (as used by ship_volumes.yaml)."""
+    result = {}
+    with open(path, encoding="utf-8") as fh:
+        for raw in fh:
+            line = raw.split("#", 1)[0].rstrip()
+            if not line.strip() or line.startswith((" ", "\t")) or ":" not in line:
+                continue
+            key, _, value = line.rpartition(":")
+            key = key.strip().strip("'\"")
+            value = value.strip().strip("'\"")
+            if not value:
+                continue
+            try:
+                result[key] = float(value)
+            except ValueError:
+                result[key] = value
+    return result
+
+
+class SDE:
+    def __init__(self, sde_dir):
+        self.dir = Path(sde_dir)
+        self.types = {}
+        self.names = {}
+        for row in read_csv(sde_dir, "invTypes"):
+            if row.get("published") != "1":
+                continue
+            tid = int(row["typeID"])
+            self.types[tid] = row
+            self.names.setdefault(row["typeName"], tid)
+        self.groups = {int(r["groupID"]): r for r in read_csv(sde_dir, "invGroups")}
+        self.categories = {int(r["categoryID"]): r for r in read_csv(sde_dir, "invCategories")}
+        self.market_groups = {int(r["marketGroupID"]): r for r in read_csv(sde_dir, "invMarketGroups")}
+        self.meta_groups = {int(r["metaGroupID"]): r["metaGroupName"] for r in read_csv(sde_dir, "invMetaGroups")}
+        self.meta_types = {}
+        for r in read_csv(sde_dir, "invMetaTypes"):
+            mg = _none(r.get("metaGroupID"))
+            if mg is not None:
+                self.meta_types[int(r["typeID"])] = int(mg)
+
+        self.times = {}
+        for r in read_csv(sde_dir, "industryActivity"):
+            self.times[(int(r["typeID"]), int(r["activityID"]))] = int(r["time"])
+
+        # blueprint typeID -> (activityID, productTypeID, quantity)
+        self.bp_products = {}
+        # product typeID -> list of (blueprintID, activityID, quantity)
+        self.product_bps = {}
+        # invented blueprint typeID -> list of (sourceTypeID, activityID, runs)
+        self.invention_sources = {}
+        for r in read_csv(sde_dir, "industryActivityProducts"):
+            act = int(r["activityID"])
+            if act in INVENTION_ACTIVITIES:
+                src, target = int(r["typeID"]), int(r["productTypeID"])
+                if src in self.types and target in self.types:
+                    self.invention_sources.setdefault(target, []).append((src, act, int(r["quantity"])))
+                continue
+            if act not in BUILD_ACTIVITIES:
+                continue
+            bp, prod, qty = int(r["typeID"]), int(r["productTypeID"]), int(r["quantity"])
+            if bp not in self.types or prod not in self.types:
+                continue
+            self.bp_products.setdefault(bp, (act, prod, qty))
+            self.product_bps.setdefault(prod, []).append((bp, act, qty))
+
+        self.materials = {}
+        for r in read_csv(sde_dir, "industryActivityMaterials"):
+            act = int(r["activityID"])
+            if act not in BUILD_ACTIVITIES and act not in INVENTION_ACTIVITIES:
+                continue
+            key = (int(r["typeID"]), act)
+            self.materials.setdefault(key, []).append((int(r["materialTypeID"]), int(r["quantity"])))
+
+        ship_file = self.dir / "ship_volumes.yaml"
+        self.ship_volumes = read_simple_yaml(ship_file) if ship_file.exists() else {}
+
+    # -- lookups -----------------------------------------------------------
+    def resolve_recipe(self, name):
+        """Return (blueprintID, activityID, productID, quantity) for a name."""
+        tid = self.names.get(name)
+        if tid is None:
+            raise KeyError(f"Unknown item: {name}")
+        if tid in self.bp_products:
+            act, prod, qty = self.bp_products[tid]
+            return tid, act, prod, qty
+        options = self.product_bps.get(tid)
+        if not options:
+            raise KeyError(f"No recipe found for: {name}")
+        bp, act, qty = sorted(options, key=lambda o: (o[1], o[0]))[0]
+        return bp, act, tid, qty
+
+    def is_buildable(self, type_id):
+        return type_id in self.product_bps
+
+    def group_path(self, type_id):
+        group = self.groups[int(self.types[type_id]["groupID"])]
+        category = self.categories[int(group["categoryID"])]
+        return category["categoryName"], group["groupName"]
+
+    def market_path(self, type_id):
+        mg = _none(self.types[type_id].get("marketGroupID"))
+        parts = []
+        seen = set()
+        while mg is not None and int(mg) in self.market_groups and int(mg) not in seen:
+            seen.add(int(mg))
+            row = self.market_groups[int(mg)]
+            parts.append(row["marketGroupName"])
+            mg = _none(row.get("parentGroupID"))
+        return " > ".join(reversed(parts)) if parts else "None"
+
+    def tech_level(self, type_id):
+        name = self.meta_groups.get(self.meta_types.get(type_id))
+        return name if name in TECH_LEVELS else "Tech I"
+
+    def volume(self, type_id):
+        category, group = self.group_path(type_id)
+        if category == "Ship" and group in self.ship_volumes:
+            return f"{float(self.ship_volumes[group]):.2f}"
+        raw = _none(self.types[type_id].get("volume"))
+        return str(float(raw)) if raw is not None else "0.0"
+
+
+def format_table(rows, header=("Item", "Quantity", "Buildable")):
+    n = len(header)
+    widths = [max(len(header[i]), *(len(r[i]) for r in rows)) if rows else len(header[i]) for i in range(n)]
+    out = ["| " + " | ".join(h.ljust(w) for h, w in zip(header, widths)) + " |"]
+    seps = [":" + "-" * w + ":" for w in widths[:-1]] + ["-" * (widths[-1] + 1) + ":"]
+    out.append("|" + "|".join(seps) + "|")
+    for r in rows:
+        out.append("| " + " | ".join(c.ljust(w) for c, w in zip(r, widths)) + " |")
+    return out
+
+
+MAX_ME = 10
+
+
+def required_amount(per_run, me, runs=1):
+    """ceil(max(1, per_run * (1 - ME/100) * runs)) using exact integer arithmetic."""
+    scaled = per_run * (100 - me) * runs  # value * 100
+    return max(1, -(-scaled // 100))
+
+
+def cmd_recipe(args):
+    sde = SDE(args.sde)
+    try:
+        bp, act, prod, qty = sde.resolve_recipe(" ".join(args.name))
+    except KeyError as exc:
+        print(f"Error: {exc.args[0]}", file=sys.stderr)
+        return 1
+    category, group = sde.group_path(prod)
+    seconds = sde.times.get((bp, act), 0)
+    me = args.material_efficiency if act == MANUFACTURING else 0
+    rows = []
+    for mat_id, mat_qty in sde.materials.get((bp, act), []):
+        mat = sde.types.get(mat_id)
+        mat_name = mat["typeName"] if mat else str(mat_id)
+        amount = required_amount(mat_qty, me)
+        row = [mat_name, str(amount)]
+        if args.display_waste:
+            best = required_amount(mat_qty, MAX_ME) if act == MANUFACTURING else amount
+            row.append(str(amount - best))
+        row.append("Yes" if sde.is_buildable(mat_id) else "No")
+        rows.append(tuple(row))
+    rows.sort(key=lambda r: (r[0].lower(), r[0]))
+
+    lines = [
+        f"ITEM: {sde.types[prod]['typeName']} ({prod})",
+        f"Group: {category} > {group}",
+        f"Market Group: {sde.market_path(prod)}",
+        f"Tech Level: {sde.tech_level(prod)}",
+        f"Volume: {sde.volume(prod)}",
+        "",
+        "Recipe:",
+        f"Activity: {ACTIVITY_NAMES[act]}",
+        f"Output Quantity: {qty}",
+        f"Run Time: {-(-seconds * (100 - args.time_efficiency) // 6000)}",
+    ]
+    header = ("Item", "Quantity", "Waste", "Buildable") if args.display_waste else ("Item", "Quantity", "Buildable")
+    lines.extend(format_table(rows, header))
+    print("\n".join(lines))
+    return 0
+
+DECRYPTORS = [
+    # name, probability multiplier (%), runs, ME, TE
+    ("None", 0, 0, 0, 0),
+    ("Accelerant Decryptor", 20, 1, 2, 10),
+    ("Attainment Decryptor", 80, 4, -1, 4),
+    ("Augmentation Decryptor", -40, 9, -2, 2),
+    ("Optimized Attainment Decryptor", 90, 2, 1, -2),
+    ("Optimized Augmentation Decryptor", -10, 7, 2, 0),
+    ("Parity Decryptor", 50, 3, 1, -2),
+    ("Process Decryptor", 10, 0, 3, 6),
+    ("Symmetry Decryptor", 0, 2, 1, 8),
+]
+# relic quality -> (base chance, base runs), in display order
+RELIC_QUALITIES = [("Intact", 0.26, 20), ("Malfunctioning", 0.21, 10), ("Wrecked", 0.14, 3)]
+BASE_ME, BASE_TE = 2, 4
+
+
+def relic_quality(name):
+    words = name.split()
+    for idx, (quality, _, _) in enumerate(RELIC_QUALITIES):
+        if quality in words:
+            return idx
+    return None
+
+
+def format_percent(probability):
+    return f"{probability * 100:.2f}"
+
+
+def success_chance(base, skill, science_count, encryption_count, multiplier):
+    skill_factor = 1
+    for _ in range(science_count):
+        skill_factor += skill / 30
+    for _ in range(encryption_count):
+        skill_factor += skill / 40
+    chance = base * skill_factor * (1 + multiplier / 100)
+    return min(1.0, max(0.0, chance))
+
+
+def resolve_invention(sde, name):
+    """Return (productID, inventedBlueprintID, [(sourceID, activityID, runs)])."""
+    tid = sde.names.get(name)
+    if tid is None:
+        raise KeyError(f"Unknown item: {name}")
+    if tid in sde.bp_products:
+        bp, prod = tid, sde.bp_products[tid][1]
+        candidates = [bp]
+    else:
+        prod = tid
+        candidates = [bp for bp, act, _ in sorted(sde.product_bps.get(tid, []), key=lambda o: (o[1], o[0]))]
+    for bp in candidates:
+        sources = sde.invention_sources.get(bp)
+        if sources:
+            return prod, bp, sorted(sources, key=lambda o: (o[1] != INVENTION, o[0]))
+    raise KeyError(f"No invention or reverse engineering found for: {name}")
+
+
+def format_row(values, widths):
+    return "|" + "|".join(" " + v.ljust(w) for v, w in zip(values, widths)) + "|"
+
+
+def cmd_invention(args):
+    sde = SDE(args.sde)
+    name = " ".join(args.name)
+    try:
+        prod, target_bp, sources = resolve_invention(sde, name)
+    except KeyError as exc:
+        print(f"Error: {exc.args[0]}", file=sys.stderr)
+        return 1
+
+    probabilities = {}
+    for r in read_csv(args.sde, "industryActivityProbabilities"):
+        key = (int(r["typeID"]), int(r["activityID"]), int(r["productTypeID"]))
+        probabilities[key] = float(r["probability"])
+    skills_by_key = {}
+    for r in read_csv(args.sde, "industryActivitySkills"):
+        key = (int(r["typeID"]), int(r["activityID"]))
+        skills_by_key.setdefault(key, []).append(int(r["skillID"]))
+
+    tech = sde.tech_level(prod)
+    is_t3 = tech == "Tech III"
+    if not is_t3 and tech != "Tech II":
+        tech = "Tech II"
+
+    src, act, _ = sources[0]
+    type_name = lambda t: sde.types[t]["typeName"] if t in sde.types else str(t)
+    materials = sde.materials.get((src, act), [])
+    datacores = sorted({type_name(m) for m, _ in materials}, key=lambda n: (n.lower(), n))
+    per_run = max((q for _, q in materials), default=0)
+    skill_names = sorted({type_name(s) for s in skills_by_key.get((src, act), [])}, key=lambda n: (n.lower(), n))
+    encryption = sum(1 for n in skill_names if "Encryption Methods" in n)
+    science = len(skill_names) - encryption
+    seconds = sde.times.get((src, act), 0)
+
+    def chance(base, mult):
+        return format_percent(success_chance(base, args.skill, science, encryption, mult))
+
+    category, group = sde.group_path(prod)
+    lines = [
+        f"ITEM: {type_name(prod)} ({prod})",
+        f"Group: {category} > {group}",
+        f"Market Group: {sde.market_path(prod)}",
+        f"Tech Level: {tech}",
+        "",
+        "Invention:",
+    ]
+    if not is_t3:
+        lines.append(f"Base: {type_name(src)} ({src})")
+    lines += [
+        f"Datacores: {', '.join(datacores)}",
+        f"Required Per Run: {per_run}",
+        f"Skills: {', '.join(skill_names)}",
+        f"Time: {math.ceil(seconds / 60)}",
+        "Probabilities:",
+    ]
+    decryptors = sorted(DECRYPTORS, key=lambda d: (d[0] != "None", d[0].lower()))
+    if is_t3:
+        widths = [29, 32, 12, 5, 3, 3]
+        lines.append(format_row(["Invented From", "Decryptor", "Probability", "Runs", "ME", "TE"], widths))
+        lines.append("|" + "|".join("-" * (w + 1) for w in widths) + "|")
+        relics = []
+        for rsrc, ract, _ in sources:
+            q = relic_quality(type_name(rsrc))
+            if q is not None:
+                relics.append((q, type_name(rsrc).lower(), rsrc))
+        for q, _, rsrc in sorted(relics):
+            _, base, base_runs = RELIC_QUALITIES[q]
+            for dname, mult, runs, me, te in decryptors:
+                lines.append(format_row([type_name(rsrc), dname, chance(base, mult), str(base_runs + runs),
+                                         str(BASE_ME + me), str(BASE_TE + te)], widths))
+    else:
+        base = probabilities.get((src, act, target_bp), 0.0)
+        base_runs = sources[0][2]
+        widths = [32, 12, 5, 3, 3]
+        lines.append(format_row(["Decryptor", "Probability", "Runs", "ME", "TE"], widths))
+        lines.append("|" + "|".join("-" * (w + 1) for w in widths) + "|")
+        for dname, mult, runs, me, te in decryptors:
+            lines.append(format_row([dname, chance(base, mult), str(base_runs + runs),
+                                     str(BASE_ME + me), str(BASE_TE + te)], widths))
+    print("\n".join(lines))
+    return 0
+
+
+def skill_level(value):
+    level = int(value)
+    if not 1 <= level <= 5:
+        raise argparse.ArgumentTypeError("skill must be an integer between 1 and 5")
+    return level
+
+
+def material_efficiency(value):
+    try:
+        level = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("material efficiency must be an integer between 0 and 10")
+    if not 0 <= level <= 10:
+        raise argparse.ArgumentTypeError("material efficiency must be an integer between 0 and 10")
+    return level
+
+
+def time_efficiency(value):
+    try:
+        level = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("time efficiency must be an even integer between 0 and 20")
+    if not 0 <= level <= 20 or level % 2:
+        raise argparse.ArgumentTypeError("time efficiency must be an even integer between 0 and 20")
+    return level
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="industry.py", description="EVE Online industry planner")
+    sub = parser.add_subparsers(dest="command", required=True)
+    p_recipe = sub.add_parser("recipe", help="Show the recipe for a product or blueprint")
+    p_recipe.add_argument("name", nargs="+", help="Exact product or blueprint name")
+    p_recipe.add_argument("--sde", required=True, help="Path to the SDE directory")
+    p_recipe.add_argument("--material-efficiency", "-me", type=material_efficiency, default=0,
+                          help="Material efficiency of the blueprint (0-10)")
+    p_recipe.add_argument("--time-efficiency", "-te", type=time_efficiency, default=0,
+                          help="Time efficiency of the blueprint (even, 0-20)")
+    p_recipe.add_argument("--display-waste", "-waste", action="store_true",
+                          help="Show material waste compared to max ME")
+    p_recipe.set_defaults(func=cmd_recipe)
+    p_inv = sub.add_parser("invention", help="Plan invention / reverse engineering for a product or blueprint")
+    p_inv.add_argument("name", nargs="+", help="Exact product or blueprint name")
+    p_inv.add_argument("--sde", required=True, help="Path to the SDE directory")
+    p_inv.add_argument("--skill", type=skill_level, default=5, help="Level for all relevant skills (1-5)")
+    p_inv.set_defaults(func=cmd_invention)
+    args = parser.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

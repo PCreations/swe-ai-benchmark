@@ -1,0 +1,460 @@
+#!/usr/bin/env python3
+"""synth_configs: merge layered YAML/JSON inputs into a canonical experiment spec."""
+
+import json
+import os
+import re
+import sys
+
+import yaml
+
+SOURCE_BASE = "base.yaml"
+SOURCE_DEFAULTS = "defaults.yaml"
+SOURCE_RUN = "run.yaml"
+SOURCE_FLAGS = "flags.json"
+
+KNOWN_FLAGS = ("base", "overrides", "flags", "env", "out")
+REQUIRED_SECTIONS = ("experiment_name", "training", "resources")
+
+
+class SynthError(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+# ---------------------------------------------------------------------------
+# YAML loading
+# ---------------------------------------------------------------------------
+
+
+class _StrictLoader(yaml.SafeLoader):
+    """SafeLoader restricted to JSON types, rejecting duplicate keys."""
+
+
+# Rebuild implicit resolvers: drop timestamps and YAML 1.1 yes/no/on/off booleans.
+_StrictLoader.yaml_implicit_resolvers = {}
+for _first, _resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items():
+    _kept = [
+        (tag, regexp)
+        for tag, regexp in _resolvers
+        if tag not in ("tag:yaml.org,2002:timestamp", "tag:yaml.org,2002:bool")
+    ]
+    if _kept:
+        _StrictLoader.yaml_implicit_resolvers[_first] = _kept
+_StrictLoader.add_implicit_resolver(
+    "tag:yaml.org,2002:bool",
+    re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"),
+    list("tTfF"),
+)
+
+
+def _construct_mapping(loader, node, deep=False):
+    if not isinstance(node, yaml.MappingNode):
+        raise yaml.constructor.ConstructorError(
+            None, None, "expected a mapping node", node.start_mark
+        )
+    loader.flatten_mapping(node)
+    result = {}
+    for key_node, value_node in node.value:
+        key = loader.construct_object(key_node, deep=True)
+        key = _normalize_key(key, key_node)
+        if key in result:
+            raise yaml.constructor.ConstructorError(
+                "while constructing a mapping",
+                node.start_mark,
+                f"found duplicate key {key!r}",
+                key_node.start_mark,
+            )
+        result[key] = loader.construct_object(value_node, deep=True)
+    return result
+
+
+def _normalize_key(key, node):
+    if isinstance(key, str):
+        return key
+    if isinstance(key, bool):
+        return "true" if key else "false"
+    if key is None:
+        return "null"
+    if isinstance(key, (int, float)):
+        return str(key)
+    raise yaml.constructor.ConstructorError(
+        None, None, "mapping keys must be scalars", node.start_mark
+    )
+
+
+_StrictLoader.add_constructor("tag:yaml.org,2002:map", _construct_mapping)
+
+
+def _read_text(path, label):
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read()
+    except OSError as exc:
+        raise SynthError("MISSING_FILE", f"{label} could not be read: {path} ({exc.strerror})")
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise SynthError("PARSE_ERROR", f"{label} is not valid UTF-8: {path}")
+
+
+def load_yaml(path, label):
+    text = _read_text(path, label)
+    try:
+        docs = list(yaml.load_all(text, Loader=_StrictLoader))
+    except yaml.YAMLError as exc:
+        detail = " ".join(str(exc).split())
+        raise SynthError("PARSE_ERROR", f"{label} could not be parsed: {detail}")
+    if len(docs) > 1:
+        raise SynthError("PARSE_ERROR", f"{label} contains multiple YAML documents")
+    data = docs[0] if docs else None
+    _check_json_types(data, label)
+    return data
+
+
+def _check_json_types(value, label):
+    if value is None or isinstance(value, (str, bool, int)):
+        return
+    if isinstance(value, float):
+        if value != value or value in (float("inf"), float("-inf")):
+            raise SynthError("PARSE_ERROR", f"{label} contains a non-finite number")
+        return
+    if isinstance(value, list):
+        for item in value:
+            _check_json_types(item, label)
+        return
+    if isinstance(value, dict):
+        for item in value.values():
+            _check_json_types(item, label)
+        return
+    raise SynthError(
+        "PARSE_ERROR", f"{label} contains a value that is not a JSON type ({type(value).__name__})"
+    )
+
+
+def _json_pairs(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate key {key!r}")
+        result[key] = value
+    return result
+
+
+def _reject_constant(name):
+    raise ValueError(f"invalid constant {name}")
+
+
+def load_flags(path):
+    if not os.path.exists(path):
+        return None
+    if os.path.isdir(path):
+        raise SynthError("MISSING_FILE", f"flags.json path is a directory: {path}")
+    text = _read_text(path, SOURCE_FLAGS)
+    if not text.strip():
+        return None
+    try:
+        data = json.loads(text, object_pairs_hook=_json_pairs, parse_constant=_reject_constant)
+    except ValueError as exc:
+        raise SynthError("PARSE_ERROR", f"flags.json could not be parsed: {exc}")
+    if not isinstance(data, dict):
+        raise SynthError("PARSE_ERROR", "flags.json must contain a JSON object")
+    return data
+
+
+def load_env(path):
+    """Parse KEY=VALUE lines. Values are not used in Part 1."""
+    env = {}
+    if not os.path.isfile(path):
+        return env
+    try:
+        with open(path, "rb") as fh:
+            text = fh.read().decode("utf-8", errors="replace")
+    except OSError:
+        return env
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key, value = stripped.split("=", 1)
+        env[key.strip()] = value
+    return env
+
+
+# ---------------------------------------------------------------------------
+# Merging
+# ---------------------------------------------------------------------------
+
+
+def json_type(value):
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, (int, float)):
+        return "number"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, list):
+        return "array"
+    return "object"
+
+
+def _escape_pointer(token):
+    return token.replace("~", "~0").replace("/", "~1")
+
+
+def deep_merge(lower, higher, pointer, sources, higher_source, warnings):
+    """Merge `higher` over `lower`. `sources` mirrors `lower` recording the source
+    of each leaf (dict for objects, str otherwise). Returns (merged, sources)."""
+    if isinstance(lower, dict) and isinstance(higher, dict):
+        merged = dict(lower)
+        src = dict(sources) if isinstance(sources, dict) else {}
+        for key, value in higher.items():
+            child_ptr = f"{pointer}/{_escape_pointer(key)}"
+            if key in merged:
+                merged[key], src[key] = deep_merge(
+                    merged[key], value, child_ptr, src.get(key), higher_source, warnings
+                )
+            else:
+                merged[key] = value
+                src[key] = _source_tree(value, higher_source)
+        return merged, src
+    if json_type(lower) != json_type(higher):
+        warnings.append(
+            f"CONFLICT {pointer} {_dominant_source(sources)} -> {higher_source}"
+        )
+    return higher, _source_tree(higher, higher_source)
+
+
+def _source_tree(value, source):
+    if isinstance(value, dict):
+        return {k: _source_tree(v, source) for k, v in value.items()}
+    return source
+
+
+def _dominant_source(sources):
+    """Source name for a (possibly composite) lower value: the highest-precedence
+    layer that contributed to it."""
+    order = [SOURCE_BASE, SOURCE_DEFAULTS, SOURCE_RUN, SOURCE_FLAGS]
+    found = set()
+
+    def walk(node):
+        if isinstance(node, dict):
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, str):
+            found.add(node)
+
+    walk(sources)
+    for name in reversed(order):
+        if name in found:
+            return name
+    return SOURCE_BASE
+
+
+def merge_layers(layers):
+    """layers: list of (source_name, data) in increasing precedence."""
+    warnings = []
+    merged = None
+    sources = None
+    started = False
+    for source, data in layers:
+        if data is None:
+            continue
+        if not started:
+            merged, sources = data, _source_tree(data, source)
+            started = True
+            continue
+        merged, sources = deep_merge(merged, data, "", sources, source, warnings)
+    return merged, warnings
+
+
+def inject_defaults(merged, defaults):
+    if not isinstance(merged, dict) or not isinstance(defaults, dict):
+        return merged
+    result = dict(merged)
+    for key, value in defaults.items():
+        if key not in result:
+            result[key] = value
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Validation
+# ---------------------------------------------------------------------------
+
+
+def _is_positive_int(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def validate(spec):
+    if not isinstance(spec, dict):
+        raise SynthError(
+            "INVALID_STRUCTURE",
+            f"merged document must be an object, got {json_type(spec)}",
+        )
+
+    if "experiment_name" not in spec or spec["experiment_name"] is None:
+        raise SynthError("MISSING_KEY", "experiment_name is required")
+    name = spec["experiment_name"]
+    if not isinstance(name, str):
+        raise SynthError(
+            "INVALID_VALUE", f"experiment_name must be a string, got {json_type(name)}"
+        )
+    if not name.strip():
+        raise SynthError(
+            "MISSING_KEY", "experiment_name is required and must contain visible characters"
+        )
+
+    if "training" not in spec:
+        raise SynthError("MISSING_KEY", "training is required")
+    if not isinstance(spec["training"], dict):
+        raise SynthError(
+            "INVALID_VALUE", f"training must be an object, got {json_type(spec['training'])}"
+        )
+
+    if "resources" not in spec:
+        raise SynthError("MISSING_KEY", "resources is required")
+    resources = spec["resources"]
+    if not isinstance(resources, dict):
+        raise SynthError(
+            "INVALID_VALUE", f"resources must be an object, got {json_type(resources)}"
+        )
+
+    has_acc = "accelerators" in resources
+    has_profile = "profile" in resources
+    if not has_acc and not has_profile:
+        raise SynthError(
+            "MISSING_KEY", "resources must include either accelerators or profile"
+        )
+
+    if has_acc:
+        acc = resources["accelerators"]
+        if not isinstance(acc, list):
+            raise SynthError(
+                "INVALID_VALUE",
+                f"resources.accelerators must be an array, got {json_type(acc)}",
+            )
+        for idx, item in enumerate(acc):
+            where = f"resources.accelerators[{idx}]"
+            if not isinstance(item, dict):
+                raise SynthError("INVALID_VALUE", f"{where} must be an object")
+            if not isinstance(item.get("type"), str):
+                raise SynthError("INVALID_VALUE", f"{where}.type must be a string")
+            if not _is_positive_int(item.get("count")):
+                raise SynthError(
+                    "INVALID_VALUE", f"{where}.count must be a positive integer"
+                )
+
+    if has_profile and not has_acc and not isinstance(resources["profile"], str):
+        raise SynthError(
+            "INVALID_VALUE",
+            f"resources.profile must be a string, got {json_type(resources['profile'])}",
+        )
+
+    if "world_size" in resources and not _is_positive_int(resources["world_size"]):
+        raise SynthError(
+            "INVALID_VALUE", "resources.world_size must be a positive integer"
+        )
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+
+def parse_args(argv):
+    values = {}
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if not arg.startswith("--"):
+            raise SynthError("INVALID_INPUT", f"unexpected argument or subcommand: {arg}")
+        name = arg[2:]
+        value = None
+        if "=" in name:
+            name, value = name.split("=", 1)
+        if name not in KNOWN_FLAGS:
+            raise SynthError("INVALID_INPUT", f"unknown flag: --{name}")
+        if value is None:
+            if i + 1 >= len(argv):
+                raise SynthError("INVALID_INPUT", f"flag --{name} requires a value")
+            value = argv[i + 1]
+            i += 2
+        else:
+            i += 1
+        if name == "out" and "out" in values:
+            raise SynthError("INVALID_INPUT", "duplicate --out flag")
+        values[name] = value
+    missing = [f"--{n}" for n in KNOWN_FLAGS if n not in values]
+    if missing:
+        raise SynthError("INVALID_INPUT", f"missing required flag(s): {', '.join(missing)}")
+    return values
+
+
+def canonical_json(value):
+    try:
+        text = json.dumps(
+            value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+        )
+    except ValueError as exc:
+        raise SynthError("INVALID_VALUE", f"final spec is not representable as JSON: {exc}")
+    return text + "\n"
+
+
+def run(argv):
+    args = parse_args(argv)
+
+    base_path = args["base"]
+    if not os.path.isfile(base_path):
+        raise SynthError("MISSING_FILE", f"base.yaml not found: {base_path}")
+    defaults_path = os.path.join(args["overrides"], "defaults.yaml")
+    if not os.path.isfile(defaults_path):
+        raise SynthError("MISSING_FILE", f"overrides/defaults.yaml not found: {defaults_path}")
+    run_path = os.path.join(args["overrides"], "run.yaml")
+
+    base = load_yaml(base_path, SOURCE_BASE)
+    defaults = load_yaml(defaults_path, "overrides/defaults.yaml")
+    run_layer = load_yaml(run_path, "overrides/run.yaml") if os.path.isfile(run_path) else None
+    flags = load_flags(args["flags"])
+    load_env(args["env"])
+
+    merged, warnings = merge_layers(
+        [
+            (SOURCE_BASE, base),
+            (SOURCE_DEFAULTS, defaults),
+            (SOURCE_RUN, run_layer),
+            (SOURCE_FLAGS, flags),
+        ]
+    )
+    merged = inject_defaults(merged, defaults)
+
+    validate(merged)
+    spec_text = canonical_json(merged)
+    warnings_text = "".join(line + "\n" for line in warnings)
+
+    out_dir = args["out"]
+    os.makedirs(out_dir, exist_ok=True)
+    with open(os.path.join(out_dir, "final_spec.json"), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(spec_text)
+    with open(os.path.join(out_dir, "warnings.txt"), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(warnings_text)
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    try:
+        run(argv)
+    except SynthError as exc:
+        envelope = {"error": {"code": exc.code, "message": exc.message}}
+        sys.stderr.write(json.dumps(envelope, ensure_ascii=False) + "\n")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

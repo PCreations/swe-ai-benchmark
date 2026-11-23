@@ -1,0 +1,460 @@
+#!/usr/bin/env python3
+"""datagate: fetch remote CSV files and expose them as JSON datasets."""
+
+import argparse
+import codecs
+import csv
+import hashlib
+import io
+import json
+import re
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+ROW_LIMIT = 100
+FETCH_TIMEOUT = 15
+MAX_BYTES = 50 * 1024 * 1024
+CANDIDATE_DELIMITERS = [",", ";", "\t", "|"]
+SINGLE_COLUMN_DELIMITER = "\x1f"
+
+DATASETS = {}
+DATASETS_LOCK = threading.Lock()
+
+
+class ApiError(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+# --------------------------------------------------------------------------
+# URL handling / fetching
+# --------------------------------------------------------------------------
+
+def validate_url(source):
+    try:
+        parsed = urllib.parse.urlsplit(source)
+    except ValueError:
+        raise ApiError(400, "invalid source URL")
+    if parsed.scheme.lower() not in ("http", "https"):
+        raise ApiError(400, "invalid source URL: scheme must be http or https")
+    try:
+        host = parsed.hostname
+        parsed.port  # may raise ValueError on bad port
+    except ValueError:
+        raise ApiError(400, "invalid source URL")
+    if not host or any(c.isspace() for c in source):
+        raise ApiError(400, "invalid source URL")
+
+
+def fetch(source):
+    req = urllib.request.Request(source, headers={"User-Agent": "datagate/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT) as resp:
+            data = resp.read(MAX_BYTES + 1)
+            ctype = resp.headers.get("Content-Type", "") or ""
+    except urllib.error.HTTPError as e:
+        raise ApiError(404, "remote source returned HTTP %d" % e.code)
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise ApiError(404, "source unreachable: %s" % getattr(e, "reason", e))
+    except Exception as e:  # pragma: no cover - defensive
+        raise ApiError(404, "source unreachable: %s" % e)
+    if len(data) > MAX_BYTES:
+        raise ApiError(400, "source file too large")
+    return data, ctype
+
+
+# --------------------------------------------------------------------------
+# Decoding
+# --------------------------------------------------------------------------
+
+def normalize_charset(charset):
+    charset = charset.strip()
+    if not charset or not re.match(r"^[A-Za-z0-9][A-Za-z0-9._:\-]*$", charset):
+        raise ApiError(400, "malformed charset")
+    try:
+        info = codecs.lookup(charset)
+    except LookupError:
+        raise ApiError(400, "unsupported charset: %s" % charset)
+    # Only allow text encodings (not e.g. base64/zlib codecs).
+    if not getattr(info, "_is_text_encoding", True):
+        raise ApiError(400, "unsupported charset: %s" % charset)
+    return info.name
+
+
+def decode_with(data, charset):
+    try:
+        text = data.decode(charset)
+    except (UnicodeDecodeError, LookupError):
+        raise ApiError(400, "content cannot be decoded with charset %s" % charset)
+    if text.startswith("﻿"):
+        text = text[1:]
+    return text
+
+
+def detect_and_decode(data):
+    boms = [
+        (codecs.BOM_UTF32_LE, "utf-32-le"),
+        (codecs.BOM_UTF32_BE, "utf-32-be"),
+        (codecs.BOM_UTF8, "utf-8"),
+        (codecs.BOM_UTF16_LE, "utf-16-le"),
+        (codecs.BOM_UTF16_BE, "utf-16-be"),
+    ]
+    for bom, enc in boms:
+        if data.startswith(bom):
+            try:
+                return data[len(bom):].decode(enc)
+            except UnicodeDecodeError:
+                break
+    # UTF-16 without BOM: lots of NUL bytes in alternating positions.
+    if len(data) >= 4 and b"\x00" in data:
+        even_nul = data[0::2].count(0)
+        odd_nul = data[1::2].count(0)
+        half = len(data) / 2.0
+        try:
+            if odd_nul > 0.4 * half and even_nul < 0.1 * half:
+                return data.decode("utf-16-le")
+            if even_nul > 0.4 * half and odd_nul < 0.1 * half:
+                return data.decode("utf-16-be")
+        except UnicodeDecodeError:
+            pass
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    try:
+        return data.decode("cp1252")
+    except UnicodeDecodeError:
+        return data.decode("latin-1")
+
+
+# --------------------------------------------------------------------------
+# CSV parsing
+# --------------------------------------------------------------------------
+
+def _parse(text, delimiter):
+    reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
+    rows = []
+    try:
+        for row in reader:
+            if not row or all(not c.strip() for c in row):
+                continue
+            rows.append(row)
+    except csv.Error:
+        return None
+    return rows
+
+
+def infer_delimiter(text):
+    sample_lines = [l for l in text.splitlines() if l.strip()][:50]
+    sample = "\n".join(sample_lines)
+    best = None
+    best_score = None
+    for idx, delim in enumerate(CANDIDATE_DELIMITERS):
+        rows = _parse(sample, delim)
+        if not rows:
+            continue
+        header_width = len(rows[0])
+        if header_width < 2:
+            continue
+        consistent = sum(1 for r in rows if len(r) == header_width)
+        ratio = consistent / float(len(rows))
+        score = (ratio, header_width, -idx)
+        if best_score is None or score > best_score:
+            best_score = score
+            best = delim
+    return best
+
+
+def looks_non_tabular(text):
+    head = text.lstrip()[:512].lower()
+    if head.startswith("<!doctype") or head.startswith("<html") or head.startswith("<?xml"):
+        return True
+    if "\x00" in text:
+        return True
+    stripped = text.strip()
+    if stripped[:1] in ("{", "["):
+        try:
+            json.loads(stripped)
+            return True
+        except ValueError:
+            pass
+    return False
+
+
+def parse_csv(text):
+    if looks_non_tabular(text):
+        raise ApiError(400, "content is not tabular")
+    delimiter = infer_delimiter(text)
+    if delimiter is None:
+        # Single-column CSV: parse with a delimiter that never occurs in text.
+        delimiter = SINGLE_COLUMN_DELIMITER
+    rows = _parse(text, delimiter)
+    if rows is None:
+        raise ApiError(400, "content is not tabular: malformed CSV")
+    if len(rows) < 2:
+        raise ApiError(400, "content is not tabular: requires a header and at least one data row")
+    header = list(rows[0])
+    width = len(header)
+    data_rows = []
+    for row in rows[1:]:
+        if len(row) < width:
+            row = row + [""] * (width - len(row))
+        elif len(row) > width:
+            row = row[:width]
+        data_rows.append([convert_value(v) for v in row])
+    return header, data_rows
+
+
+INT_RE = re.compile(r"^[+-]?(0|[1-9][0-9]*)$")
+DEC_RE = re.compile(r"^[+-]?(0|[1-9][0-9]*)?\.[0-9]+$|^[+-]?(0|[1-9][0-9]*)\.[0-9]*$")
+EXP_RE = re.compile(r"^[+-]?(0|[1-9][0-9]*)(\.[0-9]+)?[eE][+-]?[0-9]+$")
+
+
+def convert_value(value):
+    s = value.strip()
+    if INT_RE.match(s):
+        return int(s)
+    if DEC_RE.match(s) or EXP_RE.match(s):
+        try:
+            f = float(s)
+        except ValueError:
+            return value
+        if f != f or f in (float("inf"), float("-inf")):
+            return value
+        return f
+    return value
+
+
+# --------------------------------------------------------------------------
+# Datasets
+# --------------------------------------------------------------------------
+
+def dataset_id(source):
+    return hashlib.sha256(source.encode("utf-8")).hexdigest()[:16]
+
+
+def convert(params):
+    sources = params.get("source")
+    if not sources or not sources[0].strip():
+        raise ApiError(400, "missing required parameter: source")
+    source = sources[0]
+    validate_url(source.strip())
+
+    charset = None
+    if "charset" in params:
+        charset = normalize_charset(params["charset"][0])
+
+    data, _ctype = fetch(source.strip())
+
+    if charset:
+        text = decode_with(data, charset)
+    else:
+        text = detect_and_decode(data)
+
+    columns, rows = parse_csv(text)
+    ds_id = dataset_id(source)
+    with DATASETS_LOCK:
+        DATASETS[ds_id] = {"columns": columns, "rows": rows, "source": source}
+    return {"ok": True, "endpoint": "/datasets/%s" % ds_id}
+
+
+CONTROL_PARAMS = ("_size", "_offset", "_shape", "_sort", "_sort_desc", "_rowid", "_total")
+NONNEG_INT_RE = re.compile(r"^[0-9]+$")
+
+
+def _single(params, name):
+    values = params.get(name)
+    if values is None:
+        return None
+    if len(values) != 1:
+        raise ApiError(400, "parameter %s may only be specified once" % name)
+    return values[0]
+
+
+def _sort_key(value):
+    if isinstance(value, (int, float)):
+        return (0, value, "")
+    return (1, 0, str(value))
+
+
+def parse_controls(params):
+    for name in CONTROL_PARAMS:
+        _single(params, name)
+    ctl = {}
+    size = _single(params, "_size")
+    if size is None:
+        ctl["size"] = ROW_LIMIT
+    else:
+        if not NONNEG_INT_RE.match(size) or int(size) <= 0:
+            raise ApiError(400, "_size must be a positive integer")
+        ctl["size"] = int(size)
+    offset = _single(params, "_offset")
+    if offset is None:
+        ctl["offset"] = 0
+    else:
+        if not NONNEG_INT_RE.match(offset):
+            raise ApiError(400, "_offset must be a non-negative integer")
+        ctl["offset"] = int(offset)
+    shape = _single(params, "_shape")
+    if shape is None:
+        shape = "lists"
+    if shape not in ("lists", "objects"):
+        raise ApiError(400, "_shape must be 'lists' or 'objects'")
+    ctl["shape"] = shape
+    for name in ("_rowid", "_total"):
+        v = _single(params, name)
+        if v is not None and v != "hide":
+            raise ApiError(400, "%s only accepts the value 'hide'" % name)
+        ctl[name[1:] + "_hide"] = v == "hide"
+    ctl["sort"] = _single(params, "_sort")
+    ctl["sort_desc"] = _single(params, "_sort_desc")
+    for name in ("_sort", "_sort_desc"):
+        if ctl[name[1:]] == "":
+            raise ApiError(400, "%s requires a column name" % name)
+    return ctl
+
+
+def query_dataset(ds_id, params=None):
+    start = time.perf_counter()
+    with DATASETS_LOCK:
+        ds = DATASETS.get(ds_id)
+    if ds is None:
+        raise ApiError(404, "dataset not found")
+    ctl = parse_controls(params or {})
+    columns = list(ds["columns"])
+    for name in ("_sort", "_sort_desc"):
+        col = ctl[name[1:]]
+        if col is not None and col not in columns:
+            raise ApiError(400, "%s: unknown column %s" % (name, col))
+
+    # (rowid, row) pairs; rowid is the 1-based source row number.
+    indexed = [(i + 1, r) for i, r in enumerate(ds["rows"])]
+    sort_col, desc = None, False
+    if ctl["sort_desc"] is not None:
+        sort_col, desc = ctl["sort_desc"], True
+    elif ctl["sort"] is not None:
+        sort_col = ctl["sort"]
+    if sort_col is not None:
+        idx = columns.index(sort_col)
+        # Python's sort is stable, including with reverse=True.
+        indexed = sorted(indexed, key=lambda p: _sort_key(p[1][idx]), reverse=desc)
+
+    total = len(indexed)
+    page = indexed[ctl["offset"]:ctl["offset"] + ctl["size"]]
+    if ctl["shape"] == "objects":
+        rows = []
+        for rowid, r in page:
+            obj = {} if ctl["rowid_hide"] else {"rowid": rowid}
+            for c, v in zip(columns, r):
+                obj.setdefault(c, v)
+            rows.append(obj)
+    else:
+        rows = [list(r) for _, r in page]
+    elapsed = max(0.0, (time.perf_counter() - start) * 1000.0)
+    result = {"ok": True, "columns": columns, "rows": rows}
+    if not ctl["total_hide"]:
+        result["total"] = total
+    result["query_ms"] = round(elapsed, 3)
+    return result
+
+
+# --------------------------------------------------------------------------
+# HTTP
+# --------------------------------------------------------------------------
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "datagate/1.0"
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def _cors(self):
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "*")
+        self.send_header("Access-Control-Max-Age", "86400")
+
+    def _send(self, status, payload):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self._cors()
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _error(self, status, message):
+        self._send(status, {"ok": False, "error": message})
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self._cors()
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_GET(self):
+        try:
+            parsed = urllib.parse.urlsplit(self.path)
+            path = parsed.path
+            if len(path) > 1 and path.endswith("/"):
+                path = path.rstrip("/")
+            params = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+            if path == "/convert":
+                self._send(200, convert(params))
+                return
+            m = re.match(r"^/datasets/([^/]+)$", path)
+            if m:
+                self._send(200, query_dataset(urllib.parse.unquote(m.group(1)), params))
+                return
+            raise ApiError(404, "not found")
+        except ApiError as e:
+            self._error(e.status, e.message)
+        except Exception as e:  # pragma: no cover - defensive
+            self._error(500, "internal error: %s" % e)
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def _method_not_allowed(self):
+        parsed = urllib.parse.urlsplit(self.path)
+        path = parsed.path.rstrip("/") or "/"
+        if path == "/convert" or re.match(r"^/datasets/[^/]+$", path):
+            self._error(405, "method not allowed")
+        else:
+            self._error(404, "not found")
+
+    do_POST = do_PUT = do_DELETE = do_PATCH = _method_not_allowed
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="datagate")
+    sub = parser.add_subparsers(dest="command")
+    start = sub.add_parser("start", help="start the HTTP server")
+    start.add_argument("--port", type=int, default=8001)
+    start.add_argument("--address", default="127.0.0.1")
+    args = parser.parse_args(argv)
+    if args.command != "start":
+        parser.print_help()
+        return 2
+    server = ThreadingHTTPServer((args.address, args.port), Handler)
+    server.daemon_threads = True
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

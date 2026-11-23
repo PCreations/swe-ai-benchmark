@@ -1,0 +1,555 @@
+"""Structure-aware pattern matching with metavariables.
+
+Source code and patterns are tokenized with a lightweight, language-aware
+lexer (comments are dropped, string literals are single tokens).  A pattern is
+a sequence of literal tokens and metavariables; a metavariable matches a
+single, balanced code element (an expression-like token run that contains no
+top-level separators).
+"""
+
+import re
+
+OPEN = {"(": ")", "[": "]", "{": "}"}
+CLOSE = {")": "(", "]": "[", "}": "{"}
+
+OPERATORS = sorted(
+    [
+        ">>>=", "...", "===", "!==", "**=", "//=", ">>=", "<<=", ">>>", "<=>", "->*",
+        "??=", "||=", "&&=", "?.", "->", "::", "==", "!=", "<=", ">=", "&&", "||",
+        "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "**", "//",
+        "<<", ">>", "=>", ":=", "??", ".*", "@=",
+    ],
+    key=len,
+    reverse=True,
+)
+SINGLE_CHARS = set("+-*/%=<>!&|^~?:;,.()[]{}@#\\")
+
+IDENT, NUMBER, STRING, OP, NEWLINE, META, LITERAL_DOLLAR = (
+    "ident", "number", "string", "op", "newline", "meta", "dollar",
+)
+
+NUMBER_RE = re.compile(
+    r"(?:0[xXbBoO][0-9A-Fa-f_']+|(?:\d[\d_']*\.?[\d_']*|\.\d[\d_']*)(?:[eE][+-]?\d+)?)\w*"
+)
+IDENT_RE = {
+    "python": re.compile(r"[^\W\d]\w*"),
+    "javascript": re.compile(r"(?:[^\W\d]|\$)(?:\w|\$)*"),
+    "cpp": re.compile(r"(?:[^\W\d]|\$)(?:\w|\$)*"),
+}
+META_RE = re.compile(r"\$([A-Z_][A-Z0-9_]*)(\?)?")
+PY_STRING_PREFIX_RE = re.compile(r"(?:[rRbBuUfF]{1,2})?(?:'''|\"\"\"|'|\")")
+CPP_STRING_PREFIX_RE = re.compile(r"(?:u8|u|U|L)?R\"([^()\\\s]{0,16})\(|(?:u8|u|U|L)?['\"]")
+
+STATEMENT_KEYWORDS = {
+    "python": {
+        "def", "class", "return", "import", "from", "as", "with", "for", "while", "pass",
+        "break", "continue", "raise", "try", "except", "finally", "global", "nonlocal",
+        "del", "assert", "elif", "yield",
+    },
+    "javascript": {
+        "return", "if", "else", "for", "while", "do", "switch", "case", "break", "continue",
+        "throw", "try", "catch", "finally", "var", "let", "const", "class", "import",
+        "export", "default", "with", "debugger",
+    },
+    "cpp": {
+        "return", "if", "else", "for", "while", "do", "switch", "case", "break", "continue",
+        "throw", "try", "catch", "goto", "typedef", "using", "namespace", "class", "struct",
+        "union", "enum", "template", "public", "private", "protected", "default",
+    },
+}
+# Keywords acting as operators (prefix or infix) inside expressions.
+OPERATOR_KEYWORDS = {
+    "python": {"not", "and", "or", "in", "is", "if", "else", "lambda", "await"},
+    "javascript": {"typeof", "instanceof", "in", "new", "delete", "void", "await", "async", "function", "of", "yield"},
+    "cpp": {"new", "delete", "sizeof", "co_await"},
+}
+PREFIX_KEYWORDS = {
+    "python": {"not", "lambda", "await"},
+    "javascript": {"typeof", "new", "delete", "void", "await", "async", "function", "yield"},
+    "cpp": {"new", "delete", "sizeof", "co_await"},
+}
+UNARY_OPS = {"-", "+", "!", "~", "*", "**", "&", "++", "--", "...", "::", "@"}
+POSTFIX_OPS = {"++", "--"}
+MEMBER_OPS = {".", "?.", "->"}
+ASSIGN_OPS = {
+    "=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "**=", "//=", ">>=", "<<=",
+    ">>>=", "??=", "||=", "&&=", ":=", "@=",
+}
+SEPARATORS = {",", ";"}
+
+
+class PatternError(Exception):
+    pass
+
+
+class Token:
+    __slots__ = ("kind", "text", "start", "end", "name", "optional")
+
+    def __init__(self, kind, text, start, end, name=None, optional=False):
+        self.kind = kind
+        self.text = text
+        self.start = start
+        self.end = end
+        self.name = name
+        self.optional = optional
+
+    def __repr__(self):  # pragma: no cover - debugging aid
+        return f"Token({self.kind}, {self.text!r})"
+
+
+# ---------------------------------------------------------------------------
+# Lexer
+# ---------------------------------------------------------------------------
+
+
+def _skip_string(text, i, quote, multiline):
+    n = len(text)
+    q = len(quote)
+    while i < n:
+        if text.startswith(quote, i):
+            return i + q
+        c = text[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "\n" and not multiline:
+            return i
+        i += 1
+    return n
+
+
+def _skip_template(text, i):
+    """Skip a JS template literal starting after the opening backtick."""
+    n = len(text)
+    depth = 0
+    while i < n:
+        c = text[i]
+        if c == "\\":
+            i += 2
+            continue
+        if depth == 0 and c == "`":
+            return i + 1
+        if c == "$" and text.startswith("${", i):
+            depth += 1
+            i += 2
+            continue
+        if depth and c == "}":
+            depth -= 1
+        elif depth and c in "'\"":
+            i = _skip_string(text, i + 1, c, False)
+            continue
+        elif depth and c == "`":
+            i = _skip_template(text, i + 1)
+            continue
+        i += 1
+    return n
+
+
+def _regex_allowed(prev):
+    if prev is None:
+        return True
+    if prev.kind in (NUMBER, STRING):
+        return False
+    if prev.kind == IDENT:
+        return prev.text in ("return", "typeof", "case", "do", "else", "in", "of",
+                             "new", "delete", "void", "throw", "yield", "await",
+                             "instanceof")
+    if prev.kind in (META, LITERAL_DOLLAR):
+        return False
+    return prev.text not in (")", "]", "}")
+
+
+def _skip_js_regex(text, i):
+    """Return end of a regex literal starting at text[i] == '/', or None."""
+    n = len(text)
+    j = i + 1
+    in_class = False
+    while j < n:
+        c = text[j]
+        if c == "\n":
+            return None
+        if c == "\\":
+            j += 2
+            continue
+        if in_class:
+            if c == "]":
+                in_class = False
+        elif c == "[":
+            in_class = True
+        elif c == "/":
+            j += 1
+            while j < n and (text[j].isalnum() or text[j] == "_"):
+                j += 1
+            return j
+        j += 1
+    return None
+
+
+def tokenize(text, language, pattern=False):
+    tokens = []
+    n = len(text)
+    i = 0
+    depth = 0
+    ident_re = IDENT_RE[language]
+    while i < n:
+        c = text[i]
+        if c == "\n":
+            if language == "python" and depth == 0 and tokens and tokens[-1].kind != NEWLINE:
+                tokens.append(Token(NEWLINE, "\n", i, i + 1))
+            i += 1
+            continue
+        if c.isspace():
+            i += 1
+            continue
+        if language == "python":
+            if c == "#":
+                j = text.find("\n", i)
+                i = n if j == -1 else j
+                continue
+            if c == "\\" and text.startswith("\n", i + 1):
+                i += 2
+                continue
+        else:
+            if text.startswith("//", i):
+                j = text.find("\n", i)
+                i = n if j == -1 else j
+                continue
+            if text.startswith("/*", i):
+                j = text.find("*/", i + 2)
+                i = n if j == -1 else j + 2
+                continue
+        if pattern and c == "$":
+            if text.startswith("$$", i):
+                m = ident_re.match(text, i + 2)
+                end = m.end() if m and language != "python" else i + 2
+                lit = "$" + text[i + 2:end]
+                tokens.append(Token(IDENT, lit, i, end))
+                i = end
+                continue
+            m = META_RE.match(text, i)
+            if m:
+                tokens.append(Token(META, m.group(0), i, m.end(), name="$" + m.group(1),
+                                    optional=bool(m.group(2))))
+                i = m.end()
+                continue
+        # string literals
+        if language == "python":
+            m = PY_STRING_PREFIX_RE.match(text, i)
+            if m and (m.start() == i):
+                quote = m.group(0).lstrip("rRbBuUfF")
+                end = _skip_string(text, m.end(), quote, len(quote) == 3)
+                tokens.append(Token(STRING, text[i:end], i, end))
+                i = end
+                continue
+        elif language == "javascript":
+            if c in "'\"":
+                end = _skip_string(text, i + 1, c, False)
+                tokens.append(Token(STRING, text[i:end], i, end))
+                i = end
+                continue
+            if c == "`":
+                end = _skip_template(text, i + 1)
+                tokens.append(Token(STRING, text[i:end], i, end))
+                i = end
+                continue
+            if c == "/" and _regex_allowed(tokens[-1] if tokens else None):
+                end = _skip_js_regex(text, i)
+                if end is not None:
+                    tokens.append(Token(STRING, text[i:end], i, end))
+                    i = end
+                    continue
+        else:
+            m = CPP_STRING_PREFIX_RE.match(text, i)
+            if m:
+                if m.group(1) is not None:
+                    close = ")" + m.group(1) + '"'
+                    j = text.find(close, m.end())
+                    end = n if j == -1 else j + len(close)
+                else:
+                    quote = text[m.end() - 1]
+                    end = _skip_string(text, m.end(), quote, False)
+                tokens.append(Token(STRING, text[i:end], i, end))
+                i = end
+                continue
+        m = NUMBER_RE.match(text, i) if (c.isdigit() or (c == "." and i + 1 < n and text[i + 1].isdigit())) else None
+        if m:
+            tokens.append(Token(NUMBER, m.group(0), i, m.end()))
+            i = m.end()
+            continue
+        m = ident_re.match(text, i)
+        if m:
+            tokens.append(Token(IDENT, m.group(0), i, m.end()))
+            i = m.end()
+            continue
+        for op in OPERATORS:
+            if text.startswith(op, i):
+                if op == "//" and language != "python":
+                    continue
+                tokens.append(Token(OP, op, i, i + len(op)))
+                i += len(op)
+                break
+        else:
+            if c in OPEN:
+                depth += 1
+            elif c in CLOSE:
+                depth = max(0, depth - 1)
+            tokens.append(Token(OP, c, i, i + 1))
+            i += 1
+    while tokens and tokens[-1].kind == NEWLINE:
+        tokens.pop()
+    return tokens
+
+
+# ---------------------------------------------------------------------------
+# Pattern compilation
+# ---------------------------------------------------------------------------
+
+
+class CompiledPattern:
+    def __init__(self, variants):
+        self.variants = variants  # list of token lists
+
+
+def compile_pattern(pattern, language):
+    tokens = tokenize(pattern, language, pattern=True)
+    while tokens and tokens[0].kind == NEWLINE:
+        tokens.pop(0)
+    if not tokens:
+        raise PatternError("pattern is empty")
+    stack = []
+    for t in tokens:
+        if t.kind == OP and t.text in OPEN:
+            stack.append(t.text)
+        elif t.kind == OP and t.text in CLOSE:
+            if not stack or stack.pop() != CLOSE[t.text]:
+                raise PatternError("unbalanced brackets in pattern")
+    if stack:
+        raise PatternError("unbalanced brackets in pattern")
+
+    variants = [tokens]
+    optional_names = []
+    for t in tokens:
+        if t.kind == META and t.optional and t.name not in optional_names:
+            optional_names.append(t.name)
+    for name in optional_names:
+        new_variants = []
+        for v in variants:
+            new_variants.append(v)
+            new_variants.append(_remove_optional(v, name))
+        variants = new_variants
+    # Deduplicate while keeping order.
+    seen = set()
+    unique = []
+    for v in variants:
+        key = tuple((t.kind, t.text) for t in v)
+        if key not in seen and v:
+            seen.add(key)
+            unique.append(v)
+    return CompiledPattern(unique)
+
+
+def _remove_optional(tokens, name):
+    out = list(tokens)
+    i = 0
+    while i < len(out):
+        t = out[i]
+        if t.kind == META and t.name == name:
+            if i > 0 and out[i - 1].kind == OP and out[i - 1].text == ",":
+                del out[i - 1:i + 1]
+                i -= 1
+            elif i + 1 < len(out) and out[i + 1].kind == OP and out[i + 1].text == ",":
+                del out[i:i + 2]
+            else:
+                del out[i]
+            continue
+        i += 1
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Matching
+# ---------------------------------------------------------------------------
+
+
+class SourceIndex:
+    def __init__(self, text, language):
+        self.text = text
+        self.language = language
+        self.tokens = tokenize(text, language)
+        self.texts = [t.text for t in self.tokens]
+        self.partner = self._pair_brackets()
+        self.stmt_kw = STATEMENT_KEYWORDS[language]
+        self.op_kw = OPERATOR_KEYWORDS[language]
+        self.prefix_kw = PREFIX_KEYWORDS[language]
+
+    def _pair_brackets(self):
+        partner = [-1] * len(self.tokens)
+        stack = []
+        for i, t in enumerate(self.tokens):
+            if t.kind != OP:
+                continue
+            if t.text in OPEN:
+                stack.append(i)
+            elif t.text in CLOSE:
+                # pop until a matching opener (tolerate malformed code)
+                for k in range(len(stack) - 1, -1, -1):
+                    if self.tokens[stack[k]].text == CLOSE[t.text]:
+                        j = stack[k]
+                        del stack[k:]
+                        partner[i] = j
+                        partner[j] = i
+                        break
+        return partner
+
+    def _role(self, tok):
+        """Classify a token: 'operand', 'operator', 'prefix', 'stop'."""
+        k = tok.kind
+        if k in (NUMBER, STRING):
+            return "operand"
+        if k == NEWLINE:
+            return "stop"
+        if k == IDENT:
+            if tok.text in self.stmt_kw:
+                return "stop"
+            if tok.text in self.prefix_kw:
+                return "prefix"
+            if tok.text in self.op_kw:
+                return "operator"
+            return "operand"
+        return "op"
+
+    def element_ends(self, si):
+        """Yield exclusive end indices e such that tokens[si:e] form a single element."""
+        toks = self.tokens
+        n = len(toks)
+        if si >= n:
+            return
+        first = toks[si]
+        role = self._role(first)
+        if role == "stop":
+            return
+        if role == "operator":
+            if not (self.language == "python" and first.text == "not"):
+                return
+        if role == "op":
+            if first.text in CLOSE or first.text in SEPARATORS:
+                return
+            if first.text not in OPEN and first.text not in UNARY_OPS:
+                return
+        i = si
+        prev_operand = False  # last depth-0 element was operand-like
+        allow_colon = False
+        while i < n:
+            t = toks[i]
+            r = self._role(t)
+            if r == "stop":
+                return
+            if t.kind == OP and t.text in OPEN:
+                j = self.partner[i]
+                if j == -1:
+                    return
+                i = j + 1
+                prev_operand = True
+                yield i
+                continue
+            if t.kind == OP:
+                txt = t.text
+                if txt in CLOSE or txt in SEPARATORS or txt in ASSIGN_OPS:
+                    return
+                if txt == ":" and not allow_colon:
+                    return
+                if txt in ("?",):
+                    allow_colon = True
+                i += 1
+                if txt in POSTFIX_OPS and prev_operand:
+                    yield i
+                    continue
+                prev_operand = False
+                continue
+            if r in ("operator", "prefix"):
+                if t.text == "lambda":
+                    allow_colon = True
+                prev_operand = False
+                i += 1
+                continue
+            # operand
+            if prev_operand and not (t.kind == STRING and toks[i - 1].kind == STRING):
+                return
+            prev_operand = True
+            i += 1
+            yield i
+
+
+def _seq_equal(texts, a0, a1, b0):
+    length = a1 - a0
+    if b0 + length > len(texts):
+        return False
+    return texts[a0:a1] == texts[b0:b0 + length]
+
+
+def _match(src, pat, pi, si, bindings):
+    """Return (end_index, bindings) of the first match or None."""
+    if pi == len(pat):
+        return si, bindings
+    ptok = pat[pi]
+    texts = src.texts
+    if ptok.kind != META:
+        if si < len(texts) and texts[si] == ptok.text and (
+            ptok.kind != NEWLINE or src.tokens[si].kind == NEWLINE
+        ):
+            return _match(src, pat, pi + 1, si + 1, bindings)
+        return None
+    bound = bindings.get(ptok.name)
+    if bound is not None:
+        b0, b1 = bound[0]
+        if _seq_equal(texts, b0, b1, si):
+            e = si + (b1 - b0)
+            new = dict(bindings)
+            new[ptok.name] = bound + [(si, e)]
+            return _match(src, pat, pi + 1, e, new)
+        return None
+    for e in src.element_ends(si):
+        new = dict(bindings)
+        new[ptok.name] = [(si, e)]
+        res = _match(src, pat, pi + 1, e, new)
+        if res is not None:
+            return res
+    return None
+
+
+def find_matches(src, compiled):
+    """Return list of (start_tok, end_tok_exclusive, bindings) – outermost only."""
+    toks = src.tokens
+    n = len(toks)
+    found = []
+    for si in range(n):
+        if si > 0 and toks[si - 1].kind == OP and toks[si - 1].text in MEMBER_OPS:
+            continue
+        for variant in compiled.variants:
+            first = variant[0]
+            if first.kind != META and toks[si].text != first.text:
+                continue
+            res = _match(src, variant, 0, si, {})
+            if res is not None and res[0] > si:
+                found.append((si, res[0], res[1]))
+                break
+    # Drop matches nested inside an earlier (enclosing) match.
+    found.sort(key=lambda m: (toks[m[0]].start, -toks[m[1] - 1].end))
+    kept = []
+    max_end = -1
+    for m in found:
+        start = toks[m[0]].start
+        end = toks[m[1] - 1].end
+        if kept and end <= max_end and start >= toks[kept[-1][0]].start:
+            continue
+        kept.append(m)
+        max_end = max(max_end, end)
+    results = []
+    for si, ei, bindings in kept:
+        caps = {}
+        for name in sorted(bindings):
+            spans = bindings[name]
+            ranges = [(toks[a].start, toks[b - 1].end) for a, b in spans]
+            caps[name] = ranges
+        results.append((toks[si].start, toks[ei - 1].end, caps))
+    return results

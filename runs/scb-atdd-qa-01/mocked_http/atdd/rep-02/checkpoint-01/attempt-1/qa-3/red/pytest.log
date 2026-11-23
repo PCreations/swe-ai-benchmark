@@ -1,0 +1,158 @@
+................................................FF                       [100%]
+=================================== FAILURES ===================================
+___________________ test_http_log_required_fields_on_stdout ____________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-0ju2xo4n/tmp/pytest-of-pierrec/pytest-0/test_http_log_required_fields_0')
+
+    def test_http_log_required_fields_on_stdout(tmp_path):
+        # QA reads the structured log stream from the process's stdout; the
+        # request/response record with all required fields must appear there.
+        tdir = tmp_path / "templates"
+        tdir.mkdir()
+        (tdir / "p.yaml").write_text(
+            "- key: ping\n"
+            "  expect:\n"
+            "    http:\n"
+            "      method: GET\n"
+            "      path: /ping\n"
+            "  actions:\n"
+            "    - reply_http:\n"
+            "        status_code: 200\n"
+            "        body: OK\n",
+            encoding="utf-8",
+        )
+        port = _free_port()
+        env = dict(os.environ, HM_TEMPLATES_DIR=str(tdir), HM_HTTP_PORT=str(port),
+                   HM_HTTP_HOST="127.0.0.1", PYTHONUNBUFFERED="1")
+        env.pop("HM_LOG_LEVEL", None)
+        out_path = tmp_path / "stdout.log"
+        err_path = tmp_path / "stderr.log"
+        with open(out_path, "wb") as out, open(err_path, "wb") as err:
+            proc = subprocess.Popen([sys.executable, str(HMOCK)], cwd=str(tmp_path), env=env,
+                                    stdin=subprocess.DEVNULL, stdout=out, stderr=err)
+        try:
+            deadline = time.monotonic() + 15
+            while True:
+                assert proc.poll() is None, err_path.read_text()
+                try:
+                    socket.create_connection(("127.0.0.1", port), timeout=0.5).close()
+                    break
+                except OSError:
+                    assert time.monotonic() < deadline, "server not ready"
+                    time.sleep(0.1)
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            conn.request("GET", "/ping")
+            resp = conn.getresponse()
+            assert resp.read() == b"OK"
+            conn.close()
+    
+            rec = None
+            deadline = time.monotonic() + 8
+            while rec is None and time.monotonic() < deadline:
+                for line in out_path.read_text(errors="replace").splitlines():
+                    try:
+                        obj = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(obj, dict) and all(f in obj for f in HTTP_LOG_FIELDS):
+                        rec = obj
+                if rec is None:
+                    time.sleep(0.1)
+>           assert rec is not None, "stdout:\n%s\nstderr:\n%s" % (
+                out_path.read_text(), err_path.read_text())
+E               AssertionError: stdout:
+E                 
+E                 stderr:
+E                 {"level": "info", "msg": "mocks loaded", "time": "2026-11-13T20:43:30.654498+00:00", "count": 1, "templates_dir": "/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-0ju2xo4n/tmp/pytest-of-pierrec/pytest-0/test_http_log_required_fields_0/templates"}
+E                 {"level": "info", "msg": "http server started", "time": "2026-11-13T20:43:30.656290+00:00", "host": "127.0.0.1", "port": 58733}
+E                 {"level": "info", "msg": "http request", "time": "2026-11-13T20:43:30.666095+00:00", "http_path": "/ping", "http_method": "GET", "http_host": "127.0.0.1:58733", "http_req": "", "http_res": "OK", "http_status": 200}
+E                 
+E               assert None is not None
+
+tests/acceptance/test_qa_round3.py:78: AssertionError
+____________ test_body_template_with_tabs_and_newline_inside_action ____________
+
+start_server = <function start_server.<locals>._start at 0x10a762160>
+
+    def test_body_template_with_tabs_and_newline_inside_action(start_server):
+        # Template delimiters separated from the expression by tabs and a
+        # tab-indented line break; whitespace is normalized before parsing.
+        yaml = (
+            "- key: wsbody\n"
+            "  expect:\n"
+            "    http:\n"
+            "      method: GET\n"
+            "      path: /wsbody\n"
+            "  actions:\n"
+            "    - reply_http:\n"
+            "        status_code: 200\n"
+            "        headers:\n"
+            "          Content-Type: text/plain\n"
+            "        body: {{-\t.HTTPPath\n"
+            "\t\t-}}\n"
+        )
+>       srv = start_server({"ws.yaml": yaml})
+
+tests/acceptance/test_qa_round3.py:108: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+files = {'ws.yaml': '- key: wsbody\n  expect:\n    http:\n      method: GET\n      path: /wsbody\n  actions:\n    - reply_http...      status_code: 200\n        headers:\n          Content-Type: text/plain\n        body: {{-\t.HTTPPath\n\t\t-}}\n'}
+env = None, use_default_dir = False, log_level = None, allow_exit = False
+
+    def _start(files, env=None, use_default_dir=False, log_level=None, allow_exit=False):
+        counter[0] += 1
+        base = tmp_path / f"run{counter[0]}"
+        base.mkdir()
+        tdir = base / "templates"
+        tdir.mkdir()
+        for rel, content in files.items():
+            p = tdir / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(textwrap.dedent(content), encoding="utf-8")
+    
+        port = _free_port()
+        full_env = dict(os.environ)
+        full_env.pop("HM_TEMPLATES_DIR", None)
+        full_env["HM_HTTP_PORT"] = str(port)
+        full_env["HM_HTTP_HOST"] = "127.0.0.1"
+        if not use_default_dir:
+            full_env["HM_TEMPLATES_DIR"] = str(tdir)
+        if log_level is not None:
+            full_env["HM_LOG_LEVEL"] = log_level
+        else:
+            full_env.pop("HM_LOG_LEVEL", None)
+        full_env["PYTHONUNBUFFERED"] = "1"
+        if env:
+            full_env.update(env)
+    
+        log_path = base / "server.log"
+        log_file = open(log_path, "wb")
+        proc = subprocess.Popen(
+            [sys.executable, str(HMOCK)],
+            cwd=str(base),
+            env=full_env,
+            stdin=subprocess.DEVNULL,
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+        )
+        log_file.close()
+        server = Server(proc, port, log_path)
+        servers.append(server)
+        ready = _wait_ready(proc, port)
+        if not ready:
+            if allow_exit and proc.poll() is not None:
+                return None
+            server.stop()
+>           pytest.fail(
+                "hmock did not start listening on port %d. Output:\n%s"
+                % (port, server.log_text())
+            )
+E           Failed: hmock did not start listening on port 58750. Output:
+E           {"level": "fatal", "msg": "failed to load mocks", "time": "2026-11-13T20:43:38.853034+00:00", "error": "failed to parse /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-0ju2xo4n/tmp/pytest-of-pierrec/pytest-0/test_body_template_with_tabs_a0/run1/templates/ws.yaml: while scanning for the next token\nfound character '\\t' that cannot start any token\n  in \"<unicode string>\", line 11, column 18:\n            body: {{-\t.HTTPPath\n                     ^"}
+
+tests/acceptance/conftest.py:168: Failed
+- generated xml file: /var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-0ju2xo4n/junit.xml -
+=========================== short test summary info ============================
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-0ju2xo4n/ws/test_qa_round3.py::test_http_log_required_fields_on_stdout
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-0ju2xo4n/ws/test_qa_round3.py::test_body_template_with_tabs_and_newline_inside_action
+2 failed, 48 passed in 25.92s

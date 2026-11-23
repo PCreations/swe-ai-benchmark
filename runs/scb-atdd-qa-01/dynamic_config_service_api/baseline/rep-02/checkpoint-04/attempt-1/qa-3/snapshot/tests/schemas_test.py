@@ -1,0 +1,41 @@
+import json, sys
+sys.path.insert(0, ".")
+import config_server as cs
+def req(path, body=None, raw=None):
+    data = raw if raw is not None else json.dumps(body).encode()
+    try: s, p = cs.route("POST", path, data)
+    except cs.APIError as e: s, p = e.status, cs.error_body(e)
+    print(s, cs.canonical_json(p)); return s, p
+S={"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"db":{"type":"object","properties":{"host":{"type":"string"},"pool":{"type":"integer"}},"required":["host"]},"feature_flags":{"type":"array","items":{"type":"string"}}},"additionalProperties":True}
+req("/v1/schemas/cfg", {"schema":S})
+req("/v1/schemas/cfg", {"raw_schema":"type: object\nrequired: [db]\n","raw_format":"yaml"})
+req("/v1/schemas/cfg", {"raw_schema":"x","raw_format":"toml"})
+req("/v1/schemas/bad", {"schema":{"type":"foo"}})
+req("/v1/schemas/bad", {"schema":{"$ref":"http://x.com/s"}})
+req("/v1/schemas/bad", {"schema":{"$ref":"#/$defs/a"}})
+req("/v1/schemas/ok", {"schema":{"$defs":{"a":{"type":"string"}},"properties":{"x":{"$ref":"#/$defs/a"}}}})
+req("/v1/schemas/cfg/versions", {})
+req("/v1/schemas/cfg/2", {})
+req("/v1/schemas/cfg/3", {})
+req("/v1/schemas/nope/versions", {})
+req("/v1/configs/base", {"scope":{"env":"prod"},"config":{"db":{"host":"prod.db","pool":4}}})
+req("/v1/configs/billing:bind", {"scope":{"env":"prod","app":"billing"},"schema_ref":{"name":"cfg","version":1}})
+req("/v1/configs/billing:bind", {"scope":{"env":"prod","app":"billing"},"schema_ref":{"name":"cfg","version":9}})
+req("/v1/configs/billing:bind", {"scope":{"env":"prod","app":"billing"},"schema_ref":{"name":"zz","version":1}})
+req("/v1/configs/billing/schema", {"scope":{"env":"prod","app":"billing"}})
+req("/v1/configs/billing/schema", {"scope":{"env":"dev"}})
+req("/v1/configs/billing", {"scope":{"env":"prod","app":"billing"},"raw_config":"db:\n  host: prod.db\n  pool: 8\nfeature_flags: [a, b]\n","raw_format":"yaml","includes":[{"name":"base","scope":{"env":"prod"}}]})
+req("/v1/configs/billing:resolve", {"scope":{"env":"prod","app":"billing"}})
+req("/v1/configs/billing", {"scope":{"env":"prod","app":"billing"},"raw_config":"db:\n  host: prod.db\n  pool: '8'\n","raw_format":"yaml"})
+req("/v1/configs/billing", {"scope":{"env":"prod","app":"billing"},"config":{"db":{"pool":"8"},"feature_flags":[1]}})
+req("/v1/configs/billing", {"scope":{"env":"prod","app":"billing"},"raw_config":"[db]\nhost='h'\npool=3\nwhen=1979-05-27\n","raw_format":"toml"})
+req("/v1/configs/billing", {"scope":{"env":"prod","app":"billing"},"raw_config":"[db]\nhost='h'\npool=3.0\n","raw_format":"toml","schema_ref":{"name":"ok","version":1}})
+req("/v1/configs/billing:validate", {"scope":{"env":"prod","app":"billing"}})
+req("/v1/configs/billing:validate", {"scope":{"env":"prod","app":"billing"},"mode":"stored","version":1})
+req("/v1/configs/billing:validate", {"scope":{"env":"prod","app":"billing"},"schema_ref":{"name":"cfg","version":2}})
+req("/v1/configs/base:validate", {"scope":{"env":"prod"}})
+for y in ["a: &x 1\nb: *x\n", "a: !foo 1\n", "<<: {a: 1}\n", "1: a\n", "- a\n", "a: yes\nb: 010\nc: 0o10\nd: 2001-01-01\ne: ~\nf: 1.5e3\ng: !!str 12\n", "a: .inf\n", "a: [1,\n", ""]:
+    req("/v1/configs/y", {"raw_config":y,"raw_format":"yaml"})
+for j in ['{"a":1,}', '{"a":1} // c', '[1]', '{"a":NaN}', '{"a":1.0}']:
+    req("/v1/configs/j", {"raw_config":j,"raw_format":"json"})
+req("/v1/configs/j", {"raw_config":"{}","raw_format":"xml"})

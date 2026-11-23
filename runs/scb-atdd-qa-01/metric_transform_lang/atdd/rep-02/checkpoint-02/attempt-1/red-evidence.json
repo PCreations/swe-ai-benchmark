@@ -1,0 +1,837 @@
+{
+  "agent_explanation": "I've written 67 new acceptance tests in `tests/acceptance/test_schemas_pipelines.py`. They use only `python mtl.py` and the existing `sales.csv` or inline CSV text, and every subprocess has a 30s timeout. I didn't touch the Part 1 tests or any production files.\n\n**Running the tests:** the configured venv is in a folder the sandbox won't let me read, and PyPI's SSL check failed under the sandbox. So I made a throwaway Python 3.12 venv in `$TMPDIR` and installed pytest with `--use-deprecated=legacy-certs`. Two full runs on the unchanged code gave the same result both times: **51 failed, 69 passed**. All 53 Part 1 tests still pass.\n\n**The 51 tests that fail, all for the expected reason (the feature doesn't exist yet):**\n- **Everything that needs a successful run (`schema`/`pipeline` blocks, schema calcs, inheritance, `int`\u2192`float` widening):** the current parser stops with `bad_dsl: unknown statement 'schema'`.\n- **Illegal overrides:** 5 cases (`float`\u2192`int`, `string`\u2192`int`, `timestamp`\u2192`string`, `float`\u2192`string`, `string`\u2192`bool`) expect exit 2 but get exit 1 for the same reason.\n- **Pre-stage calcs:** used in a filter, as an aggregate input, and as a group key that shows up in the output. Also calcs that use schema calcs, `cast`, and wrong declared types (should exit 2).\n- **`starts_with` / `ends_with` / `contains`** used as functions.\n- **Params:** default values, `--param` overrides, last value wins, untyped params treated as strings, params used in calcs, and a value that won't parse as `float`/`int` (should exit 2). Every test that passes `--param` currently exits 3 because the option isn't recognised.\n- **Post-aggregation calcs and `lag`/`lead`:** over windows, groups, both together (one global sort order) and a single ungrouped result. They also cover k > 1, k from an `int` param, `coalesce`, arithmetic on aggregates, an empty result, output key order, the spec's full example, and a per-row field used after aggregation (should exit 2).\n- **Division by zero in a calc** should exit 4.\n\n**The 16 tests that already pass:** each one expects an error, and the current code rejects any `schema`/`pipeline` file with exit 1. So these pass by accident and will only mean something once the parser supports the new syntax. They cover:\n- inheritance cycles, a schema extending itself, and extending two schemas\n- schema calcs that reference a later or unknown field\n- two pipeline blocks, and a pipeline block that is never closed\n- a calc name clashing with a physical field or an aggregate name, and duplicate calc names\n- an aggregate name used in a pre-stage calc\n- a param with no default that isn't given on the command line\n\nFor four error cases the spec doesn't say whether the exit code is 1 or 2, so those tests accept either: an unknown `param(\"...\")`, `lag` in a pre-stage calc, `lag(n, 0)`, and a `k` that isn't a literal or `int` param.\n\n**Assumptions the implementation will need to meet:**\n- Arithmetic (`*`, `/`, `-`) works in calc expressions. Part 1 has no arithmetic, but the spec's own examples use it.\n- Post-aggregation calcs are added to the single result object when there's no grouping or window.",
+  "production_sha256": "75f047c96318e097f37acd8da5d34bc79e031b2ccbf5e95218aee0267a97331a",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 67 (51 failed for a behavioral reason, 16 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 53 (53 passed).\n- test_schemas_pipelines::test_basic_schema_and_pipeline \u2014 failed (behavioral): AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n- test_schemas_pipelines::test_pipeline_existing_statements_inside_block \u2014 failed (behavioral): AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n- test_schemas_pipelines::test_schema_calc_field_used_in_aggregate \u2014 failed (behavioral): AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n- test_schemas_pipelines::test_schema_calc_not_in_output_when_unused \u2014 failed (behavioral): AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n- test_schemas_pipelines::test_multi_level_inheritance_and_chained_calcs \u2014 failed (behavioral): AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n- test_schemas_pipelines::test_physical_added_field_from_csv \u2014 failed (behavioral): AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n- test_schemas_pipelines::test_override_same_type_allowed \u2014 failed (behavioral): AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n- test_schemas_pipelines::test_override_int_to_float_widening_allowed \u2014 failed (behavioral): AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n- test_schemas_pipelines::test_illegal_override_is_type_error[price-int] \u2014 failed (behavioral): AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement 'schema'\n- test_schemas_pipelines::test_illegal_override_is_type_error[location-int] \u2014 failed (behavioral): AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement 'schema'\n- test_schemas_pipelines::test_illegal_override_is_type_error[timestamp-string] \u2014 failed (behavioral): AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement 'schema'\n- test_schemas_pipelines::test_illegal_override_is_type_error[price-string] \u2014 failed (behavioral): AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement 'schema'\n- test_schemas_pipelines::test_illegal_override_is_type_error[item-bool] \u2014 failed (behavioral): AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement 'schema'\n- test_schemas_pipelines::test_inheritance_cycle_is_bad_dsl \u2014 passed\n- test_schemas_pipelines::test_self_inheritance_is_bad_dsl \u2014 passed\n- test_schemas_pipelines::test_multiple_inheritance_is_bad_dsl \u2014 passed\n- test_schemas_pipelines::test_schema_calc_forward_reference_is_bad_dsl \u2014 passed\n- test_schemas_pipelines::test_schema_calc_unknown_field_is_bad_dsl \u2014 passed\n- test_schemas_pipelines::test_two_pipelines_is_bad_dsl \u2014 passed\n- test_schemas_pipelines::test_unclosed_pipeline_block_is_bad_dsl \u2014 passed\n- test_schemas_pipelines::test_pre_calc_used_in_filter_not_emitted \u2014 failed (behavioral): AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n- test_schemas_pipelines::test_pre_calc_used_as_aggregate_input \u2014 failed (behavioral): AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n- test_schemas_pipelines::test_pre_calc_used_as_group_key_is_emitted \u2014 failed (behavioral): AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n- test_schemas_pipelines::test_pre_calc_uses_schema_calc \u2014 failed (behavioral): AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n- test_schemas_pipelines::test_calc_with_cast \u2014 failed (behavioral): AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n- test_schemas_pipelines::test_calc_type_mismatch_is_type_error[calc x = price * quantity : string @stage(pre)] \u2014 failed (behavioral): AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement 'schema'\n- test_schemas_pipelines::test_calc_type_mismatch_is_type_error[calc x = price * quantity : int @stage(pre)] \u2014 failed (behavioral): AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement 'schema'\n- test_schemas_pipelines::test_calc_type_mismatch_is_type_error[calc x = price > 1 : float @stage(pre)] \u2014 failed (behavioral): AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement 'schema'\n- test_schemas_pipelines::test_calc_type_mismatch_is_type_error[calc x = location : bool @stage(pre)] \u2014 failed (behavioral): AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement 'schema'\n- test_schemas_pipelines::test_calc_type_mismatch_is_type_error[calc x = cast(price as float) : int @stage(pre)] \u2014 failed (behavioral): AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement 'schema'\n- test_schemas_pipelines::test_calc_name_collides_with_physical_field_is_bad_dsl \u2014 passed\n- test_schemas_pipelines::test_duplicate_calc_names_is_bad_dsl \u2014 passed\n- test_schemas_pipelines::test_aggregate_alias_in_pre_calc_is_bad_dsl \u2014 passed\n- test_schemas_pipelines::test_division_by_zero_in_calc_is_runtime_error \u2014 failed (behavioral): AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement 'schema'\n- test_schemas_pipelines::test_string_functions[starts_with(item, 'ca')-2] \u2014 failed (behavioral): AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n- test_schemas_pipelines::test_string_functions[ends_with(item, 'le')-2] \u2014 failed (behavioral): AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n- test_schemas_pipelines::test_string_functions[contains(item, 'an')-1] \u2014 failed (behavioral): AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n- ... 30 more",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 5.52275879168883,
+    "exit_code": 1,
+    "finished_tests": 120,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_mtl::test_all_aggregates_no_grouping",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_median_even_count_averages_middle",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_multiline_aggregate_list",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_comments_and_blank_lines",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_empty_input_after_filter",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_filter_precedence_and_over_or",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_filter_parentheses_override",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_filter_not",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_filter_substring_in",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_filter_int_float_widening",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_filter_column_to_column",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_multiple_filters_chained",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_filter_boolean_literal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_apply_len_then_filter",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_apply_round_half_away_from_zero",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_apply_round_with_digits",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_apply_override_column",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_apply_date_parts_group_by",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_group_by_single",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_group_by_list_ordering",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_group_by_numeric_key_sorted_numerically",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_window_only",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_window_days_aligned_to_epoch",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_window_minutes",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_window_and_group_by",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_timestamp_offset_converted_to_utc",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_tz_option_for_naive_timestamps",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_naive_timestamps_default_utc",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_timestamp_format_option",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_reordered_and_extra_columns",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_dsl_from_stdin",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_out_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_missing_csv_is_io_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_missing_dsl_is_io_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_bad_dsl[filter(price > 1)\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_bad_dsl[aggregate count(*) as n\\naggregate count(*) as m\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_bad_dsl[group_by(location)\\ngroup_by(item)\\naggregate count(*) as n\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_bad_dsl[window(1h)\\nwindow(2h)\\naggregate count(*) as n\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_bad_dsl[filter(price > \\naggregate count(*) as n\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_bad_dsl[aggregate count(*)\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_bad_dsl[aggregate count(*) as n, sum(price) as n\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_bad_dsl[aggregate bogus(price) as x\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_bad_dsl[window(5s)\\naggregate count(*) as n\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_bad_dsl[frobnicate(price)\\naggregate count(*) as n\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_type_errors[aggregate sum(item) as s\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_type_errors[filter(price == 'abc')\\naggregate count(*) as n\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_type_errors[filter(item in 'apple')\\naggregate count(*) as n\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_type_errors[apply(len(price), l)\\naggregate count(*) as n\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_type_errors[apply(month(item), m)\\naggregate count(*) as n\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_type_errors[apply(round(item), r)\\naggregate count(*) as n\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_type_errors[filter(location == price)\\naggregate count(*) as n\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_type_errors[filter(timestamp > 5)\\naggregate count(*) as n\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_non_finite_result_is_runtime_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_basic_schema_and_pipeline",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106861b50>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_pipeline_existing_statements_inside_block",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1068636e0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_schema_calc_field_used_in_aggregate",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x105fb8da0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_schema_calc_not_in_output_when_unused",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106b54740>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_multi_level_inheritance_and_chained_calcs",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106b55100>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_physical_added_field_from_csv",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106b57f20>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_override_same_type_allowed",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106b56660>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_override_int_to_float_widening_allowed",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106b57140>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_illegal_override_is_type_error[price-int]",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement 'schema'\n  \")\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x106b57e90>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_illegal_override_is_type_error[location-int]",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement 'schema'\n  \")\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x106ae81a0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_illegal_override_is_type_error[timestamp-string]",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement 'schema'\n  \")\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x106b571d0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_illegal_override_is_type_error[price-string]",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement 'schema'\n  \")\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x106b565a0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_illegal_override_is_type_error[item-bool]",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement 'schema'\n  \")\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x106b55430>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_inheritance_cycle_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_self_inheritance_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_multiple_inheritance_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_schema_calc_forward_reference_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_schema_calc_unknown_field_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_two_pipelines_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_unclosed_pipeline_block_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_pre_calc_used_in_filter_not_emitted",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1068636e0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_pre_calc_used_as_aggregate_input",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106861c10>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_pre_calc_used_as_group_key_is_emitted",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106ae8140>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_pre_calc_uses_schema_calc",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106ae92b0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_calc_with_cast",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106aea3c0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_calc_type_mismatch_is_type_error[calc x = price * quantity : string @stage(pre)]",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement 'schema'\n  \")\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x106aead50>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_calc_type_mismatch_is_type_error[calc x = price * quantity : int @stage(pre)]",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement 'schema'\n  \")\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x106b48050>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_calc_type_mismatch_is_type_error[calc x = price > 1 : float @stage(pre)]",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement 'schema'\n  \")\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x106b48aa0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_calc_type_mismatch_is_type_error[calc x = location : bool @stage(pre)]",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement 'schema'\n  \")\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x106b49520>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_calc_type_mismatch_is_type_error[calc x = cast(price as float) : int @stage(pre)]",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement 'schema'\n  \")\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x106aeaea0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_calc_name_collides_with_physical_field_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_duplicate_calc_names_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_aggregate_alias_in_pre_calc_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_division_by_zero_in_calc_is_runtime_error",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement 'schema'\n  \")\nassert 1 == 4\n +  where 1 = <conftest.Result object at 0x106aeacc0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_string_functions[starts_with(item, 'ca')-2]",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x105fb8fe0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_string_functions[ends_with(item, 'le')-2]",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106861880>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_string_functions[contains(item, 'an')-1]",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106b55880>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_string_functions[contains(location, 'Y') | ends_with(item, 'ot')-4]",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106b57f50>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_param_default_used",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106b4a4e0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_param_override_from_cli",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_io:invalid arguments: unrecognized arguments: --param price_min=1.5\n  \nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x106b4a360>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_param_last_one_wins",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_io:invalid arguments: unrecognized arguments: --param price_min=0.1 --param price_min=2.0\n  \nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x106b493d0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_param_type_parse_failure_is_type_error",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --param price_min=abc\n  ')\nassert 3 == 2\n +  where 3 = <conftest.Result object at 0x106b4bc20>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_int_param_parse_failure_is_type_error",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, '', 'ERROR:bad_io:invalid arguments: unrecognized arguments: --param k=1.5\n  ')\nassert 3 == 2\n +  where 3 = <conftest.Result object at 0x106b6c7d0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_param_missing_without_default_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_param_without_default_provided_via_cli",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_io:invalid arguments: unrecognized arguments: --param price_min=2\n  \nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x106b6f3b0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_untyped_param_is_string",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_io:invalid arguments: unrecognized arguments: --param loc=SF\n  \nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x106b482f0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_string_param_with_default_and_starts_with",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106b4a5a0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_param_in_pre_calc",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106b480b0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_unknown_param_reference_is_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_post_agg_lag_over_windows",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106b55d00>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_post_agg_lead",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106861f40>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_lag_with_k_greater_than_one",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106ae94f0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_lag_with_int_param",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106b6e8d0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_post_agg_coalesce_and_chaining_keys_sorted",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106b6e330>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_lag_over_window_and_group_globally_sorted",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106b6e060>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_lag_over_group_without_window",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106b6c2f0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_post_agg_referencing_group_key",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106c0ec60>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_post_agg_arithmetic_on_aggregates",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106c0c1a0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_lag_with_empty_result_is_valid",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106b6ef60>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_post_agg_calc_in_ungrouped_output",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106b6efc0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_full_example_from_spec",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_dsl:unknown statement 'schema'\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106b6ccb0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_lag_in_pre_stage_is_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_lag_non_positive_k_is_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_lag_non_literal_k_is_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_post_agg_referencing_row_field_is_type_error",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement 'schema'\n  \")\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x106863b00>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_post_agg_type_mismatch_is_type_error",
+        "kind": "behavioral",
+        "message": "AssertionError: (1, '', \"ERROR:bad_dsl:unknown statement 'schema'\n  \")\nassert 1 == 2\n +  where 1 = <conftest.Result object at 0x106b566f0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas_pipelines::test_post_agg_calc_collides_with_alias_is_bad_dsl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/test_schemas_pipelines.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 53,
+    "existing_tests": 53,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 51,
+    "new_passed": 16,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_schemas_pipelines::test_aggregate_alias_in_pre_calc_is_bad_dsl",
+      "test_schemas_pipelines::test_basic_schema_and_pipeline",
+      "test_schemas_pipelines::test_calc_name_collides_with_physical_field_is_bad_dsl",
+      "test_schemas_pipelines::test_calc_type_mismatch_is_type_error[calc x = cast(price as float) : int @stage(pre)]",
+      "test_schemas_pipelines::test_calc_type_mismatch_is_type_error[calc x = location : bool @stage(pre)]",
+      "test_schemas_pipelines::test_calc_type_mismatch_is_type_error[calc x = price * quantity : int @stage(pre)]",
+      "test_schemas_pipelines::test_calc_type_mismatch_is_type_error[calc x = price * quantity : string @stage(pre)]",
+      "test_schemas_pipelines::test_calc_type_mismatch_is_type_error[calc x = price > 1 : float @stage(pre)]",
+      "test_schemas_pipelines::test_calc_with_cast",
+      "test_schemas_pipelines::test_division_by_zero_in_calc_is_runtime_error",
+      "test_schemas_pipelines::test_duplicate_calc_names_is_bad_dsl",
+      "test_schemas_pipelines::test_full_example_from_spec",
+      "test_schemas_pipelines::test_illegal_override_is_type_error[item-bool]",
+      "test_schemas_pipelines::test_illegal_override_is_type_error[location-int]",
+      "test_schemas_pipelines::test_illegal_override_is_type_error[price-int]",
+      "test_schemas_pipelines::test_illegal_override_is_type_error[price-string]",
+      "test_schemas_pipelines::test_illegal_override_is_type_error[timestamp-string]",
+      "test_schemas_pipelines::test_inheritance_cycle_is_bad_dsl",
+      "test_schemas_pipelines::test_int_param_parse_failure_is_type_error",
+      "test_schemas_pipelines::test_lag_in_pre_stage_is_error",
+      "test_schemas_pipelines::test_lag_non_literal_k_is_error",
+      "test_schemas_pipelines::test_lag_non_positive_k_is_error",
+      "test_schemas_pipelines::test_lag_over_group_without_window",
+      "test_schemas_pipelines::test_lag_over_window_and_group_globally_sorted",
+      "test_schemas_pipelines::test_lag_with_empty_result_is_valid",
+      "test_schemas_pipelines::test_lag_with_int_param",
+      "test_schemas_pipelines::test_lag_with_k_greater_than_one",
+      "test_schemas_pipelines::test_multi_level_inheritance_and_chained_calcs",
+      "test_schemas_pipelines::test_multiple_inheritance_is_bad_dsl",
+      "test_schemas_pipelines::test_override_int_to_float_widening_allowed",
+      "test_schemas_pipelines::test_override_same_type_allowed",
+      "test_schemas_pipelines::test_param_default_used",
+      "test_schemas_pipelines::test_param_in_pre_calc",
+      "test_schemas_pipelines::test_param_last_one_wins",
+      "test_schemas_pipelines::test_param_missing_without_default_is_bad_dsl",
+      "test_schemas_pipelines::test_param_override_from_cli",
+      "test_schemas_pipelines::test_param_type_parse_failure_is_type_error",
+      "test_schemas_pipelines::test_param_without_default_provided_via_cli",
+      "test_schemas_pipelines::test_physical_added_field_from_csv",
+      "test_schemas_pipelines::test_pipeline_existing_statements_inside_block",
+      "test_schemas_pipelines::test_post_agg_arithmetic_on_aggregates",
+      "test_schemas_pipelines::test_post_agg_calc_collides_with_alias_is_bad_dsl",
+      "test_schemas_pipelines::test_post_agg_calc_in_ungrouped_output",
+      "test_schemas_pipelines::test_post_agg_coalesce_and_chaining_keys_sorted",
+      "test_schemas_pipelines::test_post_agg_lag_over_windows",
+      "test_schemas_pipelines::test_post_agg_lead",
+      "test_schemas_pipelines::test_post_agg_referencing_group_key",
+      "test_schemas_pipelines::test_post_agg_referencing_row_field_is_type_error",
+      "test_schemas_pipelines::test_post_agg_type_mismatch_is_type_error",
+      "test_schemas_pipelines::test_pre_calc_used_as_aggregate_input",
+      "test_schemas_pipelines::test_pre_calc_used_as_group_key_is_emitted",
+      "test_schemas_pipelines::test_pre_calc_used_in_filter_not_emitted",
+      "test_schemas_pipelines::test_pre_calc_uses_schema_calc",
+      "test_schemas_pipelines::test_schema_calc_field_used_in_aggregate",
+      "test_schemas_pipelines::test_schema_calc_forward_reference_is_bad_dsl",
+      "test_schemas_pipelines::test_schema_calc_not_in_output_when_unused",
+      "test_schemas_pipelines::test_schema_calc_unknown_field_is_bad_dsl",
+      "test_schemas_pipelines::test_self_inheritance_is_bad_dsl",
+      "test_schemas_pipelines::test_string_functions[contains(item, 'an')-1]",
+      "test_schemas_pipelines::test_string_functions[contains(location, 'Y') | ends_with(item, 'ot')-4]",
+      "test_schemas_pipelines::test_string_functions[ends_with(item, 'le')-2]",
+      "test_schemas_pipelines::test_string_functions[starts_with(item, 'ca')-2]",
+      "test_schemas_pipelines::test_string_param_with_default_and_starts_with",
+      "test_schemas_pipelines::test_two_pipelines_is_bad_dsl",
+      "test_schemas_pipelines::test_unclosed_pipeline_block_is_bad_dsl",
+      "test_schemas_pipelines::test_unknown_param_reference_is_error",
+      "test_schemas_pipelines::test_untyped_param_is_string"
+    ],
+    "new_tests": 67,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

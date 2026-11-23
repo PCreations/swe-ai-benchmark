@@ -1,0 +1,697 @@
+"""Market tooling HTTP API: price ingestion, books, quotes, region & hub stats."""
+import argparse
+import bz2
+import csv
+import gzip
+import io
+import json
+import os
+import sys
+import threading
+import zlib
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+import reprocess as rp
+
+csv.field_size_limit(sys.maxsize)
+
+ORDER_SCHEMA = {
+    "order_id": int, "duration": int, "is_buy_order": "bool", "issued": "date",
+    "location_id": int, "min_volume": int, "price": float, "range": str,
+    "system_id": int, "type_id": int, "volume_remain": int, "volume_total": int,
+}
+STATION_SCHEMA = ["location_id", "type", "name"]
+
+MAIN_HUBS = [
+    ("jita", "Jita IV - Moon 4 - Caldari Navy Assembly Plant"),
+    ("amarr", "Amarr VIII (Oris) - Emperor Family Academy"),
+    ("dodixie", "Dodixie IX - Moon 20 - Federation Navy Assembly Plant"),
+    ("rens", "Rens VI - Moon 8 - Brutor Tribe Treasury"),
+    ("hek", "Hek VIII - Moon 12 - Boundless Creation Factory"),
+]
+HUB_SUFFIXES = ["sell", "buy", "sell_volume", "buy_volume", "value",
+                "sell_5pct", "buy_5pct"]
+
+
+class ApiError(Exception):
+    def __init__(self, status, error, details):
+        super().__init__(details)
+        self.status = status
+        self.error = error
+        self.details = details
+
+
+# --------------------------------------------------------------------- SDE
+def _read_sde_csv(sde_dir, name):
+    path = os.path.join(sde_dir, name + ".csv.bz2")
+    if os.path.exists(path):
+        fh = io.TextIOWrapper(bz2.open(path, "rb"), encoding="utf-8", newline="")
+    else:
+        fh = open(os.path.join(sde_dir, name + ".csv"), encoding="utf-8", newline="")
+    with fh:
+        yield from csv.DictReader(fh)
+
+
+class SDE:
+    def __init__(self, sde_dir):
+        self.type_names = {}
+        for r in _read_sde_csv(sde_dir, "invTypes"):
+            self.type_names[int(r["typeID"])] = r["typeName"]
+        self.region_names = {}
+        for r in _read_sde_csv(sde_dir, "mapRegions"):
+            self.region_names[int(r["regionID"])] = r["regionName"]
+        self.system_region = {}
+        self.system_by_name = {}
+        for r in _read_sde_csv(sde_dir, "mapSolarSystems"):
+            sid = int(r["solarSystemID"])
+            self.system_region[sid] = int(r["regionID"])
+            self.system_by_name[r["solarSystemName"].lower()] = sid
+        self.stations = {}  # id -> (name, system, region)
+        self.station_by_name = {}
+        for r in _read_sde_csv(sde_dir, "staStations"):
+            sid = int(r["stationID"])
+            self.stations[sid] = (r["stationName"], int(r["solarSystemID"]),
+                                  int(r["regionID"]))
+            self.station_by_name[r["stationName"]] = sid
+
+
+# ------------------------------------------------------------------ parsing
+def _parse_bool(v):
+    s = v.strip().lower()
+    if s in ("true", "1", "t", "yes", "y"):
+        return True
+    if s in ("false", "0", "f", "no", "n"):
+        return False
+    raise ValueError("invalid boolean %r" % v)
+
+
+def _parse_int(v):
+    try:
+        return int(v)
+    except ValueError:
+        f = float(v)
+        if not f.is_integer():
+            raise
+        return int(f)
+
+
+def _parse_date(v):
+    s = v.strip()
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    d = datetime.fromisoformat(s)
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=timezone.utc)
+    return d
+
+
+def _decode_gz_csv(body, required):
+    try:
+        raw = gzip.decompress(body)
+    except (OSError, EOFError, zlib.error) as e:
+        raise ApiError(400, "INVALID_FORMAT", "could not decompress gzip body: %s" % e)
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError as e:
+        raise ApiError(400, "INVALID_FORMAT", "body is not valid UTF-8: %s" % e)
+    try:
+        reader = csv.DictReader(io.StringIO(text, newline=""))
+        header = [h.strip() for h in (reader.fieldnames or [])]
+        reader.fieldnames = header
+        missing = [c for c in required if c not in header]
+        if missing:
+            raise ApiError(400, "INVALID_FORMAT",
+                           "missing required columns: %s" % ", ".join(missing))
+        return list(reader)
+    except csv.Error as e:
+        raise ApiError(400, "INVALID_FORMAT", "CSV parse error: %s" % e)
+
+
+def parse_orders(body):
+    rows = _decode_gz_csv(body, list(ORDER_SCHEMA))
+    out = []
+    for i, r in enumerate(rows, start=2):
+        o = {}
+        for col, kind in ORDER_SCHEMA.items():
+            v = r.get(col)
+            if v is None:
+                raise ApiError(400, "INVALID_FORMAT", "line %d: missing value for %s" % (i, col))
+            try:
+                if kind == "bool":
+                    o[col] = _parse_bool(v)
+                elif kind == "date":
+                    o[col] = _parse_date(v)
+                elif kind is int:
+                    o[col] = _parse_int(v)
+                elif kind is float:
+                    o[col] = float(v)
+                else:
+                    o[col] = v
+            except (ValueError, TypeError) as e:
+                raise ApiError(400, "INVALID_FORMAT",
+                               "line %d: invalid value %r for column %s (%s)" % (i, v, col, e))
+        out.append(o)
+    return out
+
+
+def parse_stations(body):
+    rows = _decode_gz_csv(body, STATION_SCHEMA)
+    out = []
+    for i, r in enumerate(rows, start=2):
+        try:
+            lid = int(r["location_id"])
+        except (ValueError, TypeError):
+            raise ApiError(400, "INVALID_FORMAT",
+                           "line %d: invalid location_id %r" % (i, r.get("location_id")))
+        typ = (r.get("type") or "").strip()
+        if typ not in ("Structure", "Station"):
+            raise ApiError(400, "INVALID_FORMAT",
+                           "line %d: type must be Structure or Station, got %r" % (i, typ))
+        name = r.get("name")
+        if name is None:
+            raise ApiError(400, "INVALID_FORMAT", "line %d: missing name" % i)
+        out.append((lid, typ, name))
+    return out
+
+
+# ------------------------------------------------------------------- maths
+def five_pct(orders, is_buy):
+    """Volume weighted average price of the best 5% of volume."""
+    total = sum(o["volume_remain"] for o in orders)
+    if total <= 0:
+        return None
+    target = total * 0.05
+    ordered = sorted(orders, key=lambda o: o["price"], reverse=is_buy)
+    acc = 0.0
+    value = 0.0
+    for o in ordered:
+        take = min(o["volume_remain"], target - acc)
+        if take <= 0:
+            break
+        acc += take
+        value += take * o["price"]
+        if acc >= target:
+            break
+    return value / acc if acc > 0 else None
+
+
+def thresholds(ref_orders):
+    buys = [o["price"] for o in ref_orders if o["is_buy_order"]]
+    sells = [o["price"] for o in ref_orders if not o["is_buy_order"]]
+    bt = max(buys) * 0.1 if buys else None
+    st = min(sells) * 10 if sells else None
+    return bt, st
+
+
+def apply_filter(orders, bt, st):
+    out = []
+    for o in orders:
+        if o["is_buy_order"]:
+            if bt is None or o["price"] >= bt:
+                out.append(o)
+        else:
+            if st is None or o["price"] <= st:
+                out.append(o)
+    return out
+
+
+def _r2(v):
+    return None if v is None else round(v, 2)
+
+
+def _billions(v):
+    return round(v / 1e9, 2)
+
+
+# -------------------------------------------------------------------- state
+class Market:
+    def __init__(self, sde):
+        self.sde = sde
+        self.lock = threading.Lock()
+        self.books = {}  # market name -> {order_id: order}
+        self.custom_stations = {}  # location_id -> (type, name)
+        self.repro = None
+        self.keys = rp.KeyStore()
+
+    # -- ingestion
+    def ingest_prices(self, body, market, mode, location_id):
+        if mode not in ("replace", "append"):
+            raise ApiError(400, "INVALID_FORMAT", "mode must be 'replace' or 'append'")
+        loc = None
+        if location_id not in (None, ""):
+            try:
+                loc = int(location_id)
+            except ValueError:
+                raise ApiError(400, "INVALID_FORMAT", "location_id must be an integer")
+        orders = parse_orders(body)
+        if loc is not None:
+            orders = [o for o in orders if o["location_id"] == loc]
+        with self.lock:
+            if mode == "replace" or market not in self.books:
+                book = {}
+            else:
+                book = dict(self.books[market])
+            for o in orders:
+                prev = book.get(o["order_id"])
+                if prev is None or o["issued"] >= prev["issued"]:
+                    book[o["order_id"]] = o
+            self.books[market] = book
+        return len(orders)
+
+    def ingest_stations(self, body):
+        rows = parse_stations(body)
+        with self.lock:
+            for lid, typ, name in rows:
+                self.custom_stations[lid] = (typ, name)
+        return len(rows)
+
+    # -- helpers
+    def station_name(self, lid):
+        st = self.sde.stations.get(lid)
+        if st:
+            return st[0]
+        c = self.custom_stations.get(lid)
+        if c:
+            return c[1]
+        return str(lid)
+
+    def _structure_region(self, lid):
+        c = self.custom_stations.get(lid)
+        if not c:
+            return None
+        name = c[1]
+        sysname = name.split(" - ")[0].strip().lower()
+        sid = self.sde.system_by_name.get(sysname)
+        if sid is None:
+            sid = self.sde.system_by_name.get(name.split(" ")[0].strip().lower())
+        return self.sde.system_region.get(sid) if sid is not None else None
+
+    def order_region(self, o):
+        r = self.sde.system_region.get(o["system_id"])
+        if r is not None:
+            return r
+        st = self.sde.stations.get(o["location_id"])
+        if st:
+            return st[2]
+        return self._structure_region(o["location_id"])
+
+    def all_orders(self):
+        merged = {}
+        with self.lock:
+            books = [self.books[k] for k in sorted(self.books)]
+        for book in books:
+            for oid, o in book.items():
+                prev = merged.get(oid)
+                if prev is None or o["issued"] > prev["issued"]:
+                    merged[oid] = o
+        return list(merged.values())
+
+    def _check_type(self, type_id):
+        if type_id not in self.sde.type_names:
+            raise ApiError(404, "UNKNOWN_ITEMS", "unknown type id: %s" % type_id)
+
+    def _region_context(self, region_id):
+        if region_id not in self.sde.region_names:
+            raise ApiError(404, "UNKNOWN_ITEMS", "unknown region id: %s" % region_id)
+        orders = [o for o in self.all_orders() if self.order_region(o) == region_id]
+        counts = {}
+        for o in orders:
+            if not o["is_buy_order"]:
+                counts[o["location_id"]] = counts.get(o["location_id"], 0) + 1
+        hub = None
+        if counts:
+            hub = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
+        by_type = {}
+        for o in orders:
+            by_type.setdefault(o["type_id"], []).append(o)
+        return orders, hub, by_type
+
+    @staticmethod
+    def _type_filtered(type_orders, hub):
+        # Outlier cutoffs are computed over all of the type's orders in the
+        # region; prices are later read from the hub subset.
+        bt, st = thresholds(type_orders)
+        filt = apply_filter(type_orders, bt, st)
+        return filt, [o for o in filt if o["location_id"] == hub], bt, st
+
+    # -- endpoints
+    def region_stats(self, region_id, type_ids=None, hubs=None):
+        orders, hub, by_type = self._region_context(region_id)
+        filtered = {}
+        hub_filtered = {}
+        for tid, tos in by_type.items():
+            f, hf, _, _ = self._type_filtered(tos, hub)
+            filtered[tid] = f
+            hub_filtered[tid] = hf
+        all_f = [o for f in filtered.values() for o in f]
+        sells = [o for o in all_f if not o["is_buy_order"]]
+        buys = [o for o in all_f if o["is_buy_order"]]
+        result = {
+            "name": self.sde.region_names[region_id],
+            "sell_orders": len(sells),
+            "buy_orders": len(buys),
+            "sell_value": _billions(sum(o["price"] * o["volume_remain"] for o in sells)),
+            "buy_value": _billions(sum(o["price"] * o["volume_remain"] for o in buys)),
+            "unique_items": len({o["type_id"] for o in all_f}),
+        }
+        if type_ids is not None:
+            types = {}
+            for tid in type_ids:
+                f = filtered.get(tid, [])
+                hf = hub_filtered.get(tid, [])
+                hb = [o["price"] for o in hf if o["is_buy_order"]]
+                hs = [o["price"] for o in hf if not o["is_buy_order"]]
+                buy = max(hb) if hb else None
+                sell = min(hs) if hs else None
+                split = (buy + sell) / 2 if buy is not None and sell is not None else None
+                types[self.sde.type_names[tid]] = {
+                    "buy": _r2(buy), "sell": _r2(sell), "split": _r2(split),
+                    "buy_orders": sum(1 for o in f if o["is_buy_order"]),
+                    "sell_orders": sum(1 for o in f if not o["is_buy_order"]),
+                }
+            result["types"] = types
+        if hubs is not None:
+            per = {}
+            for o in sells:
+                e = per.setdefault(o["location_id"], [0, 0.0])
+                e[0] += 1
+                e[1] += o["price"] * o["volume_remain"]
+            ranked = sorted(per.items(), key=lambda kv: (-kv[1][0], -kv[1][1], kv[0]))
+            result["hubs"] = [
+                {"station": self.station_name(lid), "orders": n,
+                 "sell_value": _billions(v)}
+                for lid, (n, v) in ranked[:max(hubs, 0)]
+            ]
+        return result
+
+    @staticmethod
+    def _side_stats(filt):
+        buys = [o for o in filt if o["is_buy_order"]]
+        sells = [o for o in filt if not o["is_buy_order"]]
+        buy = max((o["price"] for o in buys), default=None)
+        sell = min((o["price"] for o in sells), default=None)
+        return {
+            "buys": buys, "sells": sells, "buy": buy, "sell": sell,
+            "buy_5pct": five_pct(buys, True), "sell_5pct": five_pct(sells, False),
+            "buy_volume": sum(o["volume_remain"] for o in buys),
+            "sell_volume": sum(o["volume_remain"] for o in sells),
+        }
+
+    def type_stats(self, region_id, type_id):
+        orders, hub, by_type = self._region_context(region_id)
+        self._check_type(type_id)
+        tos = by_type.get(type_id, [])
+        filt, _, bt, st = self._type_filtered(tos, hub)
+        s = self._side_stats(filt)
+        total = (_billions(s["sell_5pct"] * s["sell_volume"])
+                 if s["sell_5pct"] is not None else 0.0)
+        return {
+            "name": self.sde.type_names[type_id],
+            "buy": _r2(s["buy"]), "sell": _r2(s["sell"]),
+            "buy_5pct": _r2(s["buy_5pct"]), "sell_5pct": _r2(s["sell_5pct"]),
+            "buy_orders": len(s["buys"]), "sell_orders": len(s["sells"]),
+            "buy_threshold": _r2(bt), "sell_threshold": _r2(st),
+            "buy_volume": s["buy_volume"], "sell_volume": s["sell_volume"],
+            "total_value": total,
+        }
+
+    def _hub_orders(self, key, station_name):
+        lid = self.sde.station_by_name.get(station_name)
+        with self.lock:
+            book = self.books.get(key)
+            if book is not None:
+                orders = list(book.values())
+                at = [o for o in orders if o["location_id"] == lid]
+                return at if at else orders
+        at = [o for o in self.all_orders() if o["location_id"] == lid]
+        return at if at else None
+
+    def hub_compare(self, type_id):
+        self._check_type(type_id)
+        out = {}
+        any_data = False
+        for key, sname in MAIN_HUBS:
+            orders = self._hub_orders(key, sname)
+            if not orders:
+                continue
+            any_data = True
+            tos = [o for o in orders if o["type_id"] == type_id]
+            if not tos:
+                for suf in HUB_SUFFIXES:
+                    out["%s_%s" % (key, suf)] = None
+                continue
+            bt, st = thresholds(tos)
+            s = self._side_stats(apply_filter(tos, bt, st))
+            value = (_billions(s["sell_5pct"] * s["sell_volume"])
+                     if s["sell_5pct"] is not None else None)
+            out[key + "_sell"] = _r2(s["sell"])
+            out[key + "_buy"] = _r2(s["buy"])
+            out[key + "_sell_volume"] = s["sell_volume"]
+            out[key + "_buy_volume"] = s["buy_volume"]
+            out[key + "_value"] = value
+            out[key + "_sell_5pct"] = _r2(s["sell_5pct"])
+            out[key + "_buy_5pct"] = _r2(s["buy_5pct"])
+        if not any_data:
+            raise ApiError(404, "NO_PRICE_DATA", "no price data available for any main hub")
+        return out
+
+
+    # -- reprocessing
+    def hub_prices(self, market_name, type_ids):
+        """Per-type hub prices, or None when the hub has no data loaded."""
+        key = market_name.lower()
+        sname = dict(MAIN_HUBS)[key]
+        orders = self._hub_orders(key, sname)
+        if not orders:
+            return None
+        by_type = {}
+        for o in orders:
+            if o["type_id"] in type_ids:
+                by_type.setdefault(o["type_id"], []).append(o)
+        out = {}
+        for tid in type_ids:
+            tos = by_type.get(tid)
+            if not tos:
+                out[tid] = None
+                continue
+            bt, st = thresholds(tos)
+            out[tid] = self._side_stats(apply_filter(tos, bt, st))
+        return out
+
+    def reprocess(self, body, api_key):
+        data = self.repro
+        if not isinstance(body, dict):
+            raise ApiError(400, "INVALID_FORMAT", "request body must be a JSON object")
+        yields = None
+        if api_key not in (None, ""):
+            cfg = self.keys.get(api_key)
+            if cfg is None:
+                raise rp.ReprocessError(401, {"code": "BAD_API_KEY"})
+            yields = rp.ConfigYields(cfg, data)
+        items = body.get("items")
+        if not isinstance(items, dict) or not items:
+            raise ApiError(400, "INVALID_FORMAT", "items must be a non-empty object")
+        for name, q in items.items():
+            if isinstance(q, bool) or not isinstance(q, int) or q <= 0:
+                raise ApiError(400, "INVALID_FORMAT",
+                               "quantity for %r must be a positive integer" % name)
+        unknown = sorted(n for n in items if data.lookup(n) is None)
+        if unknown:
+            raise ApiError(404, "UNKNOWN_ITEMS", unknown)
+        eff = dict(rp.DEFAULT_EFFICIENCY)
+        e = body.get("efficiency")
+        if e is not None:
+            if not isinstance(e, dict):
+                raise ApiError(400, "INVALID_FORMAT", "efficiency must be an object")
+            for k in eff:
+                v = e.get(k)
+                if v is None:
+                    continue
+                if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 1:
+                    raise ApiError(400, "INVALID_FORMAT",
+                                   "efficiency.%s must be a number between 0 and 1" % k)
+                eff[k] = float(v)
+        drill = body.get("drill_down", False)
+        if drill is None:
+            drill = False
+        if not isinstance(drill, bool):
+            raise ApiError(400, "INVALID_FORMAT", "drill_down must be a boolean")
+        mname = body.get("market")
+        if mname is not None:
+            if not isinstance(mname, str) or mname.lower() not in dict(MAIN_HUBS):
+                raise ApiError(400, "INVALID_FORMAT",
+                               "market must be one of Jita, Amarr, Dodixie, Rens, Hek or null")
+        if yields is None:
+            yields = rp.EfficiencyYields(eff)
+
+        inputs = {}
+        for name, q in items.items():
+            tid = data.lookup(name)
+            inputs[tid] = inputs.get(tid, 0) + q
+        products, lowest = rp.reprocess(data, inputs, yields, drill)
+
+        prices = None
+        if mname is not None:
+            prices = self.hub_prices(mname, set(inputs) | set(products))
+
+        def summary(stock):
+            vol = sum(q * data.volume.get(t, 0.0) for t, q in stock.items())
+            res = {"volume": _r2(vol)}
+            for k in ("buy", "sell", "buy_5pct", "sell_5pct"):
+                if prices is None:
+                    res[k] = None
+                else:
+                    res[k] = _r2(sum(q * _r2(prices[t][k]) for t, q in stock.items()
+                                     if prices.get(t) and prices[t][k] is not None))
+            return res
+
+        prods = {}
+        for tid in sorted(products, key=lambda t: data.names[t]):
+            q = products[tid]
+            entry = {"quantity": q, "volume": _r2(q * data.volume.get(tid, 0.0))}
+            for k in ("buy", "sell"):
+                if prices is None:
+                    entry[k] = None
+                else:
+                    # Hub has data but no orders for this item: it is worth 0 there.
+                    p = prices.get(tid)
+                    entry[k] = _r2(q * _r2(p[k])) if p and p[k] is not None else 0.0
+            prods[data.names[tid]] = entry
+        return {
+            "inputs": summary(inputs),
+            "outputs": summary(products),
+            "yields": {k: round(v, 6) for k, v in lowest.items()},
+            "products": prods,
+        }
+
+
+# --------------------------------------------------------------------- HTTP
+def _int_param(qs, name):
+    vals = qs.get(name)
+    if not vals:
+        return None
+    try:
+        return int(vals[0])
+    except ValueError:
+        raise ApiError(400, "INVALID_FORMAT", "%s must be an integer" % name)
+
+
+def _parse_id(seg, what):
+    try:
+        return int(seg)
+    except ValueError:
+        raise ApiError(404, "UNKNOWN_ITEMS", "unknown %s: %s" % (what, seg))
+
+
+def _json_body(body):
+    if not body:
+        return {}
+    try:
+        return json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as e:
+        raise ApiError(400, "INVALID_FORMAT", "invalid JSON body: %s" % e)
+
+
+def handle(market, method, path, qs, headers, body):
+    """Dispatch a request. Returns (status, payload)."""
+    parts = [p for p in path.split("/") if p]
+
+    def opt(name, default=None):
+        if name in qs and qs[name]:
+            return qs[name][0]
+        hv = headers.get(name) if headers is not None else None
+        return hv if hv not in (None, "") else default
+
+    if method == "POST" and parts == ["v1", "prices"]:
+        n = market.ingest_prices(body, opt("market", "jita"), opt("mode", "replace"),
+                                 opt("location_id"))
+        return 200, {"status": "PRICES_UPDATED", "count": n}
+    if method == "POST" and parts == ["v1", "stations"]:
+        n = market.ingest_stations(body)
+        return 200, {"status": "STATIONS_UPDATED", "count": n}
+    if method == "GET" and len(parts) == 3 and parts[:2] == ["v1", "market"]:
+        rid = _parse_id(parts[2], "region")
+        type_ids = None
+        if "type_ids" in qs:
+            type_ids = []
+            raw = ",".join(qs["type_ids"])
+            for t in [x.strip() for x in raw.split(",") if x.strip()]:
+                tid = _parse_id(t, "type id")
+                market._check_type(tid)
+                type_ids.append(tid)
+        hubs = _int_param(qs, "hubs")
+        return 200, market.region_stats(rid, type_ids, hubs)
+    if method == "GET" and len(parts) == 4 and parts[:2] == ["v1", "market"]:
+        rid = _parse_id(parts[2], "region")
+        tid = _parse_id(parts[3], "type id")
+        return 200, market.type_stats(rid, tid)
+    if method == "POST" and parts == ["v1", "config"]:
+        cfg = rp.validate_config(_json_body(body))
+        return 201, {"key": market.keys.create(cfg)}
+    if method == "POST" and parts == ["v1", "reprocess"]:
+        key = headers.get("X-API-Key") if headers is not None else None
+        return 201, market.reprocess(_json_body(body), key)
+    if method == "GET" and len(parts) == 3 and parts[:2] == ["v1", "hub-compare"]:
+        tid = _parse_id(parts[2], "type id")
+        return 200, market.hub_compare(tid)
+    raise ApiError(404, "NOT_FOUND", "no route for %s %s" % (method, path))
+
+
+def make_handler(market):
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, fmt, *args):
+            pass
+
+        def _dispatch(self, method):
+            u = urlparse(self.path)
+            qs = parse_qs(u.query, keep_blank_values=True)
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length) if length > 0 else b""
+            try:
+                status, payload = handle(market, method, u.path, qs, self.headers, body)
+            except ApiError as e:
+                status, payload = e.status, {"error": e.error, "details": e.details}
+            except rp.ReprocessError as e:
+                status, payload = e.status, e.payload
+            except Exception as e:  # pragma: no cover
+                status, payload = 500, {"error": "INTERNAL_ERROR", "details": str(e)}
+            data = json.dumps(payload).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            self._dispatch("GET")
+
+        def do_POST(self):
+            self._dispatch("POST")
+
+    return Handler
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description="Market tools API")
+    p.add_argument("--port", type=int, default=8080)
+    p.add_argument("--address", default="0.0.0.0")
+    p.add_argument("--sde", required=True)
+    args = p.parse_args(argv)
+    market = Market(SDE(args.sde))
+    market.repro = rp.ReprocessData(args.sde, _read_sde_csv)
+    server = ThreadingHTTPServer((args.address, args.port), make_handler(market))
+    server.daemon_threads = True
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

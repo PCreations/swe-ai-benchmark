@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites><testsuite name="pytest" errors="0" failures="2" skipped="0" tests="29" time="5.116" timestamp="2026-11-18T10:31:55.170138+01:00" hostname="mac.home"><testcase classname="test_jump_planner" name="test_example_single_jump_exact" time="0.140" /><testcase classname="test_jump_planner" name="test_example_single_jump_summary_indentation" time="0.125" /><testcase classname="test_jump_planner" name="test_example_two_jumps_with_midpoint" time="0.175" /><testcase classname="test_jump_planner" name="test_fuel_option_scales_isotopes" time="0.138" /><testcase classname="test_jump_planner" name="test_fuel_minimum_rounds_up_to_one_thousand" time="0.146" /><testcase classname="test_jump_planner" name="test_reduction_zero_uses_full_distance_for_fatigue" time="0.222" /><testcase classname="test_jump_planner" name="test_reduction_fifty" time="0.307" /><testcase classname="test_jump_planner" name="test_reduction_hundred_means_no_distance_penalty" time="0.218" /><testcase classname="test_jump_planner" name="test_range_option_does_not_affect_short_jump" time="0.212" /><testcase classname="test_jump_planner" name="test_start_in_high_sec_is_allowed" time="0.192" /><testcase classname="test_jump_planner" name="test_hours_formatting_with_leading_zero" time="0.205" /><testcase classname="test_jump_planner" name="test_short_range_route_properties" time="0.256" /><testcase classname="test_jump_planner" name="test_multi_jump_route_uses_minimum_jumps" time="0.176" /><testcase classname="test_jump_planner" name="test_cooldown_capped_at_thirty_minutes_and_fatigue_at_five_hours" time="0.138" /><testcase classname="test_jump_planner" name="test_end_in_high_sec_is_rejected" time="0.124" /><testcase classname="test_jump_planner" name="test_end_high_sec_by_rounding_is_rejected" time="0.124" /><testcase classname="test_jump_planner" name="test_end_in_pochven_is_rejected" time="0.131" /><testcase classname="test_jump_planner" name="test_end_not_a_station_is_rejected" time="0.125" /><testcase classname="test_jump_planner" name="test_start_not_a_station_is_rejected" time="0.120" /><testcase classname="test_jump_planner" name="test_unknown_station_is_rejected" time="0.121" /><testcase classname="test_qa_round1" name="test_qa_round1_scenario[fatigue_caps_default]" time="0.160" /><testcase classname="test_qa_round1" name="test_qa_round1_scenario[jita_ama_range6]" time="0.143" /><testcase classname="test_qa_round1" name="test_qa_round1_scenario[jita_ama_reduction0]" time="0.148" /><testcase classname="test_qa_round1" name="test_qa_round1_scenario[jita_serp_prime_default]" time="0.173" /><testcase classname="test_qa_round1" name="test_qa_round1_scenario[mesy_siseide_range5_reduction0]" time="0.159" /><testcase classname="test_qa_round1" name="test_qa_round1_scenario[mesy_siseide_range5_reduction0_fuel5000]" time="0.182" /><testcase classname="test_qa_round1" name="test_qa_round1_scenario[mesy_siseide_range5_reduction90]" time="0.193" /><testcase classname="test_qa_round2" name="test_qa_round2_scenario[fatigue_caps_default]" time="0.161"><failure message="AssertionError: program still produces the output QA rejected&#10;assert ['START: 3-CE1R VIII - Moon 5 - Prosper Vault', 'UNDOCK', 'JUMP 8.11 LY: 2RV-06 (82K isotopes)', 'DOCK: 2RV-06 VIII - Moon 11 - Jovian Directorate Treasury', 'UNDOCK', 'JUMP 9.46 LY: X7-8IG (95K isotopes)', ...] != ['START: 3-CE1R VIII - Moon 5 - Prosper Vault', 'UNDOCK', 'JUMP 8.11 LY: 2RV-06 (82K isotopes)', 'DOCK: 2RV-06 VIII - Moon 11 - Jovian Directorate Treasury', 'UNDOCK', 'JUMP 9.46 LY: X7-8IG (95K isotopes)', ...]">start = '3-CE1R VIII - Moon 5 - Prosper Vault'
+end = 'Ahbazon VI - Imperial Shipment Storage', extra = [], jumps = 6, rng = 10
+rejected = ['START: 3-CE1R VIII - Moon 5 - Prosper Vault', 'UNDOCK', 'JUMP 8.11 LY: 2RV-06 (82K isotopes)', 'DOCK: 2RV-06 VIII - Moon 11 - Jovian Directorate Treasury', 'UNDOCK', 'JUMP 9.46 LY: X7-8IG (95K isotopes)', ...]
+
+    @pytest.mark.parametrize("start,end,extra,jumps,rng,rejected", CASES)
+    def test_qa_round2_scenario(start, end, extra, jumps, rng, rejected):
+        proc = subprocess.run(
+            [sys.executable, str(PROGRAM), "--sde", str(SDE), "--start", start, "--end", end, *extra],
+            cwd=str(ROOT), capture_output=True, text=True, timeout=55,
+        )
+        assert proc.returncode == 0, proc.stderr
+        out = proc.stdout.rstrip("\n").splitlines()
+    
+        # Spec invariants every correct plan must satisfy.
+        assert out[0] == f"START: {start}"
+        s = out.index("SUMMARY:")
+        body, summary = out[1:s], out[s + 1:]
+        assert len(body) == 3 * jumps, body  # minimum number of jumps
+        total = 0.0
+        for i in range(0, len(body), 3):
+            assert body[i] == "UNDOCK"
+            m = JUMP_RE.match(body[i + 1])
+            assert m, body[i + 1]
+            assert float(m.group(1)) &lt;= rng
+            total += float(m.group(1))
+            assert body[i + 2].startswith("DOCK: ")
+        assert body[-1] == f"DOCK: {end}"
+        keys = [l.split(":", 1)[0] for l in summary]
+        assert keys == ["  End Cooldown", "  End Fatigue", "  Isotopes Used",
+                        "  Time Waiting", "  Total LY"]
+        vals = {l.split(":", 1)[0].strip(): l.split(":", 1)[1].strip() for l in summary}
+        assert _minutes(vals["End Cooldown"]) &lt;= 30
+        assert _minutes(vals["End Fatigue"]) &lt;= 300
+        assert abs(float(vals["Total LY"]) - total) &lt; 0.005 * jumps + 0.011
+    
+        # QA rejected exactly this output for this scenario.
+&gt;       assert out != rejected, "program still produces the output QA rejected"
+E       AssertionError: program still produces the output QA rejected
+E       assert ['START: 3-CE1R VIII - Moon 5 - Prosper Vault', 'UNDOCK', 'JUMP 8.11 LY: 2RV-06 (82K isotopes)', 'DOCK: 2RV-06 VIII - Moon 11 - Jovian Directorate Treasury', 'UNDOCK', 'JUMP 9.46 LY: X7-8IG (95K isotopes)', ...] != ['START: 3-CE1R VIII - Moon 5 - Prosper Vault', 'UNDOCK', 'JUMP 8.11 LY: 2RV-06 (82K isotopes)', 'DOCK: 2RV-06 VIII - Moon 11 - Jovian Directorate Treasury', 'UNDOCK', 'JUMP 9.46 LY: X7-8IG (95K isotopes)', ...]
+
+tests/acceptance/test_qa_round2.py:121: AssertionError</failure></testcase><testcase classname="test_qa_round2" name="test_qa_round2_scenario[jita_ama_reduction0]" time="0.143"><failure message="AssertionError: program still produces the output QA rejected&#10;assert ['START: Jita IV - Moon 4 - Caldari Navy Assembly Plant', 'UNDOCK', 'JUMP 5.58 LY: Carrou (56K isotopes)', 'DOCK: Carrou III - Moon 7 - Federation Customs Logistic Support', 'UNDOCK', 'JUMP 8.63 LY: Amamake (87K isotopes)', ...] != ['START: Jita IV - Moon 4 - Caldari Navy Assembly Plant', 'UNDOCK', 'JUMP 5.58 LY: Carrou (56K isotopes)', 'DOCK: Carrou III - Moon 7 - Federation Customs Logistic Support', 'UNDOCK', 'JUMP 8.63 LY: Amamake (87K isotopes)', ...]">start = 'Jita IV - Moon 4 - Caldari Navy Assembly Plant'
+end = 'Amamake VI - Moon 1 - Expert Distribution Warehouse'
+extra = ['--reduction', '0'], jumps = 2, rng = 10
+rejected = ['START: Jita IV - Moon 4 - Caldari Navy Assembly Plant', 'UNDOCK', 'JUMP 5.58 LY: Carrou (56K isotopes)', 'DOCK: Carrou III - Moon 7 - Federation Customs Logistic Support', 'UNDOCK', 'JUMP 8.63 LY: Amamake (87K isotopes)', ...]
+
+    @pytest.mark.parametrize("start,end,extra,jumps,rng,rejected", CASES)
+    def test_qa_round2_scenario(start, end, extra, jumps, rng, rejected):
+        proc = subprocess.run(
+            [sys.executable, str(PROGRAM), "--sde", str(SDE), "--start", start, "--end", end, *extra],
+            cwd=str(ROOT), capture_output=True, text=True, timeout=55,
+        )
+        assert proc.returncode == 0, proc.stderr
+        out = proc.stdout.rstrip("\n").splitlines()
+    
+        # Spec invariants every correct plan must satisfy.
+        assert out[0] == f"START: {start}"
+        s = out.index("SUMMARY:")
+        body, summary = out[1:s], out[s + 1:]
+        assert len(body) == 3 * jumps, body  # minimum number of jumps
+        total = 0.0
+        for i in range(0, len(body), 3):
+            assert body[i] == "UNDOCK"
+            m = JUMP_RE.match(body[i + 1])
+            assert m, body[i + 1]
+            assert float(m.group(1)) &lt;= rng
+            total += float(m.group(1))
+            assert body[i + 2].startswith("DOCK: ")
+        assert body[-1] == f"DOCK: {end}"
+        keys = [l.split(":", 1)[0] for l in summary]
+        assert keys == ["  End Cooldown", "  End Fatigue", "  Isotopes Used",
+                        "  Time Waiting", "  Total LY"]
+        vals = {l.split(":", 1)[0].strip(): l.split(":", 1)[1].strip() for l in summary}
+        assert _minutes(vals["End Cooldown"]) &lt;= 30
+        assert _minutes(vals["End Fatigue"]) &lt;= 300
+        assert abs(float(vals["Total LY"]) - total) &lt; 0.005 * jumps + 0.011
+    
+        # QA rejected exactly this output for this scenario.
+&gt;       assert out != rejected, "program still produces the output QA rejected"
+E       AssertionError: program still produces the output QA rejected
+E       assert ['START: Jita IV - Moon 4 - Caldari Navy Assembly Plant', 'UNDOCK', 'JUMP 5.58 LY: Carrou (56K isotopes)', 'DOCK: Carrou III - Moon 7 - Federation Customs Logistic Support', 'UNDOCK', 'JUMP 8.63 LY: Amamake (87K isotopes)', ...] != ['START: Jita IV - Moon 4 - Caldari Navy Assembly Plant', 'UNDOCK', 'JUMP 5.58 LY: Carrou (56K isotopes)', 'DOCK: Carrou III - Moon 7 - Federation Customs Logistic Support', 'UNDOCK', 'JUMP 8.63 LY: Amamake (87K isotopes)', ...]
+
+tests/acceptance/test_qa_round2.py:121: AssertionError</failure></testcase></testsuite></testsuites>

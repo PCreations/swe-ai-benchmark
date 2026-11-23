@@ -1,0 +1,1045 @@
+#!/usr/bin/env python3
+"""Apply transformation rules from a rules.json file to a tree of config files."""
+
+import copy
+import io
+import json
+import os
+import re
+import sys
+from collections.abc import Mapping, MutableMapping
+
+SUPPORTED = {
+    ".json": "json",
+    ".yaml": "yaml",
+    ".yml": "yaml",
+    ".toml": "toml",
+    ".ini": "ini",
+}
+
+
+class ParseError(Exception):
+    pass
+
+
+# --------------------------------------------------------------------------- utils
+
+
+def to_plain(obj):
+    """Convert library-specific containers into plain Python data for comparison."""
+    if isinstance(obj, Mapping):
+        return {str(k): to_plain(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [to_plain(v) for v in obj]
+    if hasattr(obj, "unwrap"):
+        try:
+            return obj.unwrap()
+        except Exception:  # pragma: no cover
+            return obj
+    return obj
+
+
+def typed(obj):
+    """Plain data tagged with scalar types, so True/1/1.0 compare as different."""
+    obj = to_plain(obj)
+    if isinstance(obj, dict):
+        return ("dict", tuple((k, typed(v)) for k, v in obj.items()))
+    if isinstance(obj, list):
+        return ("list", tuple(typed(v) for v in obj))
+    for base in (bool, int, float, str):
+        if isinstance(obj, base):
+            return (base.__name__, base(obj))
+    return (type(obj).__name__, obj)
+
+
+def glob_to_regex(pattern):
+    """Translate a Unix shell-style glob (with ``**`` support) into a regex.
+
+    ``*`` and ``?`` do not cross ``/``; ``**/`` matches zero or more directories,
+    and a bare ``**`` matches anything.
+    """
+    i, n = 0, len(pattern)
+    out = []
+    while i < n:
+        c = pattern[i]
+        if c == "*":
+            if i + 1 < n and pattern[i + 1] == "*":
+                i += 2
+                if i < n and pattern[i] == "/":
+                    i += 1
+                    out.append("(?:.*/)?")
+                else:
+                    out.append(".*")
+                continue
+            out.append("[^/]*")
+        elif c == "?":
+            out.append("[^/]")
+        elif c == "[":
+            j = i + 1
+            if j < n and pattern[j] in "!^":
+                j += 1
+            if j < n and pattern[j] == "]":
+                j += 1
+            while j < n and pattern[j] != "]":
+                j += 1
+            if j >= n:
+                out.append("\\[")
+            else:
+                stuff = pattern[i + 1:j]
+                if stuff and stuff[0] in "!^":
+                    stuff = "^" + stuff[1:]
+                stuff = stuff.replace("\\", "\\\\")
+                out.append("[" + stuff + "]")
+                i = j
+        else:
+            out.append(re.escape(c))
+        i += 1
+    return re.compile("(?s:" + "".join(out) + r")\Z")
+
+
+def glob_match(rel_path, pattern):
+    pattern = pattern.lstrip("/")
+    if pattern.startswith("./"):
+        pattern = pattern[2:]
+    return glob_to_regex(pattern).match(rel_path) is not None
+
+
+def split_path(key):
+    return [p for p in str(key).split(".")]
+
+
+def resolve_parent(data, parts):
+    """Return the mapping containing the last path segment, or None."""
+    node = data
+    for p in parts[:-1]:
+        if not isinstance(node, Mapping) or p not in node:
+            return None
+        node = node[p]
+    if not isinstance(node, MutableMapping):
+        return None
+    return node
+
+
+def rename_in_place(mapping, old, new):
+    """Rename a key in a mapping, preserving its position where possible."""
+    value = mapping[old]
+    if hasattr(mapping, "insert") and not hasattr(mapping, "as_string"):
+        # ruamel CommentedMap
+        keys = list(mapping.keys())
+        pos = keys.index(old)
+        del mapping[old]
+        if new in mapping:
+            del mapping[new]
+            keys = list(mapping.keys())
+            pos = min(pos, len(keys))
+        mapping.insert(pos, new, value)
+        return
+    items = list(mapping.items())
+    for k, _ in items:
+        del mapping[k]
+    for k, v in items:
+        if k == old:
+            mapping[new] = v
+        elif k == new:
+            continue
+        else:
+            mapping[k] = v
+
+
+# --------------------------------------------------------------------------- rules
+
+
+def apply_replace(data, rule):
+    if has_brackets(rule["key"]):
+        locs = find_all(data, rule["key"])
+        for node, idx, _ in locs:
+            node[idx] = copy.deepcopy(rule.get("value"))
+        return bool(locs)
+    parts = split_path(rule["key"])
+    parent = resolve_parent(data, parts)
+    if parent is None or parts[-1] not in parent:
+        return False
+    parent[parts[-1]] = copy.deepcopy(rule.get("value"))
+    return True
+
+
+def apply_rename(data, rule):
+    if has_brackets(rule["old_key"]) or has_brackets(rule["new_key"]):
+        return apply_rename_tokens(data, rule)
+    old_parts = split_path(rule["old_key"])
+    new_parts = split_path(rule["new_key"])
+    parent = resolve_parent(data, old_parts)
+    if parent is None or old_parts[-1] not in parent:
+        return False
+    if old_parts == new_parts:
+        return False
+    if old_parts[:-1] == new_parts[:-1]:
+        rename_in_place(parent, old_parts[-1], new_parts[-1])
+        return True
+    # Move into a different parent: create intermediate mappings as needed.
+    value = parent[old_parts[-1]]
+    node = data
+    for p in new_parts[:-1]:
+        if p not in node or not isinstance(node[p], MutableMapping):
+            node[p] = {}
+        node = node[p]
+    del parent[old_parts[-1]]
+    node[new_parts[-1]] = value
+    return True
+
+
+def apply_rename_tokens(data, rule):
+    old_t = tokenize(rule["old_key"])
+    new_t = tokenize(rule["new_key"])
+    if old_t == new_t or len(old_t) != len(new_t) or old_t[:-1] != new_t[:-1]:
+        return False
+    if old_t[-1][0] != "key" or new_t[-1][0] != "key":
+        return False
+    out = []
+    match_tokens(data, old_t, {}, out, literal=True)
+    done = False
+    for node, idx, _ in out:
+        if isinstance(node, MutableMapping):
+            rename_in_place(node, idx, new_t[-1][1])
+            done = True
+    return done
+
+
+def deep_merge(target, src):
+    for k, v in src.items():
+        if isinstance(v, Mapping) and k in target and isinstance(target[k], MutableMapping):
+            deep_merge(target[k], v)
+        else:
+            target[k] = copy.deepcopy(v)
+
+
+def apply_merge(data, rule):
+    src = rule.get("data") or {}
+    if not isinstance(src, Mapping) or not isinstance(data, MutableMapping):
+        return False
+    deep_merge(data, src)
+    return True
+
+
+# ----------------------------------------------------------------- checkpoint 2
+
+VAR_RE = re.compile(r"\$\{([^}]*)\}")
+_MISSING = object()
+
+
+def children(node):
+    """Yield (component, value) pairs for mappings and sequences."""
+    if isinstance(node, Mapping):
+        for k in list(node.keys()):
+            yield str(k), k, node[k]
+    elif isinstance(node, list):
+        for i in range(len(node)):
+            yield str(i), i, node[i]
+
+
+def lookup_child(node, comp):
+    if isinstance(node, Mapping):
+        if comp in node:
+            return comp
+        return _MISSING
+    if isinstance(node, list):
+        if re.fullmatch(r"\d+", comp) and int(comp) < len(node):
+            return int(comp)
+    return _MISSING
+
+
+def get_path(data, key):
+    """Return (container, index) for the key path, or None."""
+    parts = split_path(key)
+    node = data
+    for p in parts[:-1]:
+        idx = lookup_child(node, p)
+        if idx is _MISSING:
+            return None
+        node = node[idx]
+    idx = lookup_child(node, parts[-1])
+    if idx is _MISSING:
+        return None
+    return node, idx
+
+
+def match_pattern(node, parts, captures, out):
+    if not parts:
+        return
+    head, rest = parts[0], parts[1:]
+    if head == "*" or (head.startswith("$") and len(head) > 1):
+        for comp, idx, child in children(node):
+            caps = dict(captures)
+            if head != "*":
+                caps[head[1:]] = comp
+            if rest:
+                match_pattern(child, rest, caps, out)
+            else:
+                out.append((node, idx, caps))
+    else:
+        idx = lookup_child(node, head)
+        if idx is _MISSING:
+            return
+        if rest:
+            match_pattern(node[idx], rest, captures, out)
+        else:
+            out.append((node, idx, captures))
+
+
+# ----------------------------------------------------------------- checkpoint 3: paths
+
+_NUM_RE = re.compile(r"-?\d+(\.\d+)?([eE][-+]?\d+)?")
+
+
+def has_brackets(key):
+    return "[" in str(key)
+
+
+def tokenize(key):
+    """Split a key path into tokens: ("key", name) or ("br", content)."""
+    key = str(key)
+    tokens = []
+    buf = ""
+    depth = 0
+    segments = []
+    for ch in key:
+        if ch == "[":
+            depth += 1
+        elif ch == "]" and depth:
+            depth -= 1
+        if ch == "." and depth == 0:
+            segments.append(buf)
+            buf = ""
+        else:
+            buf += ch
+    segments.append(buf)
+    for seg in segments:
+        i = seg.find("[")
+        if i < 0 or not seg.endswith("]"):
+            tokens.append(("key", seg))
+            continue
+        name, rest = seg[:i], seg[i:]
+        brackets = []
+        ok = True
+        while rest:
+            if not rest.startswith("["):
+                ok = False
+                break
+            j = rest.find("]")
+            if j < 0:
+                ok = False
+                break
+            brackets.append(rest[1:j])
+            rest = rest[j + 1:]
+        if not ok:
+            tokens.append(("key", seg))
+            continue
+        if name:
+            tokens.append(("key", name))
+        tokens.extend(("br", b) for b in brackets)
+    return tokens
+
+
+def parse_filter_value(raw):
+    if raw == "true":
+        return True
+    if raw == "false":
+        return False
+    if raw == "null":
+        return None
+    if _NUM_RE.fullmatch(raw):
+        try:
+            return int(raw)
+        except ValueError:
+            return float(raw)
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'":
+        return raw[1:-1]
+    return raw
+
+
+def filter_matches(element, content):
+    if not isinstance(element, Mapping):
+        return False
+    for cond in content.split("&"):
+        if "=" not in cond:
+            return False
+        k, raw = cond.split("=", 1)
+        k = k.strip()
+        raw = raw.strip()
+        if k not in element:
+            return False
+        actual = element[k]
+        expected = parse_filter_value(raw)
+        if typed(actual) == typed(expected):
+            continue
+        plain = to_plain(actual)
+        if isinstance(plain, str) and plain == raw:
+            continue
+        if isinstance(plain, (int, float)) and not isinstance(plain, bool) \
+                and isinstance(expected, (int, float)) and not isinstance(expected, bool) \
+                and plain == expected:
+            continue
+        return False
+    return True
+
+
+def bracket_children(node, content):
+    """Yield (comp, idx, child) for list elements selected by a bracket token."""
+    if not isinstance(node, list):
+        return
+    content = content.strip()
+    if content == "*":
+        for i in range(len(node)):
+            yield str(i), i, node[i]
+    elif re.fullmatch(r"-?\d+", content):
+        i = int(content)
+        if -len(node) <= i < len(node):
+            i = i % len(node)
+            yield str(i), i, node[i]
+    elif content.startswith("?"):
+        for i in range(len(node)):
+            if filter_matches(node[i], content[1:]):
+                yield str(i), i, node[i]
+
+
+def match_tokens(node, tokens, captures, out, literal=False):
+    """Collect (container, index, captures) for every location matching tokens."""
+    if not tokens:
+        return
+    (kind, head), rest = tokens[0], tokens[1:]
+    if kind == "br":
+        options = list(bracket_children(node, head))
+    elif not literal and (head == "*" or (head.startswith("$") and len(head) > 1)):
+        options = list(children(node))
+    else:
+        idx = lookup_child(node, head)
+        options = [] if idx is _MISSING else [(head, idx, node[idx])]
+    for comp, idx, child in options:
+        caps = captures
+        if kind == "key" and not literal and head.startswith("$") and len(head) > 1:
+            caps = dict(captures)
+            caps[head[1:]] = comp
+        if rest:
+            match_tokens(child, rest, caps, out, literal)
+        else:
+            out.append((node, idx, caps))
+
+
+def find_all(data, key, literal=True):
+    out = []
+    match_tokens(data, tokenize(key), {}, out, literal)
+    return out
+
+
+def substitute(template, variables):
+    return VAR_RE.sub(lambda m: variables.get(m.group(1), m.group(0)), template)
+
+
+def substitute_value(value, variables):
+    if isinstance(value, str):
+        return substitute(value, variables)
+    if isinstance(value, Mapping):
+        return {k: substitute_value(v, variables) for k, v in value.items()}
+    if isinstance(value, list):
+        return [substitute_value(v, variables) for v in value]
+    return value
+
+
+def scalar_str(value):
+    return str(to_plain(value))
+
+
+def apply_pattern(data, rule):
+    matches = []
+    match_tokens(data, tokenize(rule["key_pattern"]), {}, matches)
+    for node, idx, caps in matches:
+        node[idx] = substitute_value(copy.deepcopy(rule.get("value")), caps)
+    return bool(matches)
+
+
+def apply_template(data, rule):
+    if "key" not in rule:
+        return False
+    targets = [(n, i) for n, i, _ in find_all(data, rule["key"]) if isinstance(to_plain(n[i]), str)]
+    if not targets:
+        return False
+    values = {}
+    for var, path in rule["variables"].items():
+        locs = find_all(data, path)
+        if not locs:
+            return False
+        node, idx, _ = locs[0]
+        values[var] = scalar_str(node[idx])
+    result = substitute(rule["template"], values)
+    for node, idx in targets:
+        node[idx] = result
+    return True
+
+
+CONDITIONS = ("current_value_equals", "current_value_not_equals", "current_value_matches")
+
+
+def condition_holds(current, cond):
+    if "current_value_equals" in cond and typed(current) != typed(cond["current_value_equals"]):
+        return False
+    if "current_value_not_equals" in cond and typed(current) == typed(cond["current_value_not_equals"]):
+        return False
+    if "current_value_matches" in cond:
+        if re.search(str(cond["current_value_matches"]), scalar_str(current)) is None:
+            return False
+    return True
+
+
+def apply_conditional(data, rule):
+    if "key" not in rule:
+        return False
+    done = False
+    for node, idx, _ in find_all(data, rule["key"]):
+        if condition_holds(node[idx], rule["condition"]):
+            node[idx] = copy.deepcopy(rule.get("value"))
+            done = True
+    return done
+
+
+def validate_rule(name, rule):
+    """Return an error message for an invalid rule, or None."""
+    if not isinstance(rule, Mapping):
+        return None
+    t = rule.get("type")
+    if t == "pattern_replace":
+        if not isinstance(rule.get("key_pattern"), str):
+            return "pattern_replace requires a 'key_pattern' string field"
+    elif t == "template_string":
+        if not isinstance(rule.get("template"), str):
+            return "template_string requires a 'template' field containing a string"
+        variables = rule.get("variables")
+        if not isinstance(variables, Mapping):
+            return "template_string requires a 'variables' object"
+        for var, path in variables.items():
+            if not isinstance(path, str):
+                return f"template_string variable '{var}' must be a string key path"
+    elif t == "conditional_replace":
+        cond = rule.get("condition")
+        if not isinstance(cond, Mapping) or not any(c in cond for c in CONDITIONS):
+            return ("conditional_replace requires a 'condition' block with at least one of "
+                    + ", ".join(CONDITIONS))
+        if "current_value_matches" in cond:
+            pat = cond["current_value_matches"]
+            if not isinstance(pat, str):
+                return "current_value_matches must be a regex string"
+            try:
+                re.compile(pat)
+            except re.error as e:
+                return f"invalid regex in current_value_matches: {e}"
+    return None
+
+
+RULES = {
+    "replace_value": apply_replace,
+    "rename_key": apply_rename,
+    "merge_data": apply_merge,
+    "pattern_replace": apply_pattern,
+    "template_string": apply_template,
+    "conditional_replace": apply_conditional,
+}
+
+
+# --------------------------------------------------------------------------- JSON
+
+
+class JsonHandler:
+    def load(self, text):
+        try:
+            data = json.loads(text)
+        except ValueError as e:
+            raise ParseError(str(e))
+        return data, {"text": text}
+
+    def dump(self, data, ctx):
+        text = ctx["text"]
+        indent = None
+        m = re.search(r"\n([ \t]+)\S", text)
+        if m:
+            ws = m.group(1)
+            indent = "\t" if ws.startswith("\t") else len(ws)
+        out = json.dumps(data, indent=indent, ensure_ascii=False)
+        if text.endswith("\n"):
+            out += "\n"
+        return out
+
+    def normalize(self, data):
+        return data
+
+
+# --------------------------------------------------------------------------- YAML
+
+
+class YamlHandler:
+    def _yaml(self):
+        from ruamel.yaml import YAML
+
+        y = YAML(typ="rt")
+        y.preserve_quotes = True
+        y.width = 4096
+        return y
+
+    def load(self, text):
+        y = self._yaml()
+        try:
+            data = y.load(text)
+        except Exception as e:
+            raise ParseError(str(e))
+        if data is None:
+            from ruamel.yaml.comments import CommentedMap
+
+            data = CommentedMap()
+        return data, {"yaml": y, "text": text}
+
+    def dump(self, data, ctx):
+        y = ctx["yaml"]
+        text = ctx["text"]
+        mapping, sequence, offset = detect_yaml_indent(text)
+        y.indent(mapping=mapping, sequence=sequence, offset=offset)
+        buf = io.StringIO()
+        y.dump(data, buf)
+        out = buf.getvalue()
+        if text.startswith("---") and not out.startswith("---"):
+            out = "---\n" + out
+        return out
+
+    def normalize(self, data):
+        return data
+
+
+def detect_yaml_indent(text):
+    mapping = None
+    seq_offset = None
+    prev_indent = None
+    prev_was_key = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or stripped.startswith("---"):
+            continue
+        ind = len(line) - len(line.lstrip(" "))
+        if stripped.startswith("- "):
+            if prev_was_key and prev_indent is not None and seq_offset is None:
+                seq_offset = max(0, ind - prev_indent)
+            prev_was_key = False
+        else:
+            if prev_was_key and prev_indent is not None and ind > prev_indent and mapping is None:
+                mapping = ind - prev_indent
+            prev_was_key = stripped.endswith(":")
+        prev_indent = ind
+    mapping = mapping or 2
+    offset = seq_offset or 0
+    sequence = mapping + offset if offset else mapping
+    return mapping, sequence, offset
+
+
+# --------------------------------------------------------------------------- TOML
+
+
+class TomlHandler:
+    def load(self, text):
+        import tomlkit
+
+        try:
+            data = tomlkit.parse(text)
+        except Exception as e:
+            raise ParseError(str(e))
+        return data, {}
+
+    def dump(self, data, ctx):
+        import tomlkit
+
+        return tomlkit.dumps(data)
+
+    def normalize(self, data):
+        return data
+
+
+# --------------------------------------------------------------------------- INI
+
+
+def ini_str(value):
+    if isinstance(value, str):
+        return value
+    return str(to_plain(value))
+
+
+SECTION_RE = re.compile(r"^\s*\[([^\]]+)\]\s*$")
+KEY_RE = re.compile(r"^(?P<key>[^=:\s][^=:]*?)(?P<sep>\s*[=:]\s*)(?P<val>.*)$")
+
+
+class IniHandler:
+    """Line-preserving INI reader/writer.
+
+    Data model: {section: {key: value}}. Keys before any section header are
+    not allowed (as in configparser); the DEFAULT section is treated as a
+    normal section.
+    """
+
+    def load(self, text):
+        import configparser
+
+        cp = configparser.ConfigParser(interpolation=None, strict=True)
+        cp.optionxform = str
+        try:
+            cp.read_string(text)
+        except configparser.Error as e:
+            raise ParseError(str(e))
+
+        sections = []  # list of [name, header_line, entries, trailer]
+        preamble = []
+        current = None
+        pending = []
+        last_entry = None
+        for line in text.splitlines():
+            m = SECTION_RE.match(line)
+            if m:
+                if current is not None:
+                    current[3].extend(pending)
+                else:
+                    preamble.extend(pending)
+                pending = []
+                current = [m.group(1).strip(), line, [], []]
+                sections.append(current)
+                last_entry = None
+                continue
+            stripped = line.strip()
+            if current is None:
+                pending.append(line)
+                continue
+            if not stripped or stripped[0] in "#;":
+                pending.append(line)
+                if not stripped:
+                    last_entry = None
+                continue
+            if line[:1] in " \t" and last_entry is not None and not pending:
+                last_entry["cont"].append(line)
+                continue
+            km = KEY_RE.match(line)
+            if km:
+                entry = {
+                    "key": km.group("key").strip(),
+                    "sep": km.group("sep"),
+                    "prefix": pending,
+                    "line": line,
+                    "cont": [],
+                }
+            else:
+                entry = {"key": stripped, "sep": None, "prefix": pending, "line": line, "cont": []}
+            pending = []
+            current[2].append(entry)
+            last_entry = entry
+        if current is not None:
+            current[3].extend(pending)
+        else:
+            preamble.extend(pending)
+
+        data = {}
+        if cp.defaults():
+            data["DEFAULT"] = dict(cp.defaults())
+        for s in cp.sections():
+            data[s] = {k: v for k, v in cp.items(s, raw=True) if k not in cp.defaults() or k in cp._sections[s]}
+        ctx = {
+            "sections": sections,
+            "preamble": preamble,
+            "orig": copy.deepcopy(data),
+            "trailing_nl": text.endswith("\n"),
+        }
+        return data, ctx
+
+    def normalize(self, data):
+        for s, body in list(data.items()):
+            if isinstance(body, Mapping):
+                for k in list(body.keys()):
+                    body[k] = ini_str(body[k])
+            else:
+                data.setdefault("DEFAULT", {})
+                del data[s]
+                data["DEFAULT"][s] = ini_str(body)
+        return data
+
+    def dump(self, data, ctx):
+        orig = ctx["orig"]
+        sections = {s[0]: s for s in ctx["sections"]}
+        sep_default = " = "
+        for s in ctx["sections"]:
+            for e in s[2]:
+                if e["sep"]:
+                    sep_default = e["sep"]
+                    break
+            else:
+                continue
+            break
+
+        lines = list(ctx["preamble"])
+        for name, body in data.items():
+            info = sections.get(name)
+            if info is None:
+                if lines and lines[-1].strip():
+                    lines.append("")
+                lines.append(f"[{name}]")
+                for k, v in body.items():
+                    lines.append(f"{k}{sep_default}{v}")
+                continue
+            lines.append(info[1])
+            entries = {e["key"]: e for e in info[2]}
+            local_seps = [e["sep"] for e in info[2] if e["sep"]]
+            sec_sep = local_seps[0] if local_seps else sep_default
+            orig_body = orig.get(name, {})
+            for k, v in body.items():
+                e = entries.get(k)
+                if e is None:
+                    lines.append(f"{k}{sec_sep}{v}")
+                    continue
+                lines.extend(e["prefix"])
+                if orig_body.get(k) == v:
+                    lines.append(e["line"])
+                    lines.extend(e["cont"])
+                else:
+                    km = KEY_RE.match(e["line"])
+                    key_text = km.group("key") if km else k
+                    sep = e["sep"] or sep_default
+                    vlines = str(v).split("\n")
+                    lines.append(f"{key_text}{sep}{vlines[0]}")
+                    lines.extend("    " + vl for vl in vlines[1:])
+            # Keep comments attached to removed keys? Drop them along with the key.
+            lines.extend(info[3])
+        out = "\n".join(lines)
+        if ctx["trailing_nl"] or not out:
+            out += "\n"
+        return out
+
+
+HANDLERS = {
+    "json": JsonHandler(),
+    "yaml": YamlHandler(),
+    "toml": TomlHandler(),
+    "ini": IniHandler(),
+}
+
+
+# --------------------------------------------------------------------------- main
+
+
+def error(msg):
+    print(f"Error: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def find_files(target):
+    found = []
+    for root, dirs, files in os.walk(target):
+        dirs.sort()
+        for f in files:
+            ext = os.path.splitext(f)[1].lower()
+            if ext in SUPPORTED:
+                full = os.path.join(root, f)
+                rel = os.path.relpath(full, target).replace(os.sep, "/")
+                found.append((rel, full, SUPPORTED[ext]))
+    found.sort(key=lambda t: t[0])
+    return found
+
+
+INHERIT_EXT = {"yaml": "yaml", "yml": "yaml", "json": "json", "toml": "toml", "ini": "ini"}
+
+
+def load_inheritance(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            cfg = json.load(f)
+    except (ValueError, OSError, UnicodeDecodeError):
+        error(f"invalid inheritance config: {path}")
+    if not isinstance(cfg, dict):
+        error(f"invalid inheritance config: {path}")
+    patterns = {}
+    for ext, spec in cfg.items():
+        if not isinstance(spec, dict):
+            error(f"invalid inheritance config: {path}")
+        pattern = spec.get("pattern")
+        if not isinstance(pattern, str) or not pattern.strip():
+            error(f"invalid inheritance config: {path}")
+        fmt = INHERIT_EXT.get(str(ext).lower().lstrip("."))
+        if fmt is None:
+            continue
+        patterns.setdefault(fmt, pattern)
+    return patterns
+
+
+def directive_value(data, pattern):
+    node = data
+    for p in split_path(pattern):
+        if not isinstance(node, Mapping) or p not in node:
+            return None
+        node = node[p]
+    return node
+
+
+def remove_directive(data, pattern):
+    parts = split_path(pattern)
+    chain = [data]
+    node = data
+    for p in parts[:-1]:
+        node = node[p]
+        chain.append(node)
+    del chain[-1][parts[-1]]
+    for i in range(len(parts) - 1, 0, -1):
+        if len(chain[i]) == 0:
+            del chain[i - 1][parts[i - 1]]
+        else:
+            break
+
+
+def merge_parent(child, parent):
+    """Fill in keys from parent that child lacks; child values win."""
+    for k, v in parent.items():
+        if k in child:
+            if isinstance(child[k], MutableMapping) and isinstance(v, Mapping):
+                merge_parent(child[k], v)
+        else:
+            child[k] = to_plain(v)
+
+
+def resolve_inheritance(data, full, fmt, name, patterns, chain, names, used=None):
+    """Resolve the inheritance directive of data in place. Returns True if changed."""
+    pattern = patterns.get(fmt)
+    if pattern is None or not isinstance(data, MutableMapping):
+        return False
+    ref = directive_value(data, pattern)
+    if not isinstance(ref, str):
+        return False
+    parent_full = os.path.normpath(os.path.join(os.path.dirname(full), ref))
+    if not os.path.isfile(parent_full):
+        return False
+    key = os.path.realpath(parent_full)
+    if key in chain:
+        error("circular dependency detected: " + " -> ".join(names + [ref]))
+    ext = os.path.splitext(parent_full)[1].lower()
+    pfmt = SUPPORTED.get(ext, fmt)
+    try:
+        with open(parent_full, encoding="utf-8") as f:
+            text = f.read()
+        pdata, _ = HANDLERS[pfmt].load(text)
+    except (ParseError, UnicodeDecodeError, OSError):
+        error(f"failed to parse parent config: {ref}")
+    if not isinstance(pdata, Mapping):
+        error(f"failed to parse parent config: {ref}")
+    if used is not None:
+        used.add(key)
+    resolve_inheritance(pdata, parent_full, pfmt, ref, patterns, chain | {key}, names + [ref],
+                        used)
+    merge_parent(data, pdata)
+    if directive_value(data, pattern) is not None:
+        remove_directive(data, pattern)
+    return True
+
+
+def main(argv):
+    argv = list(argv)
+    inheritance_path = None
+    positional = []
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--inheritance":
+            if i + 1 >= len(argv):
+                print("Usage: python migrate.py RULES_FILE TARGET_DIR [--inheritance FILE]",
+                      file=sys.stderr)
+                sys.exit(1)
+            inheritance_path = argv[i + 1]
+            i += 2
+            continue
+        if a.startswith("--inheritance="):
+            inheritance_path = a.split("=", 1)[1]
+            i += 1
+            continue
+        positional.append(a)
+        i += 1
+    if len(positional) != 2:
+        print("Usage: python migrate.py RULES_FILE TARGET_DIR [--inheritance FILE]",
+              file=sys.stderr)
+        sys.exit(1)
+    rules_path, target = positional
+
+    if not os.path.isfile(rules_path):
+        error(f"rules file not found: {rules_path}")
+    try:
+        with open(rules_path, encoding="utf-8") as f:
+            rules = json.load(f)
+    except (ValueError, OSError):
+        error(f"invalid rules file: {rules_path}")
+    if not isinstance(rules, dict):
+        error(f"invalid rules file: {rules_path}")
+    if not os.path.isdir(target):
+        error(f"target directory not found: {target}")
+
+    patterns = load_inheritance(inheritance_path) if inheritance_path is not None else {}
+
+    ordered = sorted(rules.items(), key=lambda kv: kv[0])
+    for name, rule in ordered:
+        problem = validate_rule(name, rule)
+        if problem:
+            error(f"invalid rule '{name}': {problem}")
+
+    ordered = sorted(rules.items(), key=lambda kv: kv[0])
+
+    # Parse everything first so a broken file aborts before any writes.
+    parsed = []
+    for rel, full, fmt in find_files(target):
+        display = os.path.join(target, rel)
+        handler = HANDLERS[fmt]
+        try:
+            with open(full, encoding="utf-8") as f:
+                text = f.read()
+            data, ctx = handler.load(text)
+        except (ParseError, UnicodeDecodeError, OSError):
+            error(f"failed to parse {display}")
+        parsed.append((rel, full, fmt, handler, data, ctx))
+
+    # Resolve inheritance for every file before any writes.
+    inherited = set()
+    used_parents = set()
+    for rel, full, fmt, handler, data, ctx in parsed:
+        if not isinstance(data, MutableMapping):
+            continue
+        before = typed(data)
+        if resolve_inheritance(data, full, fmt, rel, patterns,
+                               {os.path.realpath(full)}, [rel], used_parents):
+            handler.normalize(data)
+            if typed(data) != before:
+                inherited.add(rel)
+
+    for rel, full, fmt, handler, data, ctx in parsed:
+        applied = []
+        if not isinstance(data, MutableMapping):
+            continue
+        # Files used as inheritance parents are bases: consumed, not migrated.
+        if os.path.realpath(full) in used_parents:
+            continue
+        for name, rule in ordered:
+            if not isinstance(rule, Mapping):
+                continue
+            fn = RULES.get(rule.get("type"))
+            if fn is None:
+                continue
+            if rule.get("type") == "merge_data":
+                pattern = rule.get("glob", "**")
+                if not glob_match(rel, str(pattern)):
+                    continue
+            before = typed(data)
+            if fn(data, rule):
+                handler.normalize(data)
+                if typed(data) != before:
+                    applied.append(name)
+        if applied or rel in inherited:
+            out = handler.dump(data, ctx)
+            with open(full, "w", encoding="utf-8", newline="") as f:
+                f.write(out)
+            print(json.dumps({"event": "file_updated", "file": rel, "rules_applied": applied}),
+                  flush=True)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

@@ -1,0 +1,2444 @@
+{
+  "agent_explanation": "I've written the acceptance tests for revision negotiation. Against the current, unchanged code, all 58 new tests fail, each for the expected behavioural reason, and all 331 earlier tests still pass. Only files in `tests/acceptance/` were touched.\n\n**How the earlier tests were adapted.** The spec replaces every raw-array response with the `revision` envelope, so the old tests needed adjusting:\n- In `tests/acceptance/conftest.py`, `Result` now keeps the exact parsed body in `res.raw`. `res.json` is an unwrapped view: the `revision` field is removed, and a collection envelope like `{\"revision\", \"<resource>s\": [...]}` is turned back into the plain list. This lets the old content assertions run unchanged whichever shape the program returns. The new tests check the exact shape through `res.raw`.\n- In `test_blueprint.py::test_data_dirs_are_isolated`, the test parsed stdout directly, so it now goes through the same `unwrap` helper.\n\n**New file `tests/acceptance/test_revision.py`.** Here is what each group checks and why it currently fails:\n\n| Area | What is checked | Why it fails now |\n|---|---|---|\n| `version` | Returns exactly `{\"max_revision\":\"1.2\",\"min_revision\":\"1.0\"}`, with no `revision` field even when `--revision latest` is given | `version` is an unknown command (usage error) |\n| Negotiation | No flag gives `1.0`; `latest` gives `1.2`; leading zeros are normalised (`01.002` \u2192 `1.2`, `1.00` \u2192 `1.0`) | `--revision` is rejected as an unexpected argument (`validation_error`) |\n| `parse_error` | Inputs like `abc`, `1`, `1.`, `.1`, `-1.0`, `1.-1`, `1.2.3`, `1.x`, an empty string, and `--revision` with no value; the response has `revision: \"1.0\"` | Comes back as `validation_error` |\n| `unsupported_revision` | `2.0`, `1.3`, `0.9`, `0.0`, `1.10`, `3.1`, `01.003`; the response has `revision: \"1.0\"`, and a create sent with an unsupported revision stores nothing | Comes back as `validation_error` |\n| Envelope | Exact keys for the `blueprints`, `allocations` (from both create and list), `units`, `modules`, `tags` and `capabilities` lists, including empty ones; `revision` on single resources, on delete and bind results, and on ordinary errors | Lists are raw arrays and nothing carries `revision` |\n| Get by name | Works at 1.2 and `latest`; an unknown name at 1.2 gives `not_found`; at 1.0, 1.1 or with no flag it gives `revision_too_low`, with `blueprint get-by-name` in the detail; an uppercase UUID is treated as a name; UUID lookup works at every revision | `--revision` is not accepted, and a missing flag (1.0) gives `not_found` instead of `revision_too_low` |\n| `tenant_id` in bind | Rejected at 1.0 or with no flag (`revision_too_low`, `tenant_id in allocation bind` in the detail, allocation left unchanged); at 1.1 and 1.2 it is stored on every affected allocation and shown by get and list; it is hidden at 1.0 and `null` when never set | The field is ignored and `--revision` is rejected |\n\nTwo tests only pass already-working commands: `test_get_missing_uuid_at_1_0_is_not_found` and `test_bind_without_tenant_id_at_1_0_still_works`. They still fail today, but only because the responses lack the `revision` field.\n\nDecisions you may want to check:\n- The tests put `--revision` after the subcommand (for example `blueprint list --revision 1.2`) and always pass `--data-dir`, including for `version`.\n- They expect the `revision_too_low` feature name to appear somewhere in the error's `detail`.\n- They don't test points the spec leaves open: whether `allocation create` shows `tenant_id`, what a bind without `tenant_id` does to a tenant already stored, and the `--revision=value` form.",
+  "production_sha256": "78447b256615c4cf37121dcfc1033ecfe0540a31c6c55d4a3bae75091586a56e",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 58 (58 failed for a behavioral reason, 0 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 331 (331 passed).\n- test_revision::test_version_returns_supported_range \u2014 failed (behavioral): AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"usage: forge.py --data-dir <path> {blueprint {create,list...ivate} | module {create\n- test_revision::test_version_has_no_revision_field_even_with_flag \u2014 failed (behavioral): AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"usage: forge.py --data-dir <path> {blueprint {create,list...ivate} | module {create\n- test_revision::test_default_revision_is_1_0 \u2014 failed (behavioral): AssertionError: Result(code=0, stdout='[]\n- test_revision::test_revision_negotiated_and_normalized[1.0-1.0] \u2014 failed (behavioral): AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n- test_revision::test_revision_negotiated_and_normalized[1.1-1.1] \u2014 failed (behavioral): AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n- test_revision::test_revision_negotiated_and_normalized[1.2-1.2] \u2014 failed (behavioral): AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n- test_revision::test_revision_negotiated_and_normalized[latest-1.2] \u2014 failed (behavioral): AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n- test_revision::test_revision_negotiated_and_normalized[01.002-1.2] \u2014 failed (behavioral): AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n- test_revision::test_revision_negotiated_and_normalized[1.00-1.0] \u2014 failed (behavioral): AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n- test_revision::test_revision_negotiated_and_normalized[001.1-1.1] \u2014 failed (behavioral): AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n- test_revision::test_unparseable_revision_is_parse_error[abc] \u2014 failed (behavioral): AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n- test_revision::test_unparseable_revision_is_parse_error[1] \u2014 failed (behavioral): AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n- test_revision::test_unparseable_revision_is_parse_error[1.] \u2014 failed (behavioral): AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n- test_revision::test_unparseable_revision_is_parse_error[.1] \u2014 failed (behavioral): AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n- test_revision::test_unparseable_revision_is_parse_error[-1.0] \u2014 failed (behavioral): AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n- test_revision::test_unparseable_revision_is_parse_error[1.-1] \u2014 failed (behavioral): AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n- test_revision::test_unparseable_revision_is_parse_error[1.2.3] \u2014 failed (behavioral): AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n- test_revision::test_unparseable_revision_is_parse_error[1.x] \u2014 failed (behavioral): AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n- test_revision::test_unparseable_revision_is_parse_error[x.1] \u2014 failed (behavioral): AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n- test_revision::test_unparseable_revision_is_parse_error[] \u2014 failed (behavioral): AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n- test_revision::test_unparseable_revision_is_parse_error[one.two] \u2014 failed (behavioral): AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n- test_revision::test_unparseable_revision_is_parse_error[1,2] \u2014 failed (behavioral): AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n- test_revision::test_out_of_range_revision_is_unsupported[2.0] \u2014 failed (behavioral): AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n- test_revision::test_out_of_range_revision_is_unsupported[1.3] \u2014 failed (behavioral): AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n- test_revision::test_out_of_range_revision_is_unsupported[0.9] \u2014 failed (behavioral): AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n- test_revision::test_out_of_range_revision_is_unsupported[0.0] \u2014 failed (behavioral): AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n- test_revision::test_out_of_range_revision_is_unsupported[1.10] \u2014 failed (behavioral): AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n- test_revision::test_out_of_range_revision_is_unsupported[3.1] \u2014 failed (behavioral): AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n- test_revision::test_out_of_range_revision_is_unsupported[01.003] \u2014 failed (behavioral): AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n- test_revision::test_revision_flag_without_value_is_parse_error \u2014 failed (behavioral): AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n- test_revision::test_unsupported_revision_does_not_mutate \u2014 failed (behavioral): AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"create takes no arguments\"}\n- test_revision::test_single_resource_includes_revision \u2014 failed (behavioral): KeyError: 'revision'\n- test_revision::test_blueprint_list_envelope \u2014 failed (behavioral): AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n- test_revision::test_allocation_create_and_list_envelope \u2014 failed (behavioral): AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"allocation create takes no arguments\"}\n- test_revision::test_unit_module_tag_ledger_list_envelopes \u2014 failed (behavioral): KeyError: 'revision'\n- test_revision::test_empty_collections_use_envelope \u2014 failed (behavioral): AssertionError: Result(code=0, stdout='[]\n- test_revision::test_action_responses_include_revision \u2014 failed (behavioral): AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"usage: blueprint delete <uuid> | blueprint delete --names <n1,n2,...>\"}\n- ... 21 more",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 67.55851341737434,
+    "exit_code": 1,
+    "finished_tests": 389,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_allocation::test_create_single_set_returns_one_unbound_allocation",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_create_expands_each_set_in_index_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_type_a_set_produces_two_consecutive_allocations",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_type_a_only_set",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_non_exact_type_a_capability_not_multiplied[caps0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_non_exact_type_a_capability_not_multiplied[caps1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_non_exact_type_a_capability_not_multiplied[caps2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_non_exact_type_a_capability_not_multiplied[caps3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_non_exact_type_a_capability_not_multiplied[caps4]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_non_exact_type_a_capability_not_multiplied[caps5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_non_exact_type_a_capability_not_multiplied[caps6]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_type_a_with_duplicate_capability_still_two",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_create_twice_from_same_blueprint_accumulates",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_create_unknown_blueprint_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_create_no_blueprints_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_create_invalid_payload_validation_error[payload0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_create_invalid_payload_validation_error[payload1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_create_invalid_payload_validation_error[bp1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_create_invalid_payload_validation_error[42]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_create_invalid_payload_validation_error[None]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_create_invalid_payload_validation_error[payload5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_create_invalid_payload_validation_error[payload6]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_create_invalid_payload_validation_error[payload7]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_create_invalid_payload_validation_error[payload8]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_create_invalid_payload_validation_error[payload9]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_create_invalid_payload_validation_error[payload10]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_create_invalid_payload_validation_error[payload11]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_create_invalid_payload_validation_error[payload12]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_create_malformed_json_validation_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_create_validation_precedes_lookup",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_create_ignores_extra_keys",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_get_returns_allocation",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_get_unknown_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_get_blueprint_uuid_is_not_allocation",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_list_empty",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_list_returns_all_sorted",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_list_filter_status",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_list_filter_assignment_no_match",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_list_filters_compose",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_list_filters_on_empty_store",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_blueprint_commands_still_work_alongside_allocations",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_allocation::test_error_output_is_json_on_stdout",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_add_returns_exact_accepted",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_add_marks_bound_with_assignment",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_visible_through_list_filters",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_remove_unbinds_and_clears_assignment",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_remove_already_unbound_is_noop",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_remove_ignores_payload_assignment_id",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_remove_only_bypasses_duplicate_guard",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_mixed_add_and_remove_to_fresh_assignment",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_different_assignments_are_independent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_assignment_reusable_after_all_removed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_data_dir_after_subcommand",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_validation_error[missing-assignment]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_validation_error[missing-allocations]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_validation_error[empty-allocations]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_validation_error[empty-assignment]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_validation_error[empty-object]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_malformed_json_validation_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_invalid_operation[ADD]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_invalid_operation[delete]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_invalid_operation[]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_invalid_operation[Remove]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_invalid_operation[None]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_invalid_operation[1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_unknown_allocation_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_unknown_allocation_on_remove_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_duplicate_assignment",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_duplicate_assignment_readd_same_allocation",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_duplicate_checked_before_removes_applied",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_priority_validation_over_invalid_operation",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_priority_invalid_operation_over_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_priority_not_found_over_duplicate",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_atomic_on_invalid_operation",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_atomic_on_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_bind_atomic_on_not_found_with_remove",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_delete_by_assignment",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_delete_by_assignment_no_match",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_delete_by_assignment_empty_store",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_delete_by_assignment_idempotent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_delete_by_assignment_uses_current_assignment",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_delete_by_assignment_frees_assignment_for_bind",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_delete_by_assignment_trailing_data_dir",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_delete_by_ids",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_delete_by_single_id",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_delete_by_ids_bound_allocation",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_delete_by_ids_unknown_rejects_all",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_delete_by_ids_repeat_is_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_delete_by_ids_empty_member_not_found[{a},,{b}]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_delete_by_ids_empty_member_not_found[{a},]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_delete_by_ids_empty_member_not_found[,{a}]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_delete_by_ids_empty_member_not_found[]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_delete_neither_flag_validation_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_delete_both_flags_validation_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_bind_delete::test_delete_does_not_touch_blueprints",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_create_returns_full_blueprint",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_create_omits_absent_optional_capabilities",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_create_preserves_empty_capabilities",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_create_ignores_extra_top_level_keys_and_caller_uuid",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_create_unique_uuids",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_create_persists",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_create_conflict_on_duplicate_name",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_create_invalid_json",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_create_non_object_input",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_create_validation_errors[payload0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_create_validation_errors[payload1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_create_validation_errors[payload2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_create_validation_errors[payload3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_create_validation_errors[payload4]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_create_validation_errors[payload5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_create_validation_errors[payload6]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_create_validation_errors[payload7]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_create_validation_errors[payload8]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_create_validation_errors[payload9]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_create_validation_errors[payload10]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_create_validation_errors[payload11]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_create_validation_errors[payload12]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_create_validation_errors[payload13]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_create_validation_errors[payload14]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_create_validation_errors[payload15]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_create_validation_errors[payload16]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_create_validation_errors[payload17]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_create_validation_errors[payload18]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_create_validation_errors[payload19]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_create_validation_errors[payload20]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_validation_does_not_conflict_check_first",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_validation_collects_all_errors",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_validation_collects_errors_across_sets",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_list_empty",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_list_returns_all_sorted",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_get_existing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_get_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_delete_by_uuid",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_delete_by_uuid_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_delete_twice_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_name_reusable_after_delete",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_delete_by_names",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_delete_by_single_name",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_delete_by_names_atomic",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_delete_by_names_empty_member_unresolved",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_delete_by_names_trailing_comma_unresolved",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_blueprint::test_data_dirs_are_isolated",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_module_create_returns_full_object",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_module_create_with_firmware_image",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_module_create_with_explicit_null_image",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_module_create_missing_unit_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_module_create_bad_component_type[payload_extra0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_module_create_bad_component_type[payload_extra1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_module_create_bad_component_type[payload_extra2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_module_create_bad_component_type[payload_extra3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_module_create_missing_unit_uuid_validation_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_module_create_invalid_image[AAAAAAAA-1111-4222-8333-444444444444]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_module_create_invalid_image[Aaaaaaaa-1111-4222-8333-444444444444]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_module_create_invalid_image[not-a-uuid]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_module_create_invalid_image[]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_module_create_invalid_image[aaaaaaaa11114222833344444444444]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_module_create_invalid_image[gggggggg-1111-4222-8333-444444444444]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_module_create_updates_unit_module_uuids_sorted",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_module_list_empty",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_module_list_ordering",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_module_list_unit_filter",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_module_list_generic_filter_string",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_module_list_generic_filter_null",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_module_list_generic_filter_unknown_field",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_module_list_filter_splits_on_first_equals",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_module_list_filters_compose",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_module_list_malformed_filter",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_module_get",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_module_get_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_flash_success_with_known_image",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_flash_reflects_most_recent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_flash_unknown_image_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_flash_failed_keeps_previous_image",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_flash_no_known_images_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_flash_missing_module_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_flash_invalid_image_format[AAAAAAAA-1111-4222-8333-444444444444]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_flash_invalid_image_format[aaaaaaaA-1111-4222-8333-444444444444]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_flash_invalid_image_format[garbage]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_flash_invalid_image_format[aaaaaaaa-1111-4222-8333-44444444444]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_flash_invalid_image_format[{aaaaaaaa-1111-4222-8333-444444444444}]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_flash_invalid_image_precedes_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_tag_create",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_tag_create_missing_field[module_uuid]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_tag_create_missing_field[key]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_tag_create_missing_field[value]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_tag_create_empty_field[key]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_tag_create_empty_field[value]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_tag_create_missing_module",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_tag_create_conflict",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_tag_key_case_sensitive_and_per_module",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_tag_list_ordering_and_filters",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_tag_get",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_tag_get_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_tag_delete",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_tag_delete_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_tag_update_unknown_command[args0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_tag_update_unknown_command[args1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_module_tag::test_tag_update_unknown_command[args2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_bind_invalid_op_detail::test_bind_invalid_op_reports_bad_value",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_bind_invalid_op_detail::test_bind_invalid_op_precedes_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_bind_invalid_op_detail::test_invalid_op_no_remove_side_effects",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_bind_invalid_op_detail::test_invalid_op_precedes_duplicate",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_module_tag_error_detail::test_create_unknown_unit_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_module_tag_error_detail::test_create_invalid_firmware_image[AAAAAAAA-1111-4222-8333-444444444444]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_module_tag_error_detail::test_create_invalid_firmware_image[not-a-uuid]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_module_tag_error_detail::test_get_flash_nonexistent_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_module_tag_error_detail::test_flash_bad_image_format[invalid-format]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_module_tag_error_detail::test_flash_bad_image_format[uppercase-uuid]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_module_tag_error_detail::test_flash_bad_image_unknown",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_module_tag_error_detail::test_flash_invalid_image_precedes_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_module_tag_error_detail::test_flash_requires_stored_image",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_module_tag_error_detail::test_flash_unknown_image_rejected_consistently",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_module_tag_error_detail::test_tag_create_requires_module",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_module_tag_error_detail::test_tag_get_delete_nonexistent[get]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_module_tag_error_detail::test_tag_get_delete_nonexistent[delete]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_module_tag_error_detail::test_tag_delete_removes_from_get_and_list",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_create_rejects_bad_name_with_spec_message[payload0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_create_rejects_bad_requirement_sets_with_spec_message[payload0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_create_collects_both_spec_messages",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round3_spec_wording::test_create_unknown_unit_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round3_spec_wording::test_create_invalid_firmware_image[AAAAAAAA-1111-4222-8333-444444444444]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round3_spec_wording::test_create_invalid_firmware_image[not-a-uuid]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round3_spec_wording::test_get_flash_nonexistent_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round3_spec_wording::test_flash_bad_image_format[invalid-format]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round3_spec_wording::test_flash_bad_image_format[uppercase-uuid]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round3_spec_wording::test_flash_bad_image_unknown",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round3_spec_wording::test_flash_invalid_image_precedes_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round3_spec_wording::test_flash_requires_stored_image",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round3_spec_wording::test_flash_unknown_image_rejected_consistently",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round3_spec_wording::test_tag_create_requires_module",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round3_spec_wording::test_tag_get_delete_nonexistent[get]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round3_spec_wording::test_tag_get_delete_nonexistent[delete]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round3_spec_wording::test_tag_delete_removes_from_get_and_list",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_revision::test_version_returns_supported_range",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"usage: forge.py --data-dir <path> {blueprint {create,list...ivate} | module {create,list,get,flash} | tag {create,list,get,delete} | ledger {capabilities}} [args]\"}\n  ', stderr='')\nassert 1 == 0\n +  where 1 = Result(code=1,",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_version_has_no_revision_field_even_with_flag",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"usage: forge.py --data-dir <path> {blueprint {create,list...ivate} | module {create,list,get,flash} | tag {create,list,get,delete} | ledger {capabilities}} [args]\"}\n  ', stderr='')\nassert 1 == 0\n +  where 1 = Result(code=1,",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_default_revision_is_1_0",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=0, stdout='[]\n  ', stderr='')\nassert False\n +  where False = isinstance([], dict)\n +    where [] = Result(code=0, stdout='[]\\n', stderr='').raw",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_revision_negotiated_and_normalized[1.0-1.0]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n  ', stderr='')\nassert 1 == 0\n +  where 1 = Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\\n', stderr='').code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_revision_negotiated_and_normalized[1.1-1.1]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n  ', stderr='')\nassert 1 == 0\n +  where 1 = Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\\n', stderr='').code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_revision_negotiated_and_normalized[1.2-1.2]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n  ', stderr='')\nassert 1 == 0\n +  where 1 = Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\\n', stderr='').code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_revision_negotiated_and_normalized[latest-1.2]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n  ', stderr='')\nassert 1 == 0\n +  where 1 = Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\\n', stderr='').code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_revision_negotiated_and_normalized[01.002-1.2]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n  ', stderr='')\nassert 1 == 0\n +  where 1 = Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\\n', stderr='').code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_revision_negotiated_and_normalized[1.00-1.0]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n  ', stderr='')\nassert 1 == 0\n +  where 1 = Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\\n', stderr='').code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_revision_negotiated_and_normalized[001.1-1.1]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n  ', stderr='')\nassert 1 == 0\n +  where 1 = Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\\n', stderr='').code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_unparseable_revision_is_parse_error[abc]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n  ', stderr='')\nassert 'validation_error' == 'parse_error'\n  \n  - parse_error\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_unparseable_revision_is_parse_error[1]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n  ', stderr='')\nassert 'validation_error' == 'parse_error'\n  \n  - parse_error\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_unparseable_revision_is_parse_error[1.]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n  ', stderr='')\nassert 'validation_error' == 'parse_error'\n  \n  - parse_error\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_unparseable_revision_is_parse_error[.1]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n  ', stderr='')\nassert 'validation_error' == 'parse_error'\n  \n  - parse_error\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_unparseable_revision_is_parse_error[-1.0]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n  ', stderr='')\nassert 'validation_error' == 'parse_error'\n  \n  - parse_error\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_unparseable_revision_is_parse_error[1.-1]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n  ', stderr='')\nassert 'validation_error' == 'parse_error'\n  \n  - parse_error\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_unparseable_revision_is_parse_error[1.2.3]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n  ', stderr='')\nassert 'validation_error' == 'parse_error'\n  \n  - parse_error\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_unparseable_revision_is_parse_error[1.x]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n  ', stderr='')\nassert 'validation_error' == 'parse_error'\n  \n  - parse_error\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_unparseable_revision_is_parse_error[x.1]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n  ', stderr='')\nassert 'validation_error' == 'parse_error'\n  \n  - parse_error\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_unparseable_revision_is_parse_error[]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n  ', stderr='')\nassert 'validation_error' == 'parse_error'\n  \n  - parse_error\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_unparseable_revision_is_parse_error[one.two]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n  ', stderr='')\nassert 'validation_error' == 'parse_error'\n  \n  - parse_error\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_unparseable_revision_is_parse_error[1,2]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n  ', stderr='')\nassert 'validation_error' == 'parse_error'\n  \n  - parse_error\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_out_of_range_revision_is_unsupported[2.0]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n  ', stderr='')\nassert 'validation_error' == 'unsupported_revision'\n  \n  - unsupported_revision\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_out_of_range_revision_is_unsupported[1.3]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n  ', stderr='')\nassert 'validation_error' == 'unsupported_revision'\n  \n  - unsupported_revision\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_out_of_range_revision_is_unsupported[0.9]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n  ', stderr='')\nassert 'validation_error' == 'unsupported_revision'\n  \n  - unsupported_revision\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_out_of_range_revision_is_unsupported[0.0]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n  ', stderr='')\nassert 'validation_error' == 'unsupported_revision'\n  \n  - unsupported_revision\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_out_of_range_revision_is_unsupported[1.10]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n  ', stderr='')\nassert 'validation_error' == 'unsupported_revision'\n  \n  - unsupported_revision\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_out_of_range_revision_is_unsupported[3.1]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n  ', stderr='')\nassert 'validation_error' == 'unsupported_revision'\n  \n  - unsupported_revision\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_out_of_range_revision_is_unsupported[01.003]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n  ', stderr='')\nassert 'validation_error' == 'unsupported_revision'\n  \n  - unsupported_revision\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_revision_flag_without_value_is_parse_error",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n  ', stderr='')\nassert 'validation_error' == 'parse_error'\n  \n  - parse_error\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_unsupported_revision_does_not_mutate",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"create takes no arguments\"}\n  ', stderr='')\nassert 'validation_error' == 'unsupported_revision'\n  \n  - unsupported_revision\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_single_resource_includes_revision",
+        "kind": "behavioral",
+        "message": "KeyError: 'revision'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_blueprint_list_envelope",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\n  ', stderr='')\nassert 1 == 0\n +  where 1 = Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"list takes no arguments\"}\\n', stderr='').code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_allocation_create_and_list_envelope",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"allocation create takes no arguments\"}\n  ', stderr='')\nassert 1 == 0\n +  where 1 = Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"allocation create takes no arguments\"}\\n', stderr='').code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_unit_module_tag_ledger_list_envelopes",
+        "kind": "behavioral",
+        "message": "KeyError: 'revision'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_empty_collections_use_envelope",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=0, stdout='[]\n  ', stderr='')\nassert False\n +  where False = isinstance([], dict)\n +    where [] = Result(code=0, stdout='[]\\n', stderr='').raw",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_action_responses_include_revision",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"usage: blueprint delete <uuid> | blueprint delete --names <n1,n2,...>\"}\n  ', stderr='')\nassert 1 == 0\n +  where 1 = Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"usage: blueprint delete <uuid> | blueprint del",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_regular_errors_include_negotiated_revision",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"usage: blueprint get <uuid>\"}\n  ', stderr='')\nassert 'validation_error' == 'not_found'\n  \n  - not_found\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_get_by_name_at_1_2",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"usage: blueprint get <uuid>\"}\n  ', stderr='')\nassert 1 == 0\n +  where 1 = Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"usage: blueprint get <uuid>\"}\\n', stderr='').code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_get_by_name_latest",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"usage: blueprint get <uuid>\"}\n  ', stderr='')\nassert 1 == 0\n +  where 1 = Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"usage: blueprint get <uuid>\"}\\n', stderr='').code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_get_by_name_missing_at_1_2_is_not_found",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"usage: blueprint get <uuid>\"}\n  ', stderr='')\nassert 'validation_error' == 'not_found'\n  \n  - not_found\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_get_by_name_below_1_2_is_revision_too_low[None-1.0]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"not_found\",\"detail\":\"blueprint \\'alpha\\' not found\"}\n  ', stderr='')\nassert 'not_found' == 'revision_too_low'\n  \n  - revision_too_low\n  + not_found",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_get_by_name_below_1_2_is_revision_too_low[1.0-1.0]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"usage: blueprint get <uuid>\"}\n  ', stderr='')\nassert 'validation_error' == 'revision_too_low'\n  \n  - revision_too_low\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_get_by_name_below_1_2_is_revision_too_low[1.1-1.1]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"usage: blueprint get <uuid>\"}\n  ', stderr='')\nassert 'validation_error' == 'revision_too_low'\n  \n  - revision_too_low\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_get_by_name_below_1_2_too_low_even_if_name_missing",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"usage: blueprint get <uuid>\"}\n  ', stderr='')\nassert 'validation_error' == 'revision_too_low'\n  \n  - revision_too_low\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_uppercase_uuid_is_treated_as_name",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"usage: blueprint get <uuid>\"}\n  ', stderr='')\nassert 'validation_error' == 'revision_too_low'\n  \n  - revision_too_low\n  + validation_error",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_get_by_uuid_works_at_any_revision[1.0]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"usage: blueprint get <uuid>\"}\n  ', stderr='')\nassert 1 == 0\n +  where 1 = Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"usage: blueprint get <uuid>\"}\\n', stderr='').code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_get_by_uuid_works_at_any_revision[1.1]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"usage: blueprint get <uuid>\"}\n  ', stderr='')\nassert 1 == 0\n +  where 1 = Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"usage: blueprint get <uuid>\"}\\n', stderr='').code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_get_by_uuid_works_at_any_revision[1.2]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"usage: blueprint get <uuid>\"}\n  ', stderr='')\nassert 1 == 0\n +  where 1 = Result(code=1, stdout='{\"error\":\"validation_error\",\"detail\":\"usage: blueprint get <uuid>\"}\\n', stderr='').code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_get_missing_uuid_at_1_0_is_not_found",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=1, stdout='{\"error\":\"not_found\",\"detail\":\"blueprint \\'00000000-0000-4000-8000-000000000000\\' not found\"}\n  ', stderr='')\nassert None == '1.0'\n +  where None = <built-in method get of dict object at 0x109390040>('revision')\n +    where <built-in method get of dict object a",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_tenant_id_below_1_1_is_revision_too_low[None]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=0, stdout='[{\"uuid\":\"78815464-68ab-4ea0-bb1a-8249bec29f1d\",\"blueprint_name\":\"a\",\"requirement_set_index\":0,\"binding_status\":\"unbound\",\"assignment_id\":null,\"created_at\":\"2026-11-20T15:13:12Z\"}]\n  ', stderr='')\nassert False\n +  where False = isinstance([{'assignment_id': Non",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_tenant_id_below_1_1_is_revision_too_low[1.0]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=0, stdout='[{\"uuid\":\"e0a9c2d0-e4c1-4076-9787-093750c678bc\",\"blueprint_name\":\"a\",\"requirement_set_index\":0,\"binding_status\":\"unbound\",\"assignment_id\":null,\"created_at\":\"2026-11-20T15:13:12Z\"}]\n  ', stderr='')\nassert False\n +  where False = isinstance([{'assignment_id': Non",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_tenant_id_stored_and_visible[1.1]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=0, stdout='[{\"uuid\":\"d81ceab8-cbc2-40aa-9b38-ec79265ecfd5\",\"blueprint_name\":\"a\",\"requirement_set_index\":0,\"binding_status\":\"unbound\",\"assignment_id\":null,\"created_at\":\"2026-11-20T15:13:12Z\"}]\n  ', stderr='')\nassert False\n +  where False = isinstance([{'assignment_id': Non",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_tenant_id_stored_and_visible[1.2]",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=0, stdout='[{\"uuid\":\"8f1a0432-a76d-4d53-a5e5-e6797be6331f\",\"blueprint_name\":\"a\",\"requirement_set_index\":0,\"binding_status\":\"unbound\",\"assignment_id\":null,\"created_at\":\"2026-11-20T15:13:13Z\"}]\n  ', stderr='')\nassert False\n +  where False = isinstance([{'assignment_id': Non",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_tenant_id_applied_to_each_affected_allocation",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=0, stdout='[{\"uuid\":\"b906f6e2-57d9-4e2c-8c0b-293715b2f568\",\"blueprint_name\":\"a\",\"requirement_set_index\":0,...ement_set_index\":0,\"binding_status\":\"unbound\",\"assignment_id\":null,\"created_at\":\"2026-11-20T15:13:13Z\"}]\n  ', stderr='')\nassert False\n +  where False = isinstance(",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_tenant_id_hidden_below_1_1",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=0, stdout='[{\"uuid\":\"ac20dffb-93ed-4f89-a9f3-33465d4fc95b\",\"blueprint_name\":\"a\",\"requirement_set_index\":0,\"binding_status\":\"unbound\",\"assignment_id\":null,\"created_at\":\"2026-11-20T15:13:13Z\"}]\n  ', stderr='')\nassert False\n +  where False = isinstance([{'assignment_id': Non",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_tenant_id_null_when_unset",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=0, stdout='[{\"uuid\":\"26f5038c-3180-4a69-b97c-95646460d7b8\",\"blueprint_name\":\"a\",\"requirement_set_index\":0,\"binding_status\":\"unbound\",\"assignment_id\":null,\"created_at\":\"2026-11-20T15:13:13Z\"}]\n  ', stderr='')\nassert False\n +  where False = isinstance([{'assignment_id': Non",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_revision::test_bind_without_tenant_id_at_1_0_still_works",
+        "kind": "behavioral",
+        "message": "AssertionError: Result(code=0, stdout='[{\"uuid\":\"f5f99052-ac32-4e4b-b2b5-ab0b60efc236\",\"blueprint_name\":\"a\",\"requirement_set_index\":0,\"binding_status\":\"unbound\",\"assignment_id\":null,\"created_at\":\"2026-11-20T15:13:13Z\"}]\n  ', stderr='')\nassert False\n +  where False = isinstance([{'assignment_id': Non",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_unit::test_create_returns_full_record",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_create_capacity_zero_allowed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_create_without_parent_is_top_level",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_create_child_with_parent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_create_grandchild",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_create_uuids_unique",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_create_nonexistent_parent_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_create_nonexistent_parent_not_found_arbitrary_string",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_create_validation_error[overrides0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_create_validation_error[overrides1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_create_validation_error[overrides2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_create_validation_error[overrides3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_create_validation_error[overrides4]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_create_validation_error[overrides5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_create_validation_error[overrides6]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_create_validation_error[overrides7]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_create_validation_error[overrides8]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_create_validation_error[overrides9]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_create_validation_error[overrides10]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_create_validation_error[overrides11]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_create_validation_error[overrides12]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_create_validation_error[overrides13]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_create_validation_error[overrides14]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_create_validation_error[overrides15]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_create_validation_error[overrides16]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_create_validation_error[overrides17]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_create_validation_error[overrides18]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_create_validation_error[overrides19]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_create_validation_error[overrides20]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_create_validation_error[overrides21]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_create_validation_error[overrides22]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_create_validation_error[overrides23]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_create_validation_error[overrides24]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_create_validation_reports_all_fields",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_create_validation_beats_not_found_parent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_create_non_object_and_malformed_json",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_get_returns_unit",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_get_child_does_not_embed_parent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_get_nonexistent_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_units_persist_across_invocations_and_do_not_mix_with_blueprints",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_list_empty",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_list_includes_all_hierarchy_levels",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_list_ordering_host_then_category",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_list_ordering_tiebreak_created_at_then_uuid",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_list_ordering_is_lexicographic_case_sensitive",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_list_filter_category",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_list_filter_manufacturer",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_list_filter_host",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_list_named_filters_conjunctive",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_list_no_match_returns_empty",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_list_filtered_results_sorted",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_generic_filter_string_field",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_generic_filter_uuid",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_generic_filter_integer_field",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_generic_filter_null_field",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_generic_filter_parent_uuid_children",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_generic_filter_multiple_conjunctive",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_generic_and_named_filters_compose",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_generic_filter_splits_on_first_equals",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_generic_filter_empty_value_matches_nothing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_generic_filter_nonexistent_field",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_generic_filter_array_field_not_filterable",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_generic_filter_missing_equals_validation_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_generic_filter_missing_equals_among_valid",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit::test_generic_filter_missing_equals_on_empty_store",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit_transitions::test_create_without_capabilities_defaults",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit_transitions::test_create_with_capabilities_sorted",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit_transitions::test_create_empty_capabilities",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit_transitions::test_capabilities_present_in_get_and_list",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit_transitions::test_create_invalid_capabilities_validation_error[string]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit_transitions::test_create_invalid_capabilities_validation_error[int]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit_transitions::test_create_invalid_capabilities_validation_error[object]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit_transitions::test_create_invalid_capabilities_validation_error[int-item]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit_transitions::test_create_invalid_capabilities_validation_error[mixed]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit_transitions::test_create_invalid_capabilities_validation_error[null-item]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit_transitions::test_create_invalid_capabilities_validation_error[nested]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit_transitions::test_create_invalid_capabilities_validation_error[bool]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit_transitions::test_create_invalid_capabilities_validation_error[null]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit_transitions::test_deactivate_returns_updated_unit",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit_transitions::test_deactivate_persists",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit_transitions::test_deactivate_capacity_zero",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit_transitions::test_deactivate_only_affects_target",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit_transitions::test_deactivate_inactive_is_invalid_transition",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit_transitions::test_deactivate_missing_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit_transitions::test_deactivate_missing_on_empty_store_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit_transitions::test_activate_active_is_invalid_transition",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit_transitions::test_activate_after_deactivate",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit_transitions::test_activate_missing_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit_transitions::test_round_trip_multiple_times",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit_transitions::test_list_filter_by_status_after_transition",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit_transitions::test_ledger_empty_store",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit_transitions::test_ledger_units_without_capabilities",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit_transitions::test_ledger_union_unique",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit_transitions::test_ledger_deactivate_removes_capabilities",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit_transitions::test_ledger_shared_capability_kept_while_any_active",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit_transitions::test_ledger_activate_restores_capabilities",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit_transitions::test_ledger_unchanged_by_failed_transitions",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_unit_transitions::test_ledger_unchanged_by_invalid_create",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/conftest.py",
+      "tests/acceptance/test_blueprint.py",
+      "tests/acceptance/test_revision.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 331,
+    "existing_tests": 331,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 58,
+    "new_passed": 0,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_revision::test_action_responses_include_revision",
+      "test_revision::test_allocation_create_and_list_envelope",
+      "test_revision::test_bind_without_tenant_id_at_1_0_still_works",
+      "test_revision::test_blueprint_list_envelope",
+      "test_revision::test_default_revision_is_1_0",
+      "test_revision::test_empty_collections_use_envelope",
+      "test_revision::test_get_by_name_at_1_2",
+      "test_revision::test_get_by_name_below_1_2_is_revision_too_low[1.0-1.0]",
+      "test_revision::test_get_by_name_below_1_2_is_revision_too_low[1.1-1.1]",
+      "test_revision::test_get_by_name_below_1_2_is_revision_too_low[None-1.0]",
+      "test_revision::test_get_by_name_below_1_2_too_low_even_if_name_missing",
+      "test_revision::test_get_by_name_latest",
+      "test_revision::test_get_by_name_missing_at_1_2_is_not_found",
+      "test_revision::test_get_by_uuid_works_at_any_revision[1.0]",
+      "test_revision::test_get_by_uuid_works_at_any_revision[1.1]",
+      "test_revision::test_get_by_uuid_works_at_any_revision[1.2]",
+      "test_revision::test_get_missing_uuid_at_1_0_is_not_found",
+      "test_revision::test_out_of_range_revision_is_unsupported[0.0]",
+      "test_revision::test_out_of_range_revision_is_unsupported[0.9]",
+      "test_revision::test_out_of_range_revision_is_unsupported[01.003]",
+      "test_revision::test_out_of_range_revision_is_unsupported[1.10]",
+      "test_revision::test_out_of_range_revision_is_unsupported[1.3]",
+      "test_revision::test_out_of_range_revision_is_unsupported[2.0]",
+      "test_revision::test_out_of_range_revision_is_unsupported[3.1]",
+      "test_revision::test_regular_errors_include_negotiated_revision",
+      "test_revision::test_revision_flag_without_value_is_parse_error",
+      "test_revision::test_revision_negotiated_and_normalized[001.1-1.1]",
+      "test_revision::test_revision_negotiated_and_normalized[01.002-1.2]",
+      "test_revision::test_revision_negotiated_and_normalized[1.0-1.0]",
+      "test_revision::test_revision_negotiated_and_normalized[1.00-1.0]",
+      "test_revision::test_revision_negotiated_and_normalized[1.1-1.1]",
+      "test_revision::test_revision_negotiated_and_normalized[1.2-1.2]",
+      "test_revision::test_revision_negotiated_and_normalized[latest-1.2]",
+      "test_revision::test_single_resource_includes_revision",
+      "test_revision::test_tenant_id_applied_to_each_affected_allocation",
+      "test_revision::test_tenant_id_below_1_1_is_revision_too_low[1.0]",
+      "test_revision::test_tenant_id_below_1_1_is_revision_too_low[None]",
+      "test_revision::test_tenant_id_hidden_below_1_1",
+      "test_revision::test_tenant_id_null_when_unset",
+      "test_revision::test_tenant_id_stored_and_visible[1.1]",
+      "test_revision::test_tenant_id_stored_and_visible[1.2]",
+      "test_revision::test_unit_module_tag_ledger_list_envelopes",
+      "test_revision::test_unparseable_revision_is_parse_error[-1.0]",
+      "test_revision::test_unparseable_revision_is_parse_error[.1]",
+      "test_revision::test_unparseable_revision_is_parse_error[1,2]",
+      "test_revision::test_unparseable_revision_is_parse_error[1.-1]",
+      "test_revision::test_unparseable_revision_is_parse_error[1.2.3]",
+      "test_revision::test_unparseable_revision_is_parse_error[1.]",
+      "test_revision::test_unparseable_revision_is_parse_error[1.x]",
+      "test_revision::test_unparseable_revision_is_parse_error[1]",
+      "test_revision::test_unparseable_revision_is_parse_error[]",
+      "test_revision::test_unparseable_revision_is_parse_error[abc]",
+      "test_revision::test_unparseable_revision_is_parse_error[one.two]",
+      "test_revision::test_unparseable_revision_is_parse_error[x.1]",
+      "test_revision::test_unsupported_revision_does_not_mutate",
+      "test_revision::test_uppercase_uuid_is_treated_as_name",
+      "test_revision::test_version_has_no_revision_field_even_with_flag",
+      "test_revision::test_version_returns_supported_range"
+    ],
+    "new_tests": 58,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

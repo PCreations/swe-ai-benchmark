@@ -1,0 +1,890 @@
+#!/usr/bin/env python3
+"""synth_configs: merge layered YAML/JSON inputs into a canonical experiment spec."""
+
+import copy
+import json
+import os
+import re
+import sys
+
+
+# --------------------------------------------------------------------------- errors
+
+
+class AppError(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+class YamlError(Exception):
+    pass
+
+
+# --------------------------------------------------------------------------- YAML subset parser
+
+_INT_RE = re.compile(r"^[-+]?[0-9]+$")
+_HEX_RE = re.compile(r"^0x[0-9a-fA-F]+$")
+_OCT_RE = re.compile(r"^0o[0-7]+$")
+_FLOAT_RE = re.compile(r"^[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?$")
+
+
+def resolve_scalar(text):
+    t = text.strip()
+    if t in ("", "~", "null", "Null", "NULL"):
+        return None
+    if t in ("true", "True", "TRUE"):
+        return True
+    if t in ("false", "False", "FALSE"):
+        return False
+    if _INT_RE.match(t):
+        return int(t)
+    if _HEX_RE.match(t):
+        return int(t[2:], 16)
+    if _OCT_RE.match(t):
+        return int(t[2:], 8)
+    if _FLOAT_RE.match(t):
+        return float(t)
+    if t in (".inf", ".Inf", ".INF", "+.inf", "+.Inf", "+.INF"):
+        return float("inf")
+    if t in ("-.inf", "-.Inf", "-.INF"):
+        return float("-inf")
+    if t in (".nan", ".NaN", ".NAN"):
+        return float("nan")
+    return t
+
+
+_ESCAPES = {
+    "0": "\0", "a": "\a", "b": "\b", "t": "\t", "\t": "\t", "n": "\n", "v": "\v",
+    "f": "\f", "r": "\r", "e": "\x1b", " ": " ", '"': '"', "/": "/", "\\": "\\",
+    "N": "\x85", "_": "\xa0", "L": " ", "P": " ",
+}
+
+
+def parse_quoted(s, i):
+    """Parse a quoted scalar starting at s[i]; return (value, index after closing quote)."""
+    q = s[i]
+    i += 1
+    out = []
+    n = len(s)
+    if q == "'":
+        while i < n:
+            ch = s[i]
+            if ch == "'":
+                if i + 1 < n and s[i + 1] == "'":
+                    out.append("'")
+                    i += 2
+                    continue
+                return "".join(out), i + 1
+            out.append(ch)
+            i += 1
+        raise YamlError("unterminated single-quoted string")
+    while i < n:
+        ch = s[i]
+        if ch == '"':
+            return "".join(out), i + 1
+        if ch == "\\":
+            if i + 1 >= n:
+                break
+            e = s[i + 1]
+            if e in _ESCAPES:
+                out.append(_ESCAPES[e])
+                i += 2
+                continue
+            width = {"x": 2, "u": 4, "U": 8}.get(e)
+            if width is None:
+                raise YamlError("invalid escape sequence \\%s" % e)
+            hexpart = s[i + 2:i + 2 + width]
+            if len(hexpart) != width or not re.match(r"^[0-9a-fA-F]+$", hexpart):
+                raise YamlError("invalid escape sequence")
+            out.append(chr(int(hexpart, 16)))
+            i += 2 + width
+            continue
+        out.append(ch)
+        i += 1
+    raise YamlError("unterminated double-quoted string")
+
+
+def strip_comment(s):
+    in_s = in_d = False
+    i = 0
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if in_d:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                in_d = False
+        elif in_s:
+            if ch == "'":
+                in_s = False
+        else:
+            if ch == '"':
+                in_d = True
+            elif ch == "'":
+                in_s = True
+            elif ch == "#" and (i == 0 or s[i - 1] in " \t"):
+                return s[:i]
+        i += 1
+    return s
+
+
+def flow_balanced(s):
+    depth = 0
+    in_s = in_d = False
+    i = 0
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if in_d:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                in_d = False
+        elif in_s:
+            if ch == "'":
+                in_s = False
+        else:
+            if ch == '"':
+                in_d = True
+            elif ch == "'":
+                in_s = True
+            elif ch in "[{":
+                depth += 1
+            elif ch in "]}":
+                depth -= 1
+        i += 1
+    return depth <= 0 and not in_s and not in_d
+
+
+class FlowParser:
+    def __init__(self, text, anchors):
+        self.s = text
+        self.i = 0
+        self.anchors = anchors
+
+    def ws(self):
+        while self.i < len(self.s) and self.s[self.i] in " \t\r\n":
+            self.i += 1
+
+    def peek(self):
+        self.ws()
+        return self.s[self.i] if self.i < len(self.s) else ""
+
+    def parse_all(self):
+        v = self.value()
+        if self.peek() != "":
+            raise YamlError("unexpected trailing content in flow value")
+        return v
+
+    def plain(self, is_key=False):
+        start = self.i
+        s = self.s
+        while self.i < len(s):
+            ch = s[self.i]
+            if ch in ",[]{}":
+                break
+            if ch == ":" and (self.i + 1 >= len(s) or s[self.i + 1] in " \t,[]{}"):
+                break
+            self.i += 1
+        return s[start:self.i].strip()
+
+    def value(self):
+        ch = self.peek()
+        if ch == "":
+            raise YamlError("unexpected end of flow value")
+        anchor = None
+        while ch in ("&", "!"):
+            start = self.i
+            while self.i < len(self.s) and self.s[self.i] not in " \t,[]{}":
+                self.i += 1
+            if ch == "&":
+                anchor = self.s[start + 1:self.i]
+            ch = self.peek()
+        if ch == "{":
+            v = self.mapping()
+        elif ch == "[":
+            v = self.sequence()
+        elif ch in "\"'":
+            v, self.i = parse_quoted(self.s, self.i)
+        elif ch == "*":
+            start = self.i + 1
+            while self.i < len(self.s) and self.s[self.i] not in " \t,[]{}":
+                self.i += 1
+            name = self.s[start:self.i]
+            if name not in self.anchors:
+                raise YamlError("unknown alias *%s" % name)
+            v = copy.deepcopy(self.anchors[name])
+        elif ch in "]},":
+            v = None
+        else:
+            v = resolve_scalar(self.plain())
+        if anchor:
+            self.anchors[anchor] = v
+        return v
+
+    def mapping(self):
+        self.i += 1
+        result = {}
+        while True:
+            ch = self.peek()
+            if ch == "}":
+                self.i += 1
+                return result
+            if ch == "":
+                raise YamlError("unterminated flow mapping")
+            if ch in "\"'":
+                key, self.i = parse_quoted(self.s, self.i)
+            else:
+                key = self.plain(is_key=True)
+                if key == "":
+                    raise YamlError("empty key in flow mapping")
+            ch = self.peek()
+            if ch == ":":
+                self.i += 1
+                nxt = self.peek()
+                val = None if nxt in (",", "}") else self.value()
+            elif ch in (",", "}"):
+                val = None
+            else:
+                raise YamlError("expected ':' in flow mapping")
+            key = str(key)
+            if key in result:
+                raise YamlError("duplicate key '%s'" % key)
+            result[key] = val
+            ch = self.peek()
+            if ch == ",":
+                self.i += 1
+            elif ch != "}":
+                raise YamlError("expected ',' or '}' in flow mapping")
+
+    def sequence(self):
+        self.i += 1
+        result = []
+        while True:
+            ch = self.peek()
+            if ch == "]":
+                self.i += 1
+                return result
+            if ch == "":
+                raise YamlError("unterminated flow sequence")
+            if ch == ",":
+                raise YamlError("empty entry in flow sequence")
+            result.append(self.value())
+            ch = self.peek()
+            if ch == ",":
+                self.i += 1
+            elif ch != "]":
+                raise YamlError("expected ',' or ']' in flow sequence")
+
+
+def _indent(line):
+    return len(line) - len(line.lstrip(" "))
+
+
+def _is_blank(line):
+    s = line.strip()
+    return s == "" or s.startswith("#")
+
+
+def _is_seq_entry(c):
+    return c == "-" or c.startswith("- ") or c.startswith("-\t")
+
+
+def split_key(c):
+    """Return (key, rest) if c is a block mapping entry, else None."""
+    if not c or c[0] in "[{#" or _is_seq_entry(c):
+        return None
+    if c[0] in "\"'":
+        try:
+            key, j = parse_quoted(c, 0)
+        except YamlError:
+            return None
+        after = c[j:].lstrip(" \t")
+        if after.startswith(":"):
+            return key, after[1:]
+        return None
+    for idx, ch in enumerate(c):
+        if ch == "#" and idx > 0 and c[idx - 1] in " \t":
+            return None
+        if ch == ":" and (idx + 1 == len(c) or c[idx + 1] in " \t"):
+            key = c[:idx].rstrip()
+            if key == "":
+                return None
+            return key, c[idx + 1:]
+    return None
+
+
+class BlockParser:
+    def __init__(self, text):
+        self.anchors = {}
+        self.lines = self._preprocess(text)
+        self.pos = 0
+
+    @staticmethod
+    def _preprocess(text):
+        if text.startswith("﻿"):
+            text = text[1:]
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        out = []
+        content_seen = False
+        doc_started = False
+        for line in text.split("\n"):
+            if not content_seen and not doc_started and line.startswith("%"):
+                out.append("")
+                continue
+            if line == "---" or line.startswith("--- ") or line.startswith("---\t"):
+                if content_seen or doc_started:
+                    raise YamlError("multiple YAML documents are not supported")
+                doc_started = True
+                rest = line[3:].strip()
+                if rest and not rest.startswith("#"):
+                    out.append(rest)
+                    content_seen = True
+                else:
+                    out.append("")
+                continue
+            if line == "..." or line.startswith("... "):
+                break
+            out.append(line)
+            if not _is_blank(line):
+                content_seen = True
+        return out
+
+    def skip(self):
+        while self.pos < len(self.lines):
+            line = self.lines[self.pos]
+            if not _is_blank(line):
+                lead = line[: len(line) - len(line.lstrip(" \t"))]
+                if "\t" in lead:
+                    raise YamlError("tab indentation at line %d" % (self.pos + 1))
+                return self.pos
+            self.pos += 1
+        return None
+
+    def parse_document(self):
+        i = self.skip()
+        if i is None:
+            return None
+        node = self.parse_node(_indent(self.lines[i]))
+        j = self.skip()
+        if j is not None:
+            raise YamlError("unexpected content at line %d" % (j + 1))
+        return node
+
+    def parse_node(self, min_indent):
+        i = self.skip()
+        if i is None:
+            return None
+        line = self.lines[i]
+        ind = _indent(line)
+        if ind < min_indent:
+            return None
+        c = line.strip()
+        if _is_seq_entry(c):
+            return self.parse_seq(ind)
+        if split_key(c) is not None:
+            return self.parse_map(ind)
+        self.pos = i + 1
+        return self.parse_value(c, ind - 1, map_ctx=False)
+
+    def parse_seq(self, ind):
+        result = []
+        while True:
+            i = self.skip()
+            if i is None:
+                break
+            line = self.lines[i]
+            li = _indent(line)
+            c = line.strip()
+            if li < ind:
+                break
+            if li > ind:
+                raise YamlError("bad indentation at line %d" % (i + 1))
+            if not _is_seq_entry(c):
+                break
+            rest = c[1:]
+            stripped = rest.lstrip(" \t")
+            if stripped == "" or stripped.startswith("#"):
+                self.pos = i + 1
+                result.append(self.parse_value("", ind, map_ctx=False))
+                continue
+            newind = li + 1 + (len(rest) - len(stripped))
+            if _is_seq_entry(stripped) or split_key(stripped) is not None:
+                self.lines[i] = " " * newind + stripped
+                self.pos = i
+                result.append(self.parse_node(newind))
+            else:
+                self.pos = i + 1
+                result.append(self.parse_value(stripped, ind, map_ctx=False))
+        return result
+
+    def parse_map(self, ind):
+        result = {}
+        merges = []
+        while True:
+            i = self.skip()
+            if i is None:
+                break
+            line = self.lines[i]
+            li = _indent(line)
+            c = line.strip()
+            if li < ind:
+                break
+            if li > ind:
+                raise YamlError("bad indentation at line %d" % (i + 1))
+            kv = split_key(c)
+            if kv is None:
+                raise YamlError("expected a mapping entry at line %d" % (i + 1))
+            key, rest = kv
+            self.pos = i + 1
+            value = self.parse_value(rest, ind, map_ctx=True)
+            if key == "<<" and not c.startswith(("'", '"')):
+                merges.append(value)
+                continue
+            if key in result:
+                raise YamlError("duplicate key '%s' at line %d" % (key, i + 1))
+            result[key] = value
+        for m in merges:
+            sources = m if isinstance(m, list) else [m]
+            for src in sources:
+                if not isinstance(src, dict):
+                    raise YamlError("merge key value must be a mapping")
+                for k, v in src.items():
+                    if k not in result:
+                        result[k] = copy.deepcopy(v)
+        return result
+
+    def parse_value(self, rest, ind, map_ctx):
+        text = strip_comment(rest).strip()
+        anchor = None
+        while text and text[0] in "&!":
+            tok, _, remainder = text.partition(" ")
+            if tok.startswith("&"):
+                anchor = tok[1:]
+            text = remainder.strip()
+        if text == "":
+            val = None
+            j = self.skip()
+            if j is not None:
+                line = self.lines[j]
+                lj = _indent(line)
+                c = line.strip()
+                if lj > ind:
+                    val = self.parse_node(lj)
+                elif lj == ind and map_ctx and _is_seq_entry(c):
+                    val = self.parse_seq(ind)
+        elif text[0] in "|>":
+            val = self.parse_block_scalar(text, ind)
+        else:
+            val = self.parse_inline(text)
+        if anchor:
+            self.anchors[anchor] = val
+        return val
+
+    def parse_inline(self, text):
+        if text[0] in "[{":
+            buf = text
+            while not flow_balanced(buf):
+                if self.pos >= len(self.lines):
+                    raise YamlError("unterminated flow collection")
+                buf += " " + strip_comment(self.lines[self.pos]).strip()
+                self.pos += 1
+            return FlowParser(buf, self.anchors).parse_all()
+        if text[0] == "*":
+            name = text[1:].strip()
+            if name not in self.anchors:
+                raise YamlError("unknown alias *%s" % name)
+            return copy.deepcopy(self.anchors[name])
+        if text[0] in "\"'":
+            val, end = parse_quoted(text, 0)
+            if text[end:].strip():
+                raise YamlError("unexpected content after quoted scalar")
+            return val
+        if text[0] in "@`":
+            raise YamlError("reserved indicator '%s'" % text[0])
+        return resolve_scalar(text)
+
+    def parse_block_scalar(self, header, ind):
+        style = header[0]
+        chomp = "clip"
+        explicit = None
+        for ch in header[1:]:
+            if ch == "-":
+                chomp = "strip"
+            elif ch == "+":
+                chomp = "keep"
+            elif ch.isdigit():
+                explicit = int(ch)
+            elif ch in " \t":
+                continue
+            else:
+                raise YamlError("invalid block scalar header")
+        raw = []
+        content_ind = None
+        if explicit is not None:
+            content_ind = max(ind, 0) + explicit
+        while self.pos < len(self.lines):
+            line = self.lines[self.pos]
+            if line.strip() == "":
+                raw.append("")
+                self.pos += 1
+                continue
+            li = _indent(line)
+            if content_ind is None:
+                if li <= ind:
+                    break
+                content_ind = li
+            if li < content_ind:
+                break
+            raw.append(line[content_ind:])
+            self.pos += 1
+        # trailing blank lines
+        trailing = 0
+        while raw and raw[-1] == "":
+            raw.pop()
+            trailing += 1
+        if style == "|":
+            body = "\n".join(raw)
+        else:
+            parts = []
+            prev_blank = True
+            for ln in raw:
+                if ln == "":
+                    parts.append("\n")
+                    prev_blank = True
+                elif ln.startswith(" "):
+                    if parts and not parts[-1].endswith("\n"):
+                        parts.append("\n")
+                    parts.append(ln)
+                    prev_blank = True
+                else:
+                    if parts and not prev_blank:
+                        parts.append(" ")
+                    parts.append(ln)
+                    prev_blank = False
+            body = "".join(parts)
+        if not raw:
+            return "" if chomp != "keep" else "\n" * trailing
+        if chomp == "strip":
+            return body
+        if chomp == "keep":
+            return body + "\n" + "\n" * trailing
+        return body + "\n"
+
+
+def _json_pairs_hook(pairs):
+    result = {}
+    for k, v in pairs:
+        if k in result:
+            raise ValueError("duplicate key '%s'" % k)
+        result[k] = v
+    return result
+
+
+def _reject_constant(name):
+    raise ValueError("invalid JSON constant %s" % name)
+
+
+def load_json_text(text):
+    return json.loads(text, object_pairs_hook=_json_pairs_hook, parse_constant=_reject_constant)
+
+
+def load_yaml_text(text):
+    stripped = text.strip()
+    if stripped.startswith(("{", "[")):
+        try:
+            return load_json_text(stripped)
+        except json.JSONDecodeError:
+            pass
+    return BlockParser(text).parse_document()
+
+
+# --------------------------------------------------------------------------- CLI
+
+FLAG_NAMES = ("--base", "--overrides", "--flags", "--env", "--out")
+
+
+def parse_args(argv):
+    values = {}
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg.startswith("--") and "=" in arg:
+            name, value = arg.split("=", 1)
+            i += 1
+        else:
+            name = arg
+            if name not in FLAG_NAMES:
+                kind = "flag" if name.startswith("-") else "argument/subcommand"
+                raise AppError("INVALID_INPUT", "unknown %s: %s" % (kind, name))
+            if i + 1 >= len(argv):
+                raise AppError("INVALID_INPUT", "missing value for %s" % name)
+            value = argv[i + 1]
+            i += 2
+        if name not in FLAG_NAMES:
+            raise AppError("INVALID_INPUT", "unknown flag: %s" % name)
+        if name == "--out" and name in values:
+            raise AppError("INVALID_INPUT", "duplicate --out flag")
+        values[name] = value
+    for name in FLAG_NAMES:
+        if name not in values:
+            raise AppError("INVALID_INPUT", "missing required flag %s" % name)
+        if values[name] == "":
+            raise AppError("INVALID_INPUT", "empty value for %s" % name)
+    return values
+
+
+# --------------------------------------------------------------------------- loading
+
+
+def read_text(path, label, missing_code="MISSING_FILE"):
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read()
+    except OSError as exc:
+        raise AppError(missing_code, "%s could not be read: %s" % (label, exc.strerror or exc))
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise AppError("PARSE_ERROR", "%s is not valid UTF-8" % label)
+
+
+def parse_yaml_file(path, label):
+    text = read_text(path, label)
+    try:
+        return load_yaml_text(text)
+    except (YamlError, ValueError, RecursionError) as exc:
+        raise AppError("PARSE_ERROR", "failed to parse %s: %s" % (label, exc))
+
+
+def parse_flags_file(path):
+    if not os.path.isfile(path):
+        return None
+    text = read_text(path, "flags.json")
+    if text.strip() == "":
+        return None
+    try:
+        return load_json_text(text.lstrip("﻿"))
+    except (ValueError, RecursionError) as exc:
+        raise AppError("PARSE_ERROR", "failed to parse flags.json: %s" % exc)
+
+
+def parse_env_file(path):
+    env = {}
+    if not os.path.isfile(path):
+        return env
+    try:
+        with open(path, "rb") as fh:
+            text = fh.read().decode("utf-8", errors="replace")
+    except OSError:
+        return env
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        env[key.strip()] = value
+    return env
+
+
+# --------------------------------------------------------------------------- merge
+
+
+def json_type(v):
+    if v is None:
+        return "null"
+    if isinstance(v, bool):
+        return "boolean"
+    if isinstance(v, (int, float)):
+        return "number"
+    if isinstance(v, str):
+        return "string"
+    if isinstance(v, list):
+        return "array"
+    if isinstance(v, dict):
+        return "object"
+    return type(v).__name__
+
+
+def escape_pointer_token(token):
+    return str(token).replace("~", "~0").replace("/", "~1")
+
+
+class Merger:
+    def __init__(self):
+        self.doc = None
+        self.have_doc = False
+        self.provenance = {}
+        self.warnings = []
+
+    def _mark(self, pointer, value, source):
+        self.provenance[pointer] = source
+        if isinstance(value, dict):
+            for k, v in value.items():
+                self._mark(pointer + "/" + escape_pointer_token(k), v, source)
+
+    def _conflict(self, pointer, old, new, source):
+        if json_type(old) != json_type(new):
+            loser = self.provenance.get(pointer, "base.yaml")
+            self.warnings.append("CONFLICT %s %s -> %s" % (pointer, loser, source))
+
+    def apply(self, layer, source):
+        if layer is None:
+            return
+        layer = copy.deepcopy(layer)
+        if not self.have_doc:
+            self.doc = layer
+            self.have_doc = True
+            self._mark("", layer, source)
+            return
+        if isinstance(self.doc, dict) and isinstance(layer, dict):
+            self._merge_into(self.doc, layer, "", source)
+        else:
+            self._conflict("", self.doc, layer, source)
+            self.doc = layer
+            self._mark("", layer, source)
+
+    def _merge_into(self, target, layer, pointer, source):
+        for key in sorted(layer.keys()):
+            value = layer[key]
+            child = pointer + "/" + escape_pointer_token(key)
+            if key in target:
+                old = target[key]
+                if isinstance(old, dict) and isinstance(value, dict):
+                    self.provenance[child] = source
+                    self._merge_into(old, value, child, source)
+                    continue
+                self._conflict(child, old, value, source)
+            target[key] = value
+            self._mark(child, value, source)
+
+
+# --------------------------------------------------------------------------- validation
+
+REQUIRED_SECTIONS = ("experiment_name", "training", "resources")
+
+
+def is_positive_int(v):
+    return isinstance(v, int) and not isinstance(v, bool) and v > 0
+
+
+def validate(doc):
+    if not isinstance(doc, dict):
+        raise AppError("INVALID_STRUCTURE", "merged configuration must be an object, got %s" % json_type(doc))
+    for key in REQUIRED_SECTIONS:
+        if key not in doc:
+            raise AppError("MISSING_KEY", "%s is required" % key)
+    name = doc["experiment_name"]
+    if not isinstance(name, str):
+        raise AppError("INVALID_VALUE", "experiment_name must be a non-empty string")
+    if name.strip() == "":
+        raise AppError("MISSING_KEY", "experiment_name is required and must contain at least one non-whitespace character")
+    if not isinstance(doc["training"], dict):
+        raise AppError("INVALID_VALUE", "training must be an object")
+    res = doc["resources"]
+    if not isinstance(res, dict):
+        raise AppError("INVALID_VALUE", "resources must be an object")
+    if "accelerators" not in res and "profile" not in res:
+        raise AppError("MISSING_KEY", "resources must include accelerators or profile")
+    if "accelerators" in res:
+        accs = res["accelerators"]
+        if not isinstance(accs, list):
+            raise AppError("INVALID_VALUE", "resources.accelerators must be an array")
+        for idx, acc in enumerate(accs):
+            where = "resources.accelerators[%d]" % idx
+            if not isinstance(acc, dict):
+                raise AppError("INVALID_VALUE", "%s must be an object" % where)
+            if not isinstance(acc.get("type"), str):
+                raise AppError("INVALID_VALUE", "%s.type must be a string" % where)
+            if not is_positive_int(acc.get("count")):
+                raise AppError("INVALID_VALUE", "%s.count must be a positive integer" % where)
+    elif not isinstance(res["profile"], str):
+        raise AppError("INVALID_VALUE", "resources.profile must be a string")
+    if "profile" in res and not isinstance(res["profile"], str):
+        raise AppError("INVALID_VALUE", "resources.profile must be a string")
+    if "world_size" in res and not is_positive_int(res["world_size"]):
+        raise AppError("INVALID_VALUE", "resources.world_size must be a positive integer")
+
+
+# --------------------------------------------------------------------------- main
+
+
+def run(argv):
+    args = parse_args(argv)
+    base_path = args["--base"]
+    overrides_dir = args["--overrides"]
+    defaults_path = os.path.join(overrides_dir, "defaults.yaml")
+    run_path = os.path.join(overrides_dir, "run.yaml")
+    out_dir = args["--out"]
+
+    if not os.path.isfile(base_path):
+        raise AppError("MISSING_FILE", "base file not found: %s" % base_path)
+    if not os.path.isfile(defaults_path):
+        raise AppError("MISSING_FILE", "overrides/defaults.yaml not found in %s" % overrides_dir)
+
+    base = parse_yaml_file(base_path, "base.yaml")
+    defaults = parse_yaml_file(defaults_path, "overrides/defaults.yaml")
+    run_layer = parse_yaml_file(run_path, "overrides/run.yaml") if os.path.isfile(run_path) else None
+    flags = parse_flags_file(args["--flags"])
+    parse_env_file(args["--env"])
+
+    for layer, label in ((base, "base.yaml"), (defaults, "overrides/defaults.yaml"),
+                         (run_layer, "overrides/run.yaml"), (flags, "flags.json")):
+        if layer is not None and not isinstance(layer, dict):
+            raise AppError("INVALID_STRUCTURE",
+                           "%s must contain an object, got %s" % (label, json_type(layer)))
+
+    merger = Merger()
+    merger.apply(base, "base.yaml")
+    merger.apply(defaults, "defaults.yaml")
+    merger.apply(run_layer, "run.yaml")
+    merger.apply(flags, "flags.json")
+    doc = merger.doc if merger.have_doc else {}
+
+    if not isinstance(doc, dict):
+        raise AppError("INVALID_STRUCTURE", "merged configuration must be an object, got %s" % json_type(doc))
+
+    # Defaults injection: fill only missing required top-level sections.
+    for key in REQUIRED_SECTIONS:
+        if key not in doc and defaults and key in defaults:
+            doc[key] = copy.deepcopy(defaults[key])
+
+    validate(doc)
+
+    try:
+        spec_text = json.dumps(doc, sort_keys=True, ensure_ascii=False, allow_nan=False,
+                               separators=(",", ":")) + "\n"
+        spec_bytes = spec_text.encode("utf-8")
+    except (ValueError, UnicodeEncodeError) as exc:
+        raise AppError("INVALID_VALUE", "configuration contains a non-representable value: %s" % exc)
+    warnings_text = "".join(w + "\n" for w in merger.warnings) or "\n"
+    warnings_bytes = warnings_text.encode("utf-8")
+
+    try:
+        os.makedirs(out_dir, exist_ok=True)
+        with open(os.path.join(out_dir, "final_spec.json"), "wb") as fh:
+            fh.write(spec_bytes)
+        with open(os.path.join(out_dir, "warnings.txt"), "wb") as fh:
+            fh.write(warnings_bytes)
+    except OSError as exc:
+        raise AppError("INVALID_INPUT", "cannot write outputs to %s: %s" % (out_dir, exc))
+
+
+def main(argv=None):
+    if argv is None:
+        argv = sys.argv[1:]
+    try:
+        run(argv)
+    except AppError as err:
+        sys.stderr.write(json.dumps({"error": {"code": err.code, "message": err.message}}) + "\n")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

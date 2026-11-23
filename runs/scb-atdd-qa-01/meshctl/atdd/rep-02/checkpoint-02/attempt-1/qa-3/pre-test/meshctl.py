@@ -1,0 +1,546 @@
+"""meshctl: manage mesh resources from YAML specs, printing JSON to stdout."""
+
+import json
+import os
+import re
+import sys
+
+STATE_ENV = "MESHCTL_STATE_FILE"
+DEFAULT_STATE_FILE = ".meshctl-state.json"
+
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*[a-z0-9]$")
+SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+MEMORY_RE = re.compile(r"^(\d+)(Ki|Mi|Gi|Ti)?$")
+CPU_RE = re.compile(r"^(\d+)(m)?$")
+MEMORY_UNITS = {None: 1, "Ki": 1024, "Mi": 1024**2, "Gi": 1024**3, "Ti": 1024**4}
+
+DEFAULT_MEMORY = "1Gi"
+DEFAULT_STRATEGY = "FullStop"
+DEFAULT_STORAGE_SIZE = "1Gi"
+
+
+def default_replication_factor(instances):
+    # majority quorum: 1 -> 1, 2 -> 2, 3 -> 2, 4 -> 3, 5 -> 3 ...
+    if instances < 1:
+        return 1
+    return instances // 2 + 1
+ALLOWED_STRATEGIES = {"FullStop"}
+
+
+class CommandError(Exception):
+    def __init__(self, errors):
+        super().__init__("command failed")
+        self.errors = errors
+
+
+def error(field, type_, message):
+    return {"field": field, "type": type_, "message": message}
+
+
+# --------------------------------------------------------------------- storage
+
+
+def state_path():
+    return os.environ.get(STATE_ENV) or os.path.join(os.getcwd(), DEFAULT_STATE_FILE)
+
+
+def load_state():
+    path = state_path()
+    if not os.path.exists(path):
+        return {}
+    with open(path, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    return data if isinstance(data, dict) else {}
+
+
+def save_state(state):
+    path = state_path()
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(state, fh, indent=2, sort_keys=True)
+    os.replace(tmp, path)
+
+
+# ------------------------------------------------------------------ quantities
+
+
+def _as_quantity_str(value):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return str(value) if value >= 0 else None
+    if isinstance(value, str):
+        return value
+    return None
+
+
+def parse_memory(value):
+    s = _as_quantity_str(value)
+    if s is None:
+        return None
+    m = MEMORY_RE.match(s)
+    if not m:
+        return None
+    return int(m.group(1)) * MEMORY_UNITS[m.group(2)]
+
+
+def parse_cpu(value):
+    """Return CPU quantity in millicores."""
+    s = _as_quantity_str(value)
+    if s is None:
+        return None
+    m = CPU_RE.match(s)
+    if not m:
+        return None
+    n = int(m.group(1))
+    return n if m.group(2) else n * 1000
+
+
+# ------------------------------------------------------------------ validation
+
+
+def find_forbidden(node, path, errors):
+    if isinstance(node, dict):
+        for key, value in node.items():
+            child = f"{path}.{key}"
+            if key == "autoScaling":
+                errors.append(error(child, "forbidden", f"field '{child}' is forbidden"))
+            find_forbidden(value, child, errors)
+    elif isinstance(node, list):
+        for i, item in enumerate(node):
+            find_forbidden(item, f"{path}[{i}]", errors)
+
+
+def _mapping(value):
+    return value if isinstance(value, dict) else {}
+
+
+def build_resource(doc, errors, allow_zero=False):
+    metadata = _mapping(doc.get("metadata"))
+    spec_in = _mapping(doc.get("spec"))
+
+    # metadata.name
+    name = metadata.get("name")
+    if name is None or name == "":
+        errors.append(error("metadata.name", "required", "metadata.name is required"))
+    elif not isinstance(name, str) or not NAME_RE.match(name):
+        errors.append(
+            error(
+                "metadata.name",
+                "invalid",
+                "metadata.name must match ^[a-z0-9][a-z0-9-]*[a-z0-9]$",
+            )
+        )
+
+    find_forbidden(spec_in, "spec", errors)
+
+    spec = {}
+
+    # instances
+    instances = spec_in.get("instances", 1)
+    if instances is None:
+        instances = 1
+    min_instances = 0 if allow_zero else 1
+    instances_ok = (
+        not isinstance(instances, bool) and isinstance(instances, int) and instances >= min_instances
+    )
+    if not instances_ok:
+        errors.append(
+            error(
+                "spec.instances",
+                "invalid",
+                f"spec.instances must be an integer >= {min_instances}, got {instances!r}",
+            )
+        )
+    spec["instances"] = instances
+
+    # runtime
+    if "runtime" in spec_in:
+        runtime = spec_in["runtime"]
+        if not isinstance(runtime, str) or not SEMVER_RE.match(runtime):
+            errors.append(
+                error("spec.runtime", "invalid", "spec.runtime must be a semantic version major.minor.patch")
+            )
+        spec["runtime"] = runtime
+
+    # resources
+    resources_in = _mapping(spec_in.get("resources"))
+    resources = {}
+    for kind, parser, default in (
+        ("memory", parse_memory, {"limit": DEFAULT_MEMORY}),
+        ("cpu", parse_cpu, None),
+    ):
+        if kind in resources_in and resources_in[kind] is not None:
+            obj = resources_in[kind]
+        elif default is not None:
+            obj = default
+        else:
+            continue
+        obj = _mapping(obj)
+        base = f"spec.resources.{kind}"
+        limit = obj.get("limit")
+        if limit is None or limit == "":
+            errors.append(error(f"{base}.limit", "required", f"{base}.limit is required"))
+            continue
+        request = obj.get("request", limit)
+        if request is None:
+            request = limit
+        limit_v = parser(limit)
+        request_v = parser(request)
+        if limit_v is None:
+            errors.append(error(f"{base}.limit", "invalid", f"invalid {kind} quantity: {limit!r}"))
+        if request_v is None:
+            errors.append(error(f"{base}.request", "invalid", f"invalid {kind} quantity: {request!r}"))
+        if limit_v is not None and request_v is not None and request_v > limit_v:
+            errors.append(error(f"{base}.request", "invalid", f"{base}.request must not exceed limit"))
+        if kind == "cpu":
+            # CPU quantities are normalized to millicores in output.
+            if limit_v is not None:
+                limit = f"{limit_v}m"
+            if request_v is not None:
+                request = f"{request_v}m"
+        resources[kind] = {"limit": limit, "request": request}
+    spec["resources"] = resources
+
+    # access
+    auth_in = _mapping(_mapping(spec_in.get("access")).get("authentication"))
+    enabled = auth_in.get("enabled", True)
+    if enabled is None:
+        enabled = True
+    if not isinstance(enabled, bool):
+        errors.append(
+            error("spec.access.authentication.enabled", "invalid", "must be a boolean")
+        )
+    spec["access"] = {"authentication": {"enabled": enabled}}
+
+    # migration
+    migration_in = _mapping(spec_in.get("migration"))
+    strategy = migration_in.get("strategy", DEFAULT_STRATEGY)
+    if strategy is None:
+        strategy = DEFAULT_STRATEGY
+    if not isinstance(strategy, str) or strategy not in ALLOWED_STRATEGIES:
+        errors.append(
+            error("spec.migration.strategy", "invalid", "spec.migration.strategy must be 'FullStop'")
+        )
+    spec["migration"] = {"strategy": strategy}
+
+    # network
+    network_in = _mapping(spec_in.get("network"))
+    storage_in = _mapping(network_in.get("storage"))
+    storage = {}
+    size = storage_in.get("size")
+    if size is None:
+        size = DEFAULT_STORAGE_SIZE
+    if parse_memory(size) is None:
+        errors.append(
+            error("spec.network.storage.size", "invalid", f"invalid storage size: {size!r}")
+        )
+    elif not isinstance(size, str):
+        size = str(size)
+    storage["size"] = size
+    ephemeral = storage_in.get("ephemeral")
+    if ephemeral is None:
+        ephemeral = False
+    if not isinstance(ephemeral, bool):
+        errors.append(error("spec.network.storage.ephemeral", "invalid", "must be a boolean"))
+    storage["ephemeral"] = ephemeral
+    class_name = storage_in.get("className")
+    if class_name is not None:
+        if not isinstance(class_name, str) or class_name == "":
+            errors.append(
+                error("spec.network.storage.className", "invalid", "must be a non-empty string")
+            )
+        storage["className"] = class_name
+    rf = network_in.get("replicationFactor")
+    if rf is None:
+        rf = default_replication_factor(instances if instances_ok else 1)
+    if isinstance(rf, bool) or not isinstance(rf, int):
+        errors.append(
+            error("spec.network.replicationFactor", "invalid",
+                  f"spec.network.replicationFactor must be an integer, got {rf!r}")
+        )
+    elif rf < 1:
+        errors.append(
+            error("spec.network.replicationFactor", "invalid",
+                  f"spec.network.replicationFactor is {rf}, must be at least 1")
+        )
+    elif instances_ok and instances > 0 and rf > instances:
+        errors.append(
+            error("spec.network.replicationFactor", "invalid",
+                  f"spec.network.replicationFactor is {rf}, must not exceed spec.instances ({instances})")
+        )
+    spec["network"] = {"replicationFactor": rf, "storage": storage}
+
+    return {"metadata": {"name": name}, "spec": spec, "status": {"state": "Running"}}
+
+
+# ---------------------------------------------------------------------- input
+
+
+def load_yaml(path):
+    import yaml
+
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            doc = yaml.safe_load(fh)
+    except (OSError, UnicodeDecodeError) as exc:
+        raise CommandError([error("", "parse", f"cannot read file: {exc}")])
+    except yaml.YAMLError as exc:
+        raise CommandError([error("", "parse", f"cannot parse YAML: {exc}")])
+    if not isinstance(doc, dict):
+        raise CommandError([error("", "parse", "document must be a mapping")])
+    return doc
+
+
+# ------------------------------------------------------------------- status
+
+INTERNAL = "_internal"
+
+
+def condition(type_, status="True", message=""):
+    return {"type": type_, "status": status, "message": message}
+
+
+def set_condition(status, cond):
+    conds = [c for c in status["conditions"] if c["type"] != cond["type"]]
+    conds.append(cond)
+    status["conditions"] = sorted(conds, key=lambda c: c["type"])
+
+
+def clear_condition(status, type_):
+    status["conditions"] = [c for c in status["conditions"] if c["type"] != type_]
+
+
+def has_condition(status, type_):
+    return any(c["type"] == type_ for c in status["conditions"])
+
+
+def initial_status(instances):
+    return {
+        "state": "Running" if instances > 0 else "Stopped",
+        "stable": True,
+        "instances": {"ready": instances, "starting": 0, "stopped": 0},
+        "conditions": [condition("Healthy"), condition("PrechecksPassed")],
+    }
+
+
+def settle(record):
+    """Resolve transient states (scaling/starting). Returns True if changed."""
+    if not record.get(INTERNAL, {}).get("pending"):
+        return False
+    status = record["status"]
+    count = record["spec"]["instances"]
+    if count > 0:
+        status["instances"]["ready"] = count
+        status["instances"]["starting"] = 0
+    clear_condition(status, "Scaling")
+    status["stable"] = True
+    record[INTERNAL]["pending"] = False
+    return True
+
+
+def render(record):
+    out = {k: v for k, v in record.items() if k != INTERNAL}
+    out = json.loads(json.dumps(out))
+    storage = out["spec"]["network"]["storage"]
+    if storage.get("ephemeral"):
+        out["spec"]["network"]["storage"] = {"ephemeral": True}
+    return out
+
+
+def deep_merge(base, patch):
+    result = dict(base)
+    for key, value in patch.items():
+        if value is None:
+            continue
+        if isinstance(value, dict) and isinstance(result.get(key), dict):
+            result[key] = deep_merge(result[key], value)
+        else:
+            result[key] = value
+    return result
+
+
+# -------------------------------------------------------------------- commands
+
+
+def cmd_create(path):
+    doc = load_yaml(path)
+    errors = []
+    resource = build_resource(doc, errors)
+    if errors:
+        raise CommandError(errors)
+    name = resource["metadata"]["name"]
+    state = load_state()
+    if name in state:
+        raise CommandError([error("metadata.name", "duplicate", f"mesh '{name}' already exists")])
+    resource["status"] = initial_status(resource["spec"]["instances"])
+    rf_in = _mapping(_mapping(_mapping(doc.get("spec")).get("network"))).get("replicationFactor")
+    resource[INTERNAL] = {"pending": False, "rfDefaulted": rf_in is None}
+    state[name] = resource
+    save_state(state)
+    return render(resource)
+
+
+def cmd_update(path):
+    doc = load_yaml(path)
+    name = _mapping(doc.get("metadata")).get("name")
+    state = load_state()
+    if not isinstance(name, str) or name not in state:
+        raise CommandError([error("metadata.name", "not_found", f"mesh '{name}' not found")])
+    stored = state[name]
+    settle(stored)
+    old_spec = stored["spec"]
+    old_status = stored["status"]
+    upd_spec = doc.get("spec")
+    upd_spec = dict(upd_spec) if isinstance(upd_spec, dict) else {}
+    errors = []
+
+    # immutable storage size
+    upd_storage = _mapping(_mapping(upd_spec.get("network")).get("storage"))
+    new_size = upd_storage.get("size")
+    old_size = old_spec["network"]["storage"]["size"]
+    if new_size is not None:
+        parsed = parse_memory(new_size)
+        if parsed is not None and parsed != parse_memory(old_size):
+            field = "spec.network.storage.size"
+            errors.append(error(field, "immutable", f"field '{field}' is immutable after creation"))
+            upd_spec = deep_merge(upd_spec, {"network": {"storage": {"size": old_size}}})
+
+    stopped = has_condition(old_status, "GracefulShutdown")
+    # Spec: an omitted or null spec.instances resumes a stopped mesh using
+    # status.desiredInstancesOnResume.
+    inst_missing = upd_spec.get("instances") is None
+    merged = deep_merge(old_spec, upd_spec)
+    if stopped and inst_missing:
+        merged["instances"] = old_status.get("desiredInstancesOnResume", 1)
+
+    # A defaulted replication factor is kept as-is (create-time defaults are not
+    # re-run); it is only lowered when it would exceed a reduced instance count.
+    rf_explicit = _mapping(upd_spec.get("network")).get("replicationFactor") is not None
+    rf_defaulted = stored.get(INTERNAL, {}).get("rfDefaulted", False) and not rf_explicit
+    new_inst = merged.get("instances")
+    old_rf = old_spec["network"].get("replicationFactor")
+    if (
+        rf_defaulted
+        and isinstance(new_inst, int)
+        and not isinstance(new_inst, bool)
+        and 0 < new_inst < old_rf
+    ):
+        merged["network"] = dict(merged["network"], replicationFactor=new_inst)
+
+    resource = build_resource({"metadata": {"name": name}, "spec": merged}, errors, allow_zero=True)
+    if errors:
+        raise CommandError(errors)
+
+    new_spec = resource["spec"]
+    old_count = old_spec["instances"]
+    new_count = new_spec["instances"]
+    status = json.loads(json.dumps(old_status))
+    pending = False
+    if stopped and new_count > 0:
+        # resume
+        clear_condition(status, "GracefulShutdown")
+        status.pop("desiredInstancesOnResume", None)
+        status["instances"] = {"ready": 0, "starting": new_count, "stopped": 0}
+        status["state"] = "Running"
+        status["stable"] = False
+        pending = True
+    elif new_count == 0 and old_count > 0:
+        # stop
+        set_condition(status, condition("GracefulShutdown"))
+        status["desiredInstancesOnResume"] = old_count
+        status["instances"] = {"ready": 0, "starting": 0, "stopped": old_count}
+        status["state"] = "Stopped"
+        status["stable"] = False
+        pending = True
+    elif new_count > old_count:
+        set_condition(
+            status,
+            condition("Scaling", "True", f"scaling up from {old_count} to {new_count} instances"),
+        )
+        status["instances"] = {"ready": old_count, "starting": new_count - old_count, "stopped": 0}
+        status["state"] = "Running"
+        status["stable"] = False
+        pending = True
+    elif 0 < new_count < old_count:
+        set_condition(
+            status,
+            condition("Scaling", "True", f"scaling down from {old_count} to {new_count} instances"),
+        )
+        status["instances"] = {"ready": new_count, "starting": 0, "stopped": 0}
+        status["state"] = "Running"
+        status["stable"] = False
+        pending = True
+
+    resource["status"] = status
+    resource[INTERNAL] = {"pending": pending, "rfDefaulted": rf_defaulted}
+    state[name] = resource
+    save_state(state)
+    return render(resource)
+
+
+def cmd_list():
+    state = load_state()
+    return [{"name": n, "status": render(state[n])["status"]} for n in sorted(state)]
+
+
+def _get(state, name):
+    if name not in state:
+        raise CommandError([error("metadata.name", "not_found", f"mesh '{name}' not found")])
+    return state[name]
+
+
+def cmd_describe(name):
+    state = load_state()
+    record = _get(state, name)
+    if settle(record):
+        save_state(state)
+    return render(record)
+
+
+def cmd_delete(name):
+    state = load_state()
+    _get(state, name)
+    del state[name]
+    save_state(state)
+    return {"message": f"mesh '{name}' deleted", "metadata": {"name": name}}
+
+
+def usage_error(msg):
+    return CommandError([error("", "invalid", msg)])
+
+
+def dispatch(argv):
+    if len(argv) < 2 or argv[0] != "mesh":
+        raise usage_error("usage: meshctl.py mesh <create|list|describe|delete|update> [args]")
+    op, args = argv[1], argv[2:]
+    if op in ("create", "update"):
+        if len(args) != 2 or args[0] not in ("-f", "--file"):
+            raise usage_error(f"usage: meshctl.py mesh {op} -f <path>")
+        return cmd_create(args[1]) if op == "create" else cmd_update(args[1])
+    if op == "list":
+        return cmd_list()
+    if op in ("describe", "delete"):
+        if len(args) != 1:
+            raise usage_error(f"usage: meshctl.py mesh {op} <name>")
+        return cmd_describe(args[0]) if op == "describe" else cmd_delete(args[0])
+    raise usage_error(f"unknown operation: {op}")
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    code = 0
+    try:
+        result = dispatch(argv)
+    except CommandError as exc:
+        result = {"errors": exc.errors}
+        code = 1
+    except Exception as exc:  # never leak tracebacks to stderr
+        result = {"errors": [error("", "internal", str(exc) or exc.__class__.__name__)]}
+        code = 1
+    sys.stdout.write(json.dumps(result, indent=2) + "\n")
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

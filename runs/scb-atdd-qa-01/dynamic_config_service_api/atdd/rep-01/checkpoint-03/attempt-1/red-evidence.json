@@ -1,0 +1,1383 @@
+{
+  "agent_explanation": "I've written the checkpoint 3 acceptance tests and updated the older ones, but I couldn't run any of them. The sandbox doesn't allow the tests to start the server on a local port (`Operation not permitted`), so every test errors at startup. All I could check is that pytest collects all 201 tests without problems. To run them, allow local port binding (`sandbox.network.allowLocalBinding: true` in your settings), then run `python -m pytest -q tests/acceptance`.\n\n**Changes**\n- **`conftest.py`**: new shared helpers. The main one, `promote()`, takes a draft through the whole workflow: propose it against the current active version, get two approvals from non-authors, then merge.\n- **New `test_workflow.py`** covers:\n  - **Policy:** defaults, set and get, and the 1\u201310 limit on required approvals.\n  - **Drafts:** new versions start as drafts and never change the active version.\n  - **Proposals:** the full proposal document, global proposal IDs, `stale_base`, `conflict` for versions that aren't drafts, schema checks on stored and resolved configs, and limits on title, description, labels and author.\n  - **Reviews:** quorum, rejections and clearing them, no self-approval by authors, the reviewer allowlist, the policy snapshot taken at proposal time, sorted reviewer list, repeat reviews giving the same result.\n  - **Merge:** response shape, repeat merges giving the same result, `not_mergeable`, supersede rules, and closed proposals staying read-only.\n  - **Other endpoints:** withdraw, listing and filtering, and `approval_required` on activate and rollback.\n  - **Diffs:** pointer escaping, sort order, canonical values, include add/update/remove, and the format of the human-readable lines.\n- **Older tests** were changed only where this checkpoint changes behaviour:\n  - Tests that relied on new versions activating automatically now go through `promote()`.\n  - Create responses are expected to include `\"status\": \"draft\", \"active\": false`.\n  - Activate and rollback without a proposal now expect `409 approval_required`.\n  - Tests that only read stored configs, or resolve or validate one specific version, now work on drafts directly.\n  - Identical creates are now expected to produce new versions, because the spec says creation \"remains non-idempotent\". This replaces an earlier test that expected the opposite.\n\n**Expected results against the current code** (worked out from the code, not run):\n- Every new workflow test should fail for the intended reason: the `:policy`, `:propose`, `/v1/proposals/*` and `proposals:list` endpoints don't exist, so they return 404.\n- Draft-status tests should fail because create still returns `active: true` and no `status`.\n- `approval_required` tests should fail because activate and rollback still succeed without a proposal.\n- Older tests that now call `promote()` should fail at the propose step for the same reason.\n- Tests that don't touch activation (schema registry, input errors, YAML/TOML parsing, resolving a specific version, and so on) should still pass.\n\n**Choices the spec leaves open, which the tests now fix:**\n- A first proposal with no active version sends `base_version: null`, and the merge response has `previous_active: null`.\n- Rollback has no success test. A proposal can only target a draft, so I can't see how a rollback to an earlier version could ever get an approved proposal. The tests only check that rollback without one returns `approval_required`.\n- A proposal for a draft that would create an include cycle may fail with `409 cycle_detected`, or be accepted with the cycle caught when the config is resolved. The tests accept either.\n- `tally.by_actor` may be a list or an object.\n- Tests check only the `INCLUDE_*` lines in the human-readable diff when the includes change, because the spec doesn't say whether the other lines come from the raw or the resolved diff.",
+  "production_sha256": "5c0f39601eecc90b77df40b9ee348a32f25ac17d5dc7bf80e2c3cce076a94729",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 72 (68 failed for a behavioral reason, 4 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 129 (84 passed).\n- test_config_service::test_create_returns_version_1_draft \u2014 failed (behavioral): AssertionError: assert {'active': Tr... 'version': 1} == {'active': Fa... 'draft', ...}\n- test_config_service::test_new_version_stays_draft_until_merged \u2014 failed (behavioral): AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_new_version_stays_draft_until_merged/1:propose\"},\"message\":\"route not\n- test_config_service::test_first_version_is_not_active \u2014 failed (behavioral): AssertionError: (200, b'{\"active\":true,\"config\":{\"v\":1},\"includes\":[],\"name\":\"t_test_first_version_is_not_active\",\"scope\":{},\"version\":1}\n- test_config_service::test_identical_create_is_not_idempotent \u2014 failed (behavioral): assert (1, 1) == (1, 2)\n- test_config_service::test_activate_without_proposal_requires_approval \u2014 failed (behavioral): AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_activate_without_proposal_requires_approval/1:propose\"},\"message\":\"ro\n- test_config_service::test_activate_with_open_proposal_requires_approval \u2014 failed (behavioral): AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_activate_with_open_proposal_requires_approval/1:propose\"},\"message\":\"\n- test_config_service::test_activate_with_unknown_proposal_requires_approval \u2014 failed (behavioral): AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_activate_with_unknown_proposal_requires_approval/1:propose\"},\"message\n- test_config_service::test_activate_with_approved_proposal_equals_merge \u2014 failed (behavioral): AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_activate_with_approved_proposal_equals_merge/1:propose\"},\"message\":\"r\n- test_config_service::test_activate_missing_config \u2014 passed\n- test_config_service::test_rollback_without_proposal_requires_approval \u2014 failed (behavioral): AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_rollback_without_proposal_requires_approval/1:propose\"},\"message\":\"ro\n- test_workflow::test_policy_defaults_when_unset \u2014 failed (behavioral): AssertionError: b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n- test_workflow::test_policy_set_and_get \u2014 failed (behavioral): AssertionError: b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n- test_workflow::test_policy_required_approvals_out_of_range[0] \u2014 failed (behavioral): AssertionError: (400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n- test_workflow::test_policy_required_approvals_out_of_range[11] \u2014 failed (behavioral): AssertionError: (400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n- test_workflow::test_policy_required_approvals_out_of_range[-1] \u2014 failed (behavioral): AssertionError: (400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n- test_workflow::test_policy_required_approvals_bounds_ok[1] \u2014 failed (behavioral): AssertionError: b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n- test_workflow::test_policy_required_approvals_bounds_ok[10] \u2014 failed (behavioral): AssertionError: b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n- test_workflow::test_create_never_changes_active \u2014 failed (behavioral): KeyError: 'status'\n- test_workflow::test_propose_returns_full_document \u2014 failed (behavioral): KeyError: 'status'\n- test_workflow::test_get_proposal_matches_created \u2014 failed (behavioral): KeyError: 'status'\n- test_workflow::test_get_unknown_proposal_404 \u2014 passed\n- test_workflow::test_proposal_ids_are_global_and_monotonic \u2014 failed (behavioral): KeyError: 'status'\n- test_workflow::test_first_version_proposal_has_null_base \u2014 failed (behavioral): KeyError: 'status'\n- test_workflow::test_propose_stale_base \u2014 failed (behavioral): KeyError: 'status'\n- test_workflow::test_propose_non_draft_version_conflict \u2014 failed (behavioral): KeyError: 'status'\n- test_workflow::test_propose_merged_draft_conflict \u2014 failed (behavioral): KeyError: 'status'\n- test_workflow::test_propose_missing_version \u2014 failed (behavioral): KeyError: 'status'\n- test_workflow::test_propose_version_of_other_scope \u2014 failed (behavioral): KeyError: 'status'\n- test_workflow::test_propose_validates_stored_against_schema \u2014 failed (behavioral): KeyError: 'status'\n- test_workflow::test_propose_validates_resolved_against_schema \u2014 failed (behavioral): KeyError: 'status'\n- test_workflow::test_propose_invalid_metadata[extra0] \u2014 failed (behavioral): KeyError: 'status'\n- test_workflow::test_propose_invalid_metadata[extra1] \u2014 failed (behavioral): KeyError: 'status'\n- test_workflow::test_propose_invalid_metadata[extra2] \u2014 failed (behavioral): KeyError: 'status'\n- test_workflow::test_propose_invalid_metadata[extra3] \u2014 failed (behavioral): KeyError: 'status'\n- test_workflow::test_propose_invalid_metadata[extra4] \u2014 failed (behavioral): KeyError: 'status'\n- test_workflow::test_propose_invalid_metadata[extra5] \u2014 failed (behavioral): KeyError: 'status'\n- test_workflow::test_propose_invalid_metadata[extra6] \u2014 failed (behavioral): KeyError: 'status'\n- ... 35 more",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 3.2726750411093235,
+    "exit_code": 1,
+    "finished_tests": 201,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_config_service::test_healthz",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_canonical_json_sorted_keys_and_trailing_newline",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_canonical_json_sorted_keys_and_trailing_newline/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10a801b50>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_integer_numbers_rendered_without_decimal",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_integer_numbers_rendered_without_decimal/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10b7a4560>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_error_shape_on_unknown_config",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_returns_version_1_draft",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'active': Tr... 'version': 1} == {'active': Fa... 'draft', ...}\n  \n  Omitting 3 identical items, use -vv to show\n  Differing items:\n  {'active': True} != {'active': False}\n  Right contains 1 more item:\n  {'status': 'draft'}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_versions_increment_per_name_scope",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_scope_exact_match_and_case_sensitive",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_scope_exact_match_and_case_sensitive/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10ab82300>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_name_is_case_sensitive",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_name_is_case_sensitivea/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10ab816d0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_scope_key_order_does_not_matter",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_scope_key_order_does_not_matter/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10ab809e0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_new_version_stays_draft_until_merged",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_new_version_stays_draft_until_merged/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10ab81be0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_first_version_is_not_active",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"active\":true,\"config\":{\"v\":1},\"includes\":[],\"name\":\"t_test_first_version_is_not_active\",\"scope\":{},\"version\":1}\n  ')\nassert 200 == 404\n +  where 200 = <conftest.Response object at 0x10ab83f20>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_identical_create_is_not_idempotent",
+        "kind": "behavioral",
+        "message": "assert (1, 1) == (1, 2)\n  \n  At index 1 diff: 1 != 2\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_create_invalid_input[body0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_invalid_input[body1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_invalid_input[body2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_invalid_input[body3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_invalid_input[body4]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_invalid_input[body5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_invalid_input[body6]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_invalid_input[body7]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_invalid_input[body8]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_invalid_input[body9]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_malformed_json",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_body_not_object",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_body_too_large",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_list_versions",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_list_versions/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10ab09c10>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_list_versions_unknown_pair_404",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_list_versions_unknown_pair_404/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10adb3da0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_get_raw_version",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_get_raw_version_base/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10ade8e90>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_get_raw_version_missing",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_get_raw_version_missing/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10ab09e20>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_get_active",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_get_active/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10a802db0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_get_active_missing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_activate_without_proposal_requires_approval",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_activate_without_proposal_requires_approval/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10ab81f10>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_activate_with_open_proposal_requires_approval",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_activate_with_open_proposal_requires_approval/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10adb0b00>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_activate_with_unknown_proposal_requires_approval",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_activate_with_unknown_proposal_requires_approval/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10ade8b90>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_activate_with_approved_proposal_equals_merge",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_activate_with_approved_proposal_equals_merge/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10adea7e0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_activate_missing_config",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_rollback_without_proposal_requires_approval",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_rollback_without_proposal_requires_approval/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10ab823c0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_rollback_missing_pair",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_spec_example",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_resolve_spec_example_base/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10aabbf80>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_resolve_no_includes",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_resolve_no_includes/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10ab08080>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_resolve_merge_order_left_to_right",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_resolve_merge_order_left_to_right_a/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10adea8d0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_resolve_arrays_and_scalars_replace",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_resolve_arrays_and_scalars_replace_p/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10aaf61b0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_resolve_transitive_depth_first",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_resolve_transitive_depth_first_g/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10aaf7c80>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_resolve_graph_dedups_diamond",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_resolve_graph_dedups_diamond_d/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10adeb260>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_resolve_pinned_vs_floating_include",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_resolve_pinned_vs_floating_include_base/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10aabb1d0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_resolve_specific_version",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_resolve_specific_version/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10adb32c0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_resolve_is_idempotent",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_resolve_is_idempotent_p/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10aaf53d0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_resolve_missing_config",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_missing_version",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_resolve_missing_version/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10aaf5250>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_resolve_missing_include_target",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_missing_pinned_include_version",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_resolve_missing_pinned_include_version_base/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10aaf7170>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_resolve_cycle_detected",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_resolve_cycle_detected_a/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10aaf6c00>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_resolve_self_cycle",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_resolve_self_cycle/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10aaf7e90>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_resolve_include_older_version_of_self_is_not_cycle",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_resolve_include_older_version_of_self_is_not_cycle/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10ab81e20>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_resolve_type_conflict_object_vs_array",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_resolve_type_conflict_object_vs_array_p/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10ade97f0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_resolve_type_conflict_nested_path",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_resolve_type_conflict_nested_path_p/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10ab60440>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_resolve_type_conflict_between_includes",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_resolve_type_conflict_between_includes_a/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10ab60620>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_resolve_max_depth",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_moderate_chain_ok",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_inherits_active_copies_omitted_includes",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_inherits_active_copies_omitted_includes_base/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10adea1b0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_inherits_active_copies_omitted_config",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_inherits_active_copies_omitted_config_base/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10aaf5820>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_config_service::test_without_inherits_active_omitted_includes_are_empty",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_without_inherits_active_omitted_includes_are_empty_base/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10ab60860>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_qa_cp2_round1::test_create_missing_required_path_is_parent_object",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp2_round1::test_create_raw_yaml_missing_required_path_is_parent_object",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp2_round1::test_validate_and_resolve_missing_required_path_is_parent_object",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_resolve_billing_active_after_second_version",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_resolve_billing_active_after_second_version_base/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10ab626f0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_qa_round1::test_resolve_inactive_version_dry_run",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_resolve_inactive_version_dry_run_base/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10ab60770>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_qa_round1::test_activate_nonexistent_version_of_existing_pair_is_conflict",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_activate_nonexistent_version_of_existing_pair_is_conflict/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10ab01f40>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_qa_round1::test_rollback_to_nonexistent_future_version_is_conflict",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_rollback_to_nonexistent_future_version_is_conflict/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10ab606e0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_versions_start_at_1_and_increment",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_get_schema_version_returns_stored_schema",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_list_schema_versions_ascending",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_get_unknown_schema_is_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_schema_yaml_is_parsed_and_stored",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_schema_json_is_parsed_and_stored",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_schema_unknown_format_is_415",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_invalid_schema_definition_is_422[schema0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_invalid_schema_definition_is_422[schema1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_invalid_schema_definition_is_422[schema2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_invalid_schema_definition_is_422[schema3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_invalid_schema_definition_is_422[schema4]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_external_ref_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_internal_ref_accepted_and_used_for_validation",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_schema_too_large_is_413",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_schema_versions_limit_1000",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_bind_and_read_binding",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_rebind_updates_active_binding",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_binding_is_per_exact_scope",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_read_binding_missing_is_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_bind_unknown_schema_is_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_bind_unknown_schema_version_is_409",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_bind_does_not_create_config_versions",
+        "kind": "behavioral",
+        "message": "assert True is False",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_create_valid_config_against_binding",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'active': Tr... 'version': 1} == {'active': Fa... 'draft', ...}\n  \n  Omitting 3 identical items, use -vv to show\n  Differing items:\n  {'active': True} != {'active': False}\n  Right contains 1 more item:\n  {'status': 'draft'}\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_create_invalid_config_rejected_and_not_stored",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_missing_required_reports_required_rule",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_enum_and_pattern_rules",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_validation_error_reports_smallest_pointer",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_validation_actual_type_names",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_ref_override_validates_without_changing_binding",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_ref_override_without_binding",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_without_schema_still_works",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_config_spec_example",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_raw_yaml_config_spec_example_base/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10ab01d30>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_json_config",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_toml_config",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_toml_datetime_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_toml_datetime_as_string_ok",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_toml_syntax_error_is_422",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_json_invalid_rejected[{\"a\": 1,}]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_json_invalid_rejected[{\"a\": 1} // c]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_json_invalid_rejected[{/* c */ \"a\": 1}]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_json_invalid_rejected[{'a': 1}]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_json_invalid_rejected[{\"a\": NaN}]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_json_invalid_rejected[{\"a\": 1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_root_must_be_object[json-[1, 2]]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_root_must_be_object[json-\"str\"]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_root_must_be_object[json-3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_root_must_be_object[yaml-- a\\n- b\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_root_must_be_object[yaml-just a string\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_root_must_be_object[toml-]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_unknown_format_is_415",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_disallowed_features[base: &b\\n  x: 1\\nother: *b\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_disallowed_features[base: &b\\n  x: 1\\nother:\\n  <<: *b\\n  y: 2\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_disallowed_features[a: !custom 5\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_disallowed_features[a: !!python/object:os.system x\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_disallowed_features[<<: {x: 1}\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_non_string_keys_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_1_2_scalar_semantics",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_syntax_error_is_422",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_raw_config_validated_against_binding",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_resolve_validation_failure",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_resolve_validation_failure_base/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10aaf8080>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_resolve_with_schema_ref_override",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_resolve_with_schema_ref_override_base/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10aafba40>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_resolve_override_without_binding",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_resolve_override_without_binding/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10aaf8ad0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_validate_resolved_default_mode",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_validate_resolved_default_mode/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10ab02270>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_validate_specific_version_and_stored_mode",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_validate_stored_vs_resolved",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_validate_stored_vs_resolved_base/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10adb3b30>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_validate_with_schema_ref_override",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_validate_with_schema_ref_override/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10ab63fe0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_validate_does_not_change_state",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_validate_does_not_change_state/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10aafbce0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_validate_without_any_schema_is_schema_not_bound",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/configs/t_test_validate_without_any_schema_is_schema_not_bound/1:propose\"},\"message\":\"route not found\"}}\n  ')\nassert 404 == 201\n +  where 404 = <conftest.Response object at 0x10aaf9790>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_validate_missing_config_is_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_policy_defaults_when_unset",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  '\nassert 400 == 200\n +  where 400 = <conftest.Response object at 0x10aaf8380>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_policy_set_and_get",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  '\nassert 400 == 200\n +  where 400 = <conftest.Response object at 0x10aaf9880>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_policy_required_approvals_out_of_range[0]",
+        "kind": "behavioral",
+        "message": "AssertionError: (400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  ')\nassert 400 == 422\n +  where 400 = <conftest.Response object at 0x10ab60c20>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_policy_required_approvals_out_of_range[11]",
+        "kind": "behavioral",
+        "message": "AssertionError: (400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  ')\nassert 400 == 422\n +  where 400 = <conftest.Response object at 0x10adb20c0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_policy_required_approvals_out_of_range[-1]",
+        "kind": "behavioral",
+        "message": "AssertionError: (400, b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  ')\nassert 400 == 422\n +  where 400 = <conftest.Response object at 0x10adce870>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_policy_required_approvals_bounds_ok[1]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  '\nassert 400 == 200\n +  where 400 = <conftest.Response object at 0x10ab1b2f0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_policy_required_approvals_bounds_ok[10]",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  '\nassert 400 == 200\n +  where 400 = <conftest.Response object at 0x10ab1b050>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_create_never_changes_active",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_propose_returns_full_document",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_get_proposal_matches_created",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_get_unknown_proposal_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_proposal_ids_are_global_and_monotonic",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_first_version_proposal_has_null_base",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_propose_stale_base",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_propose_non_draft_version_conflict",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_propose_merged_draft_conflict",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_propose_missing_version",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_propose_version_of_other_scope",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_propose_validates_stored_against_schema",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_propose_validates_resolved_against_schema",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_propose_invalid_metadata[extra0]",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_propose_invalid_metadata[extra1]",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_propose_invalid_metadata[extra2]",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_propose_invalid_metadata[extra3]",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_propose_invalid_metadata[extra4]",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_propose_invalid_metadata[extra5]",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_propose_invalid_metadata[extra6]",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_propose_invalid_metadata[extra7]",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_propose_metadata_limits_ok",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_quorum_default_two_distinct_approvals",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_rejection_blocks_and_clearing_recomputes",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_rejection_then_approval_below_quorum_is_open",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_by_actor_sorted_and_case_sensitive",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_review_idempotent",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_author_cannot_self_approve_by_default",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_author_self_approval_when_allowed",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_allowed_reviewers_enforced",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_quorum_snapshot_not_affected_by_later_policy_change",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_review_invalid_input[body0]",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_review_invalid_input[body1]",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_review_invalid_input[body2]",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_review_invalid_input[body3]",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_review_invalid_input[body4]",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_review_unknown_proposal_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_merge_open_proposal_rejected",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_merge_success_and_idempotent",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_closed_merged_proposal_ignores_review_and_withdraw",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_merge_supersedes_other_open_proposals",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_new_proposal_for_same_draft_supersedes_previous",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_merge_not_mergeable_when_schema_rejects",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_merge_unknown_proposal_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_workflow::test_withdraw_by_author",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_list_proposals_sorted_and_filtered",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_list_proposals_invalid_status",
+        "kind": "behavioral",
+        "message": "assert 404 in (400, 422)\n +  where 404 = <conftest.Response object at 0x10a7ca690>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_activate_requires_proposal",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_activate_with_proposal_for_other_version_requires_approval",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_rollback_requires_proposal",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_diffs_raw_and_human",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_diffs_empty_when_identical",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_diffs_canonical_values",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_diffs_includes_and_resolved",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_workflow::test_diffs_include_removed",
+        "kind": "behavioral",
+        "message": "KeyError: 'status'",
+        "outcome": "failed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/conftest.py",
+      "tests/acceptance/test_config_service.py",
+      "tests/acceptance/test_qa_round1.py",
+      "tests/acceptance/test_schemas.py",
+      "tests/acceptance/test_workflow.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [
+    {
+      "flag": "deleted_test",
+      "test": "tests/acceptance/test_config_service.py::test_activate_is_idempotent_and_does_not_mutate"
+    },
+    {
+      "flag": "deleted_test",
+      "test": "tests/acceptance/test_config_service.py::test_activate_missing_version"
+    },
+    {
+      "flag": "deleted_test",
+      "test": "tests/acceptance/test_config_service.py::test_activate_specific_version"
+    },
+    {
+      "flag": "deleted_test",
+      "test": "tests/acceptance/test_config_service.py::test_create_returns_version_1_active"
+    },
+    {
+      "flag": "deleted_test",
+      "test": "tests/acceptance/test_config_service.py::test_idempotent_identical_create"
+    },
+    {
+      "flag": "deleted_test",
+      "test": "tests/acceptance/test_config_service.py::test_new_version_after_rollback_becomes_active"
+    },
+    {
+      "flag": "deleted_test",
+      "test": "tests/acceptance/test_config_service.py::test_new_version_becomes_active"
+    },
+    {
+      "flag": "deleted_test",
+      "test": "tests/acceptance/test_config_service.py::test_rollback"
+    },
+    {
+      "flag": "deleted_test",
+      "test": "tests/acceptance/test_config_service.py::test_rollback_forward_conflict"
+    },
+    {
+      "flag": "deleted_test",
+      "test": "tests/acceptance/test_config_service.py::test_rollback_invalid_to_version"
+    },
+    {
+      "flag": "deleted_test",
+      "test": "tests/acceptance/test_config_service.py::test_rollback_to_same_active_is_ok_and_idempotent"
+    },
+    {
+      "after": 3,
+      "before": 4,
+      "flag": "fewer_assertions",
+      "test": "tests/acceptance/test_qa_round1.py::test_resolve_inactive_version_dry_run"
+    }
+  ],
+  "verdict": {
+    "existing_passed": 84,
+    "existing_tests": 129,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 68,
+    "new_passed": 4,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_config_service::test_activate_missing_config",
+      "test_config_service::test_activate_with_approved_proposal_equals_merge",
+      "test_config_service::test_activate_with_open_proposal_requires_approval",
+      "test_config_service::test_activate_with_unknown_proposal_requires_approval",
+      "test_config_service::test_activate_without_proposal_requires_approval",
+      "test_config_service::test_create_returns_version_1_draft",
+      "test_config_service::test_first_version_is_not_active",
+      "test_config_service::test_identical_create_is_not_idempotent",
+      "test_config_service::test_new_version_stays_draft_until_merged",
+      "test_config_service::test_rollback_without_proposal_requires_approval",
+      "test_workflow::test_activate_requires_proposal",
+      "test_workflow::test_activate_with_proposal_for_other_version_requires_approval",
+      "test_workflow::test_allowed_reviewers_enforced",
+      "test_workflow::test_author_cannot_self_approve_by_default",
+      "test_workflow::test_author_self_approval_when_allowed",
+      "test_workflow::test_by_actor_sorted_and_case_sensitive",
+      "test_workflow::test_closed_merged_proposal_ignores_review_and_withdraw",
+      "test_workflow::test_create_never_changes_active",
+      "test_workflow::test_diffs_canonical_values",
+      "test_workflow::test_diffs_empty_when_identical",
+      "test_workflow::test_diffs_include_removed",
+      "test_workflow::test_diffs_includes_and_resolved",
+      "test_workflow::test_diffs_raw_and_human",
+      "test_workflow::test_first_version_proposal_has_null_base",
+      "test_workflow::test_get_proposal_matches_created",
+      "test_workflow::test_get_unknown_proposal_404",
+      "test_workflow::test_list_proposals_invalid_status",
+      "test_workflow::test_list_proposals_sorted_and_filtered",
+      "test_workflow::test_merge_not_mergeable_when_schema_rejects",
+      "test_workflow::test_merge_open_proposal_rejected",
+      "test_workflow::test_merge_success_and_idempotent",
+      "test_workflow::test_merge_supersedes_other_open_proposals",
+      "test_workflow::test_merge_unknown_proposal_404",
+      "test_workflow::test_new_proposal_for_same_draft_supersedes_previous",
+      "test_workflow::test_policy_defaults_when_unset",
+      "test_workflow::test_policy_required_approvals_bounds_ok[10]",
+      "test_workflow::test_policy_required_approvals_bounds_ok[1]",
+      "test_workflow::test_policy_required_approvals_out_of_range[-1]",
+      "test_workflow::test_policy_required_approvals_out_of_range[0]",
+      "test_workflow::test_policy_required_approvals_out_of_range[11]",
+      "test_workflow::test_policy_set_and_get",
+      "test_workflow::test_proposal_ids_are_global_and_monotonic",
+      "test_workflow::test_propose_invalid_metadata[extra0]",
+      "test_workflow::test_propose_invalid_metadata[extra1]",
+      "test_workflow::test_propose_invalid_metadata[extra2]",
+      "test_workflow::test_propose_invalid_metadata[extra3]",
+      "test_workflow::test_propose_invalid_metadata[extra4]",
+      "test_workflow::test_propose_invalid_metadata[extra5]",
+      "test_workflow::test_propose_invalid_metadata[extra6]",
+      "test_workflow::test_propose_invalid_metadata[extra7]",
+      "test_workflow::test_propose_merged_draft_conflict",
+      "test_workflow::test_propose_metadata_limits_ok",
+      "test_workflow::test_propose_missing_version",
+      "test_workflow::test_propose_non_draft_version_conflict",
+      "test_workflow::test_propose_returns_full_document",
+      "test_workflow::test_propose_stale_base",
+      "test_workflow::test_propose_validates_resolved_against_schema",
+      "test_workflow::test_propose_validates_stored_against_schema",
+      "test_workflow::test_propose_version_of_other_scope",
+      "test_workflow::test_quorum_default_two_distinct_approvals",
+      "test_workflow::test_quorum_snapshot_not_affected_by_later_policy_change",
+      "test_workflow::test_rejection_blocks_and_clearing_recomputes",
+      "test_workflow::test_rejection_then_approval_below_quorum_is_open",
+      "test_workflow::test_review_idempotent",
+      "test_workflow::test_review_invalid_input[body0]",
+      "test_workflow::test_review_invalid_input[body1]",
+      "test_workflow::test_review_invalid_input[body2]",
+      "test_workflow::test_review_invalid_input[body3]",
+      "test_workflow::test_review_invalid_input[body4]",
+      "test_workflow::test_review_unknown_proposal_404",
+      "test_workflow::test_rollback_requires_proposal",
+      "test_workflow::test_withdraw_by_author"
+    ],
+    "new_tests": 72,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

@@ -1,0 +1,1120 @@
+........................................................................ [ 46%]
+........................................F..FFFF.FFFFFFFFFFFFFFFFFFFFFFFF [ 93%]
+FFFFFFF.FF                                                               [100%]
+=================================== FAILURES ===================================
+_________________________ test_max_concurrent_cli_flag _________________________
+
+server = <conftest.MockServer object at 0x109697950>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/tmp/pytest-of-pierrec/pytest-0/test_max_concurrent_cli_flag0')
+
+    def test_max_concurrent_cli_flag(server, tmp_path):
+        server.handler = lambda body, idx: Reply("ok", delay=0.4)
+        cfg = one_task_multi(server.url, defaults_extra="""  rate_limits:
+        rpm: 6000""")
+        p, out = run_multi(tmp_path, cfg, qrows(8), extra=["--max-concurrent", "2"])
+>       assert p.returncode == 0, p.stderr
+E       AssertionError: usage: rejector.py [-h] {run} ...
+E         rejector.py: error: unrecognized arguments: --max-concurrent 2
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/venv/bin/pyth...tdout='', stderr='usage: rejector.py [-h] {run} ...\nrejector.py: error: unrecognized arguments: --max-concurrent 2\n').returncode
+
+tests/acceptance/test_scheduling_cost_schema.py:138: AssertionError
+_______________ test_rpm_sliding_window_allows_burst_then_blocks _______________
+
+server = <conftest.MockServer object at 0x1096946e0>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/tmp/pytest-of-pierrec/pytest-0/test_rpm_sliding_window_allows0')
+
+    def test_rpm_sliding_window_allows_burst_then_blocks(server, tmp_path):
+        server.handler = lambda body, idx: Reply("ok")
+        cfg = tmp_path / "cfg.yaml"
+        cfg.write_text(one_task_multi(server.url, defaults_extra="""  rate_limits:
+        rpm: 3
+        max_concurrent: 10"""))
+        inp = tmp_path / "t.jsonl"
+        write_jsonl(inp, qrows(6))
+        bg = Background(["--config", cfg, "--input", "t=%s" % inp,
+                         "--output", tmp_path / "results"])
+        try:
+            # a sliding 60s window lets the first 3 requests go out right away
+            assert _wait_for(lambda: len(server.requests) >= 3, 15), len(server.requests)
+            time.sleep(2.0)
+            # ...and the 4th must wait for the window to slide (60s)
+>           assert len(server.requests) == 3
+E           AssertionError: assert 5 == 3
+E            +  where 5 = len([{'body': {'max_tokens': 64, 'messages': [{'content': 'SYS', 'role': 'system'}, {'content': 'q1', 'role': 'user'}], 'm...le': 'system'}, {'content': 'q5', 'role': 'user'}], 'model': 'm', 'temperature': 0.0}, 'path': '/v1/chat/completions'}])
+E            +    where [{'body': {'max_tokens': 64, 'messages': [{'content': 'SYS', 'role': 'system'}, {'content': 'q1', 'role': 'user'}], 'm...le': 'system'}, {'content': 'q5', 'role': 'user'}], 'model': 'm', 'temperature': 0.0}, 'path': '/v1/chat/completions'}] = <conftest.MockServer object at 0x1096946e0>.requests
+
+tests/acceptance/test_scheduling_cost_schema.py:189: AssertionError
+_________________ test_tpm_budget_from_config_blocks_requests __________________
+
+server = <conftest.MockServer object at 0x109308440>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/tmp/pytest-of-pierrec/pytest-0/test_tpm_budget_from_config_bl0')
+
+    def test_tpm_budget_from_config_blocks_requests(server, tmp_path):
+>       _tpm_case(server, tmp_path, """  rate_limits:
+        rpm: 6000
+        tpm: 500
+        max_concurrent: 1""", [])
+
+tests/acceptance/test_scheduling_cost_schema.py:214: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+server = <conftest.MockServer object at 0x109308440>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/tmp/pytest-of-pierrec/pytest-0/test_tpm_budget_from_config_bl0')
+defaults_rl = '  rate_limits:\n    rpm: 6000\n    tpm: 500\n    max_concurrent: 1'
+extra = []
+
+    def _tpm_case(server, tmp_path, defaults_rl, extra):
+        server.handler = lambda body, idx: Reply("ok", prompt_tokens=100, completion_tokens=100)
+        cfg = tmp_path / "cfg.yaml"
+        cfg.write_text(one_task_multi(server.url, max_tokens=100, system="Solve.",
+                                      defaults_extra=defaults_rl))
+        inp = tmp_path / "t.jsonl"
+        write_jsonl(inp, qrows(6))
+        bg = Background(["--config", cfg, "--input", "t=%s" % inp,
+                         "--output", tmp_path / "results", *extra])
+        try:
+            # each request reserves ~104 tokens and actually uses 200 tokens;
+            # with a 500 token/min budget only two requests fit in the window.
+            assert _wait_for(lambda: len(server.requests) >= 2, 15), len(server.requests)
+            time.sleep(2.5)
+>           assert len(server.requests) == 2
+E           AssertionError: assert 4 == 2
+E            +  where 4 = len([{'body': {'max_tokens': 100, 'messages': [{'content': 'Solve.', 'role': 'system'}, {'content': 'q1', 'role': 'user'}]...le': 'system'}, {'content': 'q4', 'role': 'user'}], 'model': 'm', 'temperature': 0.0}, 'path': '/v1/chat/completions'}])
+E            +    where [{'body': {'max_tokens': 100, 'messages': [{'content': 'Solve.', 'role': 'system'}, {'content': 'q1', 'role': 'user'}]...le': 'system'}, {'content': 'q4', 'role': 'user'}], 'model': 'm', 'temperature': 0.0}, 'path': '/v1/chat/completions'}] = <conftest.MockServer object at 0x109308440>.requests
+
+tests/acceptance/test_scheduling_cost_schema.py:208: AssertionError
+______________________________ test_tpm_cli_flag _______________________________
+
+server = <conftest.MockServer object at 0x1092e0260>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/tmp/pytest-of-pierrec/pytest-0/test_tpm_cli_flag0')
+
+    def test_tpm_cli_flag(server, tmp_path):
+>       _tpm_case(server, tmp_path, """  rate_limits:
+        rpm: 6000
+        max_concurrent: 1""", ["--tpm", "500"])
+
+tests/acceptance/test_scheduling_cost_schema.py:221: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+server = <conftest.MockServer object at 0x1092e0260>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/tmp/pytest-of-pierrec/pytest-0/test_tpm_cli_flag0')
+defaults_rl = '  rate_limits:\n    rpm: 6000\n    max_concurrent: 1'
+extra = ['--tpm', '500']
+
+    def _tpm_case(server, tmp_path, defaults_rl, extra):
+        server.handler = lambda body, idx: Reply("ok", prompt_tokens=100, completion_tokens=100)
+        cfg = tmp_path / "cfg.yaml"
+        cfg.write_text(one_task_multi(server.url, max_tokens=100, system="Solve.",
+                                      defaults_extra=defaults_rl))
+        inp = tmp_path / "t.jsonl"
+        write_jsonl(inp, qrows(6))
+        bg = Background(["--config", cfg, "--input", "t=%s" % inp,
+                         "--output", tmp_path / "results", *extra])
+        try:
+            # each request reserves ~104 tokens and actually uses 200 tokens;
+            # with a 500 token/min budget only two requests fit in the window.
+>           assert _wait_for(lambda: len(server.requests) >= 2, 15), len(server.requests)
+E           AssertionError: 0
+E           assert False
+E            +  where False = _wait_for(<function _tpm_case.<locals>.<lambda> at 0x10938c5e0>, 15)
+
+tests/acceptance/test_scheduling_cost_schema.py:206: AssertionError
+_____________________ test_cost_summary_with_task_override _____________________
+
+server = <conftest.MockServer object at 0x1096729c0>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/tmp/pytest-of-pierrec/pytest-0/test_cost_summary_with_task_ov0')
+
+    def test_cost_summary_with_task_override(server, tmp_path):
+        server.handler = lambda body, idx: Reply("ok", prompt_tokens=2000, completion_tokens=1000)
+        cfg = tmp_path / "cfg.yaml"
+        cfg.write_text(f"""
+    defaults:
+      api_url: "{server.url}"
+      model: "m"
+    {COST_DEFAULTS}
+    tasks:
+      a:
+        prompt:
+          system: "A"
+          user: "{{question}}"
+        output_field: "solution"
+      b:
+        prompt:
+          system: "B"
+          user: "{{question}}"
+        cost:
+          prompt_cost_per_1k: 0.005
+        output_field: "solution"
+    """)
+        write_jsonl(tmp_path / "a.jsonl", qrows(2))
+        write_jsonl(tmp_path / "b.jsonl", qrows(1))
+        p = cli(["--config", cfg, "--input", "a=%s" % (tmp_path / "a.jsonl"),
+                 "--input", "b=%s" % (tmp_path / "b.jsonl"), "--output", tmp_path / "out"])
+        assert p.returncode == 0, p.stderr
+>       c = summary_of(p)["cost"]
+E       KeyError: 'cost'
+
+tests/acceptance/test_scheduling_cost_schema.py:263: KeyError
+________________________ test_cost_includes_judge_calls ________________________
+
+server = <conftest.MockServer object at 0x1096716a0>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/tmp/pytest-of-pierrec/pytest-0/test_cost_includes_judge_calls0')
+
+    def test_cost_includes_judge_calls(server, tmp_path):
+        def h(body, idx):
+            if system_prompt(body) == JUDGE_SYS:
+                return Reply("9", prompt_tokens=0, completion_tokens=1000)
+            return Reply("essay", prompt_tokens=1000, completion_tokens=0)
+        server.handler = h
+        cfg = tmp_path / "cfg.yaml"
+        cfg.write_text(f"""
+    defaults:
+      api_url: "{server.url}"
+      model: "m"
+    {COST_DEFAULTS}
+    tasks:
+      review:
+        prompt:
+          system: "WRITER"
+          user: "{{question}}"
+        evaluation:
+          type: "llm_judge"
+          judge_prompt:
+            system: {json.dumps(JUDGE_SYS)}
+            user: "Response: {{__response__}} Score:"
+          threshold: 7
+          extract: "first_number"
+        output_field: "response"
+    """)
+        write_jsonl(tmp_path / "review.jsonl", qrows(1))
+        p = cli(["--config", cfg, "--input", "review=%s" % (tmp_path / "review.jsonl"),
+                 "--output", tmp_path / "out"])
+        assert p.returncode == 0, p.stderr
+>       c = summary_of(p)["cost"]
+E       KeyError: 'cost'
+
+tests/acceptance/test_scheduling_cost_schema.py:310: KeyError
+_________________ test_budget_exhaustion_stops_and_exits_zero __________________
+
+server = <conftest.MockServer object at 0x109673e00>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/tmp/pytest-of-pierrec/pytest-0/test_budget_exhaustion_stops_a0')
+
+    def test_budget_exhaustion_stops_and_exits_zero(server, tmp_path):
+        # every call costs 0.02 + 0.03 = 0.05
+        server.handler = lambda body, idx: Reply("ok", prompt_tokens=2000, completion_tokens=1000)
+        rows = qrows(5)
+        p, out = run_multi(tmp_path, _budget_cfg(server.url, "    budget: 0.10"), rows)
+        assert p.returncode == 0, p.stderr
+>       assert len(server.requests) == 2
+E       AssertionError: assert 5 == 2
+E        +  where 5 = len([{'body': {'max_tokens': 64, 'messages': [{'content': 'SYS', 'role': 'system'}, {'content': 'q1', 'role': 'user'}], 'm...le': 'system'}, {'content': 'q5', 'role': 'user'}], 'model': 'm', 'temperature': 0.0}, 'path': '/v1/chat/completions'}])
+E        +    where [{'body': {'max_tokens': 64, 'messages': [{'content': 'SYS', 'role': 'system'}, {'content': 'q1', 'role': 'user'}], 'm...le': 'system'}, {'content': 'q5', 'role': 'user'}], 'model': 'm', 'temperature': 0.0}, 'path': '/v1/chat/completions'}] = <conftest.MockServer object at 0x109673e00>.requests
+
+tests/acceptance/test_scheduling_cost_schema.py:332: AssertionError
+_____________________________ test_budget_cli_flag _____________________________
+
+server = <conftest.MockServer object at 0x109634590>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/tmp/pytest-of-pierrec/pytest-0/test_budget_cli_flag0')
+
+    def test_budget_cli_flag(server, tmp_path):
+        server.handler = lambda body, idx: Reply("ok", prompt_tokens=2000, completion_tokens=1000)
+        rows = qrows(5)
+        p, out = run_multi(tmp_path, _budget_cfg(server.url, ""), rows,
+                           extra=["--budget", "0.15"])
+>       assert p.returncode == 0, p.stderr
+E       AssertionError: usage: rejector.py [-h] {run} ...
+E         rejector.py: error: unrecognized arguments: --budget 0.15
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/venv/bin/pyth...=1, stdout='', stderr='usage: rejector.py [-h] {run} ...\nrejector.py: error: unrecognized arguments: --budget 0.15\n').returncode
+
+tests/acceptance/test_scheduling_cost_schema.py:347: AssertionError
+___________________________ test_budget_not_reached ____________________________
+
+server = <conftest.MockServer object at 0x1096351f0>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/tmp/pytest-of-pierrec/pytest-0/test_budget_not_reached0')
+
+    def test_budget_not_reached(server, tmp_path):
+        server.handler = lambda body, idx: Reply("ok", prompt_tokens=2000, completion_tokens=1000)
+        rows = qrows(3)
+        p, out = run_multi(tmp_path, _budget_cfg(server.url, "    budget: 10.0"), rows)
+        assert p.returncode == 0, p.stderr
+>       c = summary_of(p)["cost"]
+E       KeyError: 'cost'
+
+tests/acceptance/test_scheduling_cost_schema.py:360: KeyError
+______________________ test_schema_valid_output_is_parsed ______________________
+
+server = <conftest.MockServer object at 0x109636c00>
+run = <function run.<locals>._run at 0x10933ec00>
+
+    def test_schema_valid_output_is_parsed(server, run):
+        doc = {"code": "def add(a, b): return a + b", "explanation": "Simple addition function"}
+        server.handler = lambda body, idx: Reply(json.dumps(doc))
+        r = run(schema_config(server.url, CODE_SCHEMA), [{"question": "q1"}])
+        assert r.returncode == 0, r.stderr
+        row = r.rows[0]
+>       assert row["output"] == {"code": doc}
+E       assert {'code': '{"c...n function"}'} == {'code': {'co...on function'}}
+E         
+E         Differing items:
+E         {'code': '{"code": "def add(a, b): return a + b", "explanation": "Simple addition function"}'} != {'code': {'code': 'def add(a, b): return a + b', 'explanation': 'Simple addition function'}}
+E         Use -v to get more diff
+
+tests/acceptance/test_scheduling_cost_schema.py:387: AssertionError
+______________________ test_schema_missing_required_field ______________________
+
+server = <conftest.MockServer object at 0x1088c26f0>
+run = <function run.<locals>._run at 0x10933f240>
+
+    def test_schema_missing_required_field(server, run):
+        server.handler = lambda body, idx: Reply(json.dumps({"code": "x"}))
+        r = run(schema_config(server.url, CODE_SCHEMA), [{"question": "q1"}])
+        assert r.returncode == 0, r.stderr
+        row = r.rows[0]
+>       assert row["output"] is None
+E       assert {'code': '{"code": "x"}'} is None
+
+tests/acceptance/test_scheduling_cost_schema.py:397: AssertionError
+___________________________ test_schema_invalid_json ___________________________
+
+server = <conftest.MockServer object at 0x1088c02c0>
+run = <function run.<locals>._run at 0x10933fa60>
+
+    def test_schema_invalid_json(server, run):
+        server.handler = lambda body, idx: Reply("this is not json {")
+        r = run(schema_config(server.url, CODE_SCHEMA, scheme="sample", temperature=0.5),
+                [{"question": "q1"}])
+        assert r.returncode == 0, r.stderr
+        row = r.rows[0]
+>       assert row["output"] is None
+E       AssertionError: assert {'code': 'this is not json {'} is None
+
+tests/acceptance/test_scheduling_cost_schema.py:411: AssertionError
+______________________ test_schema_keywords[patch0-True] _______________________
+
+server = <conftest.MockServer object at 0x109498530>
+run = <function run.<locals>._run at 0x1094b8180>, patch = {}, valid = True
+
+    @pytest.mark.parametrize("patch,valid", [
+        ({}, True),
+        ({"n": 1}, True),
+        ({"n": 10}, True),
+        ({"n": 0}, False),
+        ({"n": 11}, False),
+        ({"n": "5"}, False),
+        ({"s": "a"}, False),
+        ({"s": "abcdef"}, False),
+        ({"s": "AB1"}, False),
+        ({"color": "blue"}, False),
+        ({"tags": ["x", 3]}, False),
+        ({"tags": "x"}, False),
+        ({"flag": "yes"}, False),
+        (None, False),  # top-level array instead of object
+    ])
+    def test_schema_keywords(server, run, patch, valid):
+        if patch is None:
+            doc = [RICH_OK]
+        else:
+            doc = dict(RICH_OK, **patch)
+        server.handler = lambda body, idx: Reply(json.dumps(doc))
+        r = run(schema_config(server.url, RICH_SCHEMA, output_field="data"), [{"question": "q1"}])
+        assert r.returncode == 0, r.stderr
+        row = r.rows[0]
+>       assert row["result"]["schema_valid"] is valid
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost_schema.py:456: KeyError
+______________________ test_schema_keywords[patch1-True] _______________________
+
+server = <conftest.MockServer object at 0x1088c0b60>
+run = <function run.<locals>._run at 0x10933ef20>, patch = {'n': 1}
+valid = True
+
+    @pytest.mark.parametrize("patch,valid", [
+        ({}, True),
+        ({"n": 1}, True),
+        ({"n": 10}, True),
+        ({"n": 0}, False),
+        ({"n": 11}, False),
+        ({"n": "5"}, False),
+        ({"s": "a"}, False),
+        ({"s": "abcdef"}, False),
+        ({"s": "AB1"}, False),
+        ({"color": "blue"}, False),
+        ({"tags": ["x", 3]}, False),
+        ({"tags": "x"}, False),
+        ({"flag": "yes"}, False),
+        (None, False),  # top-level array instead of object
+    ])
+    def test_schema_keywords(server, run, patch, valid):
+        if patch is None:
+            doc = [RICH_OK]
+        else:
+            doc = dict(RICH_OK, **patch)
+        server.handler = lambda body, idx: Reply(json.dumps(doc))
+        r = run(schema_config(server.url, RICH_SCHEMA, output_field="data"), [{"question": "q1"}])
+        assert r.returncode == 0, r.stderr
+        row = r.rows[0]
+>       assert row["result"]["schema_valid"] is valid
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost_schema.py:456: KeyError
+______________________ test_schema_keywords[patch2-True] _______________________
+
+server = <conftest.MockServer object at 0x1088c3860>
+run = <function run.<locals>._run at 0x10933e3e0>, patch = {'n': 10}
+valid = True
+
+    @pytest.mark.parametrize("patch,valid", [
+        ({}, True),
+        ({"n": 1}, True),
+        ({"n": 10}, True),
+        ({"n": 0}, False),
+        ({"n": 11}, False),
+        ({"n": "5"}, False),
+        ({"s": "a"}, False),
+        ({"s": "abcdef"}, False),
+        ({"s": "AB1"}, False),
+        ({"color": "blue"}, False),
+        ({"tags": ["x", 3]}, False),
+        ({"tags": "x"}, False),
+        ({"flag": "yes"}, False),
+        (None, False),  # top-level array instead of object
+    ])
+    def test_schema_keywords(server, run, patch, valid):
+        if patch is None:
+            doc = [RICH_OK]
+        else:
+            doc = dict(RICH_OK, **patch)
+        server.handler = lambda body, idx: Reply(json.dumps(doc))
+        r = run(schema_config(server.url, RICH_SCHEMA, output_field="data"), [{"question": "q1"}])
+        assert r.returncode == 0, r.stderr
+        row = r.rows[0]
+>       assert row["result"]["schema_valid"] is valid
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost_schema.py:456: KeyError
+______________________ test_schema_keywords[patch3-False] ______________________
+
+server = <conftest.MockServer object at 0x1096366f0>
+run = <function run.<locals>._run at 0x10933dd00>, patch = {'n': 0}
+valid = False
+
+    @pytest.mark.parametrize("patch,valid", [
+        ({}, True),
+        ({"n": 1}, True),
+        ({"n": 10}, True),
+        ({"n": 0}, False),
+        ({"n": 11}, False),
+        ({"n": "5"}, False),
+        ({"s": "a"}, False),
+        ({"s": "abcdef"}, False),
+        ({"s": "AB1"}, False),
+        ({"color": "blue"}, False),
+        ({"tags": ["x", 3]}, False),
+        ({"tags": "x"}, False),
+        ({"flag": "yes"}, False),
+        (None, False),  # top-level array instead of object
+    ])
+    def test_schema_keywords(server, run, patch, valid):
+        if patch is None:
+            doc = [RICH_OK]
+        else:
+            doc = dict(RICH_OK, **patch)
+        server.handler = lambda body, idx: Reply(json.dumps(doc))
+        r = run(schema_config(server.url, RICH_SCHEMA, output_field="data"), [{"question": "q1"}])
+        assert r.returncode == 0, r.stderr
+        row = r.rows[0]
+>       assert row["result"]["schema_valid"] is valid
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost_schema.py:456: KeyError
+______________________ test_schema_keywords[patch4-False] ______________________
+
+server = <conftest.MockServer object at 0x109635c40>
+run = <function run.<locals>._run at 0x10933d4e0>, patch = {'n': 11}
+valid = False
+
+    @pytest.mark.parametrize("patch,valid", [
+        ({}, True),
+        ({"n": 1}, True),
+        ({"n": 10}, True),
+        ({"n": 0}, False),
+        ({"n": 11}, False),
+        ({"n": "5"}, False),
+        ({"s": "a"}, False),
+        ({"s": "abcdef"}, False),
+        ({"s": "AB1"}, False),
+        ({"color": "blue"}, False),
+        ({"tags": ["x", 3]}, False),
+        ({"tags": "x"}, False),
+        ({"flag": "yes"}, False),
+        (None, False),  # top-level array instead of object
+    ])
+    def test_schema_keywords(server, run, patch, valid):
+        if patch is None:
+            doc = [RICH_OK]
+        else:
+            doc = dict(RICH_OK, **patch)
+        server.handler = lambda body, idx: Reply(json.dumps(doc))
+        r = run(schema_config(server.url, RICH_SCHEMA, output_field="data"), [{"question": "q1"}])
+        assert r.returncode == 0, r.stderr
+        row = r.rows[0]
+>       assert row["result"]["schema_valid"] is valid
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost_schema.py:456: KeyError
+______________________ test_schema_keywords[patch5-False] ______________________
+
+server = <conftest.MockServer object at 0x109634b90>
+run = <function run.<locals>._run at 0x1093cb600>, patch = {'n': '5'}
+valid = False
+
+    @pytest.mark.parametrize("patch,valid", [
+        ({}, True),
+        ({"n": 1}, True),
+        ({"n": 10}, True),
+        ({"n": 0}, False),
+        ({"n": 11}, False),
+        ({"n": "5"}, False),
+        ({"s": "a"}, False),
+        ({"s": "abcdef"}, False),
+        ({"s": "AB1"}, False),
+        ({"color": "blue"}, False),
+        ({"tags": ["x", 3]}, False),
+        ({"tags": "x"}, False),
+        ({"flag": "yes"}, False),
+        (None, False),  # top-level array instead of object
+    ])
+    def test_schema_keywords(server, run, patch, valid):
+        if patch is None:
+            doc = [RICH_OK]
+        else:
+            doc = dict(RICH_OK, **patch)
+        server.handler = lambda body, idx: Reply(json.dumps(doc))
+        r = run(schema_config(server.url, RICH_SCHEMA, output_field="data"), [{"question": "q1"}])
+        assert r.returncode == 0, r.stderr
+        row = r.rows[0]
+>       assert row["result"]["schema_valid"] is valid
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost_schema.py:456: KeyError
+______________________ test_schema_keywords[patch6-False] ______________________
+
+server = <conftest.MockServer object at 0x109672a80>
+run = <function run.<locals>._run at 0x10938e700>, patch = {'s': 'a'}
+valid = False
+
+    @pytest.mark.parametrize("patch,valid", [
+        ({}, True),
+        ({"n": 1}, True),
+        ({"n": 10}, True),
+        ({"n": 0}, False),
+        ({"n": 11}, False),
+        ({"n": "5"}, False),
+        ({"s": "a"}, False),
+        ({"s": "abcdef"}, False),
+        ({"s": "AB1"}, False),
+        ({"color": "blue"}, False),
+        ({"tags": ["x", 3]}, False),
+        ({"tags": "x"}, False),
+        ({"flag": "yes"}, False),
+        (None, False),  # top-level array instead of object
+    ])
+    def test_schema_keywords(server, run, patch, valid):
+        if patch is None:
+            doc = [RICH_OK]
+        else:
+            doc = dict(RICH_OK, **patch)
+        server.handler = lambda body, idx: Reply(json.dumps(doc))
+        r = run(schema_config(server.url, RICH_SCHEMA, output_field="data"), [{"question": "q1"}])
+        assert r.returncode == 0, r.stderr
+        row = r.rows[0]
+>       assert row["result"]["schema_valid"] is valid
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost_schema.py:456: KeyError
+______________________ test_schema_keywords[patch7-False] ______________________
+
+server = <conftest.MockServer object at 0x109672120>
+run = <function run.<locals>._run at 0x10938f420>, patch = {'s': 'abcdef'}
+valid = False
+
+    @pytest.mark.parametrize("patch,valid", [
+        ({}, True),
+        ({"n": 1}, True),
+        ({"n": 10}, True),
+        ({"n": 0}, False),
+        ({"n": 11}, False),
+        ({"n": "5"}, False),
+        ({"s": "a"}, False),
+        ({"s": "abcdef"}, False),
+        ({"s": "AB1"}, False),
+        ({"color": "blue"}, False),
+        ({"tags": ["x", 3]}, False),
+        ({"tags": "x"}, False),
+        ({"flag": "yes"}, False),
+        (None, False),  # top-level array instead of object
+    ])
+    def test_schema_keywords(server, run, patch, valid):
+        if patch is None:
+            doc = [RICH_OK]
+        else:
+            doc = dict(RICH_OK, **patch)
+        server.handler = lambda body, idx: Reply(json.dumps(doc))
+        r = run(schema_config(server.url, RICH_SCHEMA, output_field="data"), [{"question": "q1"}])
+        assert r.returncode == 0, r.stderr
+        row = r.rows[0]
+>       assert row["result"]["schema_valid"] is valid
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost_schema.py:456: KeyError
+______________________ test_schema_keywords[patch8-False] ______________________
+
+server = <conftest.MockServer object at 0x1092e18b0>
+run = <function run.<locals>._run at 0x1094b8400>, patch = {'s': 'AB1'}
+valid = False
+
+    @pytest.mark.parametrize("patch,valid", [
+        ({}, True),
+        ({"n": 1}, True),
+        ({"n": 10}, True),
+        ({"n": 0}, False),
+        ({"n": 11}, False),
+        ({"n": "5"}, False),
+        ({"s": "a"}, False),
+        ({"s": "abcdef"}, False),
+        ({"s": "AB1"}, False),
+        ({"color": "blue"}, False),
+        ({"tags": ["x", 3]}, False),
+        ({"tags": "x"}, False),
+        ({"flag": "yes"}, False),
+        (None, False),  # top-level array instead of object
+    ])
+    def test_schema_keywords(server, run, patch, valid):
+        if patch is None:
+            doc = [RICH_OK]
+        else:
+            doc = dict(RICH_OK, **patch)
+        server.handler = lambda body, idx: Reply(json.dumps(doc))
+        r = run(schema_config(server.url, RICH_SCHEMA, output_field="data"), [{"question": "q1"}])
+        assert r.returncode == 0, r.stderr
+        row = r.rows[0]
+>       assert row["result"]["schema_valid"] is valid
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost_schema.py:456: KeyError
+______________________ test_schema_keywords[patch9-False] ______________________
+
+server = <conftest.MockServer object at 0x1096976e0>
+run = <function run.<locals>._run at 0x1094b8ae0>, patch = {'color': 'blue'}
+valid = False
+
+    @pytest.mark.parametrize("patch,valid", [
+        ({}, True),
+        ({"n": 1}, True),
+        ({"n": 10}, True),
+        ({"n": 0}, False),
+        ({"n": 11}, False),
+        ({"n": "5"}, False),
+        ({"s": "a"}, False),
+        ({"s": "abcdef"}, False),
+        ({"s": "AB1"}, False),
+        ({"color": "blue"}, False),
+        ({"tags": ["x", 3]}, False),
+        ({"tags": "x"}, False),
+        ({"flag": "yes"}, False),
+        (None, False),  # top-level array instead of object
+    ])
+    def test_schema_keywords(server, run, patch, valid):
+        if patch is None:
+            doc = [RICH_OK]
+        else:
+            doc = dict(RICH_OK, **patch)
+        server.handler = lambda body, idx: Reply(json.dumps(doc))
+        r = run(schema_config(server.url, RICH_SCHEMA, output_field="data"), [{"question": "q1"}])
+        assert r.returncode == 0, r.stderr
+        row = r.rows[0]
+>       assert row["result"]["schema_valid"] is valid
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost_schema.py:456: KeyError
+_____________________ test_schema_keywords[patch10-False] ______________________
+
+server = <conftest.MockServer object at 0x109694e30>
+run = <function run.<locals>._run at 0x1094b9120>, patch = {'tags': ['x', 3]}
+valid = False
+
+    @pytest.mark.parametrize("patch,valid", [
+        ({}, True),
+        ({"n": 1}, True),
+        ({"n": 10}, True),
+        ({"n": 0}, False),
+        ({"n": 11}, False),
+        ({"n": "5"}, False),
+        ({"s": "a"}, False),
+        ({"s": "abcdef"}, False),
+        ({"s": "AB1"}, False),
+        ({"color": "blue"}, False),
+        ({"tags": ["x", 3]}, False),
+        ({"tags": "x"}, False),
+        ({"flag": "yes"}, False),
+        (None, False),  # top-level array instead of object
+    ])
+    def test_schema_keywords(server, run, patch, valid):
+        if patch is None:
+            doc = [RICH_OK]
+        else:
+            doc = dict(RICH_OK, **patch)
+        server.handler = lambda body, idx: Reply(json.dumps(doc))
+        r = run(schema_config(server.url, RICH_SCHEMA, output_field="data"), [{"question": "q1"}])
+        assert r.returncode == 0, r.stderr
+        row = r.rows[0]
+>       assert row["result"]["schema_valid"] is valid
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost_schema.py:456: KeyError
+_____________________ test_schema_keywords[patch11-False] ______________________
+
+server = <conftest.MockServer object at 0x10949a090>
+run = <function run.<locals>._run at 0x1094b9760>, patch = {'tags': 'x'}
+valid = False
+
+    @pytest.mark.parametrize("patch,valid", [
+        ({}, True),
+        ({"n": 1}, True),
+        ({"n": 10}, True),
+        ({"n": 0}, False),
+        ({"n": 11}, False),
+        ({"n": "5"}, False),
+        ({"s": "a"}, False),
+        ({"s": "abcdef"}, False),
+        ({"s": "AB1"}, False),
+        ({"color": "blue"}, False),
+        ({"tags": ["x", 3]}, False),
+        ({"tags": "x"}, False),
+        ({"flag": "yes"}, False),
+        (None, False),  # top-level array instead of object
+    ])
+    def test_schema_keywords(server, run, patch, valid):
+        if patch is None:
+            doc = [RICH_OK]
+        else:
+            doc = dict(RICH_OK, **patch)
+        server.handler = lambda body, idx: Reply(json.dumps(doc))
+        r = run(schema_config(server.url, RICH_SCHEMA, output_field="data"), [{"question": "q1"}])
+        assert r.returncode == 0, r.stderr
+        row = r.rows[0]
+>       assert row["result"]["schema_valid"] is valid
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost_schema.py:456: KeyError
+_____________________ test_schema_keywords[patch12-False] ______________________
+
+server = <conftest.MockServer object at 0x109499790>
+run = <function run.<locals>._run at 0x1094b9da0>, patch = {'flag': 'yes'}
+valid = False
+
+    @pytest.mark.parametrize("patch,valid", [
+        ({}, True),
+        ({"n": 1}, True),
+        ({"n": 10}, True),
+        ({"n": 0}, False),
+        ({"n": 11}, False),
+        ({"n": "5"}, False),
+        ({"s": "a"}, False),
+        ({"s": "abcdef"}, False),
+        ({"s": "AB1"}, False),
+        ({"color": "blue"}, False),
+        ({"tags": ["x", 3]}, False),
+        ({"tags": "x"}, False),
+        ({"flag": "yes"}, False),
+        (None, False),  # top-level array instead of object
+    ])
+    def test_schema_keywords(server, run, patch, valid):
+        if patch is None:
+            doc = [RICH_OK]
+        else:
+            doc = dict(RICH_OK, **patch)
+        server.handler = lambda body, idx: Reply(json.dumps(doc))
+        r = run(schema_config(server.url, RICH_SCHEMA, output_field="data"), [{"question": "q1"}])
+        assert r.returncode == 0, r.stderr
+        row = r.rows[0]
+>       assert row["result"]["schema_valid"] is valid
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost_schema.py:456: KeyError
+_______________________ test_schema_keywords[None-False] _______________________
+
+server = <conftest.MockServer object at 0x10949bd10>
+run = <function run.<locals>._run at 0x10938cea0>, patch = None, valid = False
+
+    @pytest.mark.parametrize("patch,valid", [
+        ({}, True),
+        ({"n": 1}, True),
+        ({"n": 10}, True),
+        ({"n": 0}, False),
+        ({"n": 11}, False),
+        ({"n": "5"}, False),
+        ({"s": "a"}, False),
+        ({"s": "abcdef"}, False),
+        ({"s": "AB1"}, False),
+        ({"color": "blue"}, False),
+        ({"tags": ["x", 3]}, False),
+        ({"tags": "x"}, False),
+        ({"flag": "yes"}, False),
+        (None, False),  # top-level array instead of object
+    ])
+    def test_schema_keywords(server, run, patch, valid):
+        if patch is None:
+            doc = [RICH_OK]
+        else:
+            doc = dict(RICH_OK, **patch)
+        server.handler = lambda body, idx: Reply(json.dumps(doc))
+        r = run(schema_config(server.url, RICH_SCHEMA, output_field="data"), [{"question": "q1"}])
+        assert r.returncode == 0, r.stderr
+        row = r.rows[0]
+>       assert row["result"]["schema_valid"] is valid
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost_schema.py:456: KeyError
+_______________ test_schema_rejection_retries_without_evaluation _______________
+
+server = <conftest.MockServer object at 0x109498ef0>
+run = <function run.<locals>._run at 0x1093cafc0>
+
+    def test_schema_rejection_retries_without_evaluation(server, run):
+        good = {"code": "c", "explanation": "e"}
+        server.handler = lambda body, idx: Reply(["not json", json.dumps(good)][min(idx, 1)])
+        r = run(schema_config(server.url, CODE_SCHEMA, scheme="rejection", temperature=0.7, n=3),
+                [{"question": "q1"}])
+>       assert r.returncode == 0, r.stderr
+E       AssertionError: error: scheme 'rejection' requires an 'evaluation' section
+E         
+E       assert 1 == 0
+E        +  where 1 = <conftest.Result object at 0x109695340>.returncode
+
+tests/acceptance/test_scheduling_cost_schema.py:470: AssertionError
+___________________ test_schema_rejection_all_attempts_fail ____________________
+
+server = <conftest.MockServer object at 0x109697b60>
+run = <function run.<locals>._run at 0x10933dbc0>
+
+    def test_schema_rejection_all_attempts_fail(server, run):
+        server.handler = lambda body, idx: Reply(json.dumps({"code": "only"}))
+        r = run(schema_config(server.url, CODE_SCHEMA, scheme="rejection", temperature=0.7, n=3),
+                [{"question": "q1"}])
+>       assert r.returncode == 0, r.stderr
+E       AssertionError: error: scheme 'rejection' requires an 'evaluation' section
+E         
+E       assert 1 == 0
+E        +  where 1 = <conftest.Result object at 0x1096978f0>.returncode
+
+tests/acceptance/test_scheduling_cost_schema.py:482: AssertionError
+______________________ test_schema_then_evaluation_passes ______________________
+
+server = <conftest.MockServer object at 0x1092e3770>
+run = <function run.<locals>._run at 0x10933e0c0>
+
+    def test_schema_then_evaluation_passes(server, run):
+        server.handler = lambda body, idx: Reply(json.dumps({"answer": "42"}))
+        schema = {"type": "object", "required": ["answer"],
+                  "properties": {"answer": {"type": "string"}}}
+        cfg = schema_config(server.url, schema, output_field="solution",
+                            evaluation={"type": "exact_match", "answer_field": "answer",
+                                        "extract": "last_number"})
+        r = run(cfg, [{"question": "q1", "answer": "42"}])
+        assert r.returncode == 0, r.stderr
+        row = r.rows[0]
+>       assert row["result"]["schema_valid"] is True
+E       KeyError: 'schema_valid'
+
+tests/acceptance/test_scheduling_cost_schema.py:500: KeyError
+_______________________ test_schema_failure_skips_judge ________________________
+
+server = <conftest.MockServer object at 0x109671ca0>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/tmp/pytest-of-pierrec/pytest-0/test_schema_failure_skips_judg0')
+
+    def test_schema_failure_skips_judge(server, tmp_path):
+        def h(body, idx):
+            if system_prompt(body) == JUDGE_SYS:
+                return Reply("10")
+            return Reply("not json at all")
+        server.handler = h
+        cfg = tmp_path / "cfg.yaml"
+        cfg.write_text(f"""
+    defaults:
+      api_url: "{server.url}"
+      model: "m"
+      rpm: 600
+    tasks:
+      review:
+        prompt:
+          system: "WRITER"
+          user: "{{question}}"
+        output_schema: {json.dumps(CODE_SCHEMA)}
+        evaluation:
+          type: "llm_judge"
+          judge_prompt:
+            system: {json.dumps(JUDGE_SYS)}
+            user: "Response: {{__response__}} Score:"
+          threshold: 7
+          extract: "first_number"
+        output_field: "response"
+    """)
+        write_jsonl(tmp_path / "review.jsonl", qrows(2))
+        p = cli(["--config", cfg, "--input", "review=%s" % (tmp_path / "review.jsonl"),
+                 "--output", tmp_path / "out"])
+        assert p.returncode == 0, p.stderr
+        judge_calls = [r for r in server.requests if system_prompt(r["body"]) == JUDGE_SYS]
+>       assert judge_calls == []
+E       AssertionError: assert [{'body': {'m...completions'}] == []
+E         
+E         Left contains 2 more items, first extra item: {'body': {'max_tokens': 512, 'messages': [{'content': 'You are a quality evaluator. Respond with only a single integer...Response: not json at all Score:', 'role': 'user'}], 'model': 'm', 'temperature': 0.0}, 'path': '/v1/chat/completions'}
+E         Use -v to get more diff
+
+tests/acceptance/test_scheduling_cost_schema.py:537: AssertionError
+_________________ test_resume_skips_completed_rows_and_appends _________________
+
+server = <conftest.MockServer object at 0x1096728d0>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/tmp/pytest-of-pierrec/pytest-0/test_resume_skips_completed_ro0')
+
+    def test_resume_skips_completed_rows_and_appends(server, tmp_path):
+        server.handler = lambda body, idx: Reply("new-" + user_prompt(body))
+        rows = [{"question": "q%d" % i} for i in range(1, 6)]
+        cfg = tmp_path / "task.yaml"
+        cfg.write_text(make_config(server.url))
+        inp = tmp_path / "input.jsonl"
+        write_jsonl(inp, rows)
+        out = tmp_path / "out.jsonl"
+        old = [_old_row(rows[0]), _old_row(rows[1])]
+        write_jsonl(out, old)
+        p = cli(["--config", cfg, "--input", inp, "--output", out, "--resume"])
+>       assert p.returncode == 0, p.stderr
+E       AssertionError: usage: rejector.py [-h] {run} ...
+E         rejector.py: error: unrecognized arguments: --resume
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/venv/bin/pyth...ncode=1, stdout='', stderr='usage: rejector.py [-h] {run} ...\nrejector.py: error: unrecognized arguments: --resume\n').returncode
+
+tests/acceptance/test_scheduling_cost_schema.py:564: AssertionError
+___________ test_resume_without_existing_output_processes_everything ___________
+
+server = <conftest.MockServer object at 0x109637dd0>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/tmp/pytest-of-pierrec/pytest-0/test_resume_without_existing_o0')
+
+    def test_resume_without_existing_output_processes_everything(server, tmp_path):
+        server.handler = lambda body, idx: Reply("x")
+        rows = [{"question": "q%d" % i} for i in range(1, 4)]
+        cfg = tmp_path / "task.yaml"
+        cfg.write_text(make_config(server.url))
+        inp = tmp_path / "input.jsonl"
+        write_jsonl(inp, rows)
+        out = tmp_path / "out.jsonl"
+        p = cli(["--config", cfg, "--input", inp, "--output", out, "--resume"])
+>       assert p.returncode == 0, p.stderr
+E       AssertionError: usage: rejector.py [-h] {run} ...
+E         rejector.py: error: unrecognized arguments: --resume
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/venv/bin/pyth...ncode=1, stdout='', stderr='usage: rejector.py [-h] {run} ...\nrejector.py: error: unrecognized arguments: --resume\n').returncode
+
+tests/acceptance/test_scheduling_cost_schema.py:585: AssertionError
+_______________________ test_resume_multi_task_per_file ________________________
+
+server = <conftest.MockServer object at 0x109634d10>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/tmp/pytest-of-pierrec/pytest-0/test_resume_multi_task_per_fil0')
+
+    def test_resume_multi_task_per_file(server, tmp_path):
+        server.handler = lambda body, idx: Reply(system_prompt(body) + "-" + user_prompt(body))
+        cfg = tmp_path / "cfg.yaml"
+        cfg.write_text(f"""
+    defaults:
+      api_url: "{server.url}"
+      model: "m"
+      rpm: 600
+    tasks:
+      a:
+        prompt:
+          system: "A"
+          user: "{{question}}"
+        output_field: "solution"
+      b:
+        prompt:
+          system: "B"
+          user: "{{question}}"
+        output_field: "solution"
+    """)
+        arows = [{"question": "a%d" % i} for i in range(1, 4)]
+        brows = [{"question": "b%d" % i} for i in range(1, 4)]
+        write_jsonl(tmp_path / "a.jsonl", arows)
+        write_jsonl(tmp_path / "b.jsonl", brows)
+        out = tmp_path / "results"
+        out.mkdir()
+        old_a = [_old_row(arows[0]), _old_row(arows[1])]
+        write_jsonl(out / "a.jsonl", old_a)
+        p = cli(["--config", cfg, "--input", "a=%s" % (tmp_path / "a.jsonl"),
+                 "--input", "b=%s" % (tmp_path / "b.jsonl"), "--output", out, "--resume"])
+>       assert p.returncode == 0, p.stderr
+E       AssertionError: usage: rejector.py [-h] {run} ...
+E         rejector.py: error: unrecognized arguments: --resume
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/venv/bin/pyth...ncode=1, stdout='', stderr='usage: rejector.py [-h] {run} ...\nrejector.py: error: unrecognized arguments: --resume\n').returncode
+
+tests/acceptance/test_scheduling_cost_schema.py:621: AssertionError
+____________ test_resume_reprocesses_incomplete_multi_solution_row _____________
+
+server = <conftest.MockServer object at 0x109637a40>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/tmp/pytest-of-pierrec/pytest-0/test_resume_reprocesses_incomp0')
+
+    def test_resume_reprocesses_incomplete_multi_solution_row(server, tmp_path):
+        server.handler = lambda body, idx: Reply("#### 7")
+        rows = [{"question": "q%d" % i, "answer": "7"} for i in range(1, 4)]
+        cfg = tmp_path / "task.yaml"
+        cfg.write_text(make_config(server.url, scheme="rejection", temperature=0.7, n=3,
+                                   evaluation={"type": "exact_match", "answer_field": "answer",
+                                               "extract": "last_number"})
+                       + "  num_solutions: 2\n")
+        inp = tmp_path / "input.jsonl"
+        write_jsonl(inp, rows)
+        out = tmp_path / "out.jsonl"
+        complete = {"input": rows[0],
+                    "output": [{"solution": "#### 7", "icl_setup": None},
+                               {"solution": "#### 7", "icl_setup": None}],
+                    "result": {"passed": 2, "failed": 0, "attempts": 2},
+                    "meta": [{"model": "m"}, {"model": "m"}]}
+        incomplete = {"input": rows[1],
+                      "output": [{"solution": "#### 7", "icl_setup": None}],
+                      "result": {"passed": 1, "failed": 2, "attempts": 3},
+                      "meta": [{"model": "m"}, {"model": "m"}, {"model": "m"}]}
+        write_jsonl(out, [complete, incomplete])
+        p = cli(["--config", cfg, "--input", inp, "--output", out, "--resume"])
+>       assert p.returncode == 0, p.stderr
+E       AssertionError: usage: rejector.py [-h] {run} ...
+E         rejector.py: error: unrecognized arguments: --resume
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/venv/bin/pyth...ncode=1, stdout='', stderr='usage: rejector.py [-h] {run} ...\nrejector.py: error: unrecognized arguments: --resume\n').returncode
+
+tests/acceptance/test_scheduling_cost_schema.py:654: AssertionError
+___________________ test_dry_run_estimates_without_api_calls ___________________
+
+server = <conftest.MockServer object at 0x1088c2ab0>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/tmp/pytest-of-pierrec/pytest-0/test_dry_run_estimates_without0')
+
+    def test_dry_run_estimates_without_api_calls(server, tmp_path):
+        rows = [{"question": WORDS100} for _ in range(3)]
+        p, out = run_multi(tmp_path, _dry_cfg(server.url), rows, extra=["--dry-run"])
+>       assert p.returncode == 0, p.stderr
+E       AssertionError: usage: rejector.py [-h] {run} ...
+E         rejector.py: error: unrecognized arguments: --dry-run
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/venv/bin/pyth...code=1, stdout='', stderr='usage: rejector.py [-h] {run} ...\nrejector.py: error: unrecognized arguments: --dry-run\n').returncode
+
+tests/acceptance/test_scheduling_cost_schema.py:699: AssertionError
+______________________ test_dry_run_rejection_time_uses_n ______________________
+
+server = <conftest.MockServer object at 0x109497fb0>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/tmp/pytest-of-pierrec/pytest-0/test_dry_run_rejection_time_us0')
+
+    def test_dry_run_rejection_time_uses_n(server, tmp_path):
+        rows = [{"question": WORDS100} for _ in range(3)]
+        p, out = run_multi(tmp_path, _dry_cfg(server.url, scheme="rejection", n=4), rows,
+                           extra=["--dry-run"])
+>       assert p.returncode == 0, p.stderr
+E       AssertionError: usage: rejector.py [-h] {run} ...
+E         rejector.py: error: unrecognized arguments: --dry-run
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/venv/bin/pyth...code=1, stdout='', stderr='usage: rejector.py [-h] {run} ...\nrejector.py: error: unrecognized arguments: --dry-run\n').returncode
+
+tests/acceptance/test_scheduling_cost_schema.py:720: AssertionError
+_______________________ test_progress_with_eval_and_cost _______________________
+
+server = <conftest.MockServer object at 0x1094944d0>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/tmp/pytest-of-pierrec/pytest-0/test_progress_with_eval_and_co0')
+
+    def test_progress_with_eval_and_cost(server, tmp_path):
+        server.handler = lambda body, idx: Reply(
+            "#### " + ("1" if user_prompt(body) in ("q1", "q2") else "0"),
+            prompt_tokens=100, completion_tokens=100)
+        cfg = one_task_multi(server.url, defaults_extra="""  rate_limits:
+        rpm: 6000
+      cost:
+        prompt_cost_per_1k: 0.01
+        completion_cost_per_1k: 0.03""", evaluation={"type": "exact_match",
+                                                      "answer_field": "answer",
+                                                      "extract": "last_number"})
+        rows = [{"question": "q%d" % i, "answer": "1"} for i in range(1, 11)]
+        p, out = run_multi(tmp_path, cfg, rows, extra=["--progress"])
+>       assert p.returncode == 0, p.stderr
+E       AssertionError: usage: rejector.py [-h] {run} ...
+E         rejector.py: error: unrecognized arguments: --progress
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/venv/bin/pyth...ode=1, stdout='', stderr='usage: rejector.py [-h] {run} ...\nrejector.py: error: unrecognized arguments: --progress\n').returncode
+
+tests/acceptance/test_scheduling_cost_schema.py:755: AssertionError
+______________________ test_progress_without_eval_or_cost ______________________
+
+server = <conftest.MockServer object at 0x1088c0590>
+run = <function run.<locals>._run at 0x10933d8a0>
+
+    def test_progress_without_eval_or_cost(server, run):
+        server.handler = lambda body, idx: Reply("ok")
+        rows = [{"question": "q%d" % i} for i in range(1, 11)]
+        r = run(make_config(server.url), rows, extra_args=["--progress"])
+>       assert r.returncode == 0, r.stderr
+E       AssertionError: usage: rejector.py [-h] {run} ...
+E         rejector.py: error: unrecognized arguments: --progress
+E         
+E       assert 1 == 0
+E        +  where 1 = <conftest.Result object at 0x1088c01a0>.returncode
+
+tests/acceptance/test_scheduling_cost_schema.py:775: AssertionError
+- generated xml file: /var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/junit.xml -
+=========================== short test summary info ============================
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/ws/test_scheduling_cost_schema.py::test_max_concurrent_cli_flag
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/ws/test_scheduling_cost_schema.py::test_rpm_sliding_window_allows_burst_then_blocks
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/ws/test_scheduling_cost_schema.py::test_tpm_budget_from_config_blocks_requests
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/ws/test_scheduling_cost_schema.py::test_tpm_cli_flag
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/ws/test_scheduling_cost_schema.py::test_cost_summary_with_task_override
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/ws/test_scheduling_cost_schema.py::test_cost_includes_judge_calls
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/ws/test_scheduling_cost_schema.py::test_budget_exhaustion_stops_and_exits_zero
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/ws/test_scheduling_cost_schema.py::test_budget_cli_flag
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/ws/test_scheduling_cost_schema.py::test_budget_not_reached
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/ws/test_scheduling_cost_schema.py::test_schema_valid_output_is_parsed
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/ws/test_scheduling_cost_schema.py::test_schema_missing_required_field
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/ws/test_scheduling_cost_schema.py::test_schema_invalid_json
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/ws/test_scheduling_cost_schema.py::test_schema_keywords[patch0-True]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/ws/test_scheduling_cost_schema.py::test_schema_keywords[patch1-True]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/ws/test_scheduling_cost_schema.py::test_schema_keywords[patch2-True]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/ws/test_scheduling_cost_schema.py::test_schema_keywords[patch3-False]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/ws/test_scheduling_cost_schema.py::test_schema_keywords[patch4-False]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/ws/test_scheduling_cost_schema.py::test_schema_keywords[patch5-False]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/ws/test_scheduling_cost_schema.py::test_schema_keywords[patch6-False]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/ws/test_scheduling_cost_schema.py::test_schema_keywords[patch7-False]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/ws/test_scheduling_cost_schema.py::test_schema_keywords[patch8-False]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/ws/test_scheduling_cost_schema.py::test_schema_keywords[patch9-False]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/ws/test_scheduling_cost_schema.py::test_schema_keywords[patch10-False]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/ws/test_scheduling_cost_schema.py::test_schema_keywords[patch11-False]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/ws/test_scheduling_cost_schema.py::test_schema_keywords[patch12-False]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/ws/test_scheduling_cost_schema.py::test_schema_keywords[None-False]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/ws/test_scheduling_cost_schema.py::test_schema_rejection_retries_without_evaluation
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/ws/test_scheduling_cost_schema.py::test_schema_rejection_all_attempts_fail
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/ws/test_scheduling_cost_schema.py::test_schema_then_evaluation_passes
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/ws/test_scheduling_cost_schema.py::test_schema_failure_skips_judge
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/ws/test_scheduling_cost_schema.py::test_resume_skips_completed_rows_and_appends
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/ws/test_scheduling_cost_schema.py::test_resume_without_existing_output_processes_everything
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/ws/test_scheduling_cost_schema.py::test_resume_multi_task_per_file
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/ws/test_scheduling_cost_schema.py::test_resume_reprocesses_incomplete_multi_solution_row
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/ws/test_scheduling_cost_schema.py::test_dry_run_estimates_without_api_calls
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/ws/test_scheduling_cost_schema.py::test_dry_run_rejection_time_uses_n
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/ws/test_scheduling_cost_schema.py::test_progress_with_eval_and_cost
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-aqqhhw3n/ws/test_scheduling_cost_schema.py::test_progress_without_eval_or_cost
+38 failed, 116 passed in 165.37s (0:02:45)

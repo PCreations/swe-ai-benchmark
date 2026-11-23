@@ -1,0 +1,331 @@
+#!/usr/bin/env python3
+"""Plan Jump Freighter logistics runs between two stations."""
+import argparse
+import bz2
+import csv
+import math
+import sys
+from decimal import Decimal, ROUND_HALF_UP
+from pathlib import Path
+
+LY_METERS = 9460730472580800.0
+POCHVEN_REGION = "10000070"
+ZARZAKH_SYSTEM = "30100000"
+MAX_FATIGUE = 300.0
+MAX_COOLDOWN = 30.0
+EPS = 1e-9
+
+
+class PlanError(Exception):
+    pass
+
+
+# --------------------------------------------------------------------------
+# Data loading
+# --------------------------------------------------------------------------
+
+def _open_csv(sde_dir, base):
+    for name in (base + ".csv.bz2", base + ".csv"):
+        p = Path(sde_dir) / name
+        if p.exists():
+            if name.endswith(".bz2"):
+                return bz2.open(p, "rt", encoding="utf-8", newline="")
+            return open(p, "r", encoding="utf-8", newline="")
+    raise PlanError(f"missing SDE file {base}.csv.bz2 in {sde_dir}")
+
+
+class System:
+    __slots__ = ("id", "name", "pos", "security", "region")
+
+    def __init__(self, sid, name, pos, security, region):
+        self.id = sid
+        self.name = name
+        self.pos = pos
+        self.security = security
+        self.region = region
+
+
+def load_sde(sde_dir):
+    systems = {}
+    with _open_csv(sde_dir, "mapSolarSystems") as fh:
+        for r in csv.DictReader(fh):
+            systems[r["solarSystemID"]] = System(
+                r["solarSystemID"], r["solarSystemName"],
+                (float(r["x"]), float(r["y"]), float(r["z"])),
+                r["security"], r["regionID"])
+    stations = {}  # name -> (stationID, systemID)
+    by_system = {}  # systemID -> list of (stationID, name)
+    with _open_csv(sde_dir, "staStations") as fh:
+        for r in csv.DictReader(fh):
+            sid = int(r["stationID"])
+            sysid = r["solarSystemID"]
+            if sysid not in systems:
+                continue
+            name = r["stationName"]
+            if name not in stations or sid < stations[name][0]:
+                stations[name] = (sid, sysid)
+            by_system.setdefault(sysid, []).append((sid, name))
+    for lst in by_system.values():
+        lst.sort()
+    return systems, stations, by_system
+
+
+def is_high_sec(security):
+    try:
+        sec = Decimal(security).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+    except Exception:
+        return False
+    return sec >= Decimal("0.5")
+
+
+def is_valid_destination(system):
+    if system.region == POCHVEN_REGION or system.id == ZARZAKH_SYSTEM:
+        return False
+    if system.name == "Zarzakh":
+        return False
+    # Wormhole space (jump drives cannot be used there).
+    try:
+        if int(system.region) >= 11000000:
+            return False
+    except ValueError:
+        pass
+    return not is_high_sec(system.security)
+
+
+def distance_ly(a, b):
+    ax, ay, az = a.pos
+    bx, by, bz = b.pos
+    return math.sqrt((ax - bx) ** 2 + (ay - by) ** 2 + (az - bz) ** 2) / LY_METERS
+
+
+# --------------------------------------------------------------------------
+# Fatigue model
+# --------------------------------------------------------------------------
+
+def apply_jump(fatigue, cooldown, d_ly, reduction):
+    """Return (wait, new_fatigue, new_cooldown) for a jump of d_ly."""
+    wait = cooldown
+    fatigue = max(fatigue - wait, 0.0)
+    eff = d_ly * (100 - reduction) / 100.0
+    if fatigue <= 0.0:
+        new_f = 10.0 * (1.0 + eff)
+        new_c = 1.0 + eff
+    else:
+        new_f = max(fatigue, 10.0) * (1.0 + eff)
+        new_c = fatigue / 10.0
+    new_f = min(max(new_f, 0.0), MAX_FATIGUE)
+    new_c = min(max(new_c, 0.0), MAX_COOLDOWN)
+    return wait, new_f, new_c
+
+
+def ceil_eps(x):
+    return int(math.ceil(x - EPS)) if x > EPS else 0
+
+
+def fmt_minutes(x):
+    m = ceil_eps(x)
+    return f"{m // 60:02d}:{m % 60:02d}"
+
+
+def isotopes_k(d_ly, fuel):
+    return ceil_eps(d_ly * fuel / 1000.0)
+
+
+# --------------------------------------------------------------------------
+# Planning
+# --------------------------------------------------------------------------
+
+def bfs_layers(source_neighbors, nodes, origin_dists, max_range):
+    """Generic BFS over candidate nodes. origin_dists: {node: dist} for layer 1."""
+    level = {}
+    frontier = [n for n, d in origin_dists.items() if d <= max_range]
+    for n in frontier:
+        level[n] = 1
+    depth = 1
+    while frontier:
+        depth += 1
+        nxt = []
+        for u in frontier:
+            for v in source_neighbors(u):
+                if v not in level:
+                    level[v] = depth
+                    nxt.append(v)
+        frontier = nxt
+    return level
+
+
+def plan(systems, start_sys, end_sys, candidates, max_range, fuel, reduction):
+    cand_list = sorted(candidates)
+    neigh_cache = {}
+
+    def neighbors(u):
+        if u in neigh_cache:
+            return neigh_cache[u]
+        su = systems[u]
+        res = []
+        for v in cand_list:
+            if v == u:
+                continue
+            d = distance_ly(su, systems[v])
+            if d <= max_range:
+                res.append((v, d))
+        neigh_cache[u] = res
+        return res
+
+    def neighbor_ids(u):
+        return [v for v, _ in neighbors(u)]
+
+    start_dists = {}
+    s = systems[start_sys]
+    for v in cand_list:
+        if v != start_sys:
+            start_dists[v] = distance_ly(s, systems[v])
+    from_start = bfs_layers(neighbor_ids, cand_list, start_dists, max_range)
+    if end_sys not in from_start:
+        raise PlanError("no route found within jump range")
+    k = from_start[end_sys]
+    # Distance (in jumps) to the end, over candidates (symmetric graph).
+    to_end = {end_sys: 0}
+    frontier = [end_sys]
+    depth = 0
+    while frontier and depth < k:
+        depth += 1
+        nxt = []
+        for u in frontier:
+            for v in neighbor_ids(u):
+                if v not in to_end:
+                    to_end[v] = depth
+                    nxt.append(v)
+        frontier = nxt
+
+    # Labels: (wait, ly, fatigue, cooldown, names_path, ids_path, dists)
+    labels = {None: [(0.0, 0.0, 0.0, 0.0, (), (), ())]}
+    for layer in range(1, k + 1):
+        new_labels = {}
+        for node, labs in labels.items():
+            if node is None:
+                succ = [(v, d) for v, d in start_dists.items() if d <= max_range]
+            else:
+                succ = neighbors(node)
+            for v, d in succ:
+                if from_start.get(v) != layer or to_end.get(v) != k - layer:
+                    continue
+                for (w, ly, f, c, names, ids, ds) in labs:
+                    dw, nf, nc = apply_jump(f, c, d, reduction)
+                    lab = (w + dw, ly + d, nf, nc,
+                           names + (systems[v].name,), ids + (v,), ds + (d,))
+                    new_labels.setdefault(v, []).append(lab)
+        labels = {}
+        for v, labs in new_labels.items():
+            labels[v] = pareto(labs)
+
+    final = labels.get(end_sys)
+    if not final:
+        raise PlanError("no route found within jump range")
+    best = min(final, key=lambda l: (ceil_eps(l[0]), l[1], l[4]))
+    return best
+
+
+def pareto(labs):
+    labs.sort(key=lambda l: (l[0], l[1], l[2], l[3], l[4]))
+    kept = []
+    for lab in labs:
+        dominated = False
+        for o in kept:
+            if (o[0] <= lab[0] + 1e-12 and o[1] <= lab[1] + 1e-12
+                    and o[2] <= lab[2] + 1e-12 and o[3] <= lab[3] + 1e-12
+                    and o[4] <= lab[4]):
+                dominated = True
+                break
+        if not dominated:
+            kept.append(lab)
+    return kept
+
+
+# --------------------------------------------------------------------------
+# CLI
+# --------------------------------------------------------------------------
+
+def bounded_int(lo, hi, name):
+    def conv(text):
+        try:
+            v = int(str(text).replace(",", "").replace("_", ""))
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"{name} must be an integer")
+        if not lo <= v <= hi:
+            raise argparse.ArgumentTypeError(f"{name} must be in [{lo},{hi}]")
+        return v
+    return conv
+
+
+def parse_args(argv):
+    p = argparse.ArgumentParser(description="Jump Freighter route planner")
+    p.add_argument("--start", required=True)
+    p.add_argument("--end", required=True)
+    p.add_argument("--sde", required=True)
+    p.add_argument("--range", type=bounded_int(5, 10, "range"), default=10)
+    p.add_argument("--fuel", type=bounded_int(1, 10000, "fuel"), default=10000)
+    p.add_argument("--reduction", type=bounded_int(0, 100, "reduction"),
+                   default=90)
+    return p.parse_args(argv)
+
+
+def run(args):
+    systems, stations, by_system = load_sde(args.sde)
+    if args.start not in stations:
+        raise PlanError(f"start '{args.start}' is not a station")
+    if args.end not in stations:
+        raise PlanError(f"end '{args.end}' is not a station")
+    start_sys = stations[args.start][1]
+    end_sys = stations[args.end][1]
+    if not is_valid_destination(systems[end_sys]):
+        raise PlanError(f"end '{args.end}' is not a valid jump destination")
+
+    candidates = {sid for sid in by_system
+                  if is_valid_destination(systems[sid])}
+    candidates.add(end_sys)
+    candidates.discard(start_sys)
+
+    out = [f"START: {args.start}"]
+    if start_sys == end_sys:
+        if args.start != args.end:
+            out += ["UNDOCK", f"DOCK: {args.end}"]
+        wait = ly = fat = cd = 0.0
+        iso = 0
+    else:
+        wait, ly, fat, cd, names, ids, dists = plan(
+            systems, start_sys, end_sys, candidates,
+            args.range, args.fuel, args.reduction)
+        # Total isotopes: sum of the per-jump amounts (each ceiled to 1K).
+        iso = 0
+        for i, (name, sid, d) in enumerate(zip(names, ids, dists)):
+            k = isotopes_k(d, args.fuel)
+            iso += k
+            # Midpoints: dock at the system's station with the highest ID
+            # (the last one listed in the SDE station table).
+            dock = args.end if i == len(ids) - 1 else by_system[sid][-1][1]
+            out.append("UNDOCK")
+            out.append(f"JUMP {d:.2f} LY: {name} ({k}K isotopes)")
+            out.append(f"DOCK: {dock}")
+    out.append("SUMMARY:")
+    out.append(f"  End Cooldown: {fmt_minutes(cd)}")
+    out.append(f"  End Fatigue: {fmt_minutes(fat)}")
+    out.append(f"  Isotopes Used: {iso:,}K")
+    out.append(f"  Time Waiting: {fmt_minutes(wait)}")
+    out.append(f"  Total LY: {ly:.2f}")
+    return "\n".join(out)
+
+
+def main(argv=None):
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+    try:
+        text = run(args)
+    except PlanError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    print(text)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

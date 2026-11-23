@@ -1,0 +1,1345 @@
+#!/usr/bin/env python3
+"""appctl - hierarchical command-line dispatcher."""
+
+import csv
+import datetime
+import io
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import time
+
+VERSION = "0.1.0"
+
+
+class CLIError(Exception):
+    """Error reported to STDERR with an exit code.
+
+    ``sensitive`` errors contain user-supplied material that must never be
+    persisted to disk (they are shown on STDERR but not logged).
+    """
+
+    def __init__(self, message, code=1, sensitive=False):
+        super().__init__(message)
+        self.message = message
+        self.code = code
+        self.sensitive = sensitive
+
+
+# ---------------------------------------------------------------------------
+# Output, colorization and file logging
+# ---------------------------------------------------------------------------
+
+START_TIME = time.monotonic()
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+COLORS = {
+    "Error": "\x1b[1;31m",
+    "Warning": "\x1b[1;33m",
+    "Success": "\x1b[1;32m",
+    "Debug": "\x1b[1;34m",
+}
+RESET = "\x1b[0m"
+TRUE_WORDS = ("1", "true", "yes", "on", "always", "force")
+FALSE_WORDS = ("0", "false", "no", "off", "never", "")
+
+
+class Output:
+    def __init__(self):
+        self.color = False
+        self.quiet = False
+        self.debug = False  # False | True (all groups) | group name
+        self.log_enabled = True
+        self._log_started = False
+
+    # -- settings ---------------------------------------------------------
+    def configure(self, config):
+        self.color = resolve_color(config.get("color", "auto"))
+        self.quiet = bool(config.get("quiet"))
+        self.debug = config.get("debug") or False
+
+    # -- logging ----------------------------------------------------------
+    @staticmethod
+    def log_path():
+        return os.path.join(root_dir(), "logs", "appctl.log")
+
+    @staticmethod
+    def timestamp():
+        return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def _append(self, text):
+        if not self.log_enabled:
+            return
+        try:
+            path = self.log_path()
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(text)
+        except OSError:
+            pass
+
+    def start_log(self):
+        if self._log_started or not self.log_enabled:
+            return
+        self._log_started = True
+        self._append(f"========== {self.timestamp()} appctl invocation (pid {os.getpid()}) ==========\n")
+
+    def log(self, level, message):
+        message = ANSI_RE.sub("", message)
+        lines = message.split("\n")
+        text = f"{self.timestamp()} [{level}] {lines[0]}\n"
+        text += "".join(f"{self.timestamp()} [{level}]   {l}\n" for l in lines[1:])
+        self._append(text)
+
+    # -- messages ---------------------------------------------------------
+    def prefix(self, word, suffix=":"):
+        if self.color:
+            return f"{COLORS[word]}{word}{suffix}{RESET}"
+        return word + suffix
+
+    def error(self, message, sensitive=False):
+        if message.startswith("Error: "):
+            message = message[len("Error: "):]
+        elif message.startswith("Error:"):
+            message = message[len("Error:"):].lstrip()
+        lines = message.split("\n")
+        if len(lines) > 1 and self.color:
+            body = [f"Error: {lines[0]}"] + lines[1:]
+            width = max(len(l) for l in body) + 2
+            out = []
+            out.append(f"\x1b[41;97m{' ' * (width + 2)}{RESET}")
+            for l in body:
+                out.append(f"\x1b[41;97m {l.ljust(width)} {RESET}")
+            out.append(f"\x1b[41;97m{' ' * (width + 2)}{RESET}")
+            text = "\n".join(out)
+        else:
+            text = f"{self.prefix('Error')} {message}"
+        sys.stdout.flush()
+        sys.stderr.write(text + "\n")
+        sys.stderr.flush()
+        if not sensitive:
+            self.log("error", f"Error: {message}")
+
+    def warning(self, message):
+        sys.stdout.flush()
+        sys.stderr.write(f"{self.prefix('Warning')} {message}\n")
+        sys.stderr.flush()
+        self.log("warning", f"Warning: {message}")
+
+    def success(self, message):
+        if self.quiet:
+            return
+        sys.stdout.write(f"{self.prefix('Success')} {message}\n")
+
+    def info(self, message, sensitive=False):
+        if self.quiet:
+            return
+        sys.stdout.write(message + "\n")
+        if not sensitive:
+            self.log("info", message)
+
+    def debug_msg(self, message, group="bootstrap"):
+        active = self.debug
+        if not active:
+            return
+        if active is not True and active != group:
+            return
+        elapsed = f"({time.monotonic() - START_TIME:.3f}s)"
+        if active is True:
+            label = self.prefix("Debug")
+            plain = "Debug:"
+        else:
+            label = self.prefix("Debug", f" ({group}):")
+            plain = f"Debug ({group}):"
+        sys.stderr.write(f"{label} {message} {elapsed}\n")
+        sys.stderr.flush()
+        self.log("debug", f"{plain} {message} {elapsed}")
+
+
+def resolve_color(value):
+    if isinstance(value, bool):
+        return value
+    v = str(value if value is not None else "auto").strip().lower()
+    if v in TRUE_WORDS:
+        return True
+    if v in FALSE_WORDS:
+        return False
+    try:
+        tty = sys.stdout.isatty()
+    except (AttributeError, ValueError):
+        tty = False
+    return tty and os.name != "nt" and not sys.platform.startswith("win")
+
+
+OUT = Output()
+
+
+def prompt(question):
+    """Display a question, read one line from STDIN, return it trimmed and lowercased."""
+    sys.stdout.write(question)
+    sys.stdout.flush()
+    try:
+        line = sys.stdin.readline() if sys.stdin is not None else ""
+    except (OSError, ValueError):
+        line = ""
+    return line.strip().lower()
+
+
+def confirm(question, assoc=None):
+    """Ask a [y/n] question; --yes auto-confirms. Returns True when confirmed."""
+    if assoc and assoc.get("yes"):
+        return True
+    answer = prompt(f"{question} [y/n] ")
+    if answer != "y":
+        if OUT.quiet:
+            OUT.log("warning", "Warning: Operation cancelled.")
+        else:
+            OUT.warning("Operation cancelled.")
+        return False
+    return True
+
+
+# ---------------------------------------------------------------------------
+# Result formatting
+# ---------------------------------------------------------------------------
+
+FORMATS = ("table", "csv", "json", "yaml", "count", "ids")
+
+
+def _cell(value):
+    if isinstance(value, (list, dict)):
+        return json.dumps(value)
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
+class Formatter:
+    """Render result items according to --format / --fields / --field."""
+
+    def __init__(self, assoc, fields, prefix=None):
+        self.fmt = assoc.get("format") or "table"
+        self.fields = list(fields)
+        self.prefix = prefix
+        self.assoc = assoc
+
+    def lookup(self, name):
+        if name in self.fields:
+            return name
+        lowered = name.lower()
+        for f in self.fields:
+            if f.lower() == lowered:
+                return f
+        if self.prefix:
+            pref = (self.prefix + name).lower()
+            for f in self.fields:
+                if f.lower() == pref:
+                    return f
+        raise CLIError(f"Error: Invalid field: {name}.")
+
+    def selected(self):
+        raw = self.assoc.get("fields")
+        if raw:
+            return [self.lookup(n.strip()) for n in str(raw).split(",") if n.strip()]
+        return list(self.fields)
+
+    def display(self, items, single=False):
+        if self.fmt not in FORMATS:
+            raise CLIError(f"Error: Invalid format: {self.fmt}.")
+        if self.assoc.get("field"):
+            key = self.lookup(self.assoc["field"])
+            for item in items:
+                value = item.get(key)
+                if self.fmt == "json":
+                    sys.stdout.write(json.dumps(value, indent=4) + "\n")
+                else:
+                    sys.stdout.write(_cell(value) + "\n")
+            return
+        fields = self.selected()
+        rows = [{f: item.get(f) for f in fields} for item in items]
+        if self.fmt == "count":
+            sys.stdout.write(f"{len(items)}\n")
+        elif self.fmt == "ids":
+            key = self.lookup("id")
+            sys.stdout.write(" ".join(_cell(i.get(key)) for i in items) + "\n")
+        elif self.fmt == "json":
+            data = rows[0] if single and rows else rows
+            sys.stdout.write(json.dumps(data, indent=4) + "\n")
+        elif self.fmt == "yaml":
+            data = rows[0] if single and rows else rows
+            sys.stdout.write(_yaml().safe_dump(data, default_flow_style=False,
+                                               sort_keys=False, allow_unicode=True))
+        elif self.fmt == "csv":
+            buf = io.StringIO()
+            w = csv.writer(buf, lineterminator="\n")
+            w.writerow(fields)
+            for r in rows:
+                w.writerow([_cell(r[f]) for f in fields])
+            sys.stdout.write(buf.getvalue())
+        else:
+            if len(rows) == 1:
+                table = [["Field", "Value"]] + [[f, _cell(rows[0][f])] for f in fields]
+            elif rows:
+                table = [fields] + [[_cell(r[f]) for f in fields] for r in rows]
+            else:
+                return
+            sys.stdout.write(render_table(table) + "\n")
+
+
+def render_table(table):
+    widths = [max(len(row[i]) for row in table) for i in range(len(table[0]))]
+    sep = "+" + "+".join("-" * (w + 2) for w in widths) + "+"
+
+    def line(row):
+        return "|" + "|".join(f" {c.ljust(w)} " for c, w in zip(row, widths)) + "|"
+
+    out = [sep, line(table[0]), sep] + [line(r) for r in table[1:]] + [sep]
+    return "\n".join(out)
+
+
+class UsageError(Exception):
+    """Usage line printed to STDOUT with exit code 1."""
+
+    def __init__(self, usage):
+        super().__init__(usage)
+        self.usage = usage
+
+
+# ---------------------------------------------------------------------------
+# Synopsis parsing
+# ---------------------------------------------------------------------------
+
+class SynopsisError(Exception):
+    pass
+
+
+_NAME = r"[a-zA-Z0-9][a-zA-Z0-9_-]*"
+_RE_POSITIONAL = re.compile(rf"^<({_NAME})>$")
+_RE_ASSOC = re.compile(rf"^--({_NAME})=<({_NAME})>$")
+_RE_FLAG = re.compile(rf"^--(\[no-\])?({_NAME})$")
+_RE_GENERIC = re.compile(rf"^--<({_NAME})>=<({_NAME})>$")
+
+
+class Param:
+    def __init__(self, kind, name, optional, repeating, negatable=False, default=None):
+        self.kind = kind  # positional | assoc | flag | generic
+        self.name = name
+        self.optional = optional
+        self.repeating = repeating
+        self.negatable = negatable
+        self.default = default
+
+
+def parse_synopsis(synopsis, defaults=None):
+    defaults = defaults or {}
+    params = []
+    for raw in synopsis.split():
+        token = raw
+        optional = False
+        repeating = False
+        if token.startswith("[") and token.endswith("]") and not token.startswith("[no-"):
+            optional = True
+            token = token[1:-1]
+        if token.endswith("..."):
+            repeating = True
+            token = token[:-3]
+        if token.startswith("[") and token.endswith("]") and not optional:
+            optional = True
+            token = token[1:-1]
+        m = _RE_POSITIONAL.match(token)
+        if m:
+            params.append(Param("positional", m.group(1), optional, repeating,
+                                default=defaults.get(m.group(1))))
+            continue
+        m = _RE_GENERIC.match(token)
+        if m:
+            params.append(Param("generic", m.group(1), optional, repeating))
+            continue
+        m = _RE_ASSOC.match(token)
+        if m:
+            params.append(Param("assoc", m.group(1), optional, repeating,
+                                default=defaults.get(m.group(1))))
+            continue
+        m = _RE_FLAG.match(token)
+        if m:
+            # Flags are inherently optional.
+            params.append(Param("flag", m.group(2), True, repeating,
+                                negatable=bool(m.group(1)),
+                                default=defaults.get(m.group(2), False)))
+            continue
+        raise SynopsisError(f"Invalid synopsis token: '{raw}'")
+    return params
+
+
+# ---------------------------------------------------------------------------
+# Command tree
+# ---------------------------------------------------------------------------
+
+class Command:
+    def __init__(self, name, parent=None, synopsis="", shortdesc="", handler=None,
+                 alias=None, defaults=None, longdesc=""):
+        self.name = name
+        self.parent = parent
+        self.synopsis = synopsis
+        self.shortdesc = shortdesc
+        self.longdesc = longdesc
+        self.handler = handler
+        self.alias = alias
+        self.params = parse_synopsis(synopsis, defaults)
+        self.subcommands = {}
+
+    @property
+    def path(self):
+        parts = []
+        node = self
+        while node is not None and node.name is not None:
+            parts.append(node.name)
+            node = node.parent
+        return " ".join(reversed(parts))
+
+    def add(self, cmd):
+        cmd.parent = self
+        self.subcommands[cmd.name] = cmd
+        return cmd
+
+    def find_sub(self, token):
+        if token in self.subcommands:
+            return self.subcommands[token]
+        for sub in self.subcommands.values():
+            if sub.alias and sub.alias == token:
+                return sub
+        return None
+
+    def sorted_subs(self):
+        return sorted(self.subcommands.values(), key=lambda c: (c.name.lower(), c.name))
+
+    def usage_line(self):
+        if self.subcommands and self.handler is None:
+            return f"usage: appctl {self.path} <subcommand>"
+        line = f"usage: appctl {self.path}"
+        if self.synopsis:
+            line += " " + self.synopsis
+        return line
+
+
+def format_listing(commands):
+    if not commands:
+        return []
+    width = max(len(c.name) for c in commands) + 2
+    return [f"  {c.name:<{width}}{c.shortdesc}" for c in commands]
+
+
+# ---------------------------------------------------------------------------
+# Suggestions
+# ---------------------------------------------------------------------------
+
+def edit_distance(a, b):
+    """Optimal string alignment distance (Levenshtein with transpositions)."""
+    la, lb = len(a), len(b)
+    d = [[0] * (lb + 1) for _ in range(la + 1)]
+    for i in range(la + 1):
+        d[i][0] = i
+    for j in range(lb + 1):
+        d[0][j] = j
+    for i in range(1, la + 1):
+        for j in range(1, lb + 1):
+            cost = 0 if a[i - 1] == b[j - 1] else 1
+            d[i][j] = min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost)
+            if i > 1 and j > 1 and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1]:
+                d[i][j] = min(d[i][j], d[i - 2][j - 2] + 1)
+    return d[la][lb]
+
+
+def closest_match(word, candidates, threshold=2):
+    best = None
+    for cand in sorted(set(candidates), key=lambda c: (c.lower(), c)):
+        dist = edit_distance(word.lower(), cand.lower())
+        if dist <= threshold and dist < max(len(word), 1):
+            if best is None or dist < best[0]:
+                best = (dist, cand)
+    return best[1] if best else None
+
+
+# Curated synonyms: variant -> canonical name (only suggested when registered).
+SYNONYMS = {
+    "add": "create",
+    "new": "create",
+    "make": "create",
+    "remove": "delete",
+    "rm": "delete",
+    "del": "delete",
+    "show": "list",
+    "ver": "version",
+    "sites": "site",
+    "man": "help",
+}
+
+
+def suggest(word, parent):
+    syn = SYNONYMS.get(word.lower())
+    if syn and syn in parent.subcommands:
+        return syn
+    return closest_match(word, parent.subcommands.keys())
+
+
+# ---------------------------------------------------------------------------
+# Argument parsing / validation
+# ---------------------------------------------------------------------------
+
+GLOBAL_KEYED = {"path", "url", "user"}
+GLOBAL_FLAGS = {"debug", "quiet", "color"}
+
+
+def split_token(token):
+    """Return (key, value) for a --token, value True for bare flags."""
+    body = token[2:]
+    if "=" in body:
+        key, value = body.split("=", 1)
+        return key, value
+    return body, True
+
+
+def is_global(token):
+    if not token.startswith("--") or token == "--":
+        return False
+    key, value = split_token(token)
+    if key in GLOBAL_KEYED:
+        return True
+    if value is True and (key in GLOBAL_FLAGS or (key.startswith("no-") and key[3:] in GLOBAL_FLAGS)):
+        return True
+    if value is not True and key in GLOBAL_FLAGS:
+        return True
+    return False
+
+
+def extract_globals(argv, strict, file_config=None, warn=True):
+    config = {name: p.default for name, p in GLOBAL_PARAMS.items()}
+    for name, value in (file_config or {}).items():
+        if GLOBAL_PARAMS.get(name) is not None and GLOBAL_PARAMS[name].file:
+            config[name] = value
+    rest = []
+    seen_positional = False
+    for token in argv:
+        if not token.startswith("--"):
+            seen_positional = True
+        if is_global(token) and not (strict and seen_positional):
+            key, value = split_token(token)
+            base = key[3:] if key.startswith("no-") else key
+            gp = GLOBAL_PARAMS.get(base)
+            if gp is not None and gp.deprecated and warn:
+                OUT.warning(f"The --{base} global parameter is deprecated.")
+            if key.startswith("no-"):
+                config[key[3:]] = False
+            elif key == "debug" and value is not True:
+                v = value.strip()
+                if v.lower() in FALSE_WORDS:
+                    config[key] = False
+                elif v.lower() in TRUE_WORDS:
+                    config[key] = True
+                else:
+                    config[key] = v
+            elif key == "quiet" and value is not True:
+                config[key] = value.lower() not in ("0", "false", "no", "off", "")
+            else:
+                config[key] = value
+            continue
+        rest.append(token)
+    return config, rest
+
+
+def read_stdin_value(assoc_tokens):
+    """Read a missing positional value from STDIN (never blocks on a TTY)."""
+    try:
+        if sys.stdin is None or sys.stdin.closed or sys.stdin.isatty():
+            return None
+        raw = sys.stdin.read()
+    except (OSError, ValueError):
+        return None
+    data = raw.strip()
+    if not data:
+        return None
+    if "--format=json" in assoc_tokens:
+        try:
+            parsed = json.loads(data)
+        except ValueError:
+            raise CLIError(f"Error: Invalid JSON: {data}")
+        return parsed if isinstance(parsed, str) else json.dumps(parsed)
+    return data
+
+
+def validate_args(cmd, positionals, assoc_tokens):
+    pos_params = [p for p in cmd.params if p.kind == "positional"]
+    assoc_params = {p.name: p for p in cmd.params if p.kind == "assoc"}
+    flag_params = {p.name: p for p in cmd.params if p.kind == "flag"}
+    generic = any(p.kind == "generic" for p in cmd.params)
+
+    # Positionals.
+    args = []
+    required_count = sum(1 for p in pos_params if not p.optional)
+    if len(positionals) < len(pos_params):
+        value = read_stdin_value(assoc_tokens)
+        if value is not None:
+            positionals = list(positionals) + [value]
+    if len(positionals) < required_count:
+        raise UsageError(cmd.usage_line())
+    repeating = any(p.repeating for p in pos_params)
+    if not repeating and len(positionals) > len(pos_params):
+        extra = positionals[len(pos_params):]
+        raise CLIError("Error: Too many positional arguments: " + " ".join(extra))
+    args = list(positionals)
+    for p in pos_params[len(args):]:
+        if p.default is not None:
+            args.append(p.default)
+
+    # Associative arguments.
+    errors = []
+    assoc = {}
+    known_names = sorted(set(assoc_params) | set(flag_params))
+    for token in assoc_tokens:
+        key, value = split_token(token)
+        if key in assoc_params:
+            if value is True or value == "":
+                if not assoc_params[key].optional:
+                    errors.append(f"missing --{key} parameter")
+                else:
+                    errors.append(f"--{key} parameter needs a value")
+                assoc[key] = None
+                continue
+            assoc[key] = value
+            continue
+        if key in flag_params:
+            if value is True:
+                assoc[key] = True
+            else:
+                assoc[key] = value.lower() not in ("0", "false", "no", "off", "")
+            continue
+        if key.startswith("no-") and key[3:] in flag_params and value is True:
+            assoc[key[3:]] = False
+            continue
+        if generic and value is not True:
+            assoc[key] = value
+            continue
+        msg = f"unknown --{key} parameter"
+        match = closest_match(key, known_names)
+        if match:
+            msg += f"\nDid you mean '--{match}'?"
+        errors.append(msg)
+
+    for name, p in assoc_params.items():
+        if not p.optional and name not in assoc:
+            errors.append(f"missing --{name} parameter")
+
+    if errors:
+        raise CLIError("Error: Parameter errors:\n" + "\n".join(" " + e for e in errors))
+
+    for name, p in assoc_params.items():
+        if assoc.get(name) is None:
+            if p.default is not None:
+                assoc[name] = p.default
+            else:
+                assoc.pop(name, None)
+    for name, p in flag_params.items():
+        assoc.setdefault(name, p.default)
+    return args, assoc
+
+
+# ---------------------------------------------------------------------------
+# Handlers
+# ---------------------------------------------------------------------------
+
+class Context:
+    def __init__(self, root, config):
+        self.root = root
+        self.config = config
+
+    def out(self, text=""):
+        """Raw command output (help text, results)."""
+        sys.stdout.write(text + "\n")
+
+    def success(self, text):
+        OUT.success(text)
+
+    def info(self, text, sensitive=False):
+        OUT.info(text, sensitive=sensitive)
+
+    def warning(self, text):
+        OUT.warning(text)
+
+    def debug(self, text, group="bootstrap"):
+        OUT.debug_msg(text, group)
+
+
+def resolve(root, tokens):
+    """Resolve a command path. Returns (command, remaining_tokens)."""
+    node = root
+    i = 0
+    while i < len(tokens):
+        if not node.subcommands:
+            break
+        token = tokens[i]
+        sub = node.find_sub(token)
+        if sub is None:
+            if node.handler is not None and node is not root:
+                break
+            if node is root:
+                msg = (f"Error: '{token}' is not a registered appctl command. "
+                       "See 'appctl help' for available commands.")
+            else:
+                msg = (f"Error: '{token}' is not a registered subcommand of '{node.path}'. "
+                       f"See 'appctl help {node.path}' for available subcommands.")
+            s = suggest(token, node)
+            if s:
+                msg += f"\nDid you mean '{s}'?"
+            raise CLIError(msg)
+        node = sub
+        i += 1
+    return node, tokens[i:]
+
+
+def render_help(cmd):
+    lines = []
+    if cmd.name is None:
+        lines.append("usage: appctl <command> [<subcommand>] [<args>] [--<flags>]")
+        lines.append("")
+        lines.append("Available commands:")
+        lines.extend(format_listing(cmd.sorted_subs()))
+        lines.append("")
+        lines.append("See 'appctl help <command>' for more information on a specific command.")
+        return "\n".join(lines)
+    lines.append(cmd.usage_line())
+    if cmd.shortdesc:
+        lines.append("")
+        lines.append(cmd.shortdesc)
+    if cmd.longdesc:
+        lines.append("")
+        lines.append(cmd.longdesc)
+    if cmd.alias:
+        lines.append("")
+        lines.append(f"Alias: {cmd.alias}")
+    if cmd.subcommands:
+        lines.append("")
+        lines.append("Available subcommands:")
+        lines.extend(format_listing(cmd.sorted_subs()))
+        lines.append("")
+        lines.append(f"See 'appctl help {cmd.path} <subcommand>' for more information on a specific subcommand.")
+    return "\n".join(lines)
+
+
+def h_help(ctx, args, assoc):
+    cmd, rest = resolve(ctx.root, args)
+    ctx.out(render_help(cmd))
+
+
+def h_cli_version(ctx, args, assoc):
+    ctx.out(f"appctl {VERSION}")
+
+
+def h_cli_info(ctx, args, assoc):
+    ctx.out(f"appctl version:\t{VERSION}")
+    ctx.out(f"Python version:\t{sys.version.split()[0]}")
+    strict = "on" if os.environ.get("APPCTL_STRICT_ARGS_MODE") else "off"
+    ctx.out(f"Strict args mode:\t{strict}")
+
+
+def h_site_create(ctx, args, assoc):
+    title = assoc.get("title", args[0])
+    ctx.success(f"Created site '{args[0]}' (type: {assoc['type']}, title: {title}).")
+
+
+def h_site_delete(ctx, args, assoc):
+    if not confirm(f"Are you sure you want to delete site(s) {', '.join(args)}?", assoc):
+        return 1
+    for name in args:
+        ctx.success(f"Deleted site '{name}'.")
+
+
+def h_site_update(ctx, args, assoc):
+    fields = ", ".join(f"{k}={assoc[k]}" for k in sorted(assoc))
+    ctx.success(f"Updated site '{args[0]}' ({fields}).")
+
+
+SITE_FIELD_PREFIX = "site_"
+SITE_DEFAULT_FIELDS = ["id", "url", "title"]
+
+
+def sites_store_path():
+    return os.path.join(root_dir(), "sites.json")
+
+
+def load_sites():
+    path = sites_store_path()
+    if not os.path.exists(path):
+        return []
+    return load_items(path)
+
+
+def h_site_list(ctx, args, assoc):
+    sites = load_sites()
+    fields = item_fields(sites) if sites else list(SITE_DEFAULT_FIELDS)
+    fmt = assoc.get("format") or "table"
+    formatter = Formatter(assoc, fields, SITE_FIELD_PREFIX)
+    if not sites and fmt == "table" and not assoc.get("field"):
+        formatter.selected()  # validate --fields even without results
+        ctx.info(f"No sites found (format: {fmt}).")
+        return 0
+    formatter.display(sites)
+
+
+ITEM_FIELD_PREFIX = "item_"
+
+
+def load_items(path):
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except OSError as e:
+        raise CLIError(f"Error: Cannot read data file '{path}': {e.strerror}.")
+    except ValueError:
+        raise CLIError(f"Error: Data file '{path}' does not contain valid JSON.")
+    if not isinstance(data, list) or not all(isinstance(i, dict) for i in data):
+        raise CLIError(f"Error: Data file '{path}' must contain a JSON array of objects.")
+    return data
+
+
+def item_fields(items):
+    fields = []
+    for item in items:
+        for k in item:
+            if k not in fields:
+                fields.append(k)
+    return fields
+
+
+def item_id(item):
+    for key in ("id", ITEM_FIELD_PREFIX + "id"):
+        if key in item:
+            return _cell(item[key])
+    return None
+
+
+def h_item_list(ctx, args, assoc):
+    items = load_items(assoc["file"])
+    ctx.debug(f"Loaded {len(items)} item(s) from {assoc['file']}", "items")
+    Formatter(assoc, item_fields(items), ITEM_FIELD_PREFIX).display(items)
+
+
+def h_item_get(ctx, args, assoc):
+    items = load_items(assoc["file"])
+    for item in items:
+        if item_id(item) == args[0]:
+            Formatter(assoc, list(item.keys()), ITEM_FIELD_PREFIX).display([item], single=True)
+            return 0
+    raise CLIError(f"Error: Invalid item ID: {args[0]}.")
+
+
+def h_item_delete(ctx, args, assoc):
+    path = assoc["file"]
+    items = load_items(path)
+    known = {item_id(i) for i in items}
+    missing = [a for a in args if a not in known]
+    if missing:
+        raise CLIError(f"Error: Invalid item ID: {missing[0]}.")
+    if not confirm(f"Are you sure you want to delete item(s) {', '.join(args)}?", assoc):
+        return 1
+    remaining = [i for i in items if item_id(i) not in set(args)]
+    try:
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(remaining, indent=4) + "\n")
+    except OSError as e:
+        raise CLIError(f"Error: Cannot write data file '{path}': {e.strerror}.")
+    for a in args:
+        ctx.success(f"Deleted item '{a}'.")
+
+
+def h_cli_completions(ctx, args, assoc):
+    """Print completion candidates for a partial command line."""
+    line = assoc.get("line", "")
+    try:
+        words = shlex.split(line)
+    except ValueError:
+        words = line.split()
+    if words and words[0] in ("appctl", "appctl.py"):
+        words = words[1:]
+    partial = "" if (not line or line.endswith(" ")) else (words.pop() if words else "")
+    node = ctx.root
+    for w in words:
+        if w.startswith("--"):
+            continue
+        sub = node.find_sub(w)
+        if sub is None:
+            break
+        node = sub
+    candidates = [c.name for c in node.sorted_subs()]
+    if not node.subcommands and node.handler is not None:
+        candidates = [f"--{p.name}" + ("=" if p.kind == "assoc" else "")
+                      for p in node.params if p.kind in ("assoc", "flag")]
+    for c in candidates:
+        if c.startswith(partial):
+            ctx.out(c)
+
+
+def build_tree():
+    root = Command(None)
+    root.add(Command("help", synopsis="[<command>...]",
+                     shortdesc="Get help on appctl, or on a specific command.",
+                     handler=h_help))
+    cli = root.add(Command("cli", shortdesc="Review current appctl info."))
+    cli.add(Command("version", shortdesc="Print appctl version.", handler=h_cli_version))
+    cli.add(Command("info", shortdesc="Print various details about the appctl environment.",
+                    handler=h_cli_info))
+    cli.add(Command("completions", synopsis="--line=<line>",
+                    shortdesc="Generate tab completion strings.", handler=h_cli_completions))
+    item = root.add(Command("item", shortdesc="Inspect items stored in a JSON data file."))
+    fmt = "[--format=<format>] [--fields=<fields>] [--field=<field>]"
+    item.add(Command("list", synopsis=f"--file=<file> {fmt}", shortdesc="List items.",
+                     handler=h_item_list, defaults={"format": "table"}))
+    item.add(Command("get", synopsis=f"<id> --file=<file> {fmt}", shortdesc="Get a single item.",
+                     handler=h_item_get, defaults={"format": "table"}))
+    item.add(Command("delete", synopsis="<id>... --file=<file> [--yes]",
+                     shortdesc="Delete one or more items.", handler=h_item_delete))
+    site = root.add(Command("site", shortdesc="Manage sites."))
+    site.add(Command("create", synopsis="<site-name> --type=<type> [--title=<title>] [--force] [--format=<format>]",
+                     shortdesc="Create a new site.", handler=h_site_create))
+    site.add(Command("delete", synopsis="<site-name>... [--yes] [--format=<format>]",
+                     shortdesc="Delete one or more sites.", handler=h_site_delete))
+    site.add(Command("update", synopsis="<site-name> --title=<title> [--<field>=<value>]",
+                     shortdesc="Update a site's title and other fields.", handler=h_site_update))
+    site.add(Command("list", synopsis=fmt, shortdesc="List sites.",
+                     handler=h_site_list, alias="ls", defaults={"format": "table"}))
+    return root
+
+
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
+
+class GlobalParam:
+    def __init__(self, name, runtime, file, default=None, deprecated=False, hidden=False):
+        self.name = name
+        self.runtime = runtime
+        self.file = file
+        self.default = default
+        self.deprecated = deprecated
+        self.hidden = hidden
+
+
+GLOBAL_PARAMS = {p.name: p for p in [
+    GlobalParam("disabled_commands", False, True, []),
+    GlobalParam("projects_path", False, True),
+    GlobalParam("locale", False, True, "en_US"),
+    GlobalParam("cert-email", False, True),
+    GlobalParam("env", False, True),
+    GlobalParam("admin-email", False, True),
+    GlobalParam("sysctl", False, True),
+    GlobalParam("skip-tty", False, True, False),
+    GlobalParam("custom-compose", False, True),
+    GlobalParam("installer_version", False, True, "stable"),
+    GlobalParam("color", True, True, "auto"),
+    GlobalParam("debug", True, False, False),
+    GlobalParam("quiet", True, False, False),
+]}
+
+ALIAS_RE = re.compile(r"^@[A-Za-z0-9_.\-]+$")
+CONFIG_DEFAULTS = (("locale", "en_US"), ("installer_version", "stable"))
+
+
+def root_dir():
+    env = os.environ.get("APPCTL_ROOT_DIR")
+    if env:
+        return env
+    return os.path.join(os.path.expanduser("~"), ".appctl")
+
+
+def packages_dir():
+    env = os.environ.get("APPCTL_PACKAGES_DIR")
+    if env:
+        return env
+    return os.path.join(root_dir(), "packages")
+
+
+def global_config_path():
+    env = os.environ.get("APPCTL_CONFIG_PATH")
+    if env:
+        return env, True
+    explicit = bool(os.environ.get("APPCTL_ROOT_DIR"))
+    return os.path.join(root_dir(), "config", "config.yml"), explicit
+
+
+def _yaml():
+    import yaml
+    return yaml
+
+
+def merge_values(base, override, append):
+    if isinstance(base, dict) and isinstance(override, dict):
+        out = dict(base)
+        for k, v in override.items():
+            out[k] = merge_values(out[k], v, append) if k in out else v
+        return out
+    if append and isinstance(base, list) and isinstance(override, list):
+        return base + override
+    return override
+
+
+def annotate_aliases(data, directory):
+    """Absolutize local alias paths relative to the defining file's directory."""
+    for key, value in data.items():
+        if isinstance(key, str) and key.startswith("@") and isinstance(value, dict):
+            if "path" in value and "ssh" not in value and isinstance(value["path"], str):
+                value["path"] = os.path.normpath(os.path.join(directory, os.path.expanduser(value["path"])))
+
+
+def load_config_file(path, seen=None):
+    """Load a YAML config file, resolving `_: inherit`. Returns (data, merge_flag)."""
+    seen = set() if seen is None else seen
+    real = os.path.realpath(path)
+    if real in seen:
+        raise CLIError(f"Error: Circular config inheritance detected in '{path}'.")
+    seen.add(real)
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = _yaml().safe_load(fh)
+    except OSError as e:
+        raise CLIError(f"Error: Cannot read config file '{path}': {e.strerror}.")
+    except Exception as e:  # yaml errors
+        raise CLIError(f"Error: Invalid YAML in config file '{path}': {e}")
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        raise CLIError(f"Error: Config file '{path}' must contain a mapping.")
+    directory = os.path.dirname(os.path.abspath(path))
+    meta = data.pop("_", None) or {}
+    if not isinstance(meta, dict):
+        meta = {}
+    merge = bool(meta.get("merge"))
+    annotate_aliases(data, directory)
+    inherit = meta.get("inherit")
+    if inherit:
+        ipath = os.path.join(directory, os.path.expanduser(str(inherit)))
+        base, _ = load_config_file(ipath, seen)
+        data = merge_values(base, data, merge)
+    return data, merge
+
+
+def find_project_config(start):
+    directory = os.path.abspath(start)
+    while True:
+        for name in ("appctl.local.yml", "appctl.yml"):
+            candidate = os.path.join(directory, name)
+            if os.path.isfile(candidate):
+                return candidate
+        parent = os.path.dirname(directory)
+        if parent == directory:
+            return None
+        directory = parent
+
+
+def ensure_global_defaults(path, explicit):
+    """Make sure the global config contains locale and installer_version."""
+    try:
+        existing = {}
+        text = ""
+        if os.path.exists(path):
+            with open(path, "r", encoding="utf-8") as fh:
+                text = fh.read()
+            try:
+                existing = _yaml().safe_load(text) or {}
+            except Exception:
+                existing = {}
+            if not isinstance(existing, dict):
+                existing = {}
+        missing = [(k, v) for k, v in CONFIG_DEFAULTS if k not in existing]
+        if not missing:
+            return
+        parent = os.path.dirname(os.path.abspath(path))
+        os.makedirs(parent, exist_ok=True)
+        appended = text
+        if appended and not appended.endswith("\n"):
+            appended += "\n"
+        appended += "".join(f"{k}: {v}\n" for k, v in missing)
+        expected = dict(existing)
+        expected.update(dict(missing))
+        try:
+            ok = _yaml().safe_load(appended) == expected
+        except Exception:
+            ok = False
+        if ok:
+            text = appended
+        else:
+            try:
+                parsed = _yaml().safe_load(text) if text else {}
+            except Exception:
+                return  # leave unparsable files untouched; loading reports it
+            if parsed is not None and not isinstance(parsed, dict):
+                return
+            text = _yaml().safe_dump(expected, default_flow_style=False,
+                                     sort_keys=False, allow_unicode=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    except OSError as e:
+        if explicit:
+            raise CLIError(f"Error: Config file '{path}' is not writable: "
+                           f"{e.strerror or e}.")
+
+
+def load_configuration():
+    """Return (merged file config, aliases dict)."""
+    gpath, explicit = global_config_path()
+    ensure_global_defaults(gpath, explicit)
+    config = {}
+    if os.path.isfile(gpath):
+        config, _ = load_config_file(gpath)
+    ppath = find_project_config(os.getcwd())
+    if ppath:
+        pdata, merge = load_config_file(ppath)
+        config = merge_values(config, pdata, merge)
+
+    aliases = {k: v for k, v in config.items() if isinstance(k, str) and k.startswith("@")}
+    runtime = os.environ.get("APPCTL_RUNTIME_ALIAS")
+    if runtime:
+        try:
+            rdata = json.loads(runtime)
+        except ValueError:
+            raise CLIError("Error: APPCTL_RUNTIME_ALIAS must be a JSON-encoded object.")
+        if not isinstance(rdata, dict):
+            raise CLIError("Error: APPCTL_RUNTIME_ALIAS must be a JSON-encoded object.")
+        rdata = {k: v for k, v in rdata.items() if isinstance(k, str) and k.startswith("@")}
+        annotate_aliases(rdata, os.getcwd())
+        aliases.update(rdata)
+    aliases = {k: v for k, v in aliases.items() if ALIAS_RE.match(k)}
+    if aliases and "@all" not in aliases:
+        aliases["@all"] = None  # auto-registered broadcast
+
+    file_config = {}
+    for name, p in GLOBAL_PARAMS.items():
+        if p.file and name in config:
+            file_config[name] = config[name]
+    return file_config, aliases
+
+
+# ---------------------------------------------------------------------------
+# Aliases
+# ---------------------------------------------------------------------------
+
+def expand_alias(name, aliases):
+    """Return the ordered list of (alias_name, definition) targets."""
+    if name == "@all":
+        if not aliases:
+            raise CLIError("Error: Cannot use '@all' when no aliases are registered.")
+        if aliases.get("@all") is not None:
+            name_def = aliases["@all"]
+        else:
+            members = sorted((k for k, v in aliases.items()
+                              if k != "@all" and isinstance(v, dict)),
+                             key=lambda k: (k.lower(), k))
+            return [(k, aliases[k]) for k in members]
+    elif name not in aliases:
+        msg = f"Error: Alias '{name}' not found."
+        s = closest_match(name[1:], [k[1:] for k in aliases])
+        if s:
+            msg += f"\nDid you mean '@{s}'?"
+        raise CLIError(msg)
+    else:
+        name_def = aliases[name]
+    if isinstance(name_def, list):
+        members = []
+        for m in name_def:
+            if m not in members:
+                members.append(m)
+        invalid = [str(m) for m in members
+                   if not isinstance(m, str) or m not in aliases
+                   or not isinstance(aliases[m], dict)]
+        if invalid:
+            raise CLIError(f"Error: Group '{name}' contains one or more invalid aliases: "
+                           f"{', '.join(invalid)}.")
+        return [(m, aliases[m]) for m in members]
+    if isinstance(name_def, dict):
+        return [(name, name_def)]
+    raise CLIError(f"Error: Alias '{name}' has an invalid definition.")
+
+
+def parse_ssh(target):
+    """Parse [ssh://][user@]host[:port][/path] → (user, host, port, path)."""
+    target = str(target)
+    if target.startswith("ssh://"):
+        target = target[len("ssh://"):]
+    user = None
+    if "@" in target:
+        user, target = target.split("@", 1)
+    path = None
+    if "/" in target:
+        target, rest = target.split("/", 1)
+        path = "/" + rest
+    port = None
+    if ":" in target:
+        target, p = target.rsplit(":", 1)
+        if p:
+            port = p
+    return user, target, port, path
+
+
+def run_remote(definition, argv):
+    user, host, port, ssh_path = parse_ssh(definition["ssh"])
+    if definition.get("user"):
+        user = str(definition["user"])
+    path = definition.get("path") or ssh_path
+    parts = []
+    pre = os.environ.get("APPCTL_SSH_PRE_CMD")
+    if pre:
+        parts.append(pre + " &&")
+    if path:
+        parts.append(f"cd {shlex.quote(str(path))} &&")
+    parts.append("appctl " + " ".join(shlex.quote(a) for a in argv))
+    remote_cmd = " ".join(parts)
+    cmd = ["ssh", "-T"]
+    if port:
+        cmd += ["-p", str(port)]
+    cmd.append(f"{user}@{host}" if user else host)
+    cmd.append(remote_cmd)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    try:
+        code = subprocess.call(cmd, stdin=subprocess.DEVNULL)
+    except OSError:
+        code = 255
+    if code == 255:
+        OUT.error("Cannot connect over SSH using provided configuration.")
+    return code
+
+
+def run_with_alias(name, argv, aliases, file_config):
+    targets = expand_alias(name, aliases)
+    code = 0
+    for alias_name, definition in targets:
+        if definition.get("ssh"):
+            rc = run_remote(definition, argv)
+        else:
+            cwd = os.getcwd()
+            path = definition.get("path")
+            try:
+                if path:
+                    try:
+                        os.chdir(path)
+                    except OSError:
+                        raise CLIError(f"Error: Cannot change to alias path '{path}'.")
+                rc = run_command(argv, file_config)
+            except CLIError as e:
+                OUT.error(e.message, sensitive=e.sensitive)
+                rc = e.code
+            finally:
+                os.chdir(cwd)
+        if rc and not code:
+            code = rc
+    return code
+
+
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+
+def rewrite(argv):
+    positionals = [t for t in argv if not t.startswith("--")]
+    if "--help" in argv:
+        if positionals:
+            return ["help"] + [t for t in argv if t != "--help"]
+        return ["help"]
+    if "--version" in argv and not positionals:
+        return ["cli", "version"] + [t for t in argv if t != "--version"]
+    return argv
+
+
+def debug_log(message, group="bootstrap"):
+    OUT.debug_msg(message, group)
+
+
+def run_command(argv, file_config):
+    """Run a single command (no alias handling). Raises CLIError."""
+    root = build_tree()
+    strict = bool(os.environ.get("APPCTL_STRICT_ARGS_MODE"))
+    try:
+        argv = rewrite(argv)
+        config, rest = extract_globals(argv, strict, file_config)
+        OUT.configure(config)
+        positionals = []
+        assoc_tokens = []
+        end_of_opts = False
+        for t in rest:
+            if end_of_opts:
+                positionals.append(t)
+            elif t == "--":
+                end_of_opts = True
+            elif t.startswith("--") and len(t) > 2:
+                assoc_tokens.append(t)
+            else:
+                positionals.append(t)
+        if config.get("debug"):
+            debug_log(f"Running appctl with arguments: {' '.join(argv) or '(none)'}")
+            for name in sorted(file_config or {}):
+                debug_log(f"Config: {name} = {file_config[name]!r}")
+        if not positionals and not assoc_tokens:
+            sys.stdout.write(render_help(root) + "\n")
+            return 0
+        cmd, remaining = resolve(root, positionals)
+        if config.get("debug") and cmd is not root:
+            debug_log(f"Resolved command: {cmd.path}")
+        if cmd is root:
+            sys.stdout.write(render_help(root) + "\n")
+            return 0
+        check_disabled(cmd, config)
+        if cmd.handler is None:
+            sys.stdout.write(render_help(cmd) + "\n")
+            return 0
+        args, assoc = validate_args(cmd, remaining, assoc_tokens)
+        ctx = Context(root, config)
+        result = cmd.handler(ctx, args, assoc)
+        return int(result or 0)
+    except UsageError as e:
+        sys.stdout.write(e.usage + "\n")
+        return 1
+
+
+def check_disabled(cmd, config):
+    disabled = config.get("disabled_commands") or []
+    if isinstance(disabled, str):
+        disabled = [disabled]
+    path = cmd.path
+    for entry in disabled:
+        entry = " ".join(str(entry).split())
+        if entry and (path == entry or path.startswith(entry + " ")):
+            raise CLIError(f"Error: The '{path}' command has been disabled.")
+
+
+def is_completion(argv):
+    words = [t for t in argv if not t.startswith("-")]
+    if words and words[0].startswith("@"):
+        words = words[1:]
+    return words[:2] == ["cli", "completions"]
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    strict = bool(os.environ.get("APPCTL_STRICT_ARGS_MODE"))
+    early_argv = argv[1:] if argv and argv[0].startswith("@") else argv
+    # Early output settings (before configuration files are read).
+    OUT.configure(extract_globals(early_argv, strict, None, warn=False)[0])
+    OUT.log_enabled = not is_completion(argv)
+    OUT.start_log()
+    try:
+        file_config, aliases = load_configuration()
+        OUT.configure(extract_globals(early_argv, strict, file_config, warn=False)[0])
+        if argv and argv[0].startswith("@"):
+            return run_with_alias(argv[0], argv[1:], aliases, file_config)
+        return run_command(argv, file_config)
+    except CLIError as e:
+        OUT.error(e.message, sensitive=e.sensitive)
+        return e.code
+    finally:
+        sys.stdout.flush()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

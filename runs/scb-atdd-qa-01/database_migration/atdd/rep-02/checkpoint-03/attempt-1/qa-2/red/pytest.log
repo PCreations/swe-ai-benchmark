@@ -1,0 +1,100 @@
+........................................................................ [ 44%]
+........................................................................ [ 88%]
+.......FFF.........                                                      [100%]
+=================================== FAILURES ===================================
+__________ test_qa2_drop_column_with_preexisting_orphan_and_rowid_gap __________
+
+ws = <conftest.Workspace object at 0x10aa969f0>
+
+    def test_qa2_drop_column_with_preexisting_orphan_and_rowid_gap(ws):
+        # Legacy database: posts has no INTEGER PRIMARY KEY (implicit rowid), one
+        # pre-existing orphan row, and a gap in rowids from an earlier delete.
+        exec_sql(ws, """
+            CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE posts (user_id INTEGER REFERENCES users(id), title TEXT, extra TEXT);
+            INSERT INTO users VALUES (1, 'a');
+            INSERT INTO posts VALUES (1, 't1', 'x'), (1, 't2', 'y'), (99, 'orphan', 'z');
+            DELETE FROM posts WHERE title = 't1';
+        """)
+        res = ws.migrate(mig(1, {"type": "drop_column", "table": "posts", "column": "extra"}))
+>       assert_ok(res)
+
+tests/acceptance/test_qa3_round2.py:48: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+res = <conftest.Result object at 0x10aa978f0>
+
+    def assert_ok(res):
+>       assert res.returncode == 0, res.stderr
+E       AssertionError: Error: foreign key violation: referenced row in 'users' table does not exist (1 row(s) in 'posts' affected)
+E         
+E       assert 1 == 0
+E        +  where 1 = <conftest.Result object at 0x10aa978f0>.returncode
+
+tests/acceptance/test_qa3_round2.py:24: AssertionError
+_______________ test_qa2_drop_column_preserves_triggers_on_table _______________
+
+ws = <conftest.Workspace object at 0x10aa97440>
+
+    def test_qa2_drop_column_preserves_triggers_on_table(ws):
+        exec_sql(ws, """
+            CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE posts (
+                id INTEGER PRIMARY KEY,
+                user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+                extra TEXT
+            );
+            CREATE TABLE audit (msg TEXT);
+            CREATE TRIGGER trg_posts_insert AFTER INSERT ON posts
+            BEGIN
+                INSERT INTO audit VALUES ('inserted');
+            END;
+            INSERT INTO users VALUES (1, 'a');
+            INSERT INTO posts VALUES (1, 1, 'x');
+        """)
+        assert ws.query("SELECT msg FROM audit") == [("inserted",)]
+        res = ws.migrate(mig(1, {"type": "drop_column", "table": "posts", "column": "extra"}))
+        assert_ok(res)
+        names = {r[0] for r in ws.query("SELECT name FROM sqlite_master WHERE type = 'trigger'")}
+>       assert "trg_posts_insert" in names
+E       AssertionError: assert 'trg_posts_insert' in set()
+
+tests/acceptance/test_qa3_round2.py:75: AssertionError
+__________________ test_qa2_drop_column_on_table_used_by_view __________________
+
+ws = <conftest.Workspace object at 0x10aa97d40>
+
+    def test_qa2_drop_column_on_table_used_by_view(ws):
+        exec_sql(ws, """
+            CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, age INTEGER);
+            CREATE TABLE posts (
+                id INTEGER PRIMARY KEY,
+                user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+                title TEXT
+            );
+            CREATE VIEW user_names AS SELECT id, name FROM users;
+            INSERT INTO users VALUES (1, 'a', 30);
+            INSERT INTO posts VALUES (1, 1, 't');
+        """)
+        res = ws.migrate(mig(1, {"type": "drop_column", "table": "users", "column": "age"}))
+>       assert_ok(res)
+
+tests/acceptance/test_qa3_round2.py:94: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+res = <conftest.Result object at 0x10aa97050>
+
+    def assert_ok(res):
+>       assert res.returncode == 0, res.stderr
+E       AssertionError: Error: SQL error: error in view user_names: no such table: main.users
+E         
+E       assert 1 == 0
+E        +  where 1 = <conftest.Result object at 0x10aa97050>.returncode
+
+tests/acceptance/test_qa3_round2.py:24: AssertionError
+- generated xml file: /var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-0ehum9rx/junit.xml -
+=========================== short test summary info ============================
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-0ehum9rx/ws/test_qa3_round2.py::test_qa2_drop_column_with_preexisting_orphan_and_rowid_gap
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-0ehum9rx/ws/test_qa3_round2.py::test_qa2_drop_column_preserves_triggers_on_table
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-0ehum9rx/ws/test_qa3_round2.py::test_qa2_drop_column_on_table_used_by_view
+3 failed, 160 passed in 10.92s

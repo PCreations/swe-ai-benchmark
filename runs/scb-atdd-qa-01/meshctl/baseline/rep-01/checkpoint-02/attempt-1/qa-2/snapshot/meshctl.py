@@ -1,0 +1,690 @@
+#!/usr/bin/env python3
+"""meshctl - manage mesh resources from YAML specs, printing JSON to stdout."""
+import copy
+import json
+import os
+import re
+import sys
+
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*[a-z0-9]$")
+SEMVER_RE = re.compile(r"^(0|[0-9]+)\.([0-9]+)\.([0-9]+)$")
+MEM_RE = re.compile(r"^([0-9]+)(Ki|Mi|Gi|Ti)?$")
+CPU_RE = re.compile(r"^([0-9]+)(m)?$")
+MEM_MULT = {None: 1, "Ki": 1024, "Mi": 1024 ** 2, "Gi": 1024 ** 3, "Ti": 1024 ** 4}
+
+STATE_ENV = "MESHCTL_STATE_FILE"
+DEFAULT_STATE = ".meshctl_state.json"
+
+DEFAULT_STORAGE_SIZE = "1Gi"
+MAX_DEFAULT_REPLICATION = 3
+
+# internal bookkeeping key stored with each mesh, never rendered
+INTERNAL = "_internal"
+
+
+class CliError(Exception):
+    def __init__(self, errors):
+        super().__init__("cli error")
+        self.errors = errors
+
+
+def err(field, message, etype):
+    return {"field": field, "message": message, "type": etype}
+
+
+def emit(obj):
+    sys.stdout.write(json.dumps(obj, indent=2) + "\n")
+    sys.stdout.flush()
+
+
+# ---------------------------------------------------------------- storage
+
+def state_path():
+    return os.environ.get(STATE_ENV) or os.path.join(os.getcwd(), DEFAULT_STATE)
+
+
+def load_state():
+    path = state_path()
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        if isinstance(data, dict) and isinstance(data.get("meshes"), dict):
+            return data
+    except (OSError, ValueError):
+        pass
+    return {"meshes": {}}
+
+
+def save_state(state):
+    path = state_path()
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(state, fh, indent=2, sort_keys=True)
+    os.replace(tmp, path)
+
+
+# ---------------------------------------------------------------- parsing
+
+def read_yaml(path):
+    import yaml
+
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            text = fh.read()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise CliError([err("", "cannot read file %r: %s" % (path, exc), "parse")])
+    try:
+        docs = [d for d in yaml.safe_load_all(text)]
+    except yaml.YAMLError as exc:
+        raise CliError([err("", "invalid YAML: %s" % exc, "parse")])
+    docs = [d for d in docs if d is not None] if len(docs) > 1 else docs
+    if len(docs) != 1:
+        raise CliError([err("", "expected exactly one YAML document", "parse")])
+    doc = docs[0]
+    if not isinstance(doc, dict):
+        raise CliError([err("", "YAML document must be a mapping", "parse")])
+    return doc
+
+
+def parse_file_arg(args, op):
+    path = None
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-f", "--filename", "--file"):
+            if i + 1 >= len(args):
+                raise CliError([err("", "option %s requires a path" % a, "parse")])
+            path = args[i + 1]
+            i += 2
+            continue
+        if a.startswith("--filename=") or a.startswith("--file="):
+            path = a.split("=", 1)[1]
+        elif a.startswith("-f") and len(a) > 2:
+            path = a[2:]
+        else:
+            raise CliError([err("", "unexpected argument %r" % a, "invalid")])
+        i += 1
+    if path is None:
+        raise CliError([err("", "%s requires -f <path>" % op, "parse")])
+    return path
+
+
+# ---------------------------------------------------------------- validation helpers
+
+def is_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def parse_quantity(value, kind):
+    """Return the numeric value in base units, or None if invalid."""
+    if is_int(value):
+        if value < 0:
+            return None
+        return value * (1000 if kind == "cpu" else 1)
+    if not isinstance(value, str):
+        return None
+    if kind == "memory":
+        m = MEM_RE.match(value)
+        if not m:
+            return None
+        return int(m.group(1)) * MEM_MULT[m.group(2)]
+    m = CPU_RE.match(value)
+    if not m:
+        return None
+    n = int(m.group(1))
+    return n if m.group(2) else n * 1000
+
+
+def normalize(raw, val, kind):
+    """CPU quantities are normalized to millicores ("<n>m")."""
+    if kind == "cpu" and val is not None:
+        return "%dm" % val
+    return raw
+
+
+def is_empty(v):
+    return v is None or (isinstance(v, str) and v.strip() == "") or v == {} or v == []
+
+
+def find_forbidden(node, path, errors):
+    if isinstance(node, dict):
+        for k, v in node.items():
+            p = "%s.%s" % (path, k)
+            if k == "autoScaling":
+                errors.append(err(p, "field 'autoScaling' is forbidden", "forbidden"))
+            find_forbidden(v, p, errors)
+    elif isinstance(node, list):
+        for i, v in enumerate(node):
+            find_forbidden(v, "%s[%d]" % (path, i), errors)
+
+
+def get_mapping(parent, key, path, errors):
+    """Return parent[key] as a dict ({} when absent/null); record an error if not a mapping."""
+    v = parent.get(key)
+    if v is None:
+        return {}
+    if not isinstance(v, dict):
+        errors.append(err(path, "%s must be a mapping" % path, "invalid"))
+        return {}
+    return v
+
+
+def validate_name(doc, errors):
+    metadata = doc.get("metadata")
+    name = metadata.get("name") if isinstance(metadata, dict) else None
+    if name is None or (isinstance(name, str) and name == ""):
+        errors.append(err("metadata.name", "metadata.name is required", "required"))
+        return None
+    if not isinstance(name, str) or not NAME_RE.match(name):
+        errors.append(err("metadata.name",
+                          "metadata.name must match ^[a-z0-9][a-z0-9-]*[a-z0-9]$", "invalid"))
+        return None
+    return name
+
+
+def default_replication(instances):
+    # majority quorum of the instances, capped
+    return max(1, min(instances // 2 + 1, MAX_DEFAULT_REPLICATION))
+
+
+def quantity_in(value, kind, path, errors):
+    """Validate a quantity; returns normalized value (or raw when invalid)."""
+    val = parse_quantity(value, kind)
+    if val is None:
+        errors.append(err(path, "invalid %s quantity: %r" % (kind, value), "invalid"))
+        return value
+    return normalize(value, val, kind)
+
+
+# ---------------------------------------------------------------- create
+
+def validate_resource_create(res, kind, errors, required_default):
+    base = "spec.resources.%s" % kind
+    if res is None:
+        return dict(required_default) if required_default else None
+    if not isinstance(res, dict):
+        errors.append(err(base, "%s must be an object with 'limit' and 'request'" % kind, "invalid"))
+        return None
+    out = {}
+    limit = res.get("limit")
+    if is_empty(limit):
+        errors.append(err(base + ".limit", "%s limit is required" % kind, "required"))
+    else:
+        out["limit"] = quantity_in(limit, kind, base + ".limit", errors)
+    request = res.get("request")
+    if request is None:
+        if "limit" in out:
+            out["request"] = out["limit"]
+    else:
+        out["request"] = quantity_in(request, kind, base + ".request", errors)
+    return out
+
+
+def check_resources(spec, errors):
+    """Post-merge constraint: request must not exceed limit."""
+    for kind, res in spec.get("resources", {}).items():
+        if not isinstance(res, dict):
+            continue
+        lim, req = res.get("limit"), res.get("request")
+        lv = parse_quantity(lim, kind) if lim is not None else None
+        rv = parse_quantity(req, kind) if req is not None else None
+        if lv is not None and rv is not None and rv > lv:
+            errors.append(err("spec.resources.%s.request" % kind,
+                              "%s request %r exceeds limit %r" % (kind, req, lim), "invalid"))
+
+
+def check_replication(spec, errors):
+    rf = spec.get("network", {}).get("replicationFactor")
+    instances = spec.get("instances")
+    if not is_int(rf) or not is_int(instances):
+        return
+    if rf >= 1 and instances > 0 and rf > instances:
+        errors.append(err("spec.network.replicationFactor",
+                          "spec.network.replicationFactor %d exceeds spec.instances %d"
+                          % (rf, instances), "invalid"))
+
+
+def validate_rf_value(rf, errors):
+    path = "spec.network.replicationFactor"
+    if not is_int(rf):
+        errors.append(err(path, "%s must be a positive integer, got %r" % (path, rf), "invalid"))
+        return False
+    if rf < 1:
+        errors.append(err(path, "%s %d must be at least 1" % (path, rf), "invalid"))
+        return False
+    return True
+
+
+def validate_storage_fields(storage_in, errors, out):
+    """Validate provided storage fields into out; returns out."""
+    base = "spec.network.storage"
+    if "size" in storage_in and storage_in["size"] is not None:
+        out["size"] = quantity_in(storage_in["size"], "memory", base + ".size", errors)
+    if "ephemeral" in storage_in and storage_in["ephemeral"] is not None:
+        eph = storage_in["ephemeral"]
+        if not isinstance(eph, bool):
+            errors.append(err(base + ".ephemeral", "%s.ephemeral must be a boolean" % base, "invalid"))
+        out["ephemeral"] = eph
+    if "className" in storage_in and storage_in["className"] is not None:
+        cn = storage_in["className"]
+        if not isinstance(cn, str) or cn == "":
+            errors.append(err(base + ".className",
+                              "%s.className must be a non-empty string" % base, "invalid"))
+        out["className"] = cn
+    return out
+
+
+def validate_create(doc):
+    errors = []
+    name = validate_name(doc, errors)
+
+    spec_in = doc.get("spec")
+    if spec_in is None:
+        spec_in = {}
+    if not isinstance(spec_in, dict):
+        errors.append(err("spec", "spec must be a mapping", "invalid"))
+        spec_in = {}
+
+    find_forbidden(spec_in, "spec", errors)
+    spec = {}
+    internal = {"replicationExplicit": False}
+
+    # instances
+    instances = spec_in.get("instances")
+    if instances is None:
+        spec["instances"] = 1
+    else:
+        if not is_int(instances) or instances < 1:
+            errors.append(err("spec.instances", "spec.instances must be a positive integer", "invalid"))
+        spec["instances"] = instances
+
+    # runtime
+    if spec_in.get("runtime") is not None:
+        runtime = spec_in["runtime"]
+        if not isinstance(runtime, str) or not SEMVER_RE.match(runtime):
+            errors.append(err("spec.runtime",
+                              "spec.runtime must be a semantic version major.minor.patch", "invalid"))
+        spec["runtime"] = runtime
+
+    # resources
+    resources_in = get_mapping(spec_in, "resources", "spec.resources", errors)
+    resources = {}
+    mem = validate_resource_create(resources_in.get("memory"), "memory", errors,
+                                   {"limit": "1Gi", "request": "1Gi"})
+    if mem is not None:
+        resources["memory"] = mem
+    cpu = validate_resource_create(resources_in.get("cpu"), "cpu", errors, None)
+    if cpu is not None:
+        resources["cpu"] = cpu
+    spec["resources"] = resources
+
+    # access
+    access_in = get_mapping(spec_in, "access", "spec.access", errors)
+    auth_in = get_mapping(access_in, "authentication", "spec.access.authentication", errors)
+    enabled = auth_in.get("enabled")
+    if enabled is None:
+        enabled = True
+    elif not isinstance(enabled, bool):
+        errors.append(err("spec.access.authentication.enabled",
+                          "spec.access.authentication.enabled must be a boolean", "invalid"))
+    spec["access"] = {"authentication": {"enabled": enabled}}
+
+    # migration
+    migration_in = get_mapping(spec_in, "migration", "spec.migration", errors)
+    strategy = migration_in.get("strategy")
+    if strategy is None:
+        strategy = "FullStop"
+    elif strategy != "FullStop":
+        errors.append(err("spec.migration.strategy",
+                          "spec.migration.strategy must be 'FullStop'", "invalid"))
+    spec["migration"] = {"strategy": strategy}
+
+    # network
+    network_in = get_mapping(spec_in, "network", "spec.network", errors)
+    storage_in = get_mapping(network_in, "storage", "spec.network.storage", errors)
+    storage = validate_storage_fields(storage_in, errors, {})
+    storage.setdefault("size", DEFAULT_STORAGE_SIZE)
+    storage.setdefault("ephemeral", False)
+    network = {"storage": storage}
+    rf = network_in.get("replicationFactor")
+    if rf is None:
+        if is_int(spec["instances"]):
+            network["replicationFactor"] = default_replication(spec["instances"])
+    else:
+        internal["replicationExplicit"] = True
+        validate_rf_value(rf, errors)
+        network["replicationFactor"] = rf
+    spec["network"] = network
+
+    check_resources(spec, errors)
+    check_replication(spec, errors)
+    return name, spec, internal, errors
+
+
+# ---------------------------------------------------------------- update
+
+def validate_update(doc, stored):
+    """Validate a partial update and merge it into a copy of the stored mesh.
+
+    Returns (merged_spec, internal, instances_provided, instances_null, errors).
+    """
+    errors = []
+    spec = copy.deepcopy(stored["spec"])
+    internal = copy.deepcopy(stored.get(INTERNAL, {}))
+
+    spec_in = doc.get("spec")
+    if spec_in is None:
+        spec_in = {}
+    if not isinstance(spec_in, dict):
+        errors.append(err("spec", "spec must be a mapping", "invalid"))
+        spec_in = {}
+    find_forbidden(spec_in, "spec", errors)
+
+    # instances
+    instances_provided = "instances" in spec_in
+    instances_null = instances_provided and spec_in["instances"] is None
+    if instances_provided and not instances_null:
+        inst = spec_in["instances"]
+        if not is_int(inst) or inst < 0:
+            errors.append(err("spec.instances",
+                              "spec.instances must be a non-negative integer, got %r" % (inst,),
+                              "invalid"))
+        else:
+            spec["instances"] = inst
+
+    # runtime
+    if spec_in.get("runtime") is not None:
+        runtime = spec_in["runtime"]
+        if not isinstance(runtime, str) or not SEMVER_RE.match(runtime):
+            errors.append(err("spec.runtime",
+                              "spec.runtime must be a semantic version major.minor.patch", "invalid"))
+        spec["runtime"] = runtime
+
+    # resources
+    resources_in = get_mapping(spec_in, "resources", "spec.resources", errors)
+    resources = spec.setdefault("resources", {})
+    for kind in ("memory", "cpu"):
+        if resources_in.get(kind) is None:
+            continue
+        base = "spec.resources.%s" % kind
+        res_in = resources_in[kind]
+        if not isinstance(res_in, dict):
+            errors.append(err(base, "%s must be an object with 'limit' and 'request'" % kind,
+                              "invalid"))
+            continue
+        target = resources.get(kind)
+        if target is None:
+            # new resource block: same rules as create
+            new = validate_resource_create(res_in, kind, errors, None)
+            if new is not None:
+                resources[kind] = new
+            continue
+        if res_in.get("limit") is not None:
+            if is_empty(res_in["limit"]):
+                errors.append(err(base + ".limit", "%s limit is required" % kind, "required"))
+            else:
+                target["limit"] = quantity_in(res_in["limit"], kind, base + ".limit", errors)
+        if res_in.get("request") is not None:
+            target["request"] = quantity_in(res_in["request"], kind, base + ".request", errors)
+
+    # access
+    access_in = get_mapping(spec_in, "access", "spec.access", errors)
+    auth_in = get_mapping(access_in, "authentication", "spec.access.authentication", errors)
+    if auth_in.get("enabled") is not None:
+        enabled = auth_in["enabled"]
+        if not isinstance(enabled, bool):
+            errors.append(err("spec.access.authentication.enabled",
+                              "spec.access.authentication.enabled must be a boolean", "invalid"))
+        spec.setdefault("access", {}).setdefault("authentication", {})["enabled"] = enabled
+
+    # migration
+    migration_in = get_mapping(spec_in, "migration", "spec.migration", errors)
+    if migration_in.get("strategy") is not None:
+        strategy = migration_in["strategy"]
+        if strategy != "FullStop":
+            errors.append(err("spec.migration.strategy",
+                              "spec.migration.strategy must be 'FullStop'", "invalid"))
+        spec.setdefault("migration", {})["strategy"] = strategy
+
+    # network
+    network_in = get_mapping(spec_in, "network", "spec.network", errors)
+    network = spec.setdefault("network", {})
+    storage_in = get_mapping(network_in, "storage", "spec.network.storage", errors)
+    storage = network.setdefault("storage", {})
+    old_size = storage.get("size")
+    new_fields = validate_storage_fields(storage_in, errors, {})
+    if "size" in new_fields:
+        new_size = new_fields.pop("size")
+        nv = parse_quantity(new_size, "memory")
+        ov = parse_quantity(old_size, "memory") if old_size is not None else None
+        if nv is not None and nv != ov:
+            errors.append(err("spec.network.storage.size",
+                              "field 'spec.network.storage.size' is immutable after creation",
+                              "immutable"))
+    storage.update(new_fields)
+
+    rf_in = network_in.get("replicationFactor")
+    if rf_in is not None:
+        internal["replicationExplicit"] = True
+        validate_rf_value(rf_in, errors)
+        network["replicationFactor"] = rf_in
+
+    return spec, internal, instances_provided, instances_null, errors
+
+
+# ---------------------------------------------------------------- status
+
+def cond_list(conds):
+    """conds: dict type -> (status, message). Returns sorted array."""
+    return [{"type": t, "status": conds[t][0], "message": conds[t][1]} for t in sorted(conds)]
+
+
+def cond_dict(arr):
+    return {c["type"]: (c["status"], c.get("message", "")) for c in arr or []}
+
+
+def initial_status(instances):
+    return {
+        "state": "Running" if instances > 0 else "Stopped",
+        "stable": True,
+        "instances": {"ready": instances, "starting": 0, "stopped": 0},
+        "conditions": cond_list({"Healthy": ("True", ""), "PrechecksPassed": ("True", "")}),
+    }
+
+
+def settle(status):
+    """Resolve transient states: starting instances become ready, Scaling disappears."""
+    status = copy.deepcopy(status)
+    inst = status.setdefault("instances", {"ready": 0, "starting": 0, "stopped": 0})
+    inst["ready"] = inst.get("ready", 0) + inst.get("starting", 0)
+    inst["starting"] = 0
+    inst.setdefault("stopped", 0)
+    conds = cond_dict(status.get("conditions"))
+    conds.pop("Scaling", None)
+    status["conditions"] = cond_list(conds)
+    status["stable"] = True
+    return status
+
+
+def transition(status, old, new):
+    """Compute the status following a change of instance count from old to new."""
+    status = copy.deepcopy(status)
+    conds = cond_dict(status.get("conditions"))
+    inst = status["instances"]
+    if old == new:
+        return status
+    if new == 0:
+        conds["GracefulShutdown"] = ("True", "")
+        status["desiredInstancesOnResume"] = old
+        status["instances"] = {"ready": 0, "starting": 0, "stopped": old}
+        status["state"] = "Stopped"
+        status["stable"] = False
+    elif old == 0:
+        conds.pop("GracefulShutdown", None)
+        status.pop("desiredInstancesOnResume", None)
+        status["instances"] = {"ready": 0, "starting": new, "stopped": 0}
+        status["state"] = "Running"
+        status["stable"] = False
+    elif new > old:
+        conds["Scaling"] = ("True", "scaling up from %d to %d instances" % (old, new))
+        status["instances"] = {"ready": old, "starting": new - old, "stopped": 0}
+        status["state"] = "Running"
+        status["stable"] = False
+    else:
+        conds["Scaling"] = ("True", "scaling down from %d to %d instances" % (old, new))
+        status["instances"] = {"ready": new, "starting": 0, "stopped": 0}
+        status["state"] = "Running"
+        status["stable"] = False
+    status["conditions"] = cond_list(conds)
+    del inst
+    return status
+
+
+# ---------------------------------------------------------------- rendering
+
+def render(mesh):
+    out = {k: copy.deepcopy(v) for k, v in mesh.items() if k != INTERNAL}
+    storage = out.get("spec", {}).get("network", {}).get("storage")
+    if isinstance(storage, dict) and storage.get("ephemeral") is True:
+        out["spec"]["network"]["storage"] = {"ephemeral": True}
+    return out
+
+
+# ---------------------------------------------------------------- commands
+
+def cmd_create(args):
+    path = parse_file_arg(args, "create")
+    doc = read_yaml(path)
+    name, spec, internal, errors = validate_create(doc)
+    state = load_state()
+    if name is not None and name in state["meshes"]:
+        errors.append(err("metadata.name", "mesh %r already exists" % name, "duplicate"))
+    if errors:
+        raise CliError(errors)
+
+    resource = {
+        "metadata": {"name": name},
+        "spec": spec,
+        "status": initial_status(spec["instances"]),
+        INTERNAL: internal,
+    }
+    state["meshes"][name] = resource
+    save_state(state)
+    return render(resource)
+
+
+def cmd_update(args):
+    path = parse_file_arg(args, "update")
+    doc = read_yaml(path)
+    errors = []
+    name = validate_name(doc, errors)
+    if errors:
+        raise CliError(errors)
+    state = load_state()
+    stored = state["meshes"].get(name)
+    if stored is None:
+        raise CliError([err("metadata.name", "mesh %r not found" % name, "not_found")])
+
+    status = settle(stored.get("status") or initial_status(stored["spec"].get("instances", 1)))
+    old = stored["spec"].get("instances", 1)
+    spec, internal, provided, is_null, errors = validate_update(doc, stored)
+
+    stopped = old == 0 and "GracefulShutdown" in cond_dict(status.get("conditions"))
+    # Only an explicit null requests a resume to the remembered count; omitting
+    # spec.instances keeps the stored value (0), so the mesh stays stopped.
+    if stopped and provided and is_null:
+        target = status.get("desiredInstancesOnResume")
+        if is_int(target) and target > 0:
+            spec["instances"] = target
+    new = spec.get("instances", old)
+
+    # A defaulted replication factor follows the instance count down rather than
+    # blocking a scale-down.
+    network = spec.setdefault("network", {})
+    if (not internal.get("replicationExplicit") and is_int(new) and new > 0
+            and is_int(network.get("replicationFactor")) and network["replicationFactor"] > new):
+        network["replicationFactor"] = default_replication(new)
+
+    check_resources(spec, errors)
+    check_replication(spec, errors)
+    if errors:
+        raise CliError(errors)
+
+    stored["spec"] = spec
+    stored[INTERNAL] = internal
+    stored["status"] = transition(status, old, new)
+    state["meshes"][name] = stored
+    save_state(state)
+    return render(stored)
+
+
+def cmd_list(args):
+    if args:
+        raise CliError([err("", "list takes no arguments", "invalid")])
+    meshes = load_state()["meshes"]
+    return [
+        {"name": n, "status": {"state": meshes[n].get("status", {}).get("state", "Running")}}
+        for n in sorted(meshes)
+    ]
+
+
+def _single_name(args, op):
+    if len(args) != 1:
+        raise CliError([err("metadata.name", "%s requires exactly one mesh name" % op, "required")])
+    return args[0]
+
+
+def cmd_describe(args):
+    name = _single_name(args, "describe")
+    state = load_state()
+    meshes = state["meshes"]
+    if name not in meshes:
+        raise CliError([err("metadata.name", "mesh %r not found" % name, "not_found")])
+    mesh = meshes[name]
+    if "status" in mesh:
+        settled = settle(mesh["status"])
+        if settled != mesh["status"]:
+            mesh["status"] = settled
+            save_state(state)
+    return render(mesh)
+
+
+def cmd_delete(args):
+    name = _single_name(args, "delete")
+    state = load_state()
+    if name not in state["meshes"]:
+        raise CliError([err("metadata.name", "mesh %r not found" % name, "not_found")])
+    del state["meshes"][name]
+    save_state(state)
+    return {"message": "mesh %r deleted" % name, "metadata": {"name": name}}
+
+
+COMMANDS = {
+    "create": cmd_create,
+    "list": cmd_list,
+    "describe": cmd_describe,
+    "delete": cmd_delete,
+    "update": cmd_update,
+}
+
+
+def main(argv):
+    try:
+        if len(argv) < 2 or argv[0] != "mesh":
+            raise CliError([err("", "usage: meshctl.py mesh <create|list|describe|delete|update> [args]",
+                                "invalid")])
+        op = argv[1]
+        if op not in COMMANDS:
+            raise CliError([err("", "unknown operation %r" % op, "invalid")])
+        emit(COMMANDS[op](argv[2:]))
+        return 0
+    except CliError as exc:
+        emit({"errors": exc.errors})
+        return 1
+    except Exception as exc:  # never leak tracebacks to stderr
+        emit({"errors": [err("", "internal error: %s" % exc, "invalid")]})
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

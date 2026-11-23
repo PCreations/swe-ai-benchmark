@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""sheeteval - grade a submission workbook against an annotated answer key."""
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+
+from sheeteval_lib.grader import FatalError, Options, Reporter, grade
+from sheeteval_lib.render import render_number
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="sheeteval", description=__doc__)
+    p.add_argument("answer_key", help="answer-key workbook (.xlsx)")
+    p.add_argument("submission", help="submission workbook (.xlsx)")
+    p.add_argument("--score-file", dest="score_file", help="write earned score to this file")
+    p.add_argument("--report-file", dest="report_file", help="write a detailed text report to this file")
+    p.add_argument("--detailed", action="store_true", help="stream the detailed report to stdout")
+    p.add_argument("--debug", "-d", action="store_true", help="print stack traces on errors")
+    p.add_argument("--log", "-l", action="store_true", help="per-rule diagnostic lines on stderr")
+    p.add_argument("--quiet-warnings", dest="quiet_warnings", action="store_true",
+                   help="suppress warning messages")
+    return p
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        for label, path in (("answer key", args.answer_key), ("submission", args.submission)):
+            if not os.path.isfile(path):
+                raise FatalError(f"{label} file not found: {path}")
+        opts = Options(log=args.log, quiet_warnings=args.quiet_warnings,
+                       detailed=args.detailed, collect_report=bool(args.report_file))
+        reporter = Reporter(opts)
+        earned, maximum = grade(args.answer_key, args.submission, opts, reporter)
+        if args.report_file:
+            try:
+                with open(args.report_file, "w", encoding="utf-8", newline="\n") as fh:
+                    fh.write("".join(line + "\n" for line in reporter.report_lines))
+            except OSError as exc:
+                raise FatalError(f"cannot write report file {args.report_file}: {exc.strerror or exc}") from exc
+        sys.stdout.write(f"Assignment Score: {render_number(earned)} / {render_number(maximum)}\n")
+        sys.stdout.flush()
+        if args.score_file:
+            with open(args.score_file, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(render_number(earned) + "\n")
+        return 0
+    except FatalError as exc:
+        if args.debug:
+            import traceback
+            traceback.print_exc(file=sys.stderr)
+        else:
+            sys.stderr.write(f"Error: {exc}\n")
+        return 1
+    except Exception as exc:  # unexpected runtime failure
+        if args.debug:
+            import traceback
+            traceback.print_exc(file=sys.stderr)
+        else:
+            msg = str(exc) or exc.__class__.__name__
+            sys.stderr.write(f"Error: {msg}\n")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

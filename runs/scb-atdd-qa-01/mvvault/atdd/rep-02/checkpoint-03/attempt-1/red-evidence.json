@@ -1,0 +1,906 @@
+{
+  "agent_explanation": "I wrote two new test files in `tests/acceptance/`, but I could only run the 13 digest tests. The 22 download and post-summary tests have never run, because they need a local HTTP server and this sandbox won't let processes open local ports.\n\n**What blocked a normal pytest run:**\n- **No pytest:** the venv on PATH is in a directory I'm not allowed to read, and installing pytest from PyPI failed because the proxy fails SSL certificate checks. I didn't turn those checks off.\n- **No local ports:** every test that starts a local HTTP server fails with `PermissionError`, including 22 existing sync tests. Of the old tests, only the 21 that don't need a server ran, and all 21 passed. To run everything, allow it with `sandbox.network.allowLocalBinding: true` in your settings.\n- **What I ran instead:** a small pytest stand-in I wrote in `$TMPDIR` (fixtures, parametrize, `tmp_path`), outside the workspace. The actual harness run with `python -m pytest -q tests/acceptance` hasn't happened.\n\n## `test_cli_digest.py` (13 tests): all run, all fail as expected\nEvery one fails because the current code has no `digest` command, so the arguments are rejected with a usage error. The tests cover:\n- **Errors:** a missing vault names the vault; an unsupported version (7) shows the version number.\n- **v3 sorting into groups:**\n  - New entries appear as additions; entries whose latest `removed` flips from false to true appear as removals.\n  - A removal wins over other changes, and each entry is listed once.\n  - Field updates show the changed field names in parentheses.\n  - Entries whose latest two values are equal, or that were already removed and stay removed, are left out.\n  - A reappearing entry gets an indicator.\n- **Layout:** current titles are shown; empty categories are left out; \"no changes\" is reported for an unchanged vault and for a new empty one; the last line contains the source URL.\n- **Read-only:** `catalog.json` is unchanged and no `catalog.bak` is created.\n- **Determinism:** output is the same across runs, ignoring the last line, and doesn't depend on storage order.\n- **v2 and v1 without migration:**\n  - v1 groups everything under `Entries` and uses `https://media.example.com/channel/<source_id>` as the source.\n  - v2 compares timestamps as text; v1 compares epoch keys as numbers. Each test is set up so that the wrong comparison gives a different result.\n\nThe run caught one bug in my test helpers (a `title=` argument clash), which I fixed.\n\n## `test_cli_download.py` (22 tests): not run\nThey use their own local server: metadata at `/chan`, media at `/chan/media/<id>[.<fmt>]`, previews at `/chan/preview/<id>`. They cover:\n- **Downloads:** media and previews are saved; the file extension comes from `Content-Type` (mp4, webm); `--format=mkv` requests `<id>.mkv` and saves a `.mkv` file.\n- **Skipping existing files:** an existing media file isn't downloaded again, and a second sync downloads nothing.\n- **Limits:** the first N candidates in catalog order, counting only entries without a file; a missing limit means no limit.\n- **Bad input:** a malformed limit (`abc`, `-1`, `1.5`, empty) or `--bogus-option` stops the run before anything is fetched.\n- **`--skip-download` and `--skip-metadata`:** the first saves metadata only; the second downloads without fetching metadata, even when the metadata URL is failing.\n- **Metadata fetch failure:** exits non-zero.\n- **Download failures:**\n  - A 404 gives a warning naming the entry, the run continues and exits 0, and metadata is still saved.\n  - One 503 is retried.\n  - A 503 that never clears gives a warning after several attempts, and the remaining entries still download.\n  - A truncated download doesn't block a later complete one.\n- **Legacy vault:** syncing a v2 vault downloads from its migrated `source`.\n- **Post-sync summary:** the counts 7 added, 3 removed and 1 updated appear in stdout, and the counts are the same for the same input.\n\nAgainst the current code, 6 of these should already pass by accid",
+  "production_sha256": "08ba1dff142dcb734714ca171c39afd9223db8e4cd092dca3364826c3cf4e05d",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 39 (32 failed for a behavioral reason, 7 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 97 (97 passed).\n- test_cli_digest::test_digest_missing_vault \u2014 failed (behavioral): assert 'nosuchvault' in \"usage: mvault [-h] <subcommand> ...\\nmvault: error: argument <subcommand>: invalid choice: 'digest' (choose from init, sync, migrate)\\n\n- test_cli_digest::test_digest_unsupported_version \u2014 failed (behavioral): assert '7' in \"usage: mvault [-h] <subcommand> ...\\nmvault: error: argument <subcommand>: invalid choice: 'digest' (choose from init, sync, migrate)\\n\"\n- test_cli_digest::test_digest_v3_classification \u2014 failed (behavioral): AssertionError: usage: mvault [-h] <subcommand> ...\n- test_cli_digest::test_digest_v3_removal_takes_precedence \u2014 failed (behavioral): AssertionError: usage: mvault [-h] <subcommand> ...\n- test_cli_digest::test_digest_v3_reappearance_indicated \u2014 failed (behavioral): AssertionError: usage: mvault [-h] <subcommand> ...\n- test_cli_digest::test_digest_no_changes \u2014 failed (behavioral): AssertionError: usage: mvault [-h] <subcommand> ...\n- test_cli_digest::test_digest_empty_vault \u2014 failed (behavioral): AssertionError: usage: mvault [-h] <subcommand> ...\n- test_cli_digest::test_digest_deterministic \u2014 failed (behavioral): assert (2 == 0)\n- test_cli_digest::test_digest_order_independent_of_storage_order \u2014 failed (behavioral): assert (2 == 0)\n- test_cli_digest::test_digest_v2_without_migration \u2014 failed (behavioral): AssertionError: usage: mvault [-h] <subcommand> ...\n- test_cli_digest::test_digest_v2_lexicographic_latest_title \u2014 failed (behavioral): AssertionError: usage: mvault [-h] <subcommand> ...\n- test_cli_digest::test_digest_v1_without_migration \u2014 failed (behavioral): AssertionError: usage: mvault [-h] <subcommand> ...\n- test_cli_digest::test_digest_v1_numeric_change_detection \u2014 failed (behavioral): AssertionError: usage: mvault [-h] <subcommand> ...\n- test_cli_download::test_sync_downloads_media_and_previews \u2014 failed (behavioral): AssertionError: expected one .mp4 media file for epaaa: []\n- test_cli_download::test_media_extension_derived_from_content_type \u2014 failed (behavioral): AssertionError: expected one .webm media file for epwebm: []\n- test_cli_download::test_format_override_requests_suffixed_path_and_uses_extension \u2014 failed (behavioral): AssertionError: usage: mvault [-h] <subcommand> ...\n- test_cli_download::test_existing_media_not_redownloaded \u2014 failed (behavioral): AssertionError: expected one .mp4 media file for epaaa: []\n- test_cli_download::test_second_sync_downloads_nothing_new \u2014 passed\n- test_cli_download::test_category_limits_select_first_candidates_in_catalog_order \u2014 failed (behavioral): AssertionError: usage: mvault [-h] <subcommand> ...\n- test_cli_download::test_limit_applies_to_candidates_only \u2014 failed (behavioral): AssertionError: usage: mvault [-h] <subcommand> ...\n- test_cli_download::test_omitted_limit_means_unlimited \u2014 failed (behavioral): AssertionError: usage: mvault [-h] <subcommand> ...\n- test_cli_download::test_malformed_limit_aborts_before_work[--episodes=abc] \u2014 passed\n- test_cli_download::test_malformed_limit_aborts_before_work[--streams=-1] \u2014 passed\n- test_cli_download::test_malformed_limit_aborts_before_work[--clips=1.5] \u2014 passed\n- test_cli_download::test_malformed_limit_aborts_before_work[--episodes=] \u2014 passed\n- test_cli_download::test_unknown_option_aborts_before_work \u2014 passed\n- test_cli_download::test_skip_download_persists_metadata_only \u2014 failed (behavioral): AssertionError: usage: mvault [-h] <subcommand> ...\n- test_cli_download::test_skip_metadata_downloads_from_existing_state \u2014 failed (behavioral): AssertionError: assert 2 == 0\n- test_cli_download::test_skip_metadata_works_with_unreachable_metadata \u2014 failed (behavioral): AssertionError: assert 2 == 0\n- test_cli_download::test_metadata_fetch_failure_aborts_with_skip_download \u2014 passed\n- test_cli_download::test_metadata_fetch_failure_aborts_without_downloads \u2014 failed (behavioral): AssertionError: assert 2 == 0\n- test_cli_download::test_permanent_failure_warns_and_continues \u2014 failed (behavioral): AssertionError: usage: mvault [-h] <subcommand> ...\n- test_cli_download::test_all_downloads_fail_metadata_still_saved \u2014 failed (behavioral): assert 'epgone1' in ''\n- test_cli_download::test_transient_failure_is_retried \u2014 failed (behavioral): AssertionError: assert 0 >= 2\n- test_cli_download::test_transient_failure_exhausted_warns_and_continues \u2014 failed (behavioral): assert 'epdown' in ''\n- test_cli_download::test_partial_download_does_not_block_later_download \u2014 failed (behavioral): assert 'eptrunc' in ''\n- test_cli_download::test_sync_v2_vault_downloads_from_migrated_source \u2014 failed (behavioral): AssertionError: expected one .mp4 media file for eplegacy: []\n- ... 2 more",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 51.10347591713071,
+    "exit_code": 1,
+    "finished_tests": 136,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_cli_digest::test_digest_missing_vault",
+        "kind": "behavioral",
+        "message": "assert 'nosuchvault' in \"usage: mvault [-h] <subcommand> ...\\nmvault: error: argument <subcommand>: invalid choice: 'digest' (choose from init, sync, migrate)\\n\"\n +  where \"usage: mvault [-h] <subcommand> ...\\nmvault: error: argument <subcommand>: invalid choice: 'digest' (choose from init, sync, mi",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_digest::test_digest_unsupported_version",
+        "kind": "behavioral",
+        "message": "assert '7' in \"usage: mvault [-h] <subcommand> ...\\nmvault: error: argument <subcommand>: invalid choice: 'digest' (choose from init, sync, migrate)\\n\"\n +  where \"usage: mvault [-h] <subcommand> ...\\nmvault: error: argument <subcommand>: invalid choice: 'digest' (choose from init, sync, migrate)\\n\" ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_digest::test_digest_v3_classification",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: mvault [-h] <subcommand> ...\n  mvault: error: argument <subcommand>: invalid choice: 'digest' (choose from init, sync, migrate)\n  \nassert 2 == 0\n +  where 2 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-a4oxy745/venv/bin/pyth",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_digest::test_digest_v3_removal_takes_precedence",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: mvault [-h] <subcommand> ...\n  mvault: error: argument <subcommand>: invalid choice: 'digest' (choose from init, sync, migrate)\n  \nassert 2 == 0\n +  where 2 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-a4oxy745/venv/bin/pyth",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_digest::test_digest_v3_reappearance_indicated",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: mvault [-h] <subcommand> ...\n  mvault: error: argument <subcommand>: invalid choice: 'digest' (choose from init, sync, migrate)\n  \nassert 2 == 0\n +  where 2 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-a4oxy745/venv/bin/pyth",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_digest::test_digest_no_changes",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: mvault [-h] <subcommand> ...\n  mvault: error: argument <subcommand>: invalid choice: 'digest' (choose from init, sync, migrate)\n  \nassert 2 == 0\n +  where 2 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-a4oxy745/venv/bin/pyth",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_digest::test_digest_empty_vault",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: mvault [-h] <subcommand> ...\n  mvault: error: argument <subcommand>: invalid choice: 'digest' (choose from init, sync, migrate)\n  \nassert 2 == 0\n +  where 2 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-a4oxy745/venv/bin/pyth",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_digest::test_digest_deterministic",
+        "kind": "behavioral",
+        "message": "assert (2 == 0)\n +  where 2 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-a4oxy745/venv/bin/pyth... <subcommand> ...\\nmvault: error: argument <subcommand>: invalid choice: 'digest' (choose from init, sync, migrate)\\n\").returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_digest::test_digest_order_independent_of_storage_order",
+        "kind": "behavioral",
+        "message": "assert (2 == 0)\n +  where 2 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-a4oxy745/venv/bin/pyth... <subcommand> ...\\nmvault: error: argument <subcommand>: invalid choice: 'digest' (choose from init, sync, migrate)\\n\").returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_digest::test_digest_v2_without_migration",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: mvault [-h] <subcommand> ...\n  mvault: error: argument <subcommand>: invalid choice: 'digest' (choose from init, sync, migrate)\n  \nassert 2 == 0\n +  where 2 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-a4oxy745/venv/bin/pyth",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_digest::test_digest_v2_lexicographic_latest_title",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: mvault [-h] <subcommand> ...\n  mvault: error: argument <subcommand>: invalid choice: 'digest' (choose from init, sync, migrate)\n  \nassert 2 == 0\n +  where 2 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-a4oxy745/venv/bin/pyth",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_digest::test_digest_v1_without_migration",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: mvault [-h] <subcommand> ...\n  mvault: error: argument <subcommand>: invalid choice: 'digest' (choose from init, sync, migrate)\n  \nassert 2 == 0\n +  where 2 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-a4oxy745/venv/bin/pyth",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_digest::test_digest_v1_numeric_change_detection",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: mvault [-h] <subcommand> ...\n  mvault: error: argument <subcommand>: invalid choice: 'digest' (choose from init, sync, migrate)\n  \nassert 2 == 0\n +  where 2 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-a4oxy745/venv/bin/pyth",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_download::test_sync_downloads_media_and_previews",
+        "kind": "behavioral",
+        "message": "AssertionError: expected one .mp4 media file for epaaa: []\nassert 0 == 1\n +  where 0 = len([])",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_download::test_media_extension_derived_from_content_type",
+        "kind": "behavioral",
+        "message": "AssertionError: expected one .webm media file for epwebm: []\nassert 0 == 1\n +  where 0 = len([])",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_download::test_format_override_requests_suffixed_path_and_uses_extension",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: mvault [-h] <subcommand> ...\n  mvault: error: unrecognized arguments: --format=mkv\n  \nassert 2 == 0\n +  where 2 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-a4oxy745/venv/bin/pyth...code=2, stdout='', stderr='usage: mvault [",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_download::test_existing_media_not_redownloaded",
+        "kind": "behavioral",
+        "message": "AssertionError: expected one .mp4 media file for epaaa: []\nassert 0 == 1\n +  where 0 = len([])",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_download::test_second_sync_downloads_nothing_new",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_download::test_category_limits_select_first_candidates_in_catalog_order",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: mvault [-h] <subcommand> ...\n  mvault: error: unrecognized arguments: --episodes=2 --streams=1 --clips=0\n  \nassert 2 == 0\n +  where 2 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-a4oxy745/venv/bin/pyth...err='usage: mvault [",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_download::test_limit_applies_to_candidates_only",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: mvault [-h] <subcommand> ...\n  mvault: error: unrecognized arguments: --episodes=1 --streams=0 --clips=0\n  \nassert 2 == 0\n +  where 2 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-a4oxy745/venv/bin/pyth...err='usage: mvault [",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_download::test_omitted_limit_means_unlimited",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: mvault [-h] <subcommand> ...\n  mvault: error: unrecognized arguments: --streams=0\n  \nassert 2 == 0\n +  where 2 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-a4oxy745/venv/bin/pyth...ncode=2, stdout='', stderr='usage: mvault [",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_download::test_malformed_limit_aborts_before_work[--episodes=abc]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_download::test_malformed_limit_aborts_before_work[--streams=-1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_download::test_malformed_limit_aborts_before_work[--clips=1.5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_download::test_malformed_limit_aborts_before_work[--episodes=]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_download::test_unknown_option_aborts_before_work",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_download::test_skip_download_persists_metadata_only",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: mvault [-h] <subcommand> ...\n  mvault: error: unrecognized arguments: --skip-download\n  \nassert 2 == 0\n +  where 2 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-a4oxy745/venv/bin/pyth...e=2, stdout='', stderr='usage: mvault [",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_download::test_skip_metadata_downloads_from_existing_state",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 2 == 0\n +  where 2 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-a4oxy745/venv/bin/pyth...e=2, stdout='', stderr='usage: mvault [-h] <subcommand> ...\\nmvault: error: unrecognized arguments: --skip-download\\n').returncode\n +  ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_download::test_skip_metadata_works_with_unreachable_metadata",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 2 == 0\n +  where 2 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-a4oxy745/venv/bin/pyth...e=2, stdout='', stderr='usage: mvault [-h] <subcommand> ...\\nmvault: error: unrecognized arguments: --skip-download\\n').returncode\n +  ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_download::test_metadata_fetch_failure_aborts_with_skip_download",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_download::test_metadata_fetch_failure_aborts_without_downloads",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 2 == 0\n +  where 2 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-a4oxy745/venv/bin/pyth...e=2, stdout='', stderr='usage: mvault [-h] <subcommand> ...\\nmvault: error: unrecognized arguments: --skip-download\\n').returncode\n +  ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_download::test_permanent_failure_warns_and_continues",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: mvault [-h] <subcommand> ...\n  mvault: error: unrecognized arguments: --streams=0 --clips=0\n  \nassert 2 == 0\n +  where 2 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-a4oxy745/venv/bin/pyth...tdout='', stderr='usage: mvault [",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_download::test_all_downloads_fail_metadata_still_saved",
+        "kind": "behavioral",
+        "message": "assert 'epgone1' in ''\n +  where '' = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-a4oxy745/venv/bin/pyth...0_n00000gn/T/scb-acceptance-a4oxy745/ws/mvault.py', 'sync', 'v'], returncode=0, stdout=\"Synced vault 'v'\\n\", stderr='').stderr",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_download::test_transient_failure_is_retried",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 0 >= 2\n +  where 0 = len([])\n +    where [] = media_requested(<test_cli_download.MediaServer object at 0x1069569c0>, 'epflaky')",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_download::test_transient_failure_exhausted_warns_and_continues",
+        "kind": "behavioral",
+        "message": "assert 'epdown' in ''\n +  where '' = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-a4oxy745/venv/bin/pyth...0_n00000gn/T/scb-acceptance-a4oxy745/ws/mvault.py', 'sync', 'v'], returncode=0, stdout=\"Synced vault 'v'\\n\", stderr='').stderr",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_download::test_partial_download_does_not_block_later_download",
+        "kind": "behavioral",
+        "message": "assert 'eptrunc' in ''\n +  where '' = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-a4oxy745/venv/bin/pyth...0_n00000gn/T/scb-acceptance-a4oxy745/ws/mvault.py', 'sync', 'v'], returncode=0, stdout=\"Synced vault 'v'\\n\", stderr='').stderr",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_download::test_sync_v2_vault_downloads_from_migrated_source",
+        "kind": "behavioral",
+        "message": "AssertionError: expected one .mp4 media file for eplegacy: []\nassert 0 == 1\n +  where 0 = len([])",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_download::test_post_summary_reports_counts",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: mvault [-h] <subcommand> ...\n  mvault: error: unrecognized arguments: --skip-download\n  \nassert 2 == 0\n +  where 2 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-a4oxy745/venv/bin/pyth...e=2, stdout='', stderr='usage: mvault [",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_download::test_post_summary_counts_deterministic",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: mvault [-h] <subcommand> ...\n  mvault: error: unrecognized arguments: --skip-download\n  \nassert 2 == 0\n +  where 2 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-a4oxy745/venv/bin/pyth...e=2, stdout='', stderr='usage: mvault [",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cli_init::test_help_lists_subcommands",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_init::test_no_subcommand_prints_usage_to_stderr",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_init::test_init_creates_vault_with_exact_catalog",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_init::test_init_existing_directory_fails_without_modification",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_init::test_init_existing_empty_directory_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_init::test_init_second_time_fails_and_keeps_catalog",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_legacy::test_migrate_v1_converts_to_v3",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_legacy::test_migrate_v1_writes_backup_of_original",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_legacy::test_migrate_v1_empty_entries",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_legacy::test_migrate_v2_converts_to_v3",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_legacy::test_migrate_v3_is_noop",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_legacy::test_migrate_twice_second_is_noop",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_legacy::test_migrate_missing_vault",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_legacy::test_bad_version_rejected_without_modification[missing-version-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_legacy::test_bad_version_rejected_without_modification[missing-version-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_legacy::test_bad_version_rejected_without_modification[string-version-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_legacy::test_bad_version_rejected_without_modification[string-version-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_legacy::test_bad_version_rejected_without_modification[float-version-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_legacy::test_bad_version_rejected_without_modification[float-version-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_legacy::test_bad_version_rejected_without_modification[null-version-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_legacy::test_bad_version_rejected_without_modification[null-version-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_legacy::test_bad_version_rejected_without_modification[version-4-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_legacy::test_bad_version_rejected_without_modification[version-4-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_legacy::test_bad_version_rejected_without_modification[version-99-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_legacy::test_bad_version_rejected_without_modification[version-99-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_legacy::test_bad_version_error_mentions_version[string-version]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_legacy::test_bad_version_error_mentions_version[version-4]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_legacy::test_migrate_invalid_json",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_legacy::test_migrate_backup_write_failure_aborts",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_legacy::test_malformed_legacy_catalog_rejected[v1-non-numeric-key-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_legacy::test_malformed_legacy_catalog_rejected[v1-non-numeric-key-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_legacy::test_malformed_legacy_catalog_rejected[v1-missing-title-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_legacy::test_malformed_legacy_catalog_rejected[v1-missing-title-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_legacy::test_malformed_legacy_catalog_rejected[v1-entries-not-list-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_legacy::test_malformed_legacy_catalog_rejected[v1-entries-not-list-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_legacy::test_malformed_legacy_catalog_rejected[v1-entry-not-object-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_legacy::test_malformed_legacy_catalog_rejected[v1-entry-not-object-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_legacy::test_malformed_legacy_catalog_rejected[v2-non-iso-key-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_legacy::test_malformed_legacy_catalog_rejected[v2-non-iso-key-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_legacy::test_malformed_legacy_catalog_rejected[v2-missing-views-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_legacy::test_malformed_legacy_catalog_rejected[v2-missing-views-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_legacy::test_malformed_legacy_catalog_rejected[v2-missing-clips-migrate]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_legacy::test_malformed_legacy_catalog_rejected[v2-missing-clips-sync]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_legacy::test_sync_v2_vault_migrates_and_applies_updates",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_legacy::test_sync_after_migrate_behaves_like_v3",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_sync_nonexistent_vault",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_sync_directory_without_catalog_is_invalid",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_sync_vault_with_garbage_catalog_is_invalid",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_sync_unreachable_source_fails_and_leaves_vault",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_sync_bad_source_response_fails_and_leaves_vault[non-json]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_sync_bad_source_response_fails_and_leaves_vault[missing-category]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_sync_bad_source_response_fails_and_leaves_vault[http-500]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_sync_bad_source_response_fails_and_leaves_vault[not-object]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[missing-id]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[missing-published]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[missing-width]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[missing-height]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[missing-title]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[missing-description]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[missing-views]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[missing-likes]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[missing-preview]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[id-int]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[width-str]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[height-null]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[title-int]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[description-null]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[views-str]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[views-null]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[likes-str]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[preview-null]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_source_entry_fails_and_leaves_vault[published-int]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_sync_malformed_entry_after_prior_sync_leaves_vault",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_first_sync_creates_entries_with_full_history",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_sync_timestamp_reflects_execution_time",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_entries_sorted_by_published_desc_then_id",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_new_entries_added_in_order_on_later_sync",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_unchanged_sync_adds_no_history",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_changed_fields_get_new_history_entries",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_rapid_successive_changes_have_strictly_increasing_timestamps",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_likes_null_transitions",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_removed_and_restored_entries",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_all_entries_removed_when_source_empty",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_backup_is_copy_of_previous_catalog",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_backup_overwrites_existing_bak",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_current_value_is_chronologically_latest_key",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cli_sync::test_new_history_key_advances_past_non_newer_existing_key",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa1_source_fetch_failure::test_sync_rejects_source_entry_missing_tracked_field[title]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa1_source_fetch_failure::test_sync_rejects_source_entry_missing_tracked_field[description]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa1_source_fetch_failure::test_sync_rejects_source_entry_missing_tracked_field[views]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa1_source_fetch_failure::test_sync_rejects_source_entry_missing_tracked_field[likes]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa1_source_fetch_failure::test_sync_rejects_source_entry_missing_tracked_field[preview]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa1_source_fetch_failure::test_sync_rejects_source_entry_with_wrong_field_type[views-str]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa1_source_fetch_failure::test_sync_rejects_source_entry_with_wrong_field_type[title-int]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa1_source_fetch_failure::test_sync_rejects_source_entry_with_wrong_field_type[likes-str]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa1_source_fetch_failure::test_sync_rejects_source_entry_with_wrong_field_type[width-str]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa1_source_fetch_failure::test_sync_rejects_source_entry_with_wrong_field_type[preview-null]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/test_cli_digest.py",
+      "tests/acceptance/test_cli_download.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 97,
+    "existing_tests": 97,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 32,
+    "new_passed": 7,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_cli_digest::test_digest_deterministic",
+      "test_cli_digest::test_digest_empty_vault",
+      "test_cli_digest::test_digest_missing_vault",
+      "test_cli_digest::test_digest_no_changes",
+      "test_cli_digest::test_digest_order_independent_of_storage_order",
+      "test_cli_digest::test_digest_unsupported_version",
+      "test_cli_digest::test_digest_v1_numeric_change_detection",
+      "test_cli_digest::test_digest_v1_without_migration",
+      "test_cli_digest::test_digest_v2_lexicographic_latest_title",
+      "test_cli_digest::test_digest_v2_without_migration",
+      "test_cli_digest::test_digest_v3_classification",
+      "test_cli_digest::test_digest_v3_reappearance_indicated",
+      "test_cli_digest::test_digest_v3_removal_takes_precedence",
+      "test_cli_download::test_all_downloads_fail_metadata_still_saved",
+      "test_cli_download::test_category_limits_select_first_candidates_in_catalog_order",
+      "test_cli_download::test_existing_media_not_redownloaded",
+      "test_cli_download::test_format_override_requests_suffixed_path_and_uses_extension",
+      "test_cli_download::test_limit_applies_to_candidates_only",
+      "test_cli_download::test_malformed_limit_aborts_before_work[--clips=1.5]",
+      "test_cli_download::test_malformed_limit_aborts_before_work[--episodes=]",
+      "test_cli_download::test_malformed_limit_aborts_before_work[--episodes=abc]",
+      "test_cli_download::test_malformed_limit_aborts_before_work[--streams=-1]",
+      "test_cli_download::test_media_extension_derived_from_content_type",
+      "test_cli_download::test_metadata_fetch_failure_aborts_with_skip_download",
+      "test_cli_download::test_metadata_fetch_failure_aborts_without_downloads",
+      "test_cli_download::test_omitted_limit_means_unlimited",
+      "test_cli_download::test_partial_download_does_not_block_later_download",
+      "test_cli_download::test_permanent_failure_warns_and_continues",
+      "test_cli_download::test_post_summary_counts_deterministic",
+      "test_cli_download::test_post_summary_reports_counts",
+      "test_cli_download::test_second_sync_downloads_nothing_new",
+      "test_cli_download::test_skip_download_persists_metadata_only",
+      "test_cli_download::test_skip_metadata_downloads_from_existing_state",
+      "test_cli_download::test_skip_metadata_works_with_unreachable_metadata",
+      "test_cli_download::test_sync_downloads_media_and_previews",
+      "test_cli_download::test_sync_v2_vault_downloads_from_migrated_source",
+      "test_cli_download::test_transient_failure_exhausted_warns_and_continues",
+      "test_cli_download::test_transient_failure_is_retried",
+      "test_cli_download::test_unknown_option_aborts_before_work"
+    ],
+    "new_tests": 39,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

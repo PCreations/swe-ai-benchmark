@@ -1,0 +1,578 @@
+#!/usr/bin/env python3
+"""appctl - hierarchical command-line dispatcher."""
+import os
+import re
+import sys
+
+VERSION = "1.0.0"
+
+
+# --------------------------------------------------------------------------
+# Synopsis parsing
+# --------------------------------------------------------------------------
+
+class SynopsisError(Exception):
+    pass
+
+
+def parse_synopsis(synopsis):
+    """Parse a synopsis string into a list of token specs."""
+    specs = []
+    for raw in synopsis.split():
+        tok = raw
+        optional = False
+        if tok.startswith("[") and tok.endswith("]"):
+            optional = True
+            tok = tok[1:-1]
+        repeating = False
+        if tok.endswith("..."):
+            repeating = True
+            tok = tok[:-3]
+        spec = {"raw": raw, "optional": optional, "repeating": repeating}
+        m = re.fullmatch(r"<([A-Za-z0-9_-]+)>", tok)
+        if m:
+            spec.update(type="positional", name=m.group(1))
+            specs.append(spec)
+            continue
+        if tok == "--<field>=<value>":
+            spec.update(type="generic", name="field")
+            specs.append(spec)
+            continue
+        m = re.fullmatch(r"--([A-Za-z0-9_-]+)=<([A-Za-z0-9_-]+)>", tok)
+        if m:
+            spec.update(type="assoc", name=m.group(1), value=m.group(2))
+            specs.append(spec)
+            continue
+        m = re.fullmatch(r"--\[no-\]([A-Za-z0-9_-]+)", tok)
+        if m:
+            spec.update(type="flag", name=m.group(1), negatable=True)
+            specs.append(spec)
+            continue
+        m = re.fullmatch(r"--([A-Za-z0-9_-]+)", tok)
+        if m:
+            spec.update(type="flag", name=m.group(1), negatable=False)
+            specs.append(spec)
+            continue
+        raise SynopsisError("Invalid synopsis token: %s" % raw)
+    return specs
+
+
+# --------------------------------------------------------------------------
+# Command tree
+# --------------------------------------------------------------------------
+
+class Command:
+    def __init__(self, name, shortdesc="", synopsis="", handler=None,
+                 alias=None, defaults=None, longdesc=""):
+        self.name = name
+        self.shortdesc = shortdesc
+        self.synopsis = synopsis
+        self.handler = handler
+        self.alias = alias
+        self.defaults = defaults or {}
+        self.longdesc = longdesc
+        self.parent = None
+        self.children = {}
+        self.specs = parse_synopsis(synopsis) if synopsis else []
+
+    @property
+    def path(self):
+        parts = []
+        node = self
+        while node is not None and node.parent is not None:
+            parts.append(node.name)
+            node = node.parent
+        return " ".join(reversed(parts))
+
+    def add(self, cmd):
+        cmd.parent = self
+        self.children[cmd.name] = cmd
+        return cmd
+
+    def sorted_children(self):
+        return sorted(self.children.values(), key=lambda c: (c.name.lower(), c.name))
+
+    def find_child(self, name):
+        if name in self.children:
+            return self.children[name]
+        for child in self.sorted_children():
+            if child.alias and child.alias == name:
+                return child
+        return None
+
+    def usage_line(self):
+        s = "appctl %s" % self.path
+        if self.synopsis:
+            s += " " + self.synopsis
+        return s
+
+
+ROOT = Command("appctl", "Manage applications from the command line.")
+
+# Global runtime configuration parameters.
+GLOBAL_FLAGS = {"color", "debug", "quiet"}
+GLOBAL_NEGATABLE = {"color"}
+GLOBAL_ASSOC = {"path", "user"}
+
+# Curated synonym suggestions: input -> suggested command name.
+SYNONYMS = {
+    "add": "create",
+    "new": "create",
+    "make": "create",
+    "remove": "delete",
+    "rm": "delete",
+    "del": "delete",
+    "show": "list",
+    "sites": "site",
+    "ver": "version",
+}
+
+
+def register(path, shortdesc="", synopsis="", handler=None, alias=None,
+             defaults=None, longdesc=""):
+    parts = path.split()
+    node = ROOT
+    for part in parts[:-1]:
+        if part not in node.children:
+            node.add(Command(part))
+        node = node.children[part]
+    name = parts[-1]
+    existing = node.children.get(name)
+    cmd = Command(name, shortdesc, synopsis, handler, alias, defaults, longdesc)
+    if existing is not None:
+        cmd.children = existing.children
+        for c in cmd.children.values():
+            c.parent = cmd
+    node.add(cmd)
+    return cmd
+
+
+# --------------------------------------------------------------------------
+# Output helpers
+# --------------------------------------------------------------------------
+
+def out(msg=""):
+    sys.stdout.write(msg + "\n")
+
+
+def err(msg):
+    sys.stderr.write(msg + "\n")
+
+
+def error_exit(msg, code=1):
+    err("Error: " + msg)
+    sys.exit(code)
+
+
+def levenshtein(a, b):
+    if a == b:
+        return 0
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1,
+                           prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+def suggest(word, candidates, threshold=2):
+    best = None
+    best_d = None
+    for cand in sorted(set(candidates)):
+        d = levenshtein(word.lower(), cand.lower())
+        if d <= threshold and (best_d is None or d < best_d):
+            best, best_d = cand, d
+    return best
+
+
+def command_suggestion(word, node):
+    names = list(node.children.keys())
+    syn = SYNONYMS.get(word.lower())
+    if syn and syn != word and syn in node.children:
+        return syn
+    aliases = [c.alias for c in node.children.values() if c.alias]
+    s = suggest(word, names + aliases)
+    return s
+
+
+def format_columns(rows, indent="  "):
+    if not rows:
+        return []
+    width = max(len(n) for n, _ in rows)
+    return ["%s%s  %s" % (indent, n.ljust(width), d) for n, d in rows]
+
+
+# --------------------------------------------------------------------------
+# Help
+# --------------------------------------------------------------------------
+
+def print_root_help():
+    out("NAME")
+    out()
+    out("  appctl")
+    out()
+    out("DESCRIPTION")
+    out()
+    out("  " + ROOT.shortdesc)
+    out()
+    out("SYNOPSIS")
+    out()
+    out("  appctl <command>")
+    out()
+    out("SUBCOMMANDS")
+    out()
+    for line in format_columns([(c.name, c.shortdesc) for c in ROOT.sorted_children()]):
+        out(line)
+    out()
+    out("GLOBAL PARAMETERS")
+    out()
+    for line in format_columns([
+        ("--path=<path>", "Path to the application."),
+        ("--user=<id>", "Set the user."),
+        ("--[no-]color", "Whether to colorize the output."),
+        ("--debug", "Show all errors and debug output."),
+        ("--quiet", "Suppress informational messages."),
+    ]):
+        out(line)
+
+
+def print_command_help(cmd):
+    out("NAME")
+    out()
+    out("  appctl " + cmd.path)
+    out()
+    out("DESCRIPTION")
+    out()
+    out("  " + (cmd.shortdesc or ""))
+    out()
+    out("SYNOPSIS")
+    out()
+    if cmd.children and not cmd.handler:
+        out("  appctl %s <command>" % cmd.path)
+    else:
+        out("  " + cmd.usage_line())
+    if cmd.alias:
+        out()
+        out("ALIAS")
+        out()
+        out("  " + cmd.alias)
+    if cmd.longdesc:
+        out()
+        for line in cmd.longdesc.splitlines():
+            out("  " + line if line else "")
+    if cmd.children:
+        out()
+        out("SUBCOMMANDS")
+        out()
+        for line in format_columns([(c.name, c.shortdesc) for c in cmd.sorted_children()]):
+            out(line)
+
+
+def print_parent_usage(cmd):
+    lines = []
+    for child in cmd.sorted_children():
+        lines.append(child.usage_line())
+    for i, line in enumerate(lines):
+        prefix = "usage: " if i == 0 else "   or: "
+        out(prefix + line)
+    out()
+    out("See 'appctl help %s <command>' for more information on a specific command."
+        % cmd.path)
+
+
+# --------------------------------------------------------------------------
+# Argument handling
+# --------------------------------------------------------------------------
+
+def split_args(args):
+    """Split raw argv tokens into positional args and assoc args (ordered)."""
+    positional = []
+    assoc = []
+    end_of_opts = False
+    for a in args:
+        if not end_of_opts and a == "--":
+            end_of_opts = True
+            continue
+        if not end_of_opts and a.startswith("--") and len(a) > 2:
+            body = a[2:]
+            if "=" in body:
+                k, v = body.split("=", 1)
+                assoc.append((k, v))
+            else:
+                assoc.append((body, True))
+        else:
+            positional.append(a)
+    return positional, assoc
+
+
+def extract_globals(args, strict):
+    """Remove global runtime flags; return (remaining_args, globals)."""
+    remaining = []
+    globs = {}
+    seen_positional = False
+    for a in args:
+        if not a.startswith("--") or a == "--":
+            seen_positional = True
+            remaining.append(a)
+            continue
+        if strict and seen_positional:
+            remaining.append(a)
+            continue
+        body = a[2:]
+        key, _, val = body.partition("=")
+        if "=" not in body:
+            if key in GLOBAL_FLAGS:
+                globs[key] = True
+                continue
+            if key.startswith("no-") and key[3:] in GLOBAL_NEGATABLE:
+                globs[key[3:]] = False
+                continue
+        elif key in GLOBAL_ASSOC:
+            globs[key] = val
+            continue
+        remaining.append(a)
+    return remaining, globs
+
+
+def validate(cmd, positional, assoc_list):
+    specs = cmd.specs
+    pos_specs = [s for s in specs if s["type"] == "positional"]
+    required_pos = [s for s in pos_specs if not s["optional"]]
+    repeating = any(s["repeating"] for s in pos_specs)
+
+    if len(positional) < len(required_pos):
+        out("usage: " + cmd.usage_line())
+        sys.exit(1)
+
+    if not repeating and len(positional) > len(pos_specs):
+        extra = positional[len(pos_specs):]
+        error_exit("Too many positional arguments: " + " ".join(extra))
+
+    assoc_specs = {s["name"]: s for s in specs if s["type"] == "assoc"}
+    flag_specs = {s["name"]: s for s in specs if s["type"] == "flag"}
+    generic = any(s["type"] == "generic" for s in specs)
+    known = sorted(set(assoc_specs) | set(flag_specs))
+
+    errors = []
+    assoc = {}
+    for key, val in assoc_list:
+        if key in assoc_specs:
+            assoc[key] = val
+            continue
+        if key in flag_specs:
+            assoc[key] = True if val is True else val
+            continue
+        if key.startswith("no-") and key[3:] in flag_specs and val is True:
+            assoc[key[3:]] = False
+            continue
+        if generic:
+            assoc[key] = val
+            continue
+        msg = "unknown --%s parameter" % key
+        s = suggest(key, known)
+        if s:
+            msg += "\nDid you mean '--%s'?" % s
+        errors.append(msg)
+
+    for name, s in assoc_specs.items():
+        if s["optional"]:
+            continue
+        v = assoc.get(name)
+        if v is None or v is True or v == "":
+            errors.append("missing --%s parameter" % name)
+
+    if errors:
+        err("Error: Parameter errors:")
+        for e in errors:
+            err(" " + e.replace("\n", "\n "))
+        sys.exit(1)
+
+    # Apply defaults.
+    pos_values = {}
+    for i, s in enumerate(pos_specs):
+        if s["repeating"]:
+            pos_values[s["name"]] = positional[i:]
+        elif i < len(positional):
+            pos_values[s["name"]] = positional[i]
+        elif s["name"] in cmd.defaults:
+            pos_values[s["name"]] = cmd.defaults[s["name"]]
+    for name, default in cmd.defaults.items():
+        if name in assoc_specs or name in flag_specs:
+            assoc.setdefault(name, default)
+    return positional, pos_values, assoc
+
+
+# --------------------------------------------------------------------------
+# Command handlers
+# --------------------------------------------------------------------------
+
+def resolve_path(tokens, report=True):
+    """Resolve tokens to deepest command. Returns (cmd, remaining)."""
+    node = ROOT
+    i = 0
+    while i < len(tokens):
+        child = node.find_child(tokens[i])
+        if child is None:
+            if node.children and node is not ROOT and not node.handler:
+                pass
+            break
+        node = child
+        i += 1
+    return node, tokens[i:]
+
+
+def unknown_command(node, name):
+    if node is ROOT:
+        msg = ("'%s' is not a registered appctl command. "
+               "See 'appctl help' for available commands." % name)
+    else:
+        msg = ("'%s' is not a registered subcommand of '%s'. "
+               "See 'appctl help %s' for available subcommands."
+               % (name, node.path, node.path))
+    s = command_suggestion(name, node)
+    if s:
+        msg += "\nDid you mean '%s'?" % s
+    error_exit(msg)
+
+
+def cmd_help(ctx, positional, pos_values, assoc):
+    if not positional:
+        print_root_help()
+        return 0
+    node = ROOT
+    for tok in positional:
+        child = node.find_child(tok)
+        if child is None:
+            unknown_command(node, tok)
+        node = child
+    print_command_help(node)
+    return 0
+
+
+def cmd_cli_version(ctx, positional, pos_values, assoc):
+    out("appctl " + VERSION)
+    return 0
+
+
+def cmd_cli_info(ctx, positional, pos_values, assoc):
+    fmt = assoc.get("format", "list")
+    info = [
+        ("Python version", sys.version.split()[0]),
+        ("appctl version", VERSION),
+        ("Strict args mode", "on" if os.environ.get("APPCTL_STRICT_ARGS_MODE") else "off"),
+    ]
+    if fmt == "json":
+        import json
+        out(json.dumps({k: v for k, v in info}))
+    else:
+        for line in format_columns(info, indent=""):
+            out(line)
+    return 0
+
+
+def cmd_site_create(ctx, positional, pos_values, assoc):
+    name = pos_values["site-name"]
+    t = assoc.get("type")
+    title = assoc.get("title") or name
+    public = "public" if assoc.get("public") else "private"
+    out("Success: Created %s site '%s' (%s, title: %s)." % (t, name, public, title))
+    return 0
+
+
+def cmd_site_delete(ctx, positional, pos_values, assoc):
+    for name in pos_values["site-name"]:
+        out("Success: Deleted site '%s'." % name)
+    return 0
+
+
+def cmd_site_list(ctx, positional, pos_values, assoc):
+    fmt = assoc.get("format")
+    out("Format: %s" % fmt)
+    filters = {k: v for k, v in assoc.items() if k != "format"}
+    for k in sorted(filters):
+        out("Filter: %s=%s" % (k, filters[k]))
+    return 0
+
+
+register("help", "Get help on appctl, or on a specific command.",
+         "[<command>...]", cmd_help)
+register("cli", "Review current appctl info and check for updates.")
+register("cli version", "Print appctl version.", "", cmd_cli_version)
+register("cli info", "Print various details about the appctl environment.",
+         "[--format=<format>]", cmd_cli_info, defaults={"format": "list"})
+register("site", "Create, delete, and list sites.")
+register("site create", "Create a site.",
+         "<site-name> [--type=<type>] [--title=<title>] [--[no-]public] [--force]",
+         cmd_site_create, alias="new",
+         defaults={"type": "blog", "public": True, "force": False})
+register("site delete", "Delete one or more sites.",
+         "<site-name>... [--yes]", cmd_site_delete, alias="rm",
+         defaults={"yes": False})
+register("site list", "List sites.",
+         "[--format=<format>] [--<field>=<value>]", cmd_site_list, alias="ls",
+         defaults={"format": "table"})
+
+
+# --------------------------------------------------------------------------
+# Main
+# --------------------------------------------------------------------------
+
+def rewrite(args):
+    if args and args[0] == "--version":
+        return ["cli", "version"] + args[1:]
+    if "--help" in args:
+        rest = [a for a in args if a != "--help"]
+        return ["help"] + rest
+    return args
+
+
+def main(argv=None):
+    args = list(sys.argv[1:] if argv is None else argv)
+    strict = bool(os.environ.get("APPCTL_STRICT_ARGS_MODE"))
+    args = rewrite(args)
+    args, globs = extract_globals(args, strict)
+    args = rewrite(args)
+
+    positional, assoc_list = split_args(args)
+    if not positional:
+        if assoc_list:
+            # Flags without a command: validate against help's synopsis.
+            validate(ROOT.children["help"], [], assoc_list)
+        print_root_help()
+        return 0
+
+    node = ROOT
+    i = 0
+    while i < len(positional):
+        child = node.find_child(positional[i])
+        if child is None:
+            break
+        node = child
+        i += 1
+    remaining = positional[i:]
+
+    if node is ROOT:
+        unknown_command(ROOT, positional[0])
+
+    if node.handler is None:
+        if remaining:
+            unknown_command(node, remaining[0])
+        print_parent_usage(node)
+        return 0
+
+    if node.children and remaining and not any(
+            s["type"] == "positional" for s in node.specs):
+        unknown_command(node, remaining[0])
+
+    pos, pos_values, assoc = validate(node, remaining, assoc_list)
+    ctx = {"globals": globs, "strict": strict}
+    return node.handler(ctx, pos, pos_values, assoc) or 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except BrokenPipeError:
+        sys.exit(1)

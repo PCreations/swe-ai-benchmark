@@ -1,0 +1,395 @@
+#!/usr/bin/env python3
+"""Plan Jump Freighter logistics runs between two stations."""
+import argparse
+import bz2
+import csv
+import math
+import os
+import sys
+from collections import deque
+
+LY_IN_METERS = 9460730472580800.0
+POCHVEN_REGION_ID = "10000070"
+ZARZAKH = "Zarzakh"
+JOVIAN_DIRECTORATE_CORP_ID = "1000150"
+MAX_FATIGUE = 300.0  # minutes
+MAX_COOLDOWN = 30.0  # minutes
+EPS = 1e-9
+MAX_LABELS_PER_NODE = 100000
+
+
+class PlanError(Exception):
+    pass
+
+
+# --------------------------------------------------------------------- data
+def _open_csv(sde_dir, base):
+    for name in (base + ".csv.bz2", base + ".csv"):
+        path = os.path.join(sde_dir, name)
+        if os.path.exists(path):
+            if name.endswith(".bz2"):
+                return bz2.open(path, "rt", newline="", encoding="utf-8")
+            return open(path, "r", newline="", encoding="utf-8")
+    raise PlanError(f"Missing SDE file {base}.csv.bz2 in {sde_dir}")
+
+
+class System:
+    __slots__ = ("id", "name", "region", "security", "x", "y", "z", "stations")
+
+    def __init__(self, row):
+        self.id = row["solarSystemID"]
+        self.name = row["solarSystemName"]
+        self.region = row["regionID"]
+        try:
+            self.security = float(row["security"])
+        except (TypeError, ValueError):
+            self.security = -1.0
+        self.x = float(row["x"]) / LY_IN_METERS
+        self.y = float(row["y"]) / LY_IN_METERS
+        self.z = float(row["z"]) / LY_IN_METERS
+        self.stations = []
+
+    @property
+    def rounded_security(self):
+        return math.floor(self.security * 10 + 0.5 + EPS) / 10
+
+    @property
+    def security_text(self):
+        r = self.rounded_security
+        if r == 0 and self.security < 0:
+            return "-0.0"
+        return f"{r:.1f}"
+
+    @property
+    def is_high_sec(self):
+        return self.rounded_security >= 0.5
+
+    @property
+    def is_restricted(self):
+        """Systems that are not a valid --end destination."""
+        return self.is_high_sec or self.region == POCHVEN_REGION_ID or self.name == ZARZAKH
+
+    @property
+    def is_blocked_midpoint(self):
+        """Systems a jump freighter may not jump into on the way.
+
+        High sec, Zarzakh and Pochven cannot be jumped into; the start may be
+        in Pochven/high sec only because we jump *out* of it."""
+        return self.is_high_sec or self.name == ZARZAKH or self.region == POCHVEN_REGION_ID
+
+
+_ROMAN = {"I": 1, "V": 5, "X": 10, "L": 50, "C": 100}
+
+
+def _roman(tok):
+    if not tok or any(ch not in _ROMAN for ch in tok):
+        return None
+    total = 0
+    for i, ch in enumerate(tok):
+        v = _ROMAN[ch]
+        total += -v if i + 1 < len(tok) and _ROMAN[tok[i + 1]] > v else v
+    return total
+
+
+def station_sort_key(name):
+    """Celestial order: planet number, then moon number, then name."""
+    parts = name.split(" - ")
+    planet = moon = 0
+    words = parts[0].split()
+    if words:
+        n = _roman(words[-1])
+        if n is not None:
+            planet = n
+    if len(parts) > 1 and parts[1].startswith("Moon "):
+        try:
+            moon = int(parts[1][5:])
+        except ValueError:
+            pass
+    return (planet, moon, name)
+
+
+def load_sde(sde_dir):
+    systems = {}
+    with _open_csv(sde_dir, "mapSolarSystems") as fh:
+        for row in csv.DictReader(fh):
+            s = System(row)
+            systems[s.id] = s
+    stations = {}
+    station_ids = {}
+    with _open_csv(sde_dir, "staStations") as fh:
+        for row in csv.DictReader(fh):
+            sys_ = systems.get(row["solarSystemID"])
+            if sys_ is None:
+                continue
+            name = row["stationName"]
+            stations[name] = sys_
+            station_ids[name] = row["stationID"]
+            # Jovian Directorate stations cannot be docked at by players, so
+            # they are never used as intermediate docks.
+            if row.get("corporationID") != JOVIAN_DIRECTORATE_CORP_ID:
+                sys_.stations.append(name)
+    # Intermediate docks use the first station of the system in celestial
+    # order (planet number, then moon number, then name).
+    for s in systems.values():
+        s.stations.sort(key=station_sort_key)
+    return systems, stations
+
+
+def distance(a, b):
+    return math.sqrt((a.x - b.x) ** 2 + (a.y - b.y) ** 2 + (a.z - b.z) ** 2)
+
+
+# ------------------------------------------------------------------ fatigue
+def apply_jump(fatigue, cooldown, eff):
+    if fatigue <= 0 and cooldown <= 0:
+        new_f = 10.0 * (1 + eff)
+        new_c = 1 + eff
+    else:
+        new_f = max(fatigue, 10.0) * (1 + eff)
+        # The cooldown to wait out before the next jump is the pre-jump
+        # fatigue / 10.
+        new_c = fatigue / 10.0
+    new_f = max(0.0, min(new_f, MAX_FATIGUE))
+    new_c = max(0.0, min(new_c, MAX_COOLDOWN))
+    return new_f, new_c
+
+
+def wait_out(fatigue, cooldown):
+    """Wait out the cooldown; fatigue decays meanwhile. Returns (f, c, waited)."""
+    waited = max(0.0, cooldown)
+    return max(0.0, fatigue - waited), 0.0, waited
+
+
+# ------------------------------------------------------------------ routing
+class Grid:
+    def __init__(self, systems, cell):
+        self.cell = cell
+        self.cells = {}
+        for s in systems:
+            self.cells.setdefault(self._key(s), []).append(s)
+
+    def _key(self, s):
+        c = self.cell
+        return (math.floor(s.x / c), math.floor(s.y / c), math.floor(s.z / c))
+
+    def neighbors(self, s, rng):
+        kx, ky, kz = self._key(s)
+        out = []
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for dz in (-1, 0, 1):
+                    for o in self.cells.get((kx + dx, ky + dy, kz + dz), ()):
+                        if o is s:
+                            continue
+                        d = distance(s, o)
+                        if d <= rng:
+                            out.append((o, d))
+        return out
+
+
+def load_gates(sde_dir, systems):
+    gates = {}
+    with _open_csv(sde_dir, "mapSolarSystemJumps") as fh:
+        for row in csv.DictReader(fh):
+            a = systems.get(row["fromSolarSystemID"])
+            b = systems.get(row["toSolarSystemID"])
+            if a is None or b is None or a is b:
+                continue
+            gates.setdefault(a.id, set()).add(b)
+            gates.setdefault(b.id, set()).add(a)
+    return {k: sorted(v, key=lambda s: s.name) for k, v in gates.items()}
+
+
+def plan_route(start_sys, end_sys, systems, rng, reduction, gates=None):
+    """Return list of legs (dest_system, distance, gate_system_or_None)."""
+    if start_sys is end_sys:
+        return []
+    nodes = [s for s in systems.values()
+             if (s.stations and not s.is_blocked_midpoint) or s is end_sys]
+    grid = Grid(nodes, float(rng))
+    succ_cache = {}
+
+    def successors(u):
+        r = succ_cache.get(u.id)
+        if r is not None:
+            return r
+        best = {}
+        for v, d in grid.neighbors(u, rng):
+            best[v.id] = (v, d, None)
+        if gates is not None:
+            for g in gates.get(u.id, ()):
+                if g.name == ZARZAKH:
+                    continue
+                for v, d in grid.neighbors(g, rng):
+                    if v is u:
+                        continue
+                    cur = best.get(v.id)
+                    # The gate is only taken when the system is out of
+                    # direct jump range; among gates, the shortest jump wins.
+                    if cur is None or (cur[2] is not None and d < cur[1] - EPS):
+                        best[v.id] = (v, d, g)
+        r = sorted(best.values(), key=lambda t: t[0].name)
+        succ_cache[u.id] = r
+        return r
+
+    # Forward BFS from start recording shortest-path predecessors.
+    level = {start_sys.id: 0}
+    preds = {}
+    frontier = [start_sys]
+    found = False
+    while frontier and not found:
+        nxt = []
+        for u in frontier:
+            for v, _d, _g in successors(u):
+                lv = level.get(v.id)
+                if lv is None:
+                    level[v.id] = level[u.id] + 1
+                    preds[v.id] = [u]
+                    nxt.append(v)
+                    if v is end_sys:
+                        found = True
+                elif lv == level[u.id] + 1:
+                    preds[v.id].append(u)
+        frontier = nxt
+    if not found:
+        raise PlanError("No route found within jump range")
+
+    # Nodes that lie on some shortest path to the end.
+    useful = {end_sys.id}
+    stack = [end_sys]
+    while stack:
+        v = stack.pop()
+        for u in preds.get(v.id, ()):
+            if u.id not in useful:
+                useful.add(u.id)
+                stack.append(u)
+
+    factor = (100 - reduction) / 100.0
+    # label: (wait, ly, fatigue, cooldown, names_tuple, legs_tuple)
+    layer = {start_sys.id: (start_sys, [(0.0, 0.0, 0.0, 0.0, (), ())])}
+    total = level[end_sys.id]
+    for step in range(1, total + 1):
+        nxt = {}
+        for uid, (u, labels) in layer.items():
+            for v, d, g in successors(u):
+                if v.id not in useful or level.get(v.id) != step:
+                    continue
+                gname = g.name if g is not None else ""
+                for wait, ly, f, c, names, legs in labels:
+                    f2, c2, w = wait_out(f, c)
+                    f3, c3 = apply_jump(f2, c2, d * factor)
+                    nxt.setdefault(v.id, (v, []))[1].append(
+                        (wait + w, ly + d, f3, c3, names + (v.name, gname),
+                         legs + ((v, d, g),))
+                    )
+        layer = {vid: (v, _prune(labels)) for vid, (v, labels) in nxt.items()}
+    final = layer[end_sys.id][1]
+    # Fewest jumps (by construction), then least distance travelled (fuel),
+    # then least waiting.
+    best = min(final, key=lambda l: (round(l[1], 9), round(l[0], 9), l[4]))
+    return list(best[5])
+
+
+def _prune(labels):
+    labels.sort(key=lambda l: (round(l[0], 9), round(l[1], 9), l[2], l[3], l[4]))
+    kept = []
+    for lab in labels:
+        dominated = False
+        for k in kept:
+            if (k[0] <= lab[0] + EPS and k[1] <= lab[1] + EPS
+                    and k[2] <= lab[2] + EPS and k[3] <= lab[3] + EPS):
+                dominated = True
+                break
+        if not dominated:
+            kept.append(lab)
+            if len(kept) >= MAX_LABELS_PER_NODE:
+                break
+    return kept
+
+
+# ------------------------------------------------------------------- output
+def ceil_eps(x):
+    return int(math.ceil(x - 1e-7))
+
+
+def fmt_minutes(minutes):
+    m = max(0, ceil_eps(minutes))
+    return f"{m // 60:02d}:{m % 60:02d}"
+
+
+def fmt_k(isotopes):
+    return f"{max(0, ceil_eps(isotopes / 1000.0)):,}K"
+
+
+def run(args):
+    if not (5 <= args.range <= 10):
+        raise PlanError("--range must be in [5, 10]")
+    if not (1 <= args.fuel <= 10000):
+        raise PlanError("--fuel must be in [1, 10000]")
+    if not (0 <= args.reduction <= 100):
+        raise PlanError("--reduction must be in [0, 100]")
+    systems, stations = load_sde(args.sde)
+    if args.start not in stations:
+        raise PlanError(f"Unknown start station: {args.start}")
+    if args.end not in stations:
+        raise PlanError(f"Unknown end station: {args.end}")
+    start_sys = stations[args.start]
+    end_sys = stations[args.end]
+    if end_sys.is_restricted:
+        raise PlanError(f"End station is in a restricted system: {end_sys.name}")
+
+    gates = load_gates(args.sde, systems) if args.cloak else None
+    legs = plan_route(start_sys, end_sys, systems, args.range, args.reduction, gates)
+    factor = (100 - args.reduction) / 100.0
+
+    out = [f"START: {args.start}"]
+    fatigue = cooldown = waited = total_ly = total_iso = 0.0
+    end_cooldown = 0.0
+    here = start_sys
+    for i, (sys_, d, gate) in enumerate(legs):
+        fatigue, cooldown, w = wait_out(fatigue, cooldown)
+        waited += w
+        fatigue, cooldown = apply_jump(fatigue, cooldown, d * factor)
+        # Reported jump activation cooldown: never below 1 + effective LY.
+        end_cooldown = min(MAX_COOLDOWN, max(cooldown, 1 + d * factor))
+        iso = d * args.fuel
+        total_iso += iso
+        total_ly += d
+        dock = args.end if i == len(legs) - 1 else sys_.stations[0]
+        out.append("UNDOCK")
+        if gate is not None:
+            out.append(f"GO: {here.name} ({here.security_text}) -> "
+                       f"{gate.name} ({gate.security_text})")
+        here = sys_
+        out.append(f"JUMP {d:.2f} LY: {sys_.name} ({fmt_k(iso)} isotopes)")
+        out.append(f"DOCK: {dock}")
+    out.append("SUMMARY:")
+    out.append(f"  End Cooldown: {fmt_minutes(end_cooldown)}")
+    out.append(f"  End Fatigue: {fmt_minutes(fatigue)}")
+    out.append(f"  Isotopes Used: {fmt_k(total_iso)}")
+    out.append(f"  Time Waiting: {fmt_minutes(waited)}")
+    out.append(f"  Total LY: {total_ly:.2f}")
+    print("\n".join(out))
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description="Jump Freighter route planner")
+    p.add_argument("--start", required=True)
+    p.add_argument("--end", required=True)
+    p.add_argument("--sde", required=True)
+    p.add_argument("--range", type=int, default=10)
+    p.add_argument("--fuel", type=int, default=10000)
+    p.add_argument("--reduction", type=int, default=90)
+    p.add_argument("--cloak", action="store_true",
+                   help="allow taking one gate after each undock before jumping")
+    args = p.parse_args(argv)
+    try:
+        run(args)
+    except PlanError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

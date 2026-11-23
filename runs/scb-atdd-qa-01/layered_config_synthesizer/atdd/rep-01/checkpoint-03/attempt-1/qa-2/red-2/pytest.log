@@ -1,0 +1,135 @@
+........................................................................ [ 35%]
+........................................................................ [ 71%]
+........................FFF..............................                [100%]
+=================================== FAILURES ===================================
+__________________ test_warning_aggregation_order_across_runs __________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-8bl6f5_4/tmp/pytest-of-pierrec/pytest-0/test_warning_aggregation_order0')
+
+    def test_warning_aggregation_order_across_runs(tmp_path):
+        base = BASE + 'zlogging: "{{fragment:old_logger}}"\n'
+        manifest = (
+            "run_id,override_path,flags_path,notes\n"
+            "run_b,overrides/b.yaml,flags/b.json,second\n"
+            "run_a,overrides/a.yaml,flags/a.json,\n"
+            "run_c,overrides/c.yaml,,clean\n"
+        )
+        files = {
+            "overrides/a.yaml": "training:\n  sched: cosine\nalpha: 1\n",
+            "flags/a.json": '{"training": {"sched": [1]}, "alpha": "one"}',
+            "overrides/b.yaml": "training:\n  sched: cosine\n",
+            "flags/b.json": '{"training": {"sched": {"kind": "step"}}}',
+            "overrides/c.yaml": "training:\n  lr: 0.1\n",
+        }
+        args, out = manifest_setup(
+            tmp_path, manifest, files, base=base,
+            fragments={"old_logger.yaml": "level: INFO\n"},
+            meta="old_logger:\n  deprecated_reason: legacy\n",
+        )
+        result = cli(args, tmp_path)
+        assert result.returncode == 0, result.stderr
+>       assert (out / "warnings.txt").read_bytes().decode("utf-8") == (
+            "CONFLICT run_b /training/sched overrides/b.yaml -> flags/b.json\n"
+            "FRAGMENT_DEPRECATED run_b old_logger legacy\n"
+            "CONFLICT run_a /alpha overrides/a.yaml -> flags/a.json\n"
+            "CONFLICT run_a /training/sched overrides/a.yaml -> flags/a.json\n"
+            "FRAGMENT_DEPRECATED run_a old_logger legacy\n"
+            "FRAGMENT_DEPRECATED run_c old_logger legacy\n"
+        )
+E       AssertionError: assert 'FRAGMENT_DEP...gger legacy\n' == 'CONFLICT run...gger legacy\n'
+E         
+E         + FRAGMENT_DEPRECATED run_b old_logger legacy
+E           CONFLICT run_b /training/sched overrides/b.yaml -> flags/b.json
+E         - FRAGMENT_DEPRECATED run_b old_logger legacy
+E         ?                         ^
+E         + FRAGMENT_DEPRECATED run_a old_logger legacy
+E         ?                         ^...
+E         
+E         ...Full output truncated (4 lines hidden), use '-vv' to show
+
+tests/acceptance/test_qa3_round2.py:115: AssertionError
+_____________ test_all_runs_fail_violation_paths_are_json_pointers _____________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-8bl6f5_4/tmp/pytest-of-pierrec/pytest-0/test_all_runs_fail_violation_p0')
+
+    def test_all_runs_fail_violation_paths_are_json_pointers(tmp_path):
+        manifest = (
+            "run_id,override_path\n"
+            "noname,overrides/noname.yaml\n"
+            "badenv,overrides/badenv.yaml\n"
+            "badws,overrides/badws.yaml\n"
+        )
+        files = {
+            "overrides/noname.yaml": "experiment_name: null\n",
+            "overrides/badenv.yaml": 'training:\n  device: "${UNDEFINED_DEVICE}"\n',
+            "overrides/badws.yaml": "resources:\n  world_size: 0\n",
+        }
+        args, out = manifest_setup(tmp_path, manifest, files)
+        result = cli(args, tmp_path)
+        assert result.returncode == 1
+        err = json.loads(result.stderr.decode("utf-8").strip().splitlines()[-1])
+        assert err["error"]["code"] == "RUN_FAILURE"
+        got = [(v["run_id"], v["code"], v["path"]) for v in violations(out)]
+>       assert got == [
+            ("noname", "MISSING_KEY", "/experiment_name"),
+            ("badenv", "UNKNOWN_ENV_VAR", "/training/device"),
+            ("badws", "INVALID_VALUE", "/resources/world_size"),
+        ]
+E       AssertionError: assert [('noname', '.../badws.yaml')] == [('noname', '.../world_size')]
+E         
+E         At index 0 diff: ('noname', 'MISSING_KEY', 'overrides/noname.yaml') != ('noname', 'MISSING_KEY', '/experiment_name')
+E         Use -v to get more diff
+
+tests/acceptance/test_qa3_round2.py:152: AssertionError
+__________________ test_env_values_trimmed_of_inline_comments __________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-8bl6f5_4/tmp/pytest-of-pierrec/pytest-0/test_env_values_trimmed_of_inl0')
+
+    def test_env_values_trimmed_of_inline_comments(tmp_path):
+        inp = tmp_path / "in"
+        (inp / "overrides").mkdir(parents=True)
+        (inp / "fragments").mkdir()
+        out = tmp_path / "out"
+        out.mkdir()
+        (inp / "base.yaml").write_text(TRIM_BASE, encoding="utf-8")
+        (inp / "overrides" / "defaults.yaml").write_text(
+            "training:\n  batch_size: 8\n", encoding="utf-8")
+        (inp / "flags.json").write_text("{}", encoding="utf-8")
+        (inp / "env.list").write_text(
+            "REGION = us-west\n"
+            "STAGE=canary\n"
+            "GPU=a100   # default accelerator\n"
+            "OPT = adamw\t# tuned optimizer\n",
+            encoding="utf-8",
+        )
+        result = cli([
+            "--base", str(inp / "base.yaml"),
+            "--overrides", str(inp / "overrides"),
+            "--fragments", str(inp / "fragments"),
+            "--flags", str(inp / "flags.json"),
+            "--env", str(inp / "env.list"),
+            "--out", str(out),
+        ], tmp_path)
+        assert result.returncode == 0, result.stderr
+        spec = json.loads((out / "final_spec.json").read_text(encoding="utf-8"))
+>       assert spec == {
+            "banner": {"audience": ["sre", "ml"], "text": "Running canary in us-west"},
+            "experiment_name": "proj-us-west-canary",
+            "resources": {"accelerators": [{"count": 2, "type": "a100"}]},
+            "training": {"batch_size": 8, "optimizer": "adamw"},
+        }
+E       AssertionError: assert {'banner': {'...d optimizer'}} == {'banner': {'...er': 'adamw'}}
+E         
+E         Omitting 2 identical items, use -vv to show
+E         Differing items:
+E         {'resources': {'accelerators': [{'count': 2, 'type': 'a100   # default accelerator'}]}} != {'resources': {'accelerators': [{'count': 2, 'type': 'a100'}]}}
+E         {'training': {'batch_size': 8, 'optimizer': 'adamw\t# tuned optimizer'}} != {'training': {'batch_size': 8, 'optimizer': 'adamw'}}
+E         Use -v to get more diff
+
+tests/acceptance/test_qa3_round2.py:206: AssertionError
+- generated xml file: /var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-8bl6f5_4/junit.xml -
+=========================== short test summary info ============================
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-8bl6f5_4/ws/test_qa3_round2.py::test_warning_aggregation_order_across_runs
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-8bl6f5_4/ws/test_qa3_round2.py::test_all_runs_fail_violation_paths_are_json_pointers
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-8bl6f5_4/ws/test_qa3_round2.py::test_env_values_trimmed_of_inline_comments
+3 failed, 198 passed in 10.91s

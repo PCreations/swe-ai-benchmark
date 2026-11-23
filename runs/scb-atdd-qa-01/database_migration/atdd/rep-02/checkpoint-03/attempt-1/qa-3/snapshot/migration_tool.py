@@ -1,0 +1,1017 @@
+#!/usr/bin/env python3
+"""Database migration tool for SQLite.
+
+Usage:
+    python migration_tool.py migrate <migration.json> <database.db>
+"""
+
+import argparse
+import json
+import os
+import re
+import sqlite3
+import sys
+
+IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+VALID_TYPES = ("INTEGER", "TEXT", "REAL", "BLOB", "TIMESTAMP")
+OPERATION_TYPES = (
+    "create_table", "add_column", "drop_column",
+    "transform_data", "migrate_column_data", "backfill_data",
+    "add_foreign_key", "drop_foreign_key", "create_index", "drop_index",
+    "add_check_constraint", "drop_check_constraint",
+)
+FK_ACTIONS = ("CASCADE", "RESTRICT", "SET NULL", "NO ACTION", "SET DEFAULT")
+
+# Default expressions that may appear unparenthesised in a column definition.
+_LITERAL_DEFAULT_RE = re.compile(
+    r"""^(
+        [+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?   # numbers
+      | [+-]?0[xX][0-9A-Fa-f]+                   # hex integers
+      | '([^']|'')*'                             # string literal
+      | [xX]'[0-9A-Fa-f]*'                       # blob literal
+      | NULL|TRUE|FALSE
+      | CURRENT_TIME|CURRENT_DATE|CURRENT_TIMESTAMP
+      | \(.*\)                                   # already parenthesised
+    )$""",
+    re.VERBOSE | re.IGNORECASE | re.DOTALL,
+)
+
+MIGRATIONS_TABLE_SQL = (
+    "CREATE TABLE IF NOT EXISTS _migrations ("
+    "version INTEGER PRIMARY KEY, "
+    "description TEXT NOT NULL, "
+    "applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"
+)
+
+
+class MigrationError(Exception):
+    """Error reported to the user as 'Error: <message>' with exit code 1."""
+
+
+class SchemaError(MigrationError):
+    def __init__(self, message):
+        super().__init__(f"invalid migration schema: {message}")
+
+
+class OperationError(MigrationError):
+    def __init__(self, message):
+        super().__init__(f"invalid operation: {message}")
+
+
+# --------------------------------------------------------------------------- utils
+
+
+def quote_ident(name):
+    return '"' + name.replace('"', '""') + '"'
+
+
+def format_default(expr):
+    expr = expr.strip()
+    if _LITERAL_DEFAULT_RE.match(expr):
+        return expr
+    return f"({expr})"
+
+
+def emit(event):
+    sys.stdout.write(json.dumps(event) + "\n")
+    sys.stdout.flush()
+
+
+# ---------------------------------------------------------------------- validation
+
+
+def _require(obj, field, where):
+    if field not in obj:
+        suffix = f" in {where}" if where else ""
+        raise SchemaError(f"missing required field '{field}'{suffix}")
+    return obj[field]
+
+
+def _check_identifier(value, kind, where):
+    if not isinstance(value, str) or not IDENTIFIER_RE.match(value):
+        raise SchemaError(f"invalid {kind} name {value!r} in {where}")
+
+
+def _check_bool(col, key, where):
+    if key in col and not isinstance(col[key], bool):
+        raise SchemaError(f"field '{key}' must be a boolean in {where}")
+
+
+def _check_expression(value, key, where):
+    if not isinstance(value, str) or not value.strip():
+        raise SchemaError(f"field '{key}' must be a non-empty string in {where}")
+
+
+def _check_value(value, key, where):
+    if value is not None and not isinstance(value, (str, int, float)):
+        raise SchemaError(f"field '{key}' must be a string, number, boolean or null in {where}")
+
+
+def _check_column_list(value, key, where):
+    if not isinstance(value, list) or not value:
+        raise SchemaError(f"'{key}' must be a non-empty list in {where}")
+    for name in value:
+        _check_identifier(name, "column", where)
+    if len(set(value)) != len(value):
+        raise SchemaError(f"duplicate column in '{key}' in {where}")
+    return value
+
+
+def validate_column(col, where):
+    if not isinstance(col, dict):
+        raise SchemaError(f"column definition must be an object in {where}")
+    _check_identifier(_require(col, "name", where), "column", where)
+    col_type = _require(col, "type", where)
+    if not isinstance(col_type, str) or col_type.upper() not in VALID_TYPES:
+        raise SchemaError(
+            f"invalid column type {col_type!r} in {where} "
+            f"(expected one of {', '.join(VALID_TYPES)})"
+        )
+    for key in ("primary_key", "auto_increment", "not_null", "unique"):
+        _check_bool(col, key, where)
+    default = col.get("default")
+    if default is not None and not isinstance(default, str):
+        raise SchemaError(f"field 'default' must be a string or null in {where}")
+    if col.get("auto_increment"):
+        if col_type.upper() != "INTEGER" or not col.get("primary_key"):
+            raise SchemaError(
+                f"auto_increment is only allowed on INTEGER PRIMARY KEY columns "
+                f"(column '{col['name']}' in {where})"
+            )
+
+
+def validate_operation(op, index):
+    where = f"operation {index}"
+    if not isinstance(op, dict):
+        raise SchemaError(f"{where} must be an object")
+    op_type = _require(op, "type", where)
+    if op_type not in OPERATION_TYPES:
+        raise SchemaError(f"unknown operation type {op_type!r} in {where}")
+    where = f"operation {index} ({op_type})"
+    if op_type != "drop_index":
+        _check_identifier(_require(op, "table", where), "table", where)
+    if op_type in ("add_foreign_key", "drop_foreign_key", "create_index", "drop_index",
+                   "add_check_constraint", "drop_check_constraint"):
+        _check_identifier(_require(op, "name", where), "constraint/index", where)
+
+    if op_type == "create_table":
+        columns = _require(op, "columns", where)
+        if not isinstance(columns, list) or not columns:
+            raise SchemaError(f"'columns' must be a non-empty list in {where}")
+        names = set()
+        for col in columns:
+            validate_column(col, where)
+            if col["name"] in names:
+                raise SchemaError(f"duplicate column '{col['name']}' in {where}")
+            names.add(col["name"])
+        if sum(1 for c in columns if c.get("primary_key")) > 1:
+            raise SchemaError(f"at most one column can be a primary key in {where}")
+    elif op_type == "add_column":
+        validate_column(_require(op, "column", where), where)
+    elif op_type == "drop_column":
+        _check_identifier(_require(op, "column", where), "column", where)
+    elif op_type == "transform_data":
+        transformations = _require(op, "transformations", where)
+        if not isinstance(transformations, list) or not transformations:
+            raise SchemaError(f"'transformations' must be a non-empty list in {where}")
+        for t in transformations:
+            if not isinstance(t, dict):
+                raise SchemaError(f"each transformation must be an object in {where}")
+            _check_identifier(_require(t, "column", where), "column", where)
+            _check_expression(_require(t, "expression", where), "expression", where)
+    elif op_type == "migrate_column_data":
+        _check_identifier(_require(op, "from_column", where), "column", where)
+        _check_identifier(_require(op, "to_column", where), "column", where)
+        _check_value(op.get("default_value"), "default_value", where)
+    elif op_type == "backfill_data":
+        _check_identifier(_require(op, "column", where), "column", where)
+        _check_value(_require(op, "value", where), "value", where)
+        if op.get("where") is not None:
+            _check_expression(op["where"], "where", where)
+    elif op_type == "add_foreign_key":
+        columns = _check_column_list(_require(op, "columns", where), "columns", where)
+        refs = _require(op, "references", where)
+        if not isinstance(refs, dict):
+            raise SchemaError(f"'references' must be an object in {where}")
+        _check_identifier(_require(refs, "table", where), "table", where)
+        ref_cols = _check_column_list(_require(refs, "columns", where),
+                                      "references.columns", where)
+        if len(columns) != len(ref_cols):
+            raise SchemaError(
+                f"number of columns ({len(columns)}) does not match number of "
+                f"referenced columns ({len(ref_cols)}) in {where}"
+            )
+        for key in ("on_delete", "on_update"):
+            value = op.get(key)
+            if value is None:
+                continue
+            if not isinstance(value, str) or " ".join(value.upper().split()) not in FK_ACTIONS:
+                raise SchemaError(
+                    f"invalid {key} action {value!r} in {where} "
+                    f"(expected one of {', '.join(FK_ACTIONS)})"
+                )
+    elif op_type == "create_index":
+        _check_column_list(_require(op, "columns", where), "columns", where)
+        _check_bool(op, "unique", where)
+    elif op_type == "add_check_constraint":
+        _check_expression(_require(op, "expression", where), "expression", where)
+
+
+def validate_migration(data):
+    if not isinstance(data, dict):
+        raise SchemaError("migration must be a JSON object")
+    version = _require(data, "version", "")
+    description = _require(data, "description", "")
+    operations = _require(data, "operations", "")
+    if isinstance(version, bool) or not isinstance(version, int) or version <= 0:
+        raise SchemaError("'version' must be a positive integer")
+    if not isinstance(description, str):
+        raise SchemaError("'description' must be a string")
+    if not isinstance(operations, list):
+        raise SchemaError("'operations' must be a list")
+    for i, op in enumerate(operations):
+        validate_operation(op, i)
+
+
+def load_migration(path):
+    if not os.path.isfile(path):
+        raise MigrationError(f"migration file not found: {path}")
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise MigrationError(f"invalid JSON in migration file {path}: {exc}")
+    except OSError as exc:
+        raise MigrationError(f"cannot read migration file {path}: {exc}")
+    validate_migration(data)
+    return data
+
+
+# ------------------------------------------------------------------- SQL building
+
+
+def column_sql(col):
+    parts = [quote_ident(col["name"]), col["type"].upper()]
+    if col.get("primary_key"):
+        parts.append("PRIMARY KEY")
+        if col.get("auto_increment"):
+            parts.append("AUTOINCREMENT")
+    if col.get("not_null"):
+        parts.append("NOT NULL")
+    if col.get("unique"):
+        parts.append("UNIQUE")
+    if col.get("default") is not None:
+        parts.append("DEFAULT " + format_default(col["default"]))
+    return " ".join(parts)
+
+
+# -------------------------------------------------------------- schema inspection
+
+
+def table_exists(conn, table):
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+    ).fetchone()
+    return row is not None
+
+
+def table_columns(conn, table):
+    """Return list of dicts describing the table columns, in order."""
+    rows = conn.execute(f"PRAGMA table_info({quote_ident(table)})").fetchall()
+    return [
+        {"cid": r[0], "name": r[1], "type": r[2], "notnull": bool(r[3]),
+         "default": r[4], "pk": r[5]}
+        for r in rows
+    ]
+
+
+def single_column_unique(conn, table):
+    """Names of columns carrying a single-column UNIQUE constraint."""
+    result = set()
+    for idx in conn.execute(f"PRAGMA index_list({quote_ident(table)})").fetchall():
+        # (seq, name, unique, origin, partial)
+        if idx[2] and idx[3] == "u":
+            cols = conn.execute(f"PRAGMA index_info({quote_ident(idx[1])})").fetchall()
+            if len(cols) == 1:
+                result.add(cols[0][2])
+    return result
+
+
+def table_has_autoincrement(conn, table):
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+    ).fetchone()
+    return bool(row and row[0] and re.search(r"\bAUTOINCREMENT\b", row[0], re.IGNORECASE))
+
+
+# --------------------------------------------------------------------- operations
+
+
+def op_create_table(conn, op):
+    table = op["table"]
+    if table_exists(conn, table):
+        raise OperationError(f"table '{table}' already exists")
+    cols = ", ".join(column_sql(c) for c in op["columns"])
+    conn.execute(f"CREATE TABLE {quote_ident(table)} ({cols})")
+    return {"type": "create_table", "table": table}
+
+
+def op_add_column(conn, op):
+    table = op["table"]
+    col = op["column"]
+    if not table_exists(conn, table):
+        raise OperationError(f"table '{table}' does not exist")
+    existing = {c["name"] for c in table_columns(conn, table)}
+    if col["name"] in existing:
+        raise OperationError(f"column '{col['name']}' already exists in table '{table}'")
+    conn.execute(f"ALTER TABLE {quote_ident(table)} ADD COLUMN {column_sql(col)}")
+    return {"type": "add_column", "table": table, "column": col["name"]}
+
+
+def op_drop_column(conn, op):
+    table = op["table"]
+    column = op["column"]
+    if not table_exists(conn, table):
+        raise OperationError(f"table '{table}' does not exist")
+    columns = table_columns(conn, table)
+    target = next((c for c in columns if c["name"] == column), None)
+    if target is None:
+        raise OperationError(f"column '{column}' does not exist in table '{table}'")
+    if len(columns) == 1:
+        raise OperationError(f"cannot drop the only column '{column}' of table '{table}'")
+    if target["pk"]:
+        raise OperationError(f"cannot drop PRIMARY KEY column '{column}' of table '{table}'")
+
+    keep = [c for c in columns if c["name"] != column]
+    uniques = single_column_unique(conn, table)
+    autoinc = table_has_autoincrement(conn, table)
+    pk_cols = sorted((c for c in keep if c["pk"]), key=lambda c: c["pk"])
+
+    defs = []
+    for c in keep:
+        parts = [quote_ident(c["name"])]
+        if c["type"]:
+            parts.append(c["type"])
+        if len(pk_cols) == 1 and c["pk"]:
+            parts.append("PRIMARY KEY")
+            if autoinc:
+                parts.append("AUTOINCREMENT")
+        if c["notnull"]:
+            parts.append("NOT NULL")
+        if c["name"] in uniques:
+            parts.append("UNIQUE")
+        if c["default"] is not None:
+            parts.append("DEFAULT " + format_default(c["default"]))
+        defs.append(" ".join(parts))
+    if len(pk_cols) > 1:
+        defs.append("PRIMARY KEY (" + ", ".join(quote_ident(c["name"]) for c in pk_cols) + ")")
+
+    # Preserve table-level foreign keys and checks (named or not) that don't
+    # reference the dropped column, plus column-level REFERENCES / CHECK
+    # clauses of the kept columns (rewritten as table-level constraints).
+    keep_names = {c["name"] for c in keep}
+    for d in table_definitions(conn, table):
+        if _TABLE_CONSTRAINT_RE.match(d):
+            if (named_constraints([d]) or _FK_OR_CHECK_RE.match(d)) \
+                    and not _references_column(d, column):
+                defs.append(d)
+            continue
+        col_name = _leading_identifier(d)
+        if col_name is None or col_name not in keep_names:
+            continue
+        for extra in _column_level_constraints(d, col_name):
+            if not _references_column(extra, column):
+                defs.append(extra)
+
+    def references_dropped(index_name):
+        idx_cols = {r[2] for r in conn.execute(f"PRAGMA index_info({quote_ident(index_name)})")}
+        return column in idx_cols
+
+    rebuild_table(conn, table, defs, keep_columns=[c["name"] for c in keep],
+                  skip_index=references_dropped)
+    return {"type": "drop_column", "table": table, "column": column}
+
+
+def _require_table(conn, table):
+    if not table_exists(conn, table):
+        raise OperationError(f"table '{table}' does not exist")
+    return {c["name"] for c in table_columns(conn, table)}
+
+
+def _require_column(columns, table, column):
+    if column not in columns:
+        raise OperationError(f"column '{column}' does not exist in table '{table}'")
+
+
+def _value_sql(value):
+    """A string value is a SQL expression; other JSON scalars are bound literals."""
+    if isinstance(value, str):
+        return f"({value})", []
+    return "?", [value]
+
+
+def _run_update(conn, sql, params, what):
+    try:
+        conn.execute(sql, params)
+    except sqlite3.IntegrityError as exc:
+        raise MigrationError(f"data migration failed ({what}): {exc}")
+    except sqlite3.Error as exc:
+        raise MigrationError(f"invalid SQL expression in {what}: {exc}")
+
+
+def op_transform_data(conn, op):
+    table = op["table"]
+    columns = _require_table(conn, table)
+    for t in op["transformations"]:
+        column = t["column"]
+        _require_column(columns, table, column)
+        _run_update(
+            conn,
+            f"UPDATE {quote_ident(table)} SET {quote_ident(column)} = ({t['expression']})",
+            [],
+            f"transformation of column '{column}'",
+        )
+    return {"type": "transform_data", "table": table}
+
+
+def op_migrate_column_data(conn, op):
+    table = op["table"]
+    src, dst = op["from_column"], op["to_column"]
+    columns = _require_table(conn, table)
+    _require_column(columns, table, src)
+    _require_column(columns, table, dst)
+    default = op.get("default_value")
+    if default is None:
+        expr, params = quote_ident(src), []
+    else:
+        # Same convention as backfill_data's value: a string is a SQL
+        # expression, other JSON scalars are bound literals.
+        default_sql, params = _value_sql(default)
+        expr = f"COALESCE({quote_ident(src)}, {default_sql})"
+    _run_update(
+        conn,
+        f"UPDATE {quote_ident(table)} SET {quote_ident(dst)} = {expr}",
+        params,
+        f"migration from '{src}' to '{dst}'",
+    )
+    return {"type": "migrate_column_data", "table": table,
+            "from_column": src, "to_column": dst}
+
+
+def op_backfill_data(conn, op):
+    table = op["table"]
+    column = op["column"]
+    columns = _require_table(conn, table)
+    _require_column(columns, table, column)
+    expr, params = _value_sql(op["value"])
+    sql = f"UPDATE {quote_ident(table)} SET {quote_ident(column)} = {expr}"
+    if op.get("where") is not None:
+        sql += f" WHERE ({op['where']})"
+    _run_update(conn, sql, params, f"backfill of column '{column}'")
+    return {"type": "backfill_data", "table": table, "column": column}
+
+
+# ------------------------------------------------- table definitions & rebuilds
+
+_NAMED_CONSTRAINT_RE = re.compile(
+    r'^\s*CONSTRAINT\s+("(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[A-Za-z_][A-Za-z0-9_$]*)\s+'
+    r'(FOREIGN\s+KEY|CHECK)\b',
+    re.IGNORECASE,
+)
+_TABLE_CONSTRAINT_RE = re.compile(
+    r"^\s*(CONSTRAINT|PRIMARY\s+KEY|UNIQUE|CHECK|FOREIGN\s+KEY)\b", re.IGNORECASE
+)
+
+
+_FK_OR_CHECK_RE = re.compile(r"^\s*(CHECK|FOREIGN\s+KEY)\b", re.IGNORECASE)
+_IDENT = r'(?:"(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[A-Za-z_][A-Za-z0-9_$]*)'
+_COLUMN_FK_RE = re.compile(
+    r'(?<![A-Za-z0-9_$])(?:CONSTRAINT\s+(' + _IDENT + r')\s+)?REFERENCES\s+(' + _IDENT +
+    r'\s*(?:\([^)]*\))?'
+    r'(?:\s+(?:ON\s+(?:DELETE|UPDATE)\s+(?:SET\s+NULL|SET\s+DEFAULT|CASCADE|RESTRICT|'
+    r'NO\s+ACTION)|MATCH\s+[A-Za-z_]+))*'
+    r'(?:\s+(?:NOT\s+)?DEFERRABLE(?:\s+INITIALLY\s+(?:DEFERRED|IMMEDIATE))?)?)',
+    re.IGNORECASE,
+)
+_COLUMN_CHECK_RE = re.compile(
+    r'(?<![A-Za-z0-9_$])(?:CONSTRAINT\s+(' + _IDENT + r')\s+)?CHECK\s*\(', re.IGNORECASE)
+
+
+def _leading_identifier(definition):
+    m = re.match(r"\s*(" + _IDENT + r")", definition)
+    return _unquote(m.group(1)) if m else None
+
+
+def _mask_literals(text):
+    """Replace quoted string literals with spaces (same length) for scanning."""
+    return re.sub(r"'(?:[^']|'')*'", lambda m: " " * len(m.group(0)), text)
+
+
+def _column_level_constraints(definition, col_name):
+    """Extract column-level REFERENCES and CHECK clauses as table constraints."""
+    out = []
+    masked = _mask_literals(definition)
+    for m in _COLUMN_FK_RE.finditer(masked):
+        name = definition[m.start(1):m.end(1)] if m.group(1) else None
+        target = definition[m.start(2):m.end(2)]
+        prefix = f"CONSTRAINT {name} " if name else ""
+        out.append(f"{prefix}FOREIGN KEY ({quote_ident(col_name)}) REFERENCES {target}")
+    for m in _COLUMN_CHECK_RE.finditer(masked):
+        depth, j = 1, m.end()
+        while j < len(masked) and depth:
+            if masked[j] == "(":
+                depth += 1
+            elif masked[j] == ")":
+                depth -= 1
+            j += 1
+        if depth:
+            continue
+        name = definition[m.start(1):m.end(1)] if m.group(1) else None
+        prefix = f"CONSTRAINT {name} " if name else ""
+        out.append(prefix + "CHECK (" + definition[m.end():j - 1] + ")")
+    return out
+
+
+def _unquote(name):
+    if len(name) >= 2 and name[0] == name[-1] and name[0] in "\"`'":
+        return name[1:-1].replace(name[0] * 2, name[0])
+    if len(name) >= 2 and name[0] == "[" and name[-1] == "]":
+        return name[1:-1]
+    return name
+
+
+def _split_definitions(body):
+    """Split the body of a CREATE TABLE statement on top-level commas."""
+    parts, buf, depth, i = [], [], 0, 0
+    closers = {"'": "'", '"': '"', "`": "`", "[": "]"}
+    while i < len(body):
+        ch = body[i]
+        if ch in closers:
+            end = closers[ch]
+            j = i + 1
+            while j < len(body):
+                if body[j] == end:
+                    if end != "]" and j + 1 < len(body) and body[j + 1] == end:
+                        j += 2
+                        continue
+                    break
+                j += 1
+            buf.append(body[i:j + 1])
+            i = j + 1
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        if ch == "," and depth == 0:
+            parts.append("".join(buf).strip())
+            buf = []
+        else:
+            buf.append(ch)
+        i += 1
+    if "".join(buf).strip():
+        parts.append("".join(buf).strip())
+    return parts
+
+
+def table_definitions(conn, table):
+    """Return the list of column/constraint definitions of a table."""
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+    ).fetchone()
+    if not row or not row[0]:
+        raise OperationError(f"cannot read definition of table '{table}'")
+    sql = row[0]
+    start = sql.index("(")
+    end = sql.rindex(")")
+    return _split_definitions(sql[start + 1:end])
+
+
+def named_constraints(defs, kind=None):
+    """Map constraint name -> (index in defs, kind) for named FK/CHECK constraints."""
+    result = {}
+    for i, d in enumerate(defs):
+        m = _NAMED_CONSTRAINT_RE.match(d)
+        if not m:
+            continue
+        k = "check" if m.group(2).upper() == "CHECK" else "foreign_key"
+        if kind is None or k == kind:
+            result[_unquote(m.group(1))] = (i, k)
+    return result
+
+
+def _unique_tmp_name(conn, table):
+    tmp = f"_migration_tmp_{table}"
+    n = 0
+    while table_exists(conn, tmp):
+        n += 1
+        tmp = f"_migration_tmp_{table}_{n}"
+    return tmp
+
+
+def rebuild_table(conn, table, defs, keep_columns=None, skip_index=None):
+    """Recreate `table` with the given definitions, copying data and indexes.
+
+    Must run with foreign key enforcement off (see migrate()); integrity is
+    verified explicitly afterwards.
+    """
+    if keep_columns is None:
+        keep_columns = [c["name"] for c in table_columns(conn, table)]
+    indexes = [
+        sql for name, sql in conn.execute(
+            "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? "
+            "AND sql IS NOT NULL", (table,)
+        ).fetchall()
+        if not (skip_index and skip_index(name))
+    ]
+    triggers = [
+        r[0] for r in conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ? "
+            "AND sql IS NOT NULL", (table,)
+        ).fetchall()
+    ]
+    seq = None
+    if table_exists(conn, "sqlite_sequence"):
+        row = conn.execute("SELECT seq FROM sqlite_sequence WHERE name = ?", (table,)).fetchone()
+        seq = row[0] if row else None
+
+    tmp = _unique_tmp_name(conn, table)
+    col_list = ", ".join(quote_ident(c) for c in keep_columns)
+    conn.execute(f"CREATE TABLE {quote_ident(tmp)} ({', '.join(defs)})")
+    conn.execute(
+        f"INSERT INTO {quote_ident(tmp)} ({col_list}) "
+        f"SELECT {col_list} FROM {quote_ident(table)}"
+    )
+    # Legacy rename semantics: views/triggers elsewhere that mention `table`
+    # must neither be re-parsed (the table is momentarily missing) nor
+    # rewritten; they refer to the same name again once the rename is done.
+    legacy = conn.execute("PRAGMA legacy_alter_table").fetchone()[0]
+    conn.execute("PRAGMA legacy_alter_table = ON")
+    try:
+        conn.execute(f"DROP TABLE {quote_ident(table)}")
+        conn.execute(f"ALTER TABLE {quote_ident(tmp)} RENAME TO {quote_ident(table)}")
+    finally:
+        conn.execute(f"PRAGMA legacy_alter_table = {'ON' if legacy else 'OFF'}")
+    for sql in indexes:
+        conn.execute(sql)
+    for sql in triggers:
+        conn.execute(sql)
+    if seq is not None and table_exists(conn, "sqlite_sequence"):
+        conn.execute("UPDATE sqlite_sequence SET seq = max(seq, ?) WHERE name = ?", (seq, table))
+
+
+def _references_column(definition, column):
+    pattern = r'(?<![A-Za-z0-9_$])("' + re.escape(column) + r'"|`' + re.escape(column) + \
+        r'`|\[' + re.escape(column) + r'\]|' + re.escape(column) + r')(?![A-Za-z0-9_$])'
+    return re.search(pattern, definition, re.IGNORECASE) is not None
+
+
+def foreign_key_violations(conn, table=None):
+    sql = "PRAGMA foreign_key_check" + (f"({quote_ident(table)})" if table else "")
+    return conn.execute(sql).fetchall()
+
+
+def all_foreign_key_violations(conn):
+    """Violations across the database, checked table by table.
+
+    Tables whose foreign keys cannot be resolved by SQLite ("foreign key
+    mismatch", e.g. the referenced parent column was dropped while foreign
+    key enforcement was off) are skipped instead of aborting the check.
+    """
+    try:
+        return foreign_key_violations(conn)
+    except sqlite3.Error:
+        pass
+    rows = []
+    tables = [r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").fetchall()]
+    for t in tables:
+        try:
+            rows.extend(foreign_key_violations(conn, t))
+        except sqlite3.Error:
+            continue
+    return rows
+
+
+def _violation_counts(rows):
+    counts = {}
+    for r in rows:
+        key = (r[0], r[2])
+        counts[key] = counts.get(key, 0) + 1
+    return counts
+
+
+def fk_violation_error(rows):
+    child, _, parent, _ = rows[0]
+    return MigrationError(
+        f"foreign key violation: referenced row in '{parent}' table does not exist "
+        f"({len(rows)} row(s) in '{child}' affected)"
+    )
+
+
+# ------------------------------------------------------- foreign key operations
+
+_TYPE_FAMILIES = {
+    "INTEGER": {"INTEGER", "REAL", "TIMESTAMP"},
+    "REAL": {"INTEGER", "REAL", "TIMESTAMP"},
+    "TEXT": {"TEXT", "TIMESTAMP"},
+    "TIMESTAMP": {"INTEGER", "REAL", "TEXT", "TIMESTAMP"},
+    "BLOB": {"BLOB"},
+}
+
+
+def _types_compatible(a, b):
+    a, b = (a or "").upper(), (b or "").upper()
+    if not a or not b or a == b:
+        return True
+    if a not in _TYPE_FAMILIES or b not in _TYPE_FAMILIES:
+        return True
+    return b in _TYPE_FAMILIES[a]
+
+
+def _fk_graph(conn):
+    graph = {}
+    for (name,) in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table'"
+    ).fetchall():
+        graph[name] = {r[2] for r in conn.execute(
+            f"PRAGMA foreign_key_list({quote_ident(name)})").fetchall()}
+    return graph
+
+
+def _reaches(graph, start, target):
+    seen, stack = set(), [start]
+    while stack:
+        node = stack.pop()
+        if node == target:
+            return True
+        if node in seen:
+            continue
+        seen.add(node)
+        stack.extend(graph.get(node, ()))
+    return False
+
+
+def op_add_foreign_key(conn, op):
+    table, name = op["table"], op["name"]
+    columns = op["columns"]
+    ref_table = op["references"]["table"]
+    ref_columns = op["references"]["columns"]
+    if not table_exists(conn, table):
+        raise OperationError(f"table '{table}' does not exist")
+    if not table_exists(conn, ref_table):
+        raise MigrationError(
+            f"cannot add foreign key: referenced table '{ref_table}' does not exist")
+    local = {c["name"]: c for c in table_columns(conn, table)}
+    remote = {c["name"]: c for c in table_columns(conn, ref_table)}
+    for c in columns:
+        if c not in local:
+            raise MigrationError(
+                f"cannot add foreign key: column '{table}.{c}' does not exist")
+    for c in ref_columns:
+        if c not in remote:
+            raise MigrationError(
+                f"cannot add foreign key: referenced column '{ref_table}.{c}' does not exist")
+    for c, rc in zip(columns, ref_columns):
+        if not _types_compatible(local[c]["type"], remote[rc]["type"]):
+            raise MigrationError(
+                f"cannot add foreign key: column '{table}.{c}' ({local[c]['type']}) is not "
+                f"compatible with referenced column '{ref_table}.{rc}' ({remote[rc]['type']})"
+            )
+    defs = table_definitions(conn, table)
+    if name in named_constraints(defs):
+        raise OperationError(f"constraint '{name}' already exists on table '{table}'")
+    if ref_table != table and _reaches(_fk_graph(conn), ref_table, table):
+        raise MigrationError(
+            f"cannot add foreign key '{name}': circular foreign key dependency between "
+            f"'{table}' and '{ref_table}'"
+        )
+
+    clause = (
+        f"CONSTRAINT {quote_ident(name)} FOREIGN KEY "
+        f"({', '.join(quote_ident(c) for c in columns)}) REFERENCES {quote_ident(ref_table)} "
+        f"({', '.join(quote_ident(c) for c in ref_columns)})"
+    )
+    for key, word in (("on_delete", "ON DELETE"), ("on_update", "ON UPDATE")):
+        if op.get(key):
+            clause += f" {word} {' '.join(op[key].upper().split())}"
+    rebuild_table(conn, table, defs + [clause])
+    try:
+        violations = foreign_key_violations(conn, table)
+    except sqlite3.Error as exc:
+        raise MigrationError(f"cannot add foreign key '{name}': {exc}")
+    if violations:
+        raise fk_violation_error(violations)
+    return {"type": "add_foreign_key", "table": table, "name": name}
+
+
+def _drop_named_constraint(conn, op, kind, label):
+    table, name = op["table"], op["name"]
+    if not table_exists(conn, table):
+        raise OperationError(f"table '{table}' does not exist")
+    defs = table_definitions(conn, table)
+    found = named_constraints(defs, kind)
+    if name not in found:
+        raise OperationError(f"{label} '{name}' does not exist on table '{table}'")
+    idx = found[name][0]
+    rebuild_table(conn, table, defs[:idx] + defs[idx + 1:])
+    return {"type": op["type"], "table": table, "name": name}
+
+
+def op_drop_foreign_key(conn, op):
+    return _drop_named_constraint(conn, op, "foreign_key", "foreign key")
+
+
+# ------------------------------------------------------------ check constraints
+
+
+def op_add_check_constraint(conn, op):
+    table, name, expression = op["table"], op["name"], op["expression"]
+    if not table_exists(conn, table):
+        raise OperationError(f"table '{table}' does not exist")
+    defs = table_definitions(conn, table)
+    if name in named_constraints(defs):
+        raise OperationError(f"constraint '{name}' already exists on table '{table}'")
+    clause = f"CONSTRAINT {quote_ident(name)} CHECK ({expression})"
+    try:
+        rebuild_table(conn, table, defs + [clause])
+    except sqlite3.IntegrityError as exc:
+        if "CHECK" in str(exc).upper():
+            raise MigrationError(
+                f"check constraint violation: existing rows in '{table}' do not satisfy "
+                f"constraint '{name}' ({expression})"
+            )
+        raise MigrationError(f"cannot add check constraint '{name}': {exc}")
+    except sqlite3.Error as exc:
+        raise MigrationError(f"invalid check constraint expression for '{name}': {exc}")
+    return {"type": "add_check_constraint", "table": table, "name": name}
+
+
+def op_drop_check_constraint(conn, op):
+    return _drop_named_constraint(conn, op, "check", "check constraint")
+
+
+# ----------------------------------------------------------------------- indexes
+
+
+def op_create_index(conn, op):
+    name, table, columns = op["name"], op["table"], op["columns"]
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", (name,)
+    ).fetchone():
+        raise MigrationError(f"index '{name}' already exists")
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE name = ?", (name,)
+    ).fetchone():
+        raise MigrationError(f"cannot create index '{name}': name already used by another object")
+    existing = _require_table(conn, table)
+    for c in columns:
+        _require_column(existing, table, c)
+    unique = "UNIQUE " if op.get("unique") else ""
+    try:
+        conn.execute(
+            f"CREATE {unique}INDEX {quote_ident(name)} ON {quote_ident(table)} "
+            f"({', '.join(quote_ident(c) for c in columns)})"
+        )
+    except sqlite3.IntegrityError as exc:
+        raise MigrationError(
+            f"cannot create unique index '{name}': existing rows in '{table}' contain "
+            f"duplicate values ({exc})"
+        )
+    return {"type": "create_index", "name": name, "table": table}
+
+
+def op_drop_index(conn, op):
+    name = op["name"]
+    row = conn.execute(
+        "SELECT tbl_name, sql FROM sqlite_master WHERE type = 'index' AND name = ?", (name,)
+    ).fetchone()
+    if row is None:
+        raise OperationError(f"index '{name}' does not exist")
+    if row[1] is None:
+        raise OperationError(
+            f"index '{name}' is created automatically by a table constraint and cannot be dropped")
+    conn.execute(f"DROP INDEX {quote_ident(name)}")
+    return {"type": "drop_index", "name": name, "table": row[0]}
+
+
+OPERATIONS = {
+    "create_table": op_create_table,
+    "add_column": op_add_column,
+    "drop_column": op_drop_column,
+    "transform_data": op_transform_data,
+    "migrate_column_data": op_migrate_column_data,
+    "backfill_data": op_backfill_data,
+    "add_foreign_key": op_add_foreign_key,
+    "drop_foreign_key": op_drop_foreign_key,
+    "create_index": op_create_index,
+    "drop_index": op_drop_index,
+    "add_check_constraint": op_add_check_constraint,
+    "drop_check_constraint": op_drop_check_constraint,
+}
+
+
+# ---------------------------------------------------------------------- migrate
+
+
+def migrate(migration_path, db_path):
+    migration = load_migration(migration_path)
+    version = migration["version"]
+
+    try:
+        conn = sqlite3.connect(db_path, isolation_level=None)
+    except sqlite3.Error as exc:
+        raise MigrationError(f"SQL error: {exc}")
+
+    try:
+        try:
+            conn.execute("PRAGMA foreign_keys = OFF")
+            conn.execute(MIGRATIONS_TABLE_SQL)
+            applied = conn.execute(
+                "SELECT 1 FROM _migrations WHERE version = ?", (version,)
+            ).fetchone()
+        except sqlite3.Error as exc:
+            raise MigrationError(f"SQL error: {exc}")
+
+        if applied:
+            print(f"Warning: Migration version {version} already applied, skipping",
+                  file=sys.stderr)
+            emit({"event": "migration_skipped", "version": version,
+                  "reason": "already_applied"})
+            return
+
+        # Foreign key enforcement is switched off while operations run so that
+        # table recreation (drop, copy, rename) cannot trigger cascading actions
+        # on dependent tables; referential integrity is instead verified with
+        # PRAGMA foreign_key_check: any violation introduced by the migration
+        # aborts it and rolls everything back.
+        try:
+            baseline = _violation_counts(all_foreign_key_violations(conn))
+        except sqlite3.Error:
+            baseline = None
+        events = []
+        try:
+            conn.execute("BEGIN")
+            for op in migration["operations"]:
+                result = OPERATIONS[op["type"]](conn, op)
+                event = {"event": "operation_applied"}
+                event.update(result)
+                event["version"] = version
+                events.append(event)
+            if baseline is not None:
+                # Compare per (child, parent) counts rather than rowids: table
+                # recreation may renumber rowids of pre-existing orphan rows.
+                after_rows = all_foreign_key_violations(conn)
+                after = _violation_counts(after_rows)
+                grown = {k for k, n in after.items() if n > baseline.get(k, 0)}
+                if grown:
+                    new = sorted((r for r in after_rows if (r[0], r[2]) in grown), key=repr)
+                    raise fk_violation_error(new)
+            conn.execute(
+                "INSERT INTO _migrations (version, description) VALUES (?, ?)",
+                (version, migration["description"]),
+            )
+            conn.execute("COMMIT")
+        except sqlite3.Error as exc:
+            _rollback(conn)
+            raise MigrationError(f"SQL error: {exc}")
+        except BaseException:
+            _rollback(conn)
+            raise
+
+        for event in events:
+            emit(event)
+        emit({"event": "migration_complete", "version": version,
+              "operations_count": len(events)})
+    finally:
+        conn.close()
+
+
+def _rollback(conn):
+    try:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+    except sqlite3.Error:
+        pass
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="migration_tool.py",
+                                     description="Apply schema migrations to SQLite databases.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    p_migrate = sub.add_parser("migrate", help="apply a migration file to a database")
+    p_migrate.add_argument("migration_file")
+    p_migrate.add_argument("database")
+    args = parser.parse_args(argv)
+
+    try:
+        if args.command == "migrate":
+            migrate(args.migration_file, args.database)
+    except MigrationError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

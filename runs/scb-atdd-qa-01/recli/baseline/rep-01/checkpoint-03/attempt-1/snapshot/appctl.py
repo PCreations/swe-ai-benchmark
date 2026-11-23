@@ -1,0 +1,1912 @@
+#!/usr/bin/env python3
+"""appctl - hierarchical command-line dispatcher.
+
+Usage: python appctl.py [<command>] [<subcommand>] [<args>] [--<flags>]
+"""
+
+import csv
+import datetime
+import io
+import json
+import os
+import re
+import select
+import shlex
+import subprocess
+import sys
+import time
+
+try:  # pragma: no cover - import guard
+    import yaml as _yaml
+except Exception:  # pragma: no cover
+    _yaml = None
+
+PROG = "appctl"
+VERSION = "1.0.0"
+
+
+# ---------------------------------------------------------------------------
+# Output helpers
+# ---------------------------------------------------------------------------
+
+class CLIExit(Exception):
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+RUNTIME = {}
+START_TIME = time.time()
+
+# ---------------------------------------------------------------------------
+# File logging
+# ---------------------------------------------------------------------------
+
+LOG_STATE = {"enabled": True}
+SENSITIVE_PLACEHOLDER = "[sensitive content redacted]"
+
+
+def log_path():
+    return os.path.join(root_dir(), "logs", "appctl.log")
+
+
+def utc_timestamp():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _log_raw(text):
+    if not LOG_STATE["enabled"]:
+        return
+    path = log_path()
+    try:
+        directory = os.path.dirname(path)
+        if not os.path.isdir(directory):
+            os.makedirs(directory)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(text)
+    except OSError:
+        pass
+
+
+def log_entry(msg):
+    """Append a message to the log file; every line carries a UTC timestamp."""
+    ts = utc_timestamp()
+    lines = str(msg).split("\n")
+    _log_raw("".join("[{}] {}\n".format(ts, line) for line in lines))
+
+
+def log_delimiter():
+    _log_raw("=" * 72 + "\n")
+    log_entry("Invocation started (pid {})".format(os.getpid()))
+
+
+# ---------------------------------------------------------------------------
+# Colorization
+# ---------------------------------------------------------------------------
+
+COLORS = {
+    "Error": "\033[1;31m",
+    "Warning": "\033[1;33m",
+    "Success": "\033[1;32m",
+    "Debug": "\033[1;34m",
+}
+RESET = "\033[0m"
+
+
+def _truthy(value):
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return None
+    low = str(value).strip().lower()
+    if low in ("1", "true", "yes", "on", "always", "force"):
+        return True
+    if low in ("0", "false", "no", "off", "never", "none"):
+        return False
+    return None
+
+
+def use_color():
+    value = RUNTIME.get("color", CONFIG.get("color", "auto"))
+    forced = _truthy(value)
+    if forced is not None:
+        return forced
+    try:
+        tty = sys.stdout.isatty()
+    except (AttributeError, ValueError):
+        tty = False
+    return bool(tty) and os.name != "nt" and not sys.platform.startswith("win")
+
+
+def colorize_prefix(label):
+    prefix = label + ":"
+    if use_color():
+        return COLORS.get(label.split(" ")[0], "") + prefix + RESET
+    return prefix
+
+
+# ---------------------------------------------------------------------------
+# Message categories
+# ---------------------------------------------------------------------------
+
+def out(msg=""):
+    sys.stdout.write(str(msg) + "\n")
+
+
+def success(msg):
+    if not RUNTIME.get("quiet"):
+        out(colorize_prefix("Success") + " " + msg)
+
+
+def info(msg, sensitive=False):
+    """General informational output: STDOUT + log file, suppressed by --quiet."""
+    if RUNTIME.get("quiet"):
+        return
+    out(msg)
+    log_entry(SENSITIVE_PLACEHOLDER if sensitive else msg)
+
+
+def _error_box(lines):
+    width = max(len(l) for l in lines) if lines else 0
+    border = "+" + "-" * (width + 2) + "+"
+    body = ["| " + l.ljust(width) + " |" for l in lines]
+    color = use_color()
+    if color:
+        on = "\033[1;37;41m"
+        border = on + border + RESET
+        body = [on + b + RESET for b in body]
+    return "\n".join([border] + body + [border])
+
+
+def error(msg, code=1, sensitive=False):
+    """Write an error to STDERR, log it (unless sensitive) and exit."""
+    if isinstance(msg, (list, tuple)):
+        lines = [str(l) for l in msg]
+        text = "\n".join(lines)
+        sys.stderr.write(colorize_prefix("Error") + "\n" + _error_box(lines) + "\n")
+    else:
+        text = str(msg)
+        sys.stderr.write(colorize_prefix("Error") + " " + text + "\n")
+    if sensitive:
+        log_entry("Error: " + SENSITIVE_PLACEHOLDER)
+    else:
+        log_entry("Error: " + text)
+    raise CLIExit(code)
+
+
+def error_multi_line(lines, code=1):
+    error(list(lines), code)
+
+
+def _debug_setting():
+    value = RUNTIME.get("debug")
+    if value is None or value is False or value == "":
+        return None
+    if value is True:
+        return True
+    forced = _truthy(value)
+    if forced is not None:
+        return True if forced else None
+    return str(value)
+
+
+def debug(msg, group=None):
+    setting = _debug_setting()
+    if setting is None:
+        return
+    if setting is not True and group != setting:
+        return
+    elapsed = "({:.3f}s)".format(time.time() - START_TIME)
+    label = "Debug" if setting is True else "Debug ({})".format(setting)
+    sys.stderr.write(colorize_prefix(label) + " " + msg + " " + elapsed + "\n")
+    log_entry(label + ": " + msg + " " + elapsed)
+
+
+def warning(msg):
+    sys.stderr.write(colorize_prefix("Warning") + " " + msg + "\n")
+    log_entry("Warning: " + msg)
+
+
+# ---------------------------------------------------------------------------
+# User input
+# ---------------------------------------------------------------------------
+
+def prompt(question):
+    """Display `question`, read one line from STDIN, return it trimmed/lowercased."""
+    sys.stdout.write(question)
+    sys.stdout.flush()
+    try:
+        line = sys.stdin.readline() if sys.stdin is not None else ""
+    except (OSError, ValueError):
+        line = ""
+    return line.strip().lower()
+
+
+def confirm(question, assoc=None):
+    """Ask a [y/n] question. Returns True when confirmed."""
+    if assoc and assoc.get("yes") not in (None, False):
+        return True
+    answer = prompt(question + " [y/n] ")
+    if answer != "y":
+        warning("Operation cancelled.")
+        return False
+    return True
+
+
+def read_stdin_value(timeout=0.5):
+    """Read all of STDIN if it is piped and readable; None otherwise."""
+    stream = sys.stdin
+    if stream is None:
+        return None
+    try:
+        if stream.isatty():
+            return None
+        fd = stream.fileno()
+    except (AttributeError, ValueError, OSError):
+        return None
+    try:
+        ready, _, _ = select.select([fd], [], [], timeout)
+    except (OSError, ValueError):
+        ready = [fd]
+    if not ready:
+        return None
+    try:
+        data = stream.read()
+    except (OSError, ValueError):
+        return None
+    return data
+
+
+# ---------------------------------------------------------------------------
+# Synopsis parsing
+# ---------------------------------------------------------------------------
+
+_NAME = r"[a-zA-Z0-9_][a-zA-Z0-9_-]*"
+RE_POSITIONAL = re.compile(r"^<(" + _NAME + r")>$")
+RE_GENERIC = re.compile(r"^--<(" + _NAME + r")>=<(" + _NAME + r")>$")
+RE_ASSOC = re.compile(r"^--(" + _NAME + r")=<(" + _NAME + r")>$")
+RE_ASSOC_OPTVAL = re.compile(r"^--(" + _NAME + r")\[=<(" + _NAME + r")>\]$")
+RE_FLAG = re.compile(r"^--(\[no-\])?(" + _NAME + r")$")
+
+
+class SynopsisError(ValueError):
+    pass
+
+
+def classify_token(token):
+    """Classify a single synopsis token into a spec dict.
+
+    Malformed tokens yield type 'unknown'.
+    """
+    spec = {
+        "token": token,
+        "optional": False,
+        "repeating": False,
+        "type": "unknown",
+        "name": None,
+        "value_optional": False,
+        "negatable": False,
+    }
+    inner = token
+    if inner.startswith("[") and inner.endswith("]"):
+        spec["optional"] = True
+        inner = inner[1:-1]
+    if inner.endswith("..."):
+        spec["repeating"] = True
+        inner = inner[:-3]
+
+    m = RE_POSITIONAL.match(inner)
+    if m:
+        spec.update(type="positional", name=m.group(1))
+        return spec
+    m = RE_GENERIC.match(inner)
+    if m:
+        spec.update(type="generic", name=m.group(1))
+        return spec
+    m = RE_ASSOC.match(inner)
+    if m:
+        spec.update(type="assoc", name=m.group(1))
+        return spec
+    m = RE_ASSOC_OPTVAL.match(inner)
+    if m:
+        spec.update(type="assoc", name=m.group(1), value_optional=True)
+        return spec
+    m = RE_FLAG.match(inner)
+    if m and not spec["repeating"]:
+        spec.update(type="flag", name=m.group(2), negatable=bool(m.group(1)))
+        # Boolean flags are always optional by nature.
+        spec["optional"] = True
+        return spec
+    return spec
+
+
+def parse_synopsis(synopsis):
+    specs = [classify_token(t) for t in (synopsis or "").split()]
+    bad = [s["token"] for s in specs if s["type"] == "unknown"]
+    if bad:
+        raise SynopsisError("Invalid synopsis token(s): " + ", ".join(bad))
+    return specs
+
+
+# ---------------------------------------------------------------------------
+# Command tree
+# ---------------------------------------------------------------------------
+
+class Command:
+    def __init__(self, name, parent=None, shortdesc="", synopsis="",
+                 handler=None, alias=None, defaults=None):
+        self.name = name
+        self.parent = parent
+        self.shortdesc = shortdesc
+        self.synopsis = synopsis
+        self.specs = parse_synopsis(synopsis)
+        self.handler = handler
+        self.alias = alias
+        self.defaults = dict(defaults or {})
+        self.subcommands = {}
+        self.hidden = False
+        # Index of an optional positional that may be read from STDIN.
+        self.stdin_arg = None
+
+    @property
+    def path(self):
+        parts = []
+        node = self
+        while node is not None and node.name:
+            parts.append(node.name)
+            node = node.parent
+        return " ".join(reversed(parts))
+
+    def add(self, cmd):
+        cmd.parent = self
+        self.subcommands[cmd.name] = cmd
+        return cmd
+
+    def sorted_subcommands(self, include_hidden=False):
+        cmds = [c for c in self.subcommands.values() if include_hidden or not c.hidden]
+        return sorted(cmds, key=lambda c: (c.name.lower(), c.name))
+
+    def find_subcommand(self, name):
+        if name in self.subcommands:
+            return self.subcommands[name]
+        for cmd in self.sorted_subcommands(include_hidden=True):
+            if cmd.alias and cmd.alias == name:
+                return cmd
+        return None
+
+    def usage_line(self):
+        if self.subcommands and self.handler is None:
+            return "{} {} <command>".format(PROG, self.path).strip()
+        parts = [PROG]
+        if self.path:
+            parts.append(self.path)
+        if self.synopsis:
+            parts.append(self.synopsis)
+        return " ".join(parts)
+
+
+def _register(root, path, shortdesc, synopsis="", handler=None, alias=None,
+              defaults=None):
+    names = path.split()
+    node = root
+    for part in names[:-1]:
+        child = node.subcommands.get(part)
+        if child is None:
+            child = node.add(Command(part))
+        node = child
+    leaf = node.subcommands.get(names[-1])
+    if leaf is None:
+        leaf = node.add(Command(names[-1]))
+    leaf.shortdesc = shortdesc
+    leaf.synopsis = synopsis
+    leaf.specs = parse_synopsis(synopsis)
+    leaf.handler = handler
+    leaf.alias = alias
+    leaf.defaults = dict(defaults or {})
+    return leaf
+
+
+# ---------------------------------------------------------------------------
+# Suggestions
+# ---------------------------------------------------------------------------
+
+SYNONYMS = {
+    "add": "create",
+    "check": "check-update",
+    "clear": "flush",
+    "decrement": "decr",
+    "del": "delete",
+    "directory": "dir",
+    "exec": "eval",
+    "increment": "incr",
+    "lang": "locale",
+    "language": "locale",
+    "ls": "list",
+    "make": "create",
+    "new": "create",
+    "number": "count",
+    "regen": "regenerate",
+    "remove": "delete",
+    "rm": "delete",
+    "set": "update",
+    "show": "get",
+    "trash": "delete",
+    "v": "version",
+}
+
+
+def levenshtein(a, b):
+    if a == b:
+        return 0
+    if not a:
+        return len(b)
+    if not b:
+        return len(a)
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1,
+                           prev[j - 1] + (0 if ca == cb else 1)))
+        prev = cur
+    return prev[-1]
+
+
+def get_suggestion(target, options, threshold=2):
+    options = sorted(set(options), key=lambda o: (o.lower(), o))
+    if not options:
+        return ""
+    syn = SYNONYMS.get(target)
+    if syn is not None and syn in options:
+        return syn
+    best = None
+    best_dist = None
+    for opt in options:
+        d = levenshtein(opt, target)
+        if best_dist is None or d < best_dist:
+            best, best_dist = opt, d
+    if best is not None and best_dist <= threshold and best != target:
+        return best
+    return ""
+
+
+# ---------------------------------------------------------------------------
+# Argument parsing
+# ---------------------------------------------------------------------------
+
+GLOBAL_PARAMS = {
+    # name: kind ('flag' or 'value')
+    "path": "value",
+    "url": "value",
+    "ssh": "value",
+    "http": "value",
+    "user": "value",
+    "skip-plugins": "value",
+    "skip-themes": "value",
+    "skip-packages": "flag",
+    "require": "value",
+    "exec": "value",
+    "context": "value",
+    "color": "flag",
+    "debug": "flag",
+    "prompt": "value",
+    "quiet": "flag",
+    # Deprecated alias of --url; still functional.
+    "blog": "value",
+}
+
+# Runtime parameters that are deprecated (still functional) and hidden ones
+# (functional but never listed in help/param output).
+DEPRECATED_PARAMS = {"blog": "url"}
+HIDDEN_PARAMS = {"blog"}
+
+
+def parse_token(arg):
+    """Return (key, value) for an assoc-style token, or None if positional."""
+    if not arg.startswith("--") or arg == "--":
+        return None
+    body = arg[2:]
+    if "=" in body:
+        key, value = body.split("=", 1)
+        return key, value
+    if body.startswith("no-") and len(body) > 3:
+        return body[3:], False
+    return body, True
+
+
+def split_args(argv, strict):
+    """Split argv into positional args, command assoc args and runtime config."""
+    positional = []
+    assoc = []  # list of (key, value) preserving order
+    runtime = {}
+    seen_positional = False
+    end_of_opts = False
+    for arg in argv:
+        if end_of_opts:
+            positional.append(arg)
+            seen_positional = True
+            continue
+        if arg == "--":
+            end_of_opts = True
+            continue
+        parsed = parse_token(arg)
+        if parsed is None:
+            positional.append(arg)
+            seen_positional = True
+            continue
+        key, value = parsed
+        is_global = key in GLOBAL_PARAMS
+        if is_global and (not strict or not seen_positional):
+            if key in DEPRECATED_PARAMS:
+                warning("The --{} global parameter is deprecated.".format(key))
+                target = DEPRECATED_PARAMS[key]
+                if target:
+                    runtime[target] = value
+                    continue
+            if key == "require":
+                runtime.setdefault("require", []).append(value)
+            else:
+                runtime[key] = value
+        else:
+            assoc.append((key, value))
+    return positional, assoc, runtime
+
+
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
+
+# name: (runtime, file, default, description)
+CONFIG_SPEC = {
+    "disabled_commands": (False, True, [], "List of commands to disable."),
+    "projects_path": (False, True, None, "Path where projects are stored."),
+    "locale": (False, True, "en_US", "Locale used for output."),
+    "cert-email": (False, True, None, "Email used for certificate registration."),
+    "env": (False, True, None, "Environment name."),
+    "admin-email": (False, True, None, "Administrator email."),
+    "sysctl": (False, True, None, "Sysctl settings."),
+    "skip-tty": (False, True, False, "Skip TTY allocation."),
+    "custom-compose": (False, True, None, "Custom compose file."),
+    "installer_version": (False, True, "stable", "Installer release channel."),
+    "color": (True, True, "auto", "Whether to colorize the output."),
+    "debug": (True, False, False, "Show all errors and debug information."),
+    "quiet": (True, False, False, "Suppress informational messages."),
+}
+
+ALIAS_RE = re.compile(r"^@[A-Za-z0-9_.\-]+$")
+PROJECT_CONFIG_NAMES = ("appctl.local.yml", "appctl.yml")
+
+CONFIG = {}       # resolved global parameter values
+ALIASES = {}      # '@name' -> dict or list
+CONFIG_PATHS = {"global": None, "project": None}
+ALL_MARKER = "Run command against every registered alias."
+
+
+class ConfigError(Exception):
+    pass
+
+
+def _parse_scalar(text):
+    text = text.strip()
+    if text == "" or text in ("~", "null", "Null", "NULL"):
+        return None
+    if (text[0] == text[-1]) and text[0] in "\"'" and len(text) >= 2:
+        return text[1:-1]
+    if text.startswith("[") or text.startswith("{"):
+        try:
+            return json.loads(text)
+        except ValueError:
+            inner = text[1:-1].strip()
+            if text.startswith("["):
+                return [_parse_scalar(p) for p in inner.split(",")] if inner else []
+            result = {}
+            for part in inner.split(","):
+                if ":" in part:
+                    k, v = part.split(":", 1)
+                    result[_parse_scalar(k)] = _parse_scalar(v)
+            return result
+    low = text.lower()
+    if low in ("true", "yes", "on"):
+        return True
+    if low in ("false", "no", "off"):
+        return False
+    if re.match(r"^-?\d+$", text):
+        return int(text)
+    if re.match(r"^-?\d+\.\d+$", text):
+        return float(text)
+    return text
+
+
+def _mini_yaml(text):
+    """Very small block-YAML subset parser used when PyYAML is unavailable."""
+    lines = []
+    for raw in text.splitlines():
+        stripped = raw.split(" #")[0].rstrip() if not raw.lstrip().startswith("#") else ""
+        if stripped.strip() and stripped.strip() != "---":
+            lines.append((len(stripped) - len(stripped.lstrip()), stripped.strip()))
+
+    def parse_block(i, indent):
+        if i >= len(lines):
+            return None, i
+        if lines[i][1].startswith("- ") or lines[i][1] == "-":
+            result = []
+            while i < len(lines) and lines[i][0] == indent and \
+                    (lines[i][1].startswith("- ") or lines[i][1] == "-"):
+                item = lines[i][1][1:].strip()
+                if not item:
+                    val, i = parse_block(i + 1, lines[i + 1][0]) if i + 1 < len(lines) else (None, i + 1)
+                    result.append(val)
+                    continue
+                result.append(_parse_scalar(item))
+                i += 1
+            return result, i
+        result = {}
+        while i < len(lines) and lines[i][0] == indent:
+            content = lines[i][1]
+            m = re.match(r'^("[^"]*"|\'[^\']*\'|[^:]+):(\s+.*)?$', content)
+            if not m:
+                raise ConfigError("unable to parse line: " + content)
+            key = _parse_scalar(m.group(1))
+            rest = (m.group(2) or "").strip()
+            i += 1
+            if rest:
+                result[key] = _parse_scalar(rest)
+            elif i < len(lines) and (lines[i][0] > indent or
+                                     (lines[i][0] == indent and lines[i][1].startswith("-"))):
+                result[key], i = parse_block(i, lines[i][0])
+            else:
+                result[key] = None
+        return result, i
+
+    if not lines:
+        return None
+    data, _ = parse_block(0, lines[0][0])
+    return data
+
+
+def _load_yaml_text(text):
+    if _yaml is not None:
+        return _yaml.safe_load(text)
+    return _mini_yaml(text)
+
+
+def _dump_yaml(data):
+    if _yaml is not None:
+        return _yaml.safe_dump(data, default_flow_style=False, sort_keys=False).rstrip("\n")
+    return json.dumps(data, indent=2)
+
+
+def _merge(base, over, append):
+    result = dict(base)
+    for key, value in over.items():
+        if append and isinstance(value, list) and isinstance(result.get(key), list):
+            result[key] = result[key] + value
+        else:
+            result[key] = value
+    return result
+
+
+def load_config_file(path, _seen=None):
+    """Load a YAML config file, resolving `_: inherit` chains.
+
+    Returns (data, merge_flag)."""
+    path = os.path.abspath(path)
+    _seen = set(_seen or ())
+    if path in _seen:
+        return {}, False
+    _seen.add(path)
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            text = fh.read()
+    except OSError:
+        return {}, False
+    try:
+        data = _load_yaml_text(text)
+    except Exception as exc:
+        raise ConfigError("Unable to parse config file '{}': {}".format(path, exc))
+    if not isinstance(data, dict):
+        data = {}
+    data = dict(data)
+    meta = data.pop("_", None)
+    if not isinstance(meta, dict):
+        meta = {}
+    base_dir = os.path.dirname(path)
+    # Absolutize local alias paths relative to the defining file.
+    for key, value in list(data.items()):
+        if isinstance(key, str) and key.startswith("@") and isinstance(value, dict):
+            data[key] = _absolutize_alias(value, base_dir)
+    merge_flag = bool(meta.get("merge"))
+    inherit = meta.get("inherit")
+    if inherit:
+        inherit = os.path.expanduser(str(inherit))
+        if not os.path.isabs(inherit):
+            inherit = os.path.join(base_dir, inherit)
+        base, _ = load_config_file(inherit, _seen)
+        data = _merge(base, data, merge_flag)
+    return data, merge_flag
+
+
+def _absolutize_alias(value, base_dir):
+    value = dict(value)
+    if "path" in value and "ssh" not in value and isinstance(value["path"], str):
+        p = os.path.expanduser(value["path"])
+        if not os.path.isabs(p):
+            p = os.path.normpath(os.path.join(base_dir, p))
+        value["path"] = p
+    return value
+
+
+def root_dir():
+    env = os.environ.get("APPCTL_ROOT_DIR")
+    if env:
+        return env
+    return os.path.join(os.path.expanduser("~"), ".appctl")
+
+
+def global_config_path():
+    env = os.environ.get("APPCTL_CONFIG_PATH")
+    if env:
+        return env
+    return os.path.join(root_dir(), "config", "config.yml")
+
+
+def packages_dir():
+    env = os.environ.get("APPCTL_PACKAGES_DIR")
+    if env:
+        return env
+    return os.path.join(root_dir(), "packages")
+
+
+def find_project_config(start=None):
+    try:
+        cur = os.path.abspath(start or os.getcwd())
+    except OSError:
+        return None
+    while True:
+        for name in PROJECT_CONFIG_NAMES:
+            candidate = os.path.join(cur, name)
+            if os.path.isfile(candidate):
+                return candidate
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return None
+        cur = parent
+
+
+def ensure_global_defaults(path):
+    """Make sure the global config contains locale and installer_version."""
+    existing = {}
+    if os.path.isfile(path):
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                text = fh.read()
+            existing = _load_yaml_text(text) or {}
+        except Exception:
+            return
+        if not isinstance(existing, dict):
+            return
+    else:
+        text = ""
+    missing = [(k, d) for k, d in (("locale", "en_US"), ("installer_version", "stable"))
+               if k not in existing]
+    if not missing:
+        return
+    addition = ""
+    if text and not text.endswith("\n"):
+        addition += "\n"
+    for key, default in missing:
+        addition += "{}: {}\n".format(key, default)
+    new_text = text + addition
+    try:
+        check = _load_yaml_text(new_text)
+        ok = isinstance(check, dict) and all(k in check for k, _ in missing)
+    except Exception:
+        ok = False
+    if not ok:
+        # Appending would yield invalid YAML (e.g. a flow-style `{}` document);
+        # rewrite the whole file with the merged content instead.
+        merged = dict(existing)
+        for key, default in missing:
+            merged[key] = default
+        if _yaml is not None:
+            new_text = _yaml.safe_dump(merged, default_flow_style=False, sort_keys=False)
+        else:
+            new_text = json.dumps(merged, indent=2) + "\n"
+    try:
+        directory = os.path.dirname(os.path.abspath(path))
+        if not os.path.isdir(directory):
+            os.makedirs(directory)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(new_text)
+    except OSError as exc:
+        raise ConfigError("Unable to write global config file '{}': {}".format(
+            path, exc.strerror or exc))
+
+
+def _normalize_param(name, value):
+    if name == "disabled_commands":
+        if value is None:
+            return []
+        if isinstance(value, str):
+            return [v.strip() for v in value.split(",") if v.strip()]
+        if isinstance(value, list):
+            return [str(v) for v in value]
+        return [str(value)]
+    return value
+
+
+def load_configuration():
+    """Load global + project config into CONFIG / ALIASES."""
+    CONFIG.clear()
+    ALIASES.clear()
+    gpath = global_config_path()
+    CONFIG_PATHS["global"] = gpath
+    ensure_global_defaults(gpath)
+    gdata, _ = load_config_file(gpath)
+    ppath = find_project_config()
+    CONFIG_PATHS["project"] = ppath
+    pdata, pmerge = load_config_file(ppath) if ppath else ({}, False)
+
+    for name, (_rt, in_file, default, _d) in CONFIG_SPEC.items():
+        CONFIG[name] = list(default) if isinstance(default, list) else default
+    for data, append in ((gdata, False), (pdata, pmerge)):
+        for name, value in data.items():
+            if name not in CONFIG_SPEC or not CONFIG_SPEC[name][1]:
+                continue
+            value = _normalize_param(name, value)
+            if append and isinstance(value, list) and isinstance(CONFIG.get(name), list):
+                CONFIG[name] = CONFIG[name] + value
+            else:
+                CONFIG[name] = value
+
+    for data in (gdata, pdata):
+        for key, value in data.items():
+            if isinstance(key, str) and key.startswith("@"):
+                ALIASES[key] = value
+
+    runtime_alias = os.environ.get("APPCTL_RUNTIME_ALIAS")
+    if runtime_alias:
+        try:
+            parsed = json.loads(runtime_alias)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict):
+            cwd = os.getcwd()
+            for key, value in parsed.items():
+                if not isinstance(key, str):
+                    continue
+                if not key.startswith("@"):
+                    key = "@" + key
+                if isinstance(value, dict):
+                    value = _absolutize_alias(value, cwd)
+                ALIASES[key] = value
+
+    if ALIASES and "@all" not in ALIASES:
+        ALIASES["@all"] = ALL_MARKER
+
+
+def apply_runtime_config(runtime):
+    for name, (rt, _f, _default, _d) in CONFIG_SPEC.items():
+        if rt and name in runtime:
+            CONFIG[name] = runtime[name]
+    RUNTIME.update({k: CONFIG[k] for k in ("debug", "quiet", "color") if k in CONFIG})
+    RUNTIME.update(runtime)
+
+
+# ---------------------------------------------------------------------------
+# Aliases
+# ---------------------------------------------------------------------------
+
+def all_alias_members():
+    names = [k for k in ALIASES
+             if k != "@all" and not isinstance(ALIASES[k], list)]
+    return sorted(names, key=lambda n: (n.lower(), n))
+
+
+def alias_not_found(name):
+    msg = "Alias '{}' not found.".format(name)
+    options = sorted(ALIASES.keys(), key=lambda n: (n.lower(), n))
+    best, best_dist = None, None
+    for opt in options:
+        d = levenshtein(opt, name)
+        if best_dist is None or d < best_dist:
+            best, best_dist = opt, d
+    if best is not None and best_dist <= 2 and best != name:
+        msg += "\nDid you mean '{}'?".format(best)
+    error(msg)
+
+
+def parse_ssh(value):
+    value = str(value)
+    m = re.match(r"^(?:(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*)://)?"
+                 r"(?:(?P<user>[^@/]+)@)?"
+                 r"(?P<host>\[[^\]]+\]|[^:/~]+)?"
+                 r"(?::(?P<port>\d+))?"
+                 r"(?P<path>[/~].*)?$", value)
+    if not m:
+        return {"host": value}
+    return {k: v for k, v in m.groupdict().items() if v}
+
+
+def run_remote(alias_cfg, argv):
+    info = parse_ssh(alias_cfg["ssh"])
+    host = info.get("host", "")
+    if info.get("user"):
+        host = "{}@{}".format(info["user"], host)
+    path = info.get("path") or alias_cfg.get("path")
+    parts = [PROG]
+    if path:
+        parts.append("--path={}".format(path))
+    for key in ("url", "user", "http"):
+        if alias_cfg.get(key):
+            parts.append("--{}={}".format(key, alias_cfg[key]))
+    parts.extend(argv)
+    remote_cmd = " ".join(shlex.quote(str(p)) for p in parts)
+    pre = os.environ.get("APPCTL_SSH_PRE_CMD")
+    if pre:
+        remote_cmd = "{} && {}".format(pre, remote_cmd)
+    cmd = ["ssh", "-q"]
+    if info.get("port"):
+        cmd += ["-p", info["port"]]
+    cmd += ["-T", host, remote_cmd]
+    debug("Running SSH command: " + " ".join(shlex.quote(c) for c in cmd))
+    sys.stdout.flush()
+    sys.stderr.flush()
+    try:
+        code = subprocess.call(cmd)
+    except OSError:
+        code = 255
+    if code == 255:
+        msg = "Cannot connect over SSH using provided configuration."
+        sys.stderr.write(colorize_prefix("Error") + " " + msg + "\n")
+        log_entry("Error: " + msg)
+    return code
+
+
+def run_with_alias(name, argv, depth=0):
+    """Run argv against the alias `name`. Returns exit code."""
+    if name == "@all" and (not ALIASES or isinstance(ALIASES.get("@all"), str)):
+        members = all_alias_members()
+        if not members:
+            error("Cannot use '@all' when no aliases are registered.")
+        return run_group(members, argv, depth)
+    if name not in ALIASES:
+        alias_not_found(name)
+    value = ALIASES[name]
+    if isinstance(value, list):
+        invalid = []
+        for member in value:
+            if not isinstance(member, str) or not ALIAS_RE.match(member) \
+                    or member not in ALIASES or member == name:
+                if str(member) not in invalid:
+                    invalid.append(str(member))
+        if invalid:
+            error("Group '{}' contains one or more invalid aliases: {}.".format(
+                name, ", ".join(invalid)))
+        members = []
+        for member in value:
+            if member not in members:
+                members.append(member)
+        return run_group(members, argv, depth)
+    if not isinstance(value, dict):
+        value = {}
+    if value.get("ssh"):
+        return run_remote(value, argv)
+    try:
+        return execute(argv, alias_cfg=value)
+    except CLIExit as exc:
+        return exc.code
+
+
+def run_group(members, argv, depth):
+    if depth > 10:
+        error("Alias group nesting is too deep.")
+    code = 0
+    for member in members:
+        out(member)
+        sys.stdout.flush()
+        try:
+            rc = run_with_alias(member, argv, depth + 1)
+        except CLIExit as exc:
+            rc = exc.code
+        sys.stdout.flush()
+        sys.stderr.flush()
+        if rc:
+            code = rc
+    return code
+
+
+def check_disabled(cmd):
+    disabled = CONFIG.get("disabled_commands") or []
+    if not disabled:
+        return
+    path = cmd.path
+    parts = path.split()
+    for i in range(1, len(parts) + 1):
+        prefix = " ".join(parts[:i])
+        if prefix in disabled:
+            error("The '{}' command has been disabled.".format(prefix))
+
+
+# ---------------------------------------------------------------------------
+# Validation
+# ---------------------------------------------------------------------------
+
+def validate_and_prepare(cmd, args, assoc_list):
+    specs = cmd.specs
+    pos_specs = [s for s in specs if s["type"] == "positional"]
+    required_pos = [s for s in pos_specs if not s["optional"]]
+    repeating = any(s["repeating"] for s in pos_specs)
+
+    # 1. Missing positional: try STDIN first, then usage on STDOUT, exit 1.
+    stdin_slot = len(args) < len(required_pos) or (
+        cmd.stdin_arg is not None and len(args) == cmd.stdin_arg)
+    if stdin_slot:
+        raw = read_stdin_value()
+        if raw is not None and raw != "":
+            fmt = None
+            for key, value in assoc_list:
+                if key == "format":
+                    fmt = value
+            if fmt == "json":
+                try:
+                    value = json.loads(raw)
+                except ValueError:
+                    error("Invalid JSON: " + raw.strip(), sensitive=True)
+            else:
+                value = raw[:-1] if raw.endswith("\n") else raw
+                if value.endswith("\r"):
+                    value = value[:-1]
+            args = list(args) + [value]
+    if len(args) < len(required_pos):
+        out("usage: " + cmd.usage_line())
+        raise CLIExit(1)
+
+    # 2. Too many positionals.
+    if not repeating and len(args) > len(pos_specs):
+        extra = args[len(pos_specs):]
+        error("Too many positional arguments: " + " ".join(extra))
+
+    # Build assoc dict (last value wins).
+    assoc = {}
+    for key, value in assoc_list:
+        assoc[key] = value
+
+    assoc_specs = {s["name"]: s for s in specs if s["type"] in ("assoc", "flag")}
+    has_generic = any(s["type"] == "generic" for s in specs)
+
+    errors = []
+    # 3. Required associative arguments.
+    for s in specs:
+        if s["type"] != "assoc" or s["optional"]:
+            continue
+        key = s["name"]
+        if key not in assoc or assoc[key] == "" or assoc[key] is False:
+            errors.append("missing --{} parameter".format(key))
+        elif assoc[key] is True and not s["value_optional"]:
+            errors.append("--{} parameter needs a value".format(key))
+
+    # 4. Unknown associative arguments.
+    if not has_generic:
+        known = sorted(assoc_specs.keys())
+        reported = set()
+        for key, _ in assoc_list:
+            if key in assoc_specs or key in reported:
+                continue
+            reported.add(key)
+            msg = "unknown --{} parameter".format(key)
+            suggestion = get_suggestion(key, known)
+            if suggestion:
+                msg += "\nDid you mean '--{}'?".format(suggestion)
+            errors.append(msg)
+
+    if errors:
+        error("Parameter errors:\n" + "\n".join(" " + e for e in errors))
+
+    # Apply defaults for omitted optional arguments.
+    for s in specs:
+        if s["type"] in ("assoc", "flag") and s["name"] not in assoc:
+            if s["name"] in cmd.defaults:
+                assoc[s["name"]] = cmd.defaults[s["name"]]
+            elif s["type"] == "flag":
+                assoc[s["name"]] = False
+    args = list(args)
+    for idx, s in enumerate(pos_specs):
+        if idx >= len(args) and s["name"] in cmd.defaults and not s["repeating"]:
+            args.append(cmd.defaults[s["name"]])
+    return args, assoc
+
+
+# ---------------------------------------------------------------------------
+# Help rendering
+# ---------------------------------------------------------------------------
+
+def format_listing(commands, indent="  "):
+    if not commands:
+        return []
+    width = max(len(c.name) for c in commands)
+    lines = []
+    for c in commands:
+        lines.append("{}{}  {}".format(indent, c.name.ljust(width), c.shortdesc).rstrip())
+    return lines
+
+
+def show_top_help(root):
+    out("usage: {} <command> [<subcommand>] [<args>] [--<flags>]".format(PROG))
+    out()
+    out("Available commands:")
+    out()
+    for line in format_listing(root.sorted_subcommands()):
+        out(line)
+    out()
+    out("See '{} help <command>' for more information on a specific command.".format(PROG))
+
+
+def show_command_usage(cmd):
+    """Usage for a command that has subcommands (namespace)."""
+    lines = []
+    for sub in cmd.sorted_subcommands():
+        lines.append(sub.usage_line())
+    for i, line in enumerate(lines):
+        prefix = "usage: " if i == 0 else "   or: "
+        out(prefix + line)
+    out()
+    out("See '{} help {} <command>' for more information on a specific command.".format(
+        PROG, cmd.path))
+
+
+def show_command_help(cmd):
+    out("NAME")
+    out()
+    out("  {} {}".format(PROG, cmd.path))
+    out()
+    if cmd.shortdesc:
+        out("DESCRIPTION")
+        out()
+        out("  " + cmd.shortdesc)
+        out()
+    out("SYNOPSIS")
+    out()
+    out("  " + cmd.usage_line())
+    if cmd.alias:
+        out()
+        out("ALIAS")
+        out()
+        out("  " + cmd.alias)
+    if cmd.subcommands:
+        out()
+        out("SUBCOMMANDS")
+        out()
+        for line in format_listing(cmd.sorted_subcommands()):
+            out(line)
+    if cmd.defaults:
+        out()
+        out("DEFAULTS")
+        out()
+        for key in sorted(cmd.defaults):
+            out("  {}: {}".format(key, cmd.defaults[key]))
+
+
+# ---------------------------------------------------------------------------
+# Command resolution
+# ---------------------------------------------------------------------------
+
+def resolve(root, positional):
+    """Walk the command tree. Returns (command, remaining_args)."""
+    if not positional:
+        return root, []
+    first = positional[0]
+    cmd = root.find_subcommand(first)
+    if cmd is None:
+        msg = ("'{}' is not a registered {} command. "
+               "See '{} help' for available commands.").format(first, PROG, PROG)
+        suggestion = get_suggestion(first, root.subcommands.keys())
+        if suggestion:
+            msg += "\nDid you mean '{}'?".format(suggestion)
+        error(msg)
+    i = 1
+    while i < len(positional) and cmd.subcommands:
+        token = positional[i]
+        sub = cmd.find_subcommand(token)
+        if sub is None:
+            if cmd.handler is not None:
+                break  # remaining tokens are arguments for cmd
+            msg = ("'{}' is not a registered subcommand of '{}'. "
+                   "See '{} help {}' for available subcommands.").format(
+                       token, cmd.path, PROG, cmd.path)
+            suggestion = get_suggestion(token, cmd.subcommands.keys())
+            if suggestion:
+                msg += "\nDid you mean '{}'?".format(suggestion)
+            error(msg)
+        cmd = sub
+        i += 1
+    return cmd, positional[i:]
+
+
+# ---------------------------------------------------------------------------
+# Handlers
+# ---------------------------------------------------------------------------
+
+FORMATS = ("table", "csv", "json", "yaml", "count", "ids")
+
+
+def _cell(value):
+    """Stringify a value for table/csv output."""
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (list, dict, tuple)):
+        return json.dumps(value)
+    return str(value)
+
+
+def _ascii_table(headers, rows):
+    widths = [len(h) for h in headers]
+    for row in rows:
+        for i, cell in enumerate(row):
+            widths[i] = max(widths[i], len(cell))
+    border = "+" + "+".join("-" * (w + 2) for w in widths) + "+"
+
+    def line(cells):
+        return "|" + "|".join(" " + c.ljust(w) + " " for c, w in zip(cells, widths)) + "|"
+
+    lines = [border, line(headers), border]
+    lines.extend(line(r) for r in rows)
+    lines.append(border)
+    return "\n".join(lines)
+
+
+class Formatter:
+    """Renders a list of items according to --format / --fields / --field."""
+
+    def __init__(self, assoc, fields, prefix=None, id_field=None):
+        self.assoc = assoc
+        self.default_fields = list(fields)
+        self.prefix = prefix
+        self.id_field = id_field
+
+    def _keys(self, items):
+        keys = list(self.default_fields)
+        for item in items:
+            for key in item:
+                if key not in keys:
+                    keys.append(key)
+        return keys
+
+    def resolve_field(self, name, keys):
+        low = name.strip().lower()
+        for key in keys:
+            if key.lower() == low:
+                return key
+        if self.prefix:
+            prefixed = (self.prefix + "_" + low).lower()
+            for key in keys:
+                if key.lower() == prefixed:
+                    return key
+        error("Invalid field: {}.".format(name))
+
+    def _format(self):
+        fmt = self.assoc.get("format")
+        if fmt in (None, True, False, ""):
+            fmt = "table"
+        fmt = str(fmt).lower()
+        if fmt not in FORMATS:
+            error("Invalid format: {}.".format(fmt))
+        return fmt
+
+    def display_items(self, items):
+        self._display(list(items), single=False)
+
+    def display_item(self, item):
+        self._display([item], single=True)
+
+    def _display(self, items, single):
+        fmt = self._format()
+        keys = self._keys(items)
+        field = self.assoc.get("field")
+        if field not in (None, False, True, ""):
+            name = self.resolve_field(str(field), keys)
+            values = [item.get(name) for item in items]
+            if fmt == "json":
+                out(json.dumps(values[0] if single else values, indent=4))
+            elif fmt == "yaml":
+                out(_dump_yaml(values[0] if single else values))
+            elif fmt == "count":
+                out(str(len(values)))
+            else:
+                for value in values:
+                    out(_cell(value))
+            return
+        fields = self.default_fields or keys
+        requested = self.assoc.get("fields")
+        if requested not in (None, False, True, ""):
+            names = [f for f in str(requested).split(",") if f.strip()]
+            fields = [self.resolve_field(f, keys) for f in names]
+        rows = [{f: item.get(f) for f in fields} for item in items]
+
+        if fmt == "count":
+            out(str(len(rows)))
+        elif fmt == "ids":
+            id_field = self.id_field or (keys[0] if keys else None)
+            out(" ".join(_cell(item.get(id_field)) for item in items))
+        elif fmt == "json":
+            out(json.dumps(rows[0] if single else rows, indent=4))
+        elif fmt == "yaml":
+            out(_dump_yaml(rows[0] if single else rows))
+        elif fmt == "csv":
+            buf = io.StringIO()
+            writer = csv.writer(buf, lineterminator="\n")
+            if single:
+                writer.writerow(["Field", "Value"])
+                for f in fields:
+                    writer.writerow([f, _cell(rows[0][f])])
+            else:
+                writer.writerow(fields)
+                for row in rows:
+                    writer.writerow([_cell(row[f]) for f in fields])
+            sys.stdout.write(buf.getvalue())
+        else:  # table
+            if len(rows) == 1:
+                table_rows = [[f, _cell(rows[0][f])] for f in fields]
+                out(_ascii_table(["Field", "Value"], table_rows))
+            elif rows:
+                out(_ascii_table(fields, [[_cell(r[f]) for f in fields] for r in rows]))
+            else:
+                out(_ascii_table(fields, []))
+
+
+# Sample datasets backing list/get commands.
+# name: (fields, prefix, id_field, items)
+DATASETS = {
+    "post": (
+        ["ID", "post_title", "post_name", "post_date", "post_status"], "post", "ID", [
+            {"ID": 1, "post_title": "Hello world!", "post_name": "hello-world",
+             "post_date": "2026-01-01 10:00:00", "post_status": "publish",
+             "post_author": 1, "post_type": "post", "comment_count": 1,
+             "tags": ["intro", "welcome"]},
+            {"ID": 2, "post_title": "Sample Page", "post_name": "sample-page",
+             "post_date": "2026-01-02 11:30:00", "post_status": "publish",
+             "post_author": 1, "post_type": "page", "comment_count": 0,
+             "tags": []},
+            {"ID": 3, "post_title": "Draft, with comma", "post_name": "draft-with-comma",
+             "post_date": "2026-01-03 09:15:00", "post_status": "draft",
+             "post_author": 2, "post_type": "post", "comment_count": 0,
+             "tags": ["draft"]},
+        ]),
+    "user": (
+        ["ID", "user_login", "display_name", "user_email", "user_registered", "roles"],
+        "user", "ID", [
+            {"ID": 1, "user_login": "admin", "display_name": "Administrator",
+             "user_email": "admin@example.com", "user_registered": "2026-01-01 10:00:00",
+             "roles": "administrator", "user_url": "", "meta": {"locale": "en_US"}},
+            {"ID": 2, "user_login": "editor", "display_name": "Ed Itor",
+             "user_email": "editor@example.com", "user_registered": "2026-02-01 08:00:00",
+             "roles": "editor", "user_url": "https://example.com", "meta": {}},
+        ]),
+    "site": (
+        ["blog_id", "url", "last_updated", "registered"], "blog", "blog_id", [
+            {"blog_id": 1, "url": "https://example.com/", "last_updated": "2026-01-05 12:00:00",
+             "registered": "2026-01-01 10:00:00", "public": True},
+            {"blog_id": 2, "url": "https://example.com/blog/", "last_updated": "2026-01-06 12:00:00",
+             "registered": "2026-01-02 10:00:00", "public": False},
+        ]),
+    "option": (
+        ["option_name", "option_value"], "option", "option_id", [
+            {"option_id": 1, "option_name": "siteurl", "option_value": "https://example.com",
+             "autoload": "yes"},
+            {"option_id": 2, "option_name": "blogname", "option_value": "My Site",
+             "autoload": "yes"},
+            {"option_id": 3, "option_name": "active_plugins",
+             "option_value": ["akismet/akismet.py", "hello.py"], "autoload": "yes"},
+        ]),
+    "plugin": (
+        ["name", "status", "update", "version"], None, "name", [
+            {"name": "akismet", "status": "active", "update": "none", "version": "5.3",
+             "title": "Akismet Anti-spam"},
+            {"name": "hello", "status": "inactive", "update": "available", "version": "1.7.2",
+             "title": "Hello Dolly"},
+        ]),
+    "theme": (
+        ["name", "status", "update", "version"], None, "name", [
+            {"name": "twentytwentysix", "status": "active", "update": "none", "version": "1.0",
+             "title": "Twenty Twenty-Six"},
+            {"name": "classic", "status": "inactive", "update": "none", "version": "2.1",
+             "title": "Classic"},
+        ]),
+}
+
+FORMAT_KEYS = ("format", "field", "fields")
+
+
+def _filter_items(items, assoc, fields):
+    result = []
+    for item in items:
+        keep = True
+        for key, value in assoc.items():
+            if key in FORMAT_KEYS or key not in item or value in (True, False):
+                continue
+            if _cell(item[key]) != str(value):
+                keep = False
+                break
+        if keep:
+            result.append(item)
+    return result
+
+
+def list_handler(entity):
+    fields, prefix, id_field, items = DATASETS[entity]
+
+    def handler(cmd, args, assoc):
+        data = _filter_items(items, assoc, fields)
+        Formatter(assoc, fields, prefix, id_field).display_items(data)
+    return handler
+
+
+def get_handler(entity):
+    fields, prefix, id_field, items = DATASETS[entity]
+
+    def handler(cmd, args, assoc):
+        target = str(args[0])
+        for item in items:
+            values = [_cell(item.get(id_field))]
+            if entity == "user":
+                values += [item.get("user_login"), item.get("user_email")]
+            if target in values:
+                keys = list(fields) + [k for k in item if k not in fields]
+                Formatter(assoc, keys, prefix, id_field).display_item(item)
+                return
+        error("Could not find the {} with ID {}.".format(entity, target))
+    return handler
+
+
+def data_or_generic(data_handler):
+    """Render real result items when output formatting was explicitly requested;
+    otherwise keep the generic execution payload."""
+    def handler(cmd, args, assoc):
+        explicit = RUNTIME.get("_explicit_keys") or ()
+        if any(key in FORMAT_KEYS for key in explicit):
+            return data_handler(cmd, args, assoc)
+        return generic_handler(cmd, args, assoc)
+    return handler
+
+
+def config_list_handler(cmd, args, assoc):
+    items = []
+    for name in sorted(CONFIG_SPEC):
+        value = CONFIG.get(name)
+        items.append({"name": name, "value": value, "type": type(value).__name__
+                      if value is not None else "null"})
+    if args:
+        items = [i for i in items if any(f in i["name"] for f in args)]
+    Formatter(assoc, ["name", "value", "type"], None, "name").display_items(items)
+
+
+DESTRUCTIVE = {
+    "site delete": "Are you sure you want to delete the '{0}' site?",
+    "site empty": "Are you sure you want to empty the site '{0}' of all its content?",
+    "db drop": "Are you sure you want to drop the database?",
+    "user delete": "Are you sure you want to delete the user(s) {0}?",
+}
+
+
+def generic_handler(cmd, args, assoc):
+    question = DESTRUCTIVE.get(cmd.path)
+    if question is not None:
+        if not confirm(question.format(", ".join(str(a) for a in args)), assoc):
+            return False
+    payload = {"command": cmd.path, "args": args, "assoc_args": assoc}
+    success("Executed '{}'.".format(cmd.path))
+    out(json.dumps(payload, sort_keys=True))
+
+
+def completions_handler(root):
+    def handler(cmd, args, assoc):
+        line = assoc.get("line")
+        line = "" if line in (None, True, False) else str(line)
+        words = line.split()
+        if words and words[0] in (PROG, "appctl.py"):
+            words = words[1:]
+        trailing = line.endswith(" ") or not words
+        prefix = "" if trailing else words[-1]
+        path = words if trailing else words[:-1]
+        node = root
+        for word in path:
+            nxt = node.find_subcommand(word)
+            if nxt is None:
+                break
+            node = nxt
+        options = []
+        if prefix.startswith("--") or (not node.subcommands and node is not root):
+            for s in node.specs:
+                if s["type"] in ("assoc", "flag"):
+                    options.append("--" + s["name"] + ("=" if s["type"] == "assoc" else ""))
+        else:
+            options = [c.name for c in node.sorted_subcommands()]
+        for opt in options:
+            if opt.startswith(prefix):
+                out(opt)
+    return handler
+
+
+def help_handler(root):
+    def handler(cmd, args, assoc):
+        if not args:
+            show_top_help(root)
+            return
+        target, rest = resolve(root, args)
+        if rest:
+            # Extra tokens under a leaf command: treat as unknown subcommand.
+            msg = ("'{}' is not a registered subcommand of '{}'. "
+                   "See '{} help {}' for available subcommands.").format(
+                       rest[0], target.path, PROG, target.path)
+            error(msg)
+        show_command_help(target)
+    return handler
+
+
+def cli_version_handler(cmd, args, assoc):
+    out("{} {}".format(PROG, VERSION))
+
+
+def cli_info_handler(cmd, args, assoc):
+    fmt = assoc.get("format", "list")
+    info = {
+        "name": PROG,
+        "version": VERSION,
+        "python_version": "{}.{}.{}".format(*sys.version_info[:3]),
+        "strict_args_mode": bool(os.environ.get("APPCTL_STRICT_ARGS_MODE")),
+        "packages_dir": packages_dir(),
+        "global_config": CONFIG_PATHS.get("global") or "",
+        "project_config": CONFIG_PATHS.get("project") or "",
+    }
+    if fmt == "json":
+        out(json.dumps(info, sort_keys=True))
+    else:
+        for key in sorted(info):
+            out("{}:\t{}".format(key, info[key]))
+
+
+def echo_handler(cmd, args, assoc):
+    out(" ".join(args))
+
+
+def cli_param_dump_handler(cmd, args, assoc):
+    data = {}
+    for name in sorted(CONFIG_SPEC):
+        rt, in_file, default, desc = CONFIG_SPEC[name]
+        if name in HIDDEN_PARAMS:
+            continue
+        entry = {"runtime": rt, "file": in_file, "default": default, "desc": desc}
+        if assoc.get("with-values"):
+            entry["current"] = CONFIG.get(name)
+        data[name] = entry
+    if assoc.get("format") == "var_export":
+        for name in sorted(data):
+            out("{}: {}".format(name, json.dumps(data[name], sort_keys=True)))
+    else:
+        out(json.dumps(data, sort_keys=True))
+
+
+def _alias_display():
+    return {k: v for k, v in sorted(ALIASES.items(), key=lambda kv: (kv[0].lower(), kv[0]))}
+
+
+def cli_alias_list_handler(cmd, args, assoc):
+    data = _alias_display()
+    if assoc.get("format") == "json":
+        out(json.dumps(data))
+    elif data:
+        out(_dump_yaml(data))
+
+
+def cli_alias_get_handler(cmd, args, assoc):
+    key = args[0]
+    if not key.startswith("@"):
+        key = "@" + key
+    if key not in ALIASES:
+        alias_not_found(key)
+    value = ALIASES[key]
+    if isinstance(value, (dict, list)):
+        out(_dump_yaml(value))
+    else:
+        out(str(value))
+
+
+# ---------------------------------------------------------------------------
+# Registry
+# ---------------------------------------------------------------------------
+
+def build_tree():
+    root = Command("", shortdesc="Manage applications from the command line.")
+    G = generic_handler
+
+    def D(entity):
+        return data_or_generic(list_handler(entity))
+
+    def DG(entity):
+        return data_or_generic(get_handler(entity))
+
+    _register(root, "help", "Gets help on appctl, or on a specific command.",
+              "[<command>...]", help_handler(root))
+
+    # cli
+    _register(root, "cli", "Reviews current appctl info and checks for updates.")
+    _register(root, "cli version", "Prints appctl version.", "", cli_version_handler)
+    _register(root, "cli info", "Prints various details about the appctl environment.",
+              "[--format=<format>]", cli_info_handler, defaults={"format": "list"})
+    _register(root, "cli check-update", "Checks for appctl updates.",
+              "[--patch] [--minor] [--major] [--format=<format>]", G,
+              defaults={"format": "table"})
+    _register(root, "cli param-dump", "Dumps the list of global parameters, as JSON.",
+              "[--with-values] [--format=<format>]", cli_param_dump_handler,
+              defaults={"format": "json"}).hidden = True
+    _register(root, "cli alias", "Retrieves, sets and updates aliases.").hidden = True
+    _register(root, "cli alias list", "Lists available aliases.",
+              "[--format=<format>]", cli_alias_list_handler, defaults={"format": "yaml"})
+    _register(root, "cli alias get", "Gets the value for an alias.",
+              "<key>", cli_alias_get_handler)
+
+    # site
+    _register(root, "site", "Creates, deletes, lists and manages sites.")
+    _register(root, "site create", "Creates a site.",
+              "<site-name> --type=<type> [--title=<title>] [--email=<email>] "
+              "[--force] [--[no-]color] [--url=<url>] [--porcelain]", G,
+              alias="new")
+    _register(root, "site delete", "Deletes a site.",
+              "<site-name> [--yes] [--keep-tables]", G)
+    _register(root, "site list", "Lists all sites.",
+              "[--field=<field>] [--fields=<fields>] [--format=<format>]", D("site"),
+              alias="ls", defaults={"format": "table"})
+    _register(root, "site empty", "Empties a site of its content.",
+              "<site-name> [--uploads] [--yes]", G)
+    _register(root, "site meta", "Adds, updates, deletes, and lists site metadata.")
+    _register(root, "site meta get", "Gets meta field value.",
+              "<site-name> <key> [--format=<format>]", G, defaults={"format": "var_export"})
+    _register(root, "site meta set", "Sets a meta field value.",
+              "<site-name> <key> <value>", G)
+    _register(root, "site meta delete", "Deletes a meta field.",
+              "<site-name> <key>", G)
+    _register(root, "site meta list", "Lists all metadata of a site.",
+              "<site-name> [--keys=<keys>] [--format=<format>]", G,
+              defaults={"format": "table"})
+
+    # config
+    _register(root, "config", "Generates and reads configuration values.")
+    _register(root, "config create", "Generates a configuration file.",
+              "--dbname=<dbname> --dbuser=<dbuser> [--dbpass=<dbpass>] "
+              "[--dbhost=<dbhost>] [--dbprefix=<dbprefix>] [--force]", G,
+              defaults={"dbhost": "localhost", "dbprefix": "app_"})
+    _register(root, "config get","Gets the value of a configuration key.",
+              "<name> [--type=<type>] [--format=<format>]", G,
+              defaults={"type": "all", "format": "var_export"})
+    _register(root, "config set", "Sets the value of a configuration key.",
+              "<name> <value> [--add] [--raw] [--type=<type>]", G,
+              defaults={"type": "all"})
+    _register(root, "config delete", "Deletes a configuration key.",
+              "<name> [--type=<type>]", G, defaults={"type": "all"})
+    _register(root, "config list", "Lists configuration values.",
+              "[<filter>...] [--fields=<fields>] [--format=<format>] [--strict]",
+              data_or_generic(config_list_handler),
+              defaults={"format": "table"})
+
+    # cache
+    _register(root, "cache", "Adds, removes, fetches, and flushes the object cache.")
+    _register(root, "cache add", "Adds a value to the cache.",
+              "<key> <value> [<group>] [<expiration>]", G,
+              defaults={"group": "default", "expiration": 0})
+    _register(root, "cache get", "Gets a value from the cache.",
+              "<key> [<group>]", G, defaults={"group": "default"})
+    _register(root, "cache set", "Sets a value in the cache.",
+              "<key> <value> [<group>] [<expiration>]", G,
+              defaults={"group": "default", "expiration": 0})
+    _register(root, "cache delete", "Removes a value from the cache.",
+              "<key> [<group>]", G, defaults={"group": "default"})
+    _register(root, "cache flush", "Flushes the object cache.", "", G)
+    _register(root, "cache incr", "Increments a value in the cache.",
+              "<key> [<offset>] [<group>]", G, defaults={"offset": 1, "group": "default"})
+    _register(root, "cache decr", "Decrements a value in the cache.",
+              "<key> [<offset>] [<group>]", G, defaults={"offset": 1, "group": "default"})
+
+    # db
+    _register(root, "db", "Performs basic database operations.")
+    _register(root, "db create", "Creates a new database.", "[--dbuser=<value>] [--dbpass=<value>]", G)
+    _register(root, "db drop", "Deletes the existing database.", "[--yes]", G)
+    _register(root, "db export", "Exports the database to a file or to STDOUT.",
+              "[<file>] [--tables=<tables>] [--exclude_tables=<tables>] [--porcelain]", G)
+    _register(root, "db import", "Imports a database from a file or from STDIN.",
+              "[<file>] [--skip-optimization]", G)
+    _register(root, "db query", "Executes a SQL query against the database.",
+              "[<sql>] [--<field>=<value>]", G)
+    _register(root, "db cli", "Opens a MySQL console using credentials.",
+              "[--database=<database>] [--default-character-set=<character-set>] [--<field>=<value>]",
+              G, alias="connect")
+
+    # eval
+    _register(root, "eval", "Executes arbitrary code.", "<code> [--skip-app]", G)
+    _register(root, "echo", "Prints its positional arguments.", "<text>...", echo_handler)
+
+    # option
+    _register(root, "option", "Retrieves and sets options.")
+    _register(root, "option add", "Adds a new option value.",
+              "<key> [<value>] [--format=<format>] [--autoload=<autoload>]", G,
+              defaults={"format": "plaintext"}).stdin_arg = 1
+    _register(root, "option get", "Gets the value for an option.",
+              "<key> [--format=<format>]", G, defaults={"format": "var_export"})
+    _register(root, "option update", "Updates an option value.",
+              "<key> [<value>] [--autoload=<autoload>] [--format=<format>]", G,
+              defaults={"format": "plaintext"}).stdin_arg = 1
+    _register(root, "option delete", "Deletes an option.", "<key>...", G)
+    _register(root, "option list", "Lists options and their values.",
+              "[--search=<pattern>] [--exclude=<pattern>] [--autoload=<value>] "
+              "[--field=<field>] [--fields=<fields>] [--format=<format>]", D("option"),
+              defaults={"format": "table"})
+
+    # plugin
+    _register(root, "plugin", "Manages plugins, including installs, activations, and updates.")
+    _register(root, "plugin install", "Installs one or more plugins.",
+              "<plugin>... [--version=<version>] [--force] [--activate]", G)
+    _register(root, "plugin activate", "Activates one or more plugins.",
+              "[<plugin>...] [--all] [--network]", G)
+    _register(root, "plugin deactivate", "Deactivates one or more plugins.",
+              "[<plugin>...] [--uninstall] [--all] [--network]", G)
+    _register(root, "plugin delete", "Deletes plugin files without deactivating or uninstalling.",
+              "[<plugin>...] [--all]", G, alias="remove")
+    _register(root, "plugin list", "Gets a list of plugins.",
+              "[--<field>=<value>] [--field=<field>] [--fields=<fields>] [--format=<format>]", D("plugin"),
+              defaults={"format": "table"})
+    _register(root, "plugin update", "Updates one or more plugins.",
+              "[<plugin>...] [--all] [--minor] [--patch] [--dry-run]", G)
+
+    # post
+    _register(root, "post", "Manages posts, content, and meta.")
+    _register(root, "post create", "Creates a new post.",
+              "[<file>] [--post_title=<post_title>] [--post_content=<post_content>] "
+              "[--post_status=<post_status>] [--post_type=<post_type>] [--porcelain]", G,
+              defaults={"post_status": "draft", "post_type": "post"})
+    _register(root, "post get", "Gets details about a post.",
+              "<id> [--field=<field>] [--fields=<fields>] [--format=<format>]", DG("post"),
+              defaults={"format": "table"})
+    _register(root, "post update", "Updates one or more existing posts.",
+              "<id>... [--<field>=<value>] [--defer-term-counting]", G)
+    _register(root, "post delete", "Deletes an existing post.",
+              "<id>... [--force] [--defer-term-counting]", G)
+    _register(root, "post list", "Gets a list of posts.",
+              "[--<field>=<value>] [--field=<field>] [--fields=<fields>] [--format=<format>]", D("post"),
+              defaults={"format": "table"})
+
+    # theme
+    _register(root, "theme", "Manages themes, including installs, activations, and updates.")
+    _register(root, "theme activate", "Activates a theme.", "<theme>", G)
+    _register(root, "theme install", "Installs one or more themes.",
+              "<theme>... [--version=<version>] [--force] [--activate]", G)
+    _register(root, "theme delete", "Deletes one or more themes.",
+              "[<theme>...] [--all] [--force]", G)
+    _register(root, "theme list", "Gets a list of themes.",
+              "[--<field>=<value>] [--field=<field>] [--fields=<fields>] [--format=<format>]", D("theme"),
+              defaults={"format": "table"})
+
+    # user
+    _register(root, "user", "Manages users, along with their roles, capabilities, and meta.")
+    _register(root, "user create", "Creates a new user.",
+              "<user-login> <user-email> [--role=<role>] [--user_pass=<password>] "
+              "[--display_name=<name>] [--send-email] [--porcelain]", G,
+              defaults={"role": "subscriber"})
+    _register(root, "user get", "Gets details about a user.",
+              "<user> [--field=<field>] [--fields=<fields>] [--format=<format>]", DG("user"),
+              defaults={"format": "table"})
+    _register(root, "user update", "Updates an existing user.",
+              "<user>... [--user_pass=<password>] [--display_name=<name>] "
+              "[--user_email=<email>] [--skip-email] [--<field>=<value>]", G)
+    _register(root, "user delete", "Deletes one or more users.",
+              "<user>... [--network] [--reassign=<user-id>] [--yes]", G)
+    _register(root, "user list", "Lists users.",
+              "[--role=<role>] [--<field>=<value>] [--field=<field>] "
+              "[--fields=<fields>] [--format=<format>]", D("user"),
+              defaults={"format": "table"})
+    _register(root, "cli completions", "Generates tab completion strings.",
+              "--line=<line> [--point=<point>]", completions_handler(root)).hidden = True
+    return root
+
+
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+
+def rewrite_args(argv):
+    argv = list(argv)
+    if "--help" in argv:
+        rest = [a for a in argv if a != "--help"]
+        positional = [a for a in rest if not a.startswith("--")]
+        others = [a for a in rest if a.startswith("--")]
+        return ["help"] + positional + others
+    if "--version" in argv:
+        positional = [a for a in argv if not a.startswith("--")]
+        if not positional:
+            rest = [a for a in argv if a != "--version"]
+            return ["cli", "version"] + rest
+    return argv
+
+
+def run(argv):
+    try:
+        load_configuration()
+    except ConfigError as exc:
+        error(str(exc))
+    if argv and argv[0].startswith("@"):
+        name = argv[0]
+        return run_with_alias(name, argv[1:])
+    return execute(argv)
+
+
+def execute(argv, alias_cfg=None):
+    root = build_tree()
+    if not argv:
+        show_top_help(root)
+        return 0
+
+    argv = rewrite_args(argv)
+    strict = bool(os.environ.get("APPCTL_STRICT_ARGS_MODE"))
+    positional, assoc_list, runtime = split_args(argv, strict)
+    if alias_cfg:
+        merged = {}
+        for key, value in alias_cfg.items():
+            if key in GLOBAL_PARAMS:
+                merged[key] = value
+        merged.update(runtime)
+        runtime = merged
+    RUNTIME.clear()
+    apply_runtime_config(runtime)
+    RUNTIME["_explicit_keys"] = [k for k, _ in assoc_list]
+    debug("global config: {}".format(CONFIG_PATHS["global"]), "bootstrap")
+    debug("project config: {}".format(CONFIG_PATHS["project"]), "bootstrap")
+    debug("runtime config: " + json.dumps(
+        {k: v for k, v in runtime.items()}, sort_keys=True), "bootstrap")
+
+    cmd, args = resolve(root, positional)
+    if cmd is not root:
+        log_entry("Command: {} {}".format(PROG, cmd.path))
+    if cmd is not root and cmd.path != "help":
+        check_disabled(cmd)
+    if cmd is root:
+        if assoc_list:
+            # Flags but no command: validate against an empty synopsis.
+            validate_and_prepare(Command("", synopsis=""), [], assoc_list)
+        show_top_help(root)
+        return 0
+
+    if cmd.handler is None:
+        show_command_usage(cmd)
+        return 0
+
+    args, assoc = validate_and_prepare(cmd, args, assoc_list)
+    debug("Running command: {}".format(cmd.path), "commands")
+    cmd.handler(cmd, args, assoc)
+    return 0
+
+
+def is_completion_invocation(argv):
+    if os.environ.get("APPCTL_COMPLETION") or os.environ.get("COMP_LINE"):
+        return True
+    words = [a for a in argv if not a.startswith("-") and not a.startswith("@")]
+    return words[:2] == ["cli", "completions"]
+
+
+def main():
+    argv = sys.argv[1:]
+    if is_completion_invocation(argv):
+        LOG_STATE["enabled"] = False
+    log_delimiter()
+    try:
+        code = run(argv)
+    except CLIExit as exc:
+        code = exc.code
+    except KeyboardInterrupt:
+        code = 130
+    sys.stdout.flush()
+    log_entry("Exit code: {}".format(code))
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    main()

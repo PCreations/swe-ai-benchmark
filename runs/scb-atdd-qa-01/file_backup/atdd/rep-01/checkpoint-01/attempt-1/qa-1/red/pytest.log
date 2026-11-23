@@ -1,0 +1,189 @@
+................................FFF....FFFF                              [100%]
+=================================== FAILURES ===================================
+________________ test_daily_multi_trigger_runs_once_per_trigger ________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-az5ag03d/tmp/pytest-of-pierrec/pytest-0/test_daily_multi_trigger_runs_0')
+
+    def test_daily_multi_trigger_runs_once_per_trigger(tmp_path):
+        mount = make_tree(tmp_path / "files", EXAMPLE_FILES)
+        sched = ("version: 1\ntimezone: UTC\njobs:\n"
+                 "  - id: daily-backup\n    source: mount://\n"
+                 "    when:\n      kind: daily\n      at: \"03:30\"\n")
+        # Window 2025-09-10T03:30Z .. 2025-09-12T03:30Z inclusive -> 3 triggers.
+        evs = run(tmp_path, sched, "2025-09-10T03:30:00Z", mount, 48)
+>       assert len(evs) == 1 + 3 * (3 + len(EXAMPLE_FILES))
+E       AssertionError: assert 15 == (1 + (3 * (3 + 11)))
+E        +  where 15 = len([{'event': 'SCHEDULE_PARSED', 'jobs_total': 1, 'timezone': 'UTC'}, {'event': 'JOB_ELIGIBLE', 'job_id': 'daily-backup',...: 'daily-backup', 'path': 'A/B/E.bin'}, {'event': 'FILE_SELECTED', 'job_id': 'daily-backup', 'path': 'A/F/G.bin'}, ...])
+E        +  and   11 = len(['A/B/C/D.py', 'A/B/E.bin', 'A/F/G.bin', 'A/F/H.py', 'A/I.py', 'A/J.bin', ...])
+
+tests/acceptance/test_qa_round1.py:67: AssertionError
+_______________ test_weekly_multi_trigger_runs_once_per_trigger ________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-az5ag03d/tmp/pytest-of-pierrec/pytest-0/test_weekly_multi_trigger_runs0')
+
+    def test_weekly_multi_trigger_runs_once_per_trigger(tmp_path):
+        mount = make_tree(tmp_path / "files", EXAMPLE_FILES)
+        # 2025-09-10 is a Wednesday. Mon/Wed at 03:30 within 7 days:
+        # Wed 09-10 03:30 and Mon 09-15 03:30 (Wed 09-17 03:30 is past the window).
+        sched = ("version: 1\ntimezone: UTC\njobs:\n"
+                 "  - id: weekly-backup\n    source: mount://\n"
+                 "    when:\n      kind: weekly\n      at: \"03:30\"\n"
+                 "      days: [\"Mon\", \"Wed\"]\n")
+        evs = run(tmp_path, sched, "2025-09-10T03:30:00Z", mount, 24 * 6)
+>       assert len(evs) == 1 + 2 * (3 + len(EXAMPLE_FILES))
+E       AssertionError: assert 15 == (1 + (2 * (3 + 11)))
+E        +  where 15 = len([{'event': 'SCHEDULE_PARSED', 'jobs_total': 1, 'timezone': 'UTC'}, {'event': 'JOB_ELIGIBLE', 'job_id': 'weekly-backup'...'weekly-backup', 'path': 'A/B/E.bin'}, {'event': 'FILE_SELECTED', 'job_id': 'weekly-backup', 'path': 'A/F/G.bin'}, ...])
+E        +  and   11 = len(['A/B/C/D.py', 'A/B/E.bin', 'A/F/G.bin', 'A/F/H.py', 'A/I.py', 'A/J.bin', ...])
+
+tests/acceptance/test_qa_round1.py:91: AssertionError
+____________________ test_multi_trigger_in_non_utc_timezone ____________________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-az5ag03d/tmp/pytest-of-pierrec/pytest-0/test_multi_trigger_in_non_utc_0')
+
+    def test_multi_trigger_in_non_utc_timezone(tmp_path):
+        mount = make_tree(tmp_path / "files", ["a.txt"])
+        sched = ("version: 1\ntimezone: America/New_York\njobs:\n"
+                 "  - id: ny\n    source: mount://\n"
+                 "    when:\n      kind: daily\n      at: \"23:00\"\n")
+        # 23:00 EDT == 03:00Z next day. Window 2025-09-10T00:00Z .. +72h, i.e.
+        # 2025-09-09T20:00-04:00 .. 2025-09-12T20:00-04:00.
+        evs = run(tmp_path, sched, "2025-09-10T00:00:00Z", mount, 72)
+        elig = [e["now_local"] for e in evs if e["event"] == "JOB_ELIGIBLE"]
+>       assert elig == ["2025-09-09T23:00:00-04:00", "2025-09-10T23:00:00-04:00",
+                        "2025-09-11T23:00:00-04:00"]
+E       AssertionError: assert ['2025-09-09T23:00:00-04:00'] == ['2025-09-09T...:00:00-04:00']
+E         
+E         Right contains 2 more items, first extra item: '2025-09-10T23:00:00-04:00'
+E         Use -v to get more diff
+
+tests/acceptance/test_qa_round1.py:107: AssertionError
+_____________ test_glob_with_plain_relative_source[case_sensitive] _____________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-az5ag03d/tmp/pytest-of-pierrec/pytest-0/test_glob_with_plain_relative_0')
+name = 'case_sensitive'
+
+    @pytest.mark.parametrize("name", sorted(GLOB_CASES))
+    def test_glob_with_plain_relative_source(tmp_path, name):
+        # Hypothesis for QA's zero-file output: a source given as a plain path
+        # (no `mount://` prefix) must still be resolved under the --mount root,
+        # not against the process working directory.
+        files, patterns, expected = GLOB_CASES[name]
+        mount = make_tree(tmp_path / "mnt", files)
+        evs = run(tmp_path, glob_schedule("data", patterns),
+                  "2025-09-10T03:30:00Z", mount, 0)
+>       check_glob(evs, expected)
+
+tests/acceptance/test_qa_round1.py:179: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+evs = [{'event': 'SCHEDULE_PARSED', 'jobs_total': 1, 'timezone': 'UTC'}, {'event': 'JOB_ELIGIBLE', 'job_id': 'glob-test', 'k...ude_count': 1, 'job_id': 'glob-test'}, {'event': 'JOB_COMPLETED', 'excluded': 0, 'job_id': 'glob-test', 'selected': 0}]
+expected = {'notes.txt': '*.txt', 'report.TXT': None}
+
+    def check_glob(evs, expected):
+        files = [e for e in evs if e["event"] in ("FILE_SELECTED", "FILE_EXCLUDED")]
+>       assert len(evs) == 4 + len(expected)
+E       AssertionError: assert 4 == (4 + 2)
+E        +  where 4 = len([{'event': 'SCHEDULE_PARSED', 'jobs_total': 1, 'timezone': 'UTC'}, {'event': 'JOB_ELIGIBLE', 'job_id': 'glob-test', 'k...ude_count': 1, 'job_id': 'glob-test'}, {'event': 'JOB_COMPLETED', 'excluded': 0, 'job_id': 'glob-test', 'selected': 0}])
+E        +  and   2 = len({'notes.txt': '*.txt', 'report.TXT': None})
+
+tests/acceptance/test_qa_round1.py:151: AssertionError
+____________ test_glob_with_plain_relative_source[character_class] _____________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-az5ag03d/tmp/pytest-of-pierrec/pytest-0/test_glob_with_plain_relative_1')
+name = 'character_class'
+
+    @pytest.mark.parametrize("name", sorted(GLOB_CASES))
+    def test_glob_with_plain_relative_source(tmp_path, name):
+        # Hypothesis for QA's zero-file output: a source given as a plain path
+        # (no `mount://` prefix) must still be resolved under the --mount root,
+        # not against the process working directory.
+        files, patterns, expected = GLOB_CASES[name]
+        mount = make_tree(tmp_path / "mnt", files)
+        evs = run(tmp_path, glob_schedule("data", patterns),
+                  "2025-09-10T03:30:00Z", mount, 0)
+>       check_glob(evs, expected)
+
+tests/acceptance/test_qa_round1.py:179: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+evs = [{'event': 'SCHEDULE_PARSED', 'jobs_total': 1, 'timezone': 'UTC'}, {'event': 'JOB_ELIGIBLE', 'job_id': 'glob-test', 'k...ude_count': 2, 'job_id': 'glob-test'}, {'event': 'JOB_COMPLETED', 'excluded': 0, 'job_id': 'glob-test', 'selected': 0}]
+expected = {'file1.log': 'file[0-9].log', 'file2.log': 'file[0-9].log', 'fileA.log': 'file[!a-z0-9].log', 'fileb.log': None}
+
+    def check_glob(evs, expected):
+        files = [e for e in evs if e["event"] in ("FILE_SELECTED", "FILE_EXCLUDED")]
+>       assert len(evs) == 4 + len(expected)
+E       AssertionError: assert 4 == (4 + 4)
+E        +  where 4 = len([{'event': 'SCHEDULE_PARSED', 'jobs_total': 1, 'timezone': 'UTC'}, {'event': 'JOB_ELIGIBLE', 'job_id': 'glob-test', 'k...ude_count': 2, 'job_id': 'glob-test'}, {'event': 'JOB_COMPLETED', 'excluded': 0, 'job_id': 'glob-test', 'selected': 0}])
+E        +  and   4 = len({'file1.log': 'file[0-9].log', 'file2.log': 'file[0-9].log', 'fileA.log': 'file[!a-z0-9].log', 'fileb.log': None})
+
+tests/acceptance/test_qa_round1.py:151: AssertionError
+________ test_glob_with_plain_relative_source[doublestar_crosses_dirs] _________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-az5ag03d/tmp/pytest-of-pierrec/pytest-0/test_glob_with_plain_relative_2')
+name = 'doublestar_crosses_dirs'
+
+    @pytest.mark.parametrize("name", sorted(GLOB_CASES))
+    def test_glob_with_plain_relative_source(tmp_path, name):
+        # Hypothesis for QA's zero-file output: a source given as a plain path
+        # (no `mount://` prefix) must still be resolved under the --mount root,
+        # not against the process working directory.
+        files, patterns, expected = GLOB_CASES[name]
+        mount = make_tree(tmp_path / "mnt", files)
+        evs = run(tmp_path, glob_schedule("data", patterns),
+                  "2025-09-10T03:30:00Z", mount, 0)
+>       check_glob(evs, expected)
+
+tests/acceptance/test_qa_round1.py:179: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+evs = [{'event': 'SCHEDULE_PARSED', 'jobs_total': 1, 'timezone': 'UTC'}, {'event': 'JOB_ELIGIBLE', 'job_id': 'glob-test', 'k...ude_count': 1, 'job_id': 'glob-test'}, {'event': 'JOB_COMPLETED', 'excluded': 0, 'job_id': 'glob-test', 'selected': 0}]
+expected = {'a.tmp': '**/*.tmp', 'x/b.tmp': '**/*.tmp', 'x/y/c.tmp': '**/*.tmp', 'x/y/keep.txt': None}
+
+    def check_glob(evs, expected):
+        files = [e for e in evs if e["event"] in ("FILE_SELECTED", "FILE_EXCLUDED")]
+>       assert len(evs) == 4 + len(expected)
+E       AssertionError: assert 4 == (4 + 4)
+E        +  where 4 = len([{'event': 'SCHEDULE_PARSED', 'jobs_total': 1, 'timezone': 'UTC'}, {'event': 'JOB_ELIGIBLE', 'job_id': 'glob-test', 'k...ude_count': 1, 'job_id': 'glob-test'}, {'event': 'JOB_COMPLETED', 'excluded': 0, 'job_id': 'glob-test', 'selected': 0}])
+E        +  and   4 = len({'a.tmp': '**/*.tmp', 'x/b.tmp': '**/*.tmp', 'x/y/c.tmp': '**/*.tmp', 'x/y/keep.txt': None})
+
+tests/acceptance/test_qa_round1.py:151: AssertionError
+_____________ test_glob_with_plain_relative_source[question_mark] ______________
+
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-az5ag03d/tmp/pytest-of-pierrec/pytest-0/test_glob_with_plain_relative_3')
+name = 'question_mark'
+
+    @pytest.mark.parametrize("name", sorted(GLOB_CASES))
+    def test_glob_with_plain_relative_source(tmp_path, name):
+        # Hypothesis for QA's zero-file output: a source given as a plain path
+        # (no `mount://` prefix) must still be resolved under the --mount root,
+        # not against the process working directory.
+        files, patterns, expected = GLOB_CASES[name]
+        mount = make_tree(tmp_path / "mnt", files)
+        evs = run(tmp_path, glob_schedule("data", patterns),
+                  "2025-09-10T03:30:00Z", mount, 0)
+>       check_glob(evs, expected)
+
+tests/acceptance/test_qa_round1.py:179: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+evs = [{'event': 'SCHEDULE_PARSED', 'jobs_total': 1, 'timezone': 'UTC'}, {'event': 'JOB_ELIGIBLE', 'job_id': 'glob-test', 'k...ude_count': 1, 'job_id': 'glob-test'}, {'event': 'JOB_COMPLETED', 'excluded': 0, 'job_id': 'glob-test', 'selected': 0}]
+expected = {'a1.txt': 'a?.txt', 'a12.txt': None, 'sub/a3.txt': None}
+
+    def check_glob(evs, expected):
+        files = [e for e in evs if e["event"] in ("FILE_SELECTED", "FILE_EXCLUDED")]
+>       assert len(evs) == 4 + len(expected)
+E       AssertionError: assert 4 == (4 + 3)
+E        +  where 4 = len([{'event': 'SCHEDULE_PARSED', 'jobs_total': 1, 'timezone': 'UTC'}, {'event': 'JOB_ELIGIBLE', 'job_id': 'glob-test', 'k...ude_count': 1, 'job_id': 'glob-test'}, {'event': 'JOB_COMPLETED', 'excluded': 0, 'job_id': 'glob-test', 'selected': 0}])
+E        +  and   3 = len({'a1.txt': 'a?.txt', 'a12.txt': None, 'sub/a3.txt': None})
+
+tests/acceptance/test_qa_round1.py:151: AssertionError
+- generated xml file: /var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-az5ag03d/junit.xml -
+=========================== short test summary info ============================
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-az5ag03d/ws/test_qa_round1.py::test_daily_multi_trigger_runs_once_per_trigger
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-az5ag03d/ws/test_qa_round1.py::test_weekly_multi_trigger_runs_once_per_trigger
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-az5ag03d/ws/test_qa_round1.py::test_multi_trigger_in_non_utc_timezone
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-az5ag03d/ws/test_qa_round1.py::test_glob_with_plain_relative_source[case_sensitive]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-az5ag03d/ws/test_qa_round1.py::test_glob_with_plain_relative_source[character_class]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-az5ag03d/ws/test_qa_round1.py::test_glob_with_plain_relative_source[doublestar_crosses_dirs]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-az5ag03d/ws/test_qa_round1.py::test_glob_with_plain_relative_source[question_mark]
+7 failed, 36 passed in 2.74s

@@ -1,0 +1,1249 @@
+{
+  "agent_explanation": "I've written the acceptance tests for rollback. Against the current, unchanged code the suite gives **28 failed, 167 passed**, the same on two consecutive runs. Every failure is the expected behavioral one.\n\n**Change to an earlier test:** `test_migrations.py::test_migrations_table_records_version` checked that `_migrations` has exactly three columns. The spec adds an `operations` column, so the test now expects `version, description, applied_at, operations`. It fails until that column exists.\n\n**New file `tests/acceptance/test_rollback.py` (28 tests):**\n\n- **Fail because the `rollback` command doesn't exist yet (26):** the tool exits with \"Error: invalid arguments\". These cover:\n  - **Spec examples 1\u20135:** exact event output, schema and data checks.\n  - **Count and version options:** `--to-version 1`.\n  - **Automatic reversal** of each operation type, with checks on what is left in the database:\n    - `add_column`, `create_index` and `add_check_constraint` are removed again.\n    - `add_foreign_key` is dropped and the data is kept.\n    - `drop_column` comes back with its type, NOT NULL and default.\n    - `drop_index` comes back as a unique index.\n    - `drop_check_constraint` and `drop_foreign_key` are re-added and enforced again.\n  - **Ordering:** operations are reversed within a migration, and explicit `rollback_operations` run in the order they are listed.\n  - **Re-applying** a migration with `migrate` after rolling it back.\n  - **Rolling back everything,** after which the next rollback reports \"no migrations to rollback\".\n  - **Error cases:**\n    - \"no migrations to rollback\", on a fresh database and on an empty `_migrations` table.\n    - \"version 10 not found\".\n    - The missing `rollback_operations` messages for `transform_data` and `backfill_data`.\n    - A rollback over several versions that hits an irreversible one changes nothing.\n    - \"rollback failed: table '\u2026' does not exist\", with the whole rollback undone both inside one migration and across migrations.\n- **Fails because `_migrations` has no `operations` column (1):** `test_operations_metadata_stored_with_original_definition`. It checks that the stored JSON array includes `original_definition` for `drop_column`.\n- **Already passes (1):** `test_rollback_does_not_break_migrate_command`, a guard that `migrate` output stays the same.\n\n**Choices I made where the spec is ambiguous:**\n- Explicit `rollback_operations` run in the order listed, not reversed.\n- A rollback that fails partway through rolls back everything, across all the versions involved, not just the one that failed.\n- Rollback events use the same fields as the matching `operation_applied` events.\n\n**Left untested because the spec doesn't define it:**\n- `final_version` once every migration has been rolled back.\n- `--count` larger than the number of applied migrations.\n- The foreign-key-violation and dependent-object errors, which I couldn't trigger cleanly through the public interface.",
+  "production_sha256": "75cf98fc53f1c8f29caff148573cfc3f66ba095435dbf947a96d95efc18e66e9",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 28 (27 failed for a behavioral reason, 1 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 167 (166 passed).\n- test_rollback::test_example1_rollback_last_migration \u2014 failed (behavioral): AssertionError: ('', 'Error: invalid arguments\n- test_rollback::test_example2_rollback_count_two \u2014 failed (behavioral): AssertionError: ('', 'Error: invalid arguments\n- test_rollback::test_example3_rollback_to_version \u2014 failed (behavioral): AssertionError: ('', 'Error: invalid arguments\n- test_rollback::test_rollback_to_version_one_keeps_version_one \u2014 failed (behavioral): AssertionError: ('', 'Error: invalid arguments\n- test_rollback::test_rollback_add_foreign_key_removes_fk_only \u2014 failed (behavioral): AssertionError: ('', 'Error: invalid arguments\n- test_rollback::test_example4_explicit_rollback_operations \u2014 failed (behavioral): AssertionError: ('', 'Error: invalid arguments\n- test_rollback::test_explicit_rollback_operations_executed_in_listed_order \u2014 failed (behavioral): AssertionError: ('', 'Error: invalid arguments\n- test_rollback::test_example5_rollback_data_migration_restores_data \u2014 failed (behavioral): AssertionError: ('', 'Error: invalid arguments\n- test_rollback::test_rollback_add_column_drops_column_keeps_data \u2014 failed (behavioral): AssertionError: ('', 'Error: invalid arguments\n- test_rollback::test_rollback_drop_column_restores_definition \u2014 failed (behavioral): AssertionError: ('', 'Error: invalid arguments\n- test_rollback::test_operations_metadata_stored_with_original_definition \u2014 failed (behavioral): sqlite3.OperationalError: no such column: operations\n- test_rollback::test_rollback_create_index_drops_index \u2014 failed (behavioral): AssertionError: ('', 'Error: invalid arguments\n- test_rollback::test_rollback_drop_index_recreates_unique_index \u2014 failed (behavioral): AssertionError: ('', 'Error: invalid arguments\n- test_rollback::test_rollback_add_check_constraint_drops_it \u2014 failed (behavioral): AssertionError: ('', 'Error: invalid arguments\n- test_rollback::test_rollback_drop_check_constraint_readds_it \u2014 failed (behavioral): AssertionError: ('', 'Error: invalid arguments\n- test_rollback::test_rollback_drop_foreign_key_readds_it \u2014 failed (behavioral): AssertionError: ('', 'Error: invalid arguments\n- test_rollback::test_rollback_operations_reversed_within_migration \u2014 failed (behavioral): AssertionError: ('', 'Error: invalid arguments\n- test_rollback::test_rolled_back_migration_can_be_reapplied \u2014 failed (behavioral): AssertionError: ('', 'Error: invalid arguments\n- test_rollback::test_rollback_all_then_nothing_left \u2014 failed (behavioral): AssertionError: ('', 'Error: invalid arguments\n- test_rollback::test_rollback_no_migrations_applied \u2014 failed (behavioral): AssertionError: Error: invalid arguments\n- test_rollback::test_rollback_fresh_database \u2014 failed (behavioral): AssertionError: Error: invalid arguments\n- test_rollback::test_rollback_to_missing_version \u2014 failed (behavioral): AssertionError: Error: invalid arguments\n- test_rollback::test_missing_rollback_operations_for_transform_data \u2014 failed (behavioral): AssertionError: Error: invalid arguments\n- test_rollback::test_missing_rollback_operations_for_backfill_data \u2014 failed (behavioral): AssertionError: Error: invalid arguments\n- test_rollback::test_multi_rollback_blocked_by_irreversible_changes_nothing \u2014 failed (behavioral): AssertionError: Error: invalid arguments\n- test_rollback::test_rollback_failure_is_atomic_within_migration \u2014 failed (behavioral): AssertionError: Error: invalid arguments\n- test_rollback::test_rollback_failure_in_later_migration_undoes_everything \u2014 failed (behavioral): AssertionError: Error: invalid arguments\n- test_rollback::test_rollback_does_not_break_migrate_command \u2014 passed",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 16.734391250181943,
+    "exit_code": 1,
+    "finished_tests": 195,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_constraints::test_add_foreign_key_event_and_schema",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_add_foreign_key_preserves_data",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_add_foreign_key_is_enforced",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_add_foreign_key_on_delete_cascade_works",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_add_foreign_key_on_delete_set_null",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_add_foreign_key_on_new_tables_example",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_add_composite_foreign_key",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_add_foreign_key_orphan_data_fails_and_rolls_back",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_add_foreign_key_referenced_table_missing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_add_foreign_key_referenced_column_missing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_add_foreign_key_referencing_column_missing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_add_foreign_key_table_missing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_add_foreign_key_column_count_mismatch",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_add_foreign_key_incompatible_types",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_add_foreign_key_invalid_on_delete",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_add_foreign_key_duplicate_name_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_add_foreign_key_preserves_indexes",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_drop_foreign_key_event_and_effect",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_drop_foreign_key_keeps_other_constraints_and_indexes",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_drop_foreign_key_not_exists",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_drop_foreign_key_table_not_exists",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_drop_foreign_key_failure_rolls_back",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_create_index_event_and_schema",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_create_composite_index_column_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_create_index_unique_defaults_to_false",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_create_unique_index_enforces_uniqueness",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_create_unique_index_on_duplicate_data_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_create_index_duplicate_name_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_create_index_duplicate_name_across_tables_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_create_index_duplicate_name_within_migration_rolls_back",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_create_index_table_missing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_create_index_column_missing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_create_index_on_new_table_in_same_migration",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_drop_index_removes_index",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_drop_unique_index_removes_uniqueness",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_drop_index_not_exists",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_drop_index_then_recreate_same_name",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_add_check_constraint_event_and_enforcement",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_add_check_constraint_preserves_data_and_schema",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_add_check_constraint_preserves_foreign_keys",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_add_check_constraint_on_referenced_table_keeps_relationship",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_add_check_constraint_preserves_autoincrement",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_add_check_constraint_violating_data_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_add_check_constraint_duplicate_name_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_add_check_constraint_same_name_different_tables_ok",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_add_check_constraint_table_missing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_add_multiple_check_constraints",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_drop_check_constraint_event_and_effect",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_drop_one_of_several_check_constraints",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_drop_check_constraint_then_readd_same_name",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_drop_check_constraint_not_exists",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_drop_check_constraint_table_not_exists",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_drop_check_constraint_preserves_indexes_and_fks",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_failure_rolls_back_all_checkpoint3_operations",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_checkpoint3_migration_rerun_is_skipped",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_missing_required_field_create_index",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_missing_references_field_add_foreign_key",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints::test_drop_column_still_works_with_constraints",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints_extra::test_circular_foreign_key_dependency_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints_extra::test_self_referencing_foreign_key_allowed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints_extra::test_drop_column_keeps_unrelated_constraints",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints_extra::test_drop_column_removes_constraints_on_that_column",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints_extra::test_data_operation_breaking_foreign_key_rolls_back",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints_extra::test_foreign_key_to_non_unique_column_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_constraints_extra::test_invalid_check_expression_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_data_migrations::test_backfill_example_add_and_backfill_status",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_data_migrations::test_backfill_where_limits_rows",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_data_migrations::test_backfill_without_where_updates_all_rows",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_data_migrations::test_backfill_with_sql_expression",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_data_migrations::test_backfill_existing_values_with_where_on_other_column",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_data_migrations::test_backfill_on_empty_table_succeeds",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_data_migrations::test_error_backfill_missing_column",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_data_migrations::test_error_backfill_missing_table",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_data_migrations::test_error_backfill_invalid_value_expression",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_data_migrations::test_error_backfill_invalid_where",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_data_migrations::test_error_backfill_missing_value_field",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_data_migrations::test_error_backfill_missing_column_field",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_data_migrations::test_transform_example_full_name",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_data_migrations::test_transform_updates_existing_column",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_data_migrations::test_transform_multiple_applied_in_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_data_migrations::test_transform_sequential_same_column",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_data_migrations::test_transform_with_sqlite_functions_and_nulls",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_data_migrations::test_error_transform_target_column_missing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_data_migrations::test_error_transform_missing_table",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_data_migrations::test_error_transform_invalid_expression_rolls_back",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_data_migrations::test_error_transform_expression_unknown_column",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_data_migrations::test_error_transform_unknown_function",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_data_migrations::test_error_transform_missing_transformations",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_data_migrations::test_error_transform_missing_expression",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_data_migrations::test_migrate_column_example_full_pattern",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_data_migrations::test_migrate_column_overwrites_existing_data",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_data_migrations::test_migrate_column_null_without_default_stays_null",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_data_migrations::test_migrate_column_explicit_null_default",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_data_migrations::test_migrate_column_default_value_for_nulls",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_data_migrations::test_error_migrate_column_missing_from_column",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_data_migrations::test_error_migrate_column_missing_to_column",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_data_migrations::test_error_migrate_column_missing_table",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_data_migrations::test_error_migrate_column_missing_fields",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_data_migrations::test_error_migrate_nulls_into_not_null_column_rolls_back",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_data_migrations::test_migrate_into_not_null_column_with_default_value",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_data_migrations::test_failure_after_data_changes_rolls_back_everything",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_data_migrations::test_failed_data_migration_can_be_retried",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_data_migrations::test_data_migration_skipped_when_already_applied",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_create_table_example",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_migrations_table_records_version",
+        "kind": "behavioral",
+        "message": "AssertionError: assert ['version', '... 'applied_at'] == ['version', '... 'operations']\n  \n  Right contains one more item: 'operations'\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_migrations::test_create_table_constraints_enforced",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_add_column_example",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_multiple_operations_in_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_drop_column_preserves_data",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_skip_already_applied",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_skip_checks_version_not_content",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_all_types_and_defaults",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_case_sensitive_names_and_quoting",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_add_column_not_null_with_default",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_existing_db_file_is_used",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_error_migration_file_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_error_invalid_json",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_error_missing_operations",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_error_missing_version",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_error_missing_description",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_error_invalid_version[0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_error_invalid_version[-1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_error_invalid_version[1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_error_invalid_version[1.5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_error_invalid_version[None]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_error_invalid_version[True]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_error_operations_not_list",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_error_unknown_operation_type",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_error_invalid_table_name[1users]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_error_invalid_table_name[user-s]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_error_invalid_table_name[us ers]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_error_invalid_table_name[]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_error_invalid_table_name[users;drop]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_error_invalid_column_name[9col]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_error_invalid_column_name[co-l]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_error_invalid_column_name[c'ol]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_error_invalid_column_name[]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_error_invalid_column_type",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_error_column_missing_name",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_error_multiple_primary_keys",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_error_auto_increment_non_integer",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_error_auto_increment_without_primary_key",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_error_create_existing_table",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_error_add_column_missing_table",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_error_add_existing_column",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_error_drop_column_missing_table",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_error_drop_missing_column",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_error_drop_primary_key_column",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_error_drop_only_column",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_migrations::test_failed_migration_can_be_retried_after_fix",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round1::test_drop_column_with_preexisting_fk_violations_succeeds[inline]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round1::test_drop_column_with_preexisting_fk_violations_succeeds[named_fk]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round1::test_drop_column_with_preexisting_fk_violations_succeeds[unnamed_table_fk]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round1::test_drop_column_preserves_foreign_keys_of_table[inline]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round1::test_drop_column_preserves_foreign_keys_of_table[named_fk]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round1::test_drop_column_preserves_foreign_keys_of_table[unnamed_table_fk]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round1::test_drop_column_on_parent_does_not_cascade_to_children",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round2::test_drop_column_ignores_malformed_foreign_keys[missing_parent_column]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round2::test_drop_column_ignores_malformed_foreign_keys[non_unique_parent_column]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round2::test_drop_referenced_parent_column_then_child_column",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round3::test_drop_column_on_parent_keeps_composite_unique_key_for_children",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round3::test_drop_column_keeps_deferrable_foreign_key_deferred",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round3::test_drop_column_with_view_on_table",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_qa_transform_data_event_format",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_qa_transformations_applied_in_order_event_format",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_qa_migrate_column_default_value_is_sql_expression",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_qa_transform_target_column_not_exists_fails",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_rollback::test_example1_rollback_last_migration",
+        "kind": "behavioral",
+        "message": "AssertionError: ('', 'Error: invalid arguments\n  usage: python migration_tool.py migrate <migration.json> <database.db>\n  ')\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10b633f50>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_rollback::test_example2_rollback_count_two",
+        "kind": "behavioral",
+        "message": "AssertionError: ('', 'Error: invalid arguments\n  usage: python migration_tool.py migrate <migration.json> <database.db>\n  ')\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10b6a96a0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_rollback::test_example3_rollback_to_version",
+        "kind": "behavioral",
+        "message": "AssertionError: ('', 'Error: invalid arguments\n  usage: python migration_tool.py migrate <migration.json> <database.db>\n  ')\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10b6aa7b0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_rollback::test_rollback_to_version_one_keeps_version_one",
+        "kind": "behavioral",
+        "message": "AssertionError: ('', 'Error: invalid arguments\n  usage: python migration_tool.py migrate <migration.json> <database.db>\n  ')\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10b6aae40>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_rollback::test_rollback_add_foreign_key_removes_fk_only",
+        "kind": "behavioral",
+        "message": "AssertionError: ('', 'Error: invalid arguments\n  usage: python migration_tool.py migrate <migration.json> <database.db>\n  ')\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10b6a9730>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_rollback::test_example4_explicit_rollback_operations",
+        "kind": "behavioral",
+        "message": "AssertionError: ('', 'Error: invalid arguments\n  usage: python migration_tool.py migrate <migration.json> <database.db>\n  ')\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10b6aa420>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_rollback::test_explicit_rollback_operations_executed_in_listed_order",
+        "kind": "behavioral",
+        "message": "AssertionError: ('', 'Error: invalid arguments\n  usage: python migration_tool.py migrate <migration.json> <database.db>\n  ')\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10b6a95e0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_rollback::test_example5_rollback_data_migration_restores_data",
+        "kind": "behavioral",
+        "message": "AssertionError: ('', 'Error: invalid arguments\n  usage: python migration_tool.py migrate <migration.json> <database.db>\n  ')\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10b6a8cb0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_rollback::test_rollback_add_column_drops_column_keeps_data",
+        "kind": "behavioral",
+        "message": "AssertionError: ('', 'Error: invalid arguments\n  usage: python migration_tool.py migrate <migration.json> <database.db>\n  ')\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10b6aa3f0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_rollback::test_rollback_drop_column_restores_definition",
+        "kind": "behavioral",
+        "message": "AssertionError: ('', 'Error: invalid arguments\n  usage: python migration_tool.py migrate <migration.json> <database.db>\n  ')\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10a88c260>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_rollback::test_operations_metadata_stored_with_original_definition",
+        "kind": "behavioral",
+        "message": "sqlite3.OperationalError: no such column: operations",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_rollback::test_rollback_create_index_drops_index",
+        "kind": "behavioral",
+        "message": "AssertionError: ('', 'Error: invalid arguments\n  usage: python migration_tool.py migrate <migration.json> <database.db>\n  ')\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10b6c2bd0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_rollback::test_rollback_drop_index_recreates_unique_index",
+        "kind": "behavioral",
+        "message": "AssertionError: ('', 'Error: invalid arguments\n  usage: python migration_tool.py migrate <migration.json> <database.db>\n  ')\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10b6c39b0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_rollback::test_rollback_add_check_constraint_drops_it",
+        "kind": "behavioral",
+        "message": "AssertionError: ('', 'Error: invalid arguments\n  usage: python migration_tool.py migrate <migration.json> <database.db>\n  ')\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10b6c1760>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_rollback::test_rollback_drop_check_constraint_readds_it",
+        "kind": "behavioral",
+        "message": "AssertionError: ('', 'Error: invalid arguments\n  usage: python migration_tool.py migrate <migration.json> <database.db>\n  ')\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10b6c2480>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_rollback::test_rollback_drop_foreign_key_readds_it",
+        "kind": "behavioral",
+        "message": "AssertionError: ('', 'Error: invalid arguments\n  usage: python migration_tool.py migrate <migration.json> <database.db>\n  ')\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10b6c1d00>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_rollback::test_rollback_operations_reversed_within_migration",
+        "kind": "behavioral",
+        "message": "AssertionError: ('', 'Error: invalid arguments\n  usage: python migration_tool.py migrate <migration.json> <database.db>\n  ')\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10b6f1970>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_rollback::test_rolled_back_migration_can_be_reapplied",
+        "kind": "behavioral",
+        "message": "AssertionError: ('', 'Error: invalid arguments\n  usage: python migration_tool.py migrate <migration.json> <database.db>\n  ')\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10b6c1790>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_rollback::test_rollback_all_then_nothing_left",
+        "kind": "behavioral",
+        "message": "AssertionError: ('', 'Error: invalid arguments\n  usage: python migration_tool.py migrate <migration.json> <database.db>\n  ')\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x10b6c1be0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_rollback::test_rollback_no_migrations_applied",
+        "kind": "behavioral",
+        "message": "AssertionError: Error: invalid arguments\n  usage: python migration_tool.py migrate <migration.json> <database.db>\n  \nassert 'no migrations to rollback' in 'error: invalid arguments\\nusage: python migration_tool.py migrate <migration.json> <database.db>\\n'\n +  where 'no migrations to rollback' = <bui",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_rollback::test_rollback_fresh_database",
+        "kind": "behavioral",
+        "message": "AssertionError: Error: invalid arguments\n  usage: python migration_tool.py migrate <migration.json> <database.db>\n  \nassert 'no migrations to rollback' in 'error: invalid arguments\\nusage: python migration_tool.py migrate <migration.json> <database.db>\\n'\n +  where 'no migrations to rollback' = <bui",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_rollback::test_rollback_to_missing_version",
+        "kind": "behavioral",
+        "message": "AssertionError: Error: invalid arguments\n  usage: python migration_tool.py migrate <migration.json> <database.db>\n  \nassert 'version 10 not found' in 'error: invalid arguments\\nusage: python migration_tool.py migrate <migration.json> <database.db>\\n'\n +  where 'version 10 not found' = <built-in meth",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_rollback::test_missing_rollback_operations_for_transform_data",
+        "kind": "behavioral",
+        "message": "AssertionError: Error: invalid arguments\n  usage: python migration_tool.py migrate <migration.json> <database.db>\n  \nassert 'cannot rollback version 2: missing rollback_operations for transform_data' in 'error: invalid arguments\\nusage: python migration_tool.py migrate <migration.json> <database.db>",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_rollback::test_missing_rollback_operations_for_backfill_data",
+        "kind": "behavioral",
+        "message": "AssertionError: Error: invalid arguments\n  usage: python migration_tool.py migrate <migration.json> <database.db>\n  \nassert 'cannot rollback version 3: missing rollback_operations for backfill_data' in 'error: invalid arguments\\nusage: python migration_tool.py migrate <migration.json> <database.db>\\",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_rollback::test_multi_rollback_blocked_by_irreversible_changes_nothing",
+        "kind": "behavioral",
+        "message": "AssertionError: Error: invalid arguments\n  usage: python migration_tool.py migrate <migration.json> <database.db>\n  \nassert 'cannot rollback version 3' in 'error: invalid arguments\\nusage: python migration_tool.py migrate <migration.json> <database.db>\\n'\n +  where 'cannot rollback version 3' = <bui",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_rollback::test_rollback_failure_is_atomic_within_migration",
+        "kind": "behavioral",
+        "message": "AssertionError: Error: invalid arguments\n  usage: python migration_tool.py migrate <migration.json> <database.db>\n  \nassert 'rollback failed' in 'error: invalid arguments\\nusage: python migration_tool.py migrate <migration.json> <database.db>\\n'\n +  where 'rollback failed' = <built-in method lower o",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_rollback::test_rollback_failure_in_later_migration_undoes_everything",
+        "kind": "behavioral",
+        "message": "AssertionError: Error: invalid arguments\n  usage: python migration_tool.py migrate <migration.json> <database.db>\n  \nassert 'rollback failed' in 'error: invalid arguments\\nusage: python migration_tool.py migrate <migration.json> <database.db>\\n'\n +  where 'rollback failed' = <built-in method lower o",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_rollback::test_rollback_does_not_break_migrate_command",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/test_migrations.py",
+      "tests/acceptance/test_rollback.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 166,
+    "existing_tests": 167,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 27,
+    "new_passed": 1,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_rollback::test_example1_rollback_last_migration",
+      "test_rollback::test_example2_rollback_count_two",
+      "test_rollback::test_example3_rollback_to_version",
+      "test_rollback::test_example4_explicit_rollback_operations",
+      "test_rollback::test_example5_rollback_data_migration_restores_data",
+      "test_rollback::test_explicit_rollback_operations_executed_in_listed_order",
+      "test_rollback::test_missing_rollback_operations_for_backfill_data",
+      "test_rollback::test_missing_rollback_operations_for_transform_data",
+      "test_rollback::test_multi_rollback_blocked_by_irreversible_changes_nothing",
+      "test_rollback::test_operations_metadata_stored_with_original_definition",
+      "test_rollback::test_rollback_add_check_constraint_drops_it",
+      "test_rollback::test_rollback_add_column_drops_column_keeps_data",
+      "test_rollback::test_rollback_add_foreign_key_removes_fk_only",
+      "test_rollback::test_rollback_all_then_nothing_left",
+      "test_rollback::test_rollback_create_index_drops_index",
+      "test_rollback::test_rollback_does_not_break_migrate_command",
+      "test_rollback::test_rollback_drop_check_constraint_readds_it",
+      "test_rollback::test_rollback_drop_column_restores_definition",
+      "test_rollback::test_rollback_drop_foreign_key_readds_it",
+      "test_rollback::test_rollback_drop_index_recreates_unique_index",
+      "test_rollback::test_rollback_failure_in_later_migration_undoes_everything",
+      "test_rollback::test_rollback_failure_is_atomic_within_migration",
+      "test_rollback::test_rollback_fresh_database",
+      "test_rollback::test_rollback_no_migrations_applied",
+      "test_rollback::test_rollback_operations_reversed_within_migration",
+      "test_rollback::test_rollback_to_missing_version",
+      "test_rollback::test_rollback_to_version_one_keeps_version_one",
+      "test_rollback::test_rolled_back_migration_can_be_reapplied"
+    ],
+    "new_tests": 28,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

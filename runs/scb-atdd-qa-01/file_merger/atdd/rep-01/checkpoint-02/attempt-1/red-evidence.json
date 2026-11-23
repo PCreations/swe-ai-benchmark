@@ -1,0 +1,701 @@
+{
+  "agent_explanation": "I've written 48 new acceptance tests for this checkpoint. Against the current, unchanged code, 45 fail for the expected reasons and 3 already pass. The full suite gives the same result on two runs: 45 failed, 54 passed. All the earlier tests still pass and I didn't change any of them.\n\n**Files added (all under `tests/acceptance/`)**\n- `test_multiformat.py`: the new tests. They only call `python merge_files.py` through the existing runner.\n- `data/*.parquet` and `data/users_magic.dat`: Parquet test files that are committed to the repo. The test environment has only pytest plus whatever the program declares, so the tests can't count on `pyarrow` to build Parquet files at run time. One file is plain and typed (int, string, float, bool, date), and the others cover codes stored as strings, nulls, UTC timestamps, a nested list, a nested struct, and a 30,000-row file split into 30 row groups. The `.dat` file is a Parquet file with an unclear extension, for testing detection by magic bytes.\n- `data/gen_parquet_fixtures.py`: the script that rebuilds those files. Pytest doesn't collect it. I generated the files using `pyarrow` installed in a temporary folder, not the project venv. `requirements.txt` is unchanged.\n\n**Why the 45 failures happen with today's code**\n- **JSONL / NDJSON** (typed values, nulls, missing keys, blank lines, case-sensitive keys, numeric sort, schema casting, the three `--on-type-error` modes): the program reads these files as CSV, so it either exits with code 1 or prints empty or wrong rows.\n- **TSV** (tab delimiter, no quoting, empty cell \u2192 null literal, extra tab \u2192 exit 5): the file is read as CSV.\n- **Parquet** (typed output, nulls, UTC timestamps, nested data \u2192 exit 6, detection by magic bytes, many row groups at `--memory-limit-mb 64`): Parquet isn't supported at all.\n- **gzip and format detection** (`.csv.gz` / `.jsonl.gz` / `.tsv.gz`, `--compression gzip` / `none`, mismatch \u2192 exit 5, unclear extension \u2192 exit 2, `--input-format` overrides): the new flags make argparse exit with code 2, and gzip input isn't handled.\n- **Mixed sources** (union of columns, stable sort across CSV, JSONL and TSV, composite key, a given schema applied to TSV and Parquet together): fail because those input types aren't read.\n- **Exact exit code 3 for a missing key column**: the program currently exits with 1.\n- **`--schema-strategy`** (authoritative is the default and Parquet's string type beats a CSV column that looks like int; consensus picks the type most files agree on; union gives string for int + text and float for int + float): the flag doesn't exist yet.\n- **Large gzipped JSONL at a 64 MB memory limit**: gzip isn't supported.\n\n**The 3 that already pass, and why:**\n- `test_invalid_input_format_choice_rejected` and `test_invalid_schema_strategy_rejected`: argparse rejects any unknown flag, so these pass even though the flags don't exist yet.\n- `test_jsonl_invalid_json_line_is_error`: it passes only by accident. The CSV reader finds no `id` column and exits with an error.\n\n**Where I had to choose an interpretation of the spec**\n- **Exit 5 for \"literal tab inside a field\"**: a TSV row with more fields than the header triggers it.\n- **gzip mismatch**: a `.gz` file that isn't actually gzip, with automatic detection, also triggers exit 5.\n- **Consensus**: I read it as a majority vote of each file's own inferred type.\n- **Authoritative**: a typed source (Parquet or JSONL) beats a type inferred from CSV.\n\nThe next phase can change these if you read the spec differently.",
+  "production_sha256": "6c75e362df2b1ed26b12f0da3267fdc17050987a11302c66377f67624e591864",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 48 (45 failed for a behavioral reason, 3 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 51 (51 passed).\n- test_multiformat::test_jsonl_basic_typed_values \u2014 failed (behavioral): AssertionError: exit 1\n- test_multiformat::test_ndjson_extension_detected \u2014 failed (behavioral): AssertionError: exit 1\n- test_multiformat::test_jsonl_null_and_missing_keys_emit_null_literal \u2014 failed (behavioral): AssertionError: exit 1\n- test_multiformat::test_jsonl_blank_lines_ignored \u2014 failed (behavioral): AssertionError: exit 1\n- test_multiformat::test_jsonl_keys_case_sensitive \u2014 failed (behavioral): AssertionError: exit 1\n- test_multiformat::test_jsonl_integer_numbers_sort_numerically \u2014 failed (behavioral): AssertionError: exit 1\n- test_multiformat::test_jsonl_nested_value_is_error_6[nested0] \u2014 failed (behavioral): AssertionError: stdout:\n- test_multiformat::test_jsonl_nested_value_is_error_6[nested1] \u2014 failed (behavioral): AssertionError: stdout:\n- test_multiformat::test_jsonl_nested_value_is_error_6[nested2] \u2014 failed (behavioral): AssertionError: stdout:\n- test_multiformat::test_jsonl_with_schema_casts_values \u2014 failed (behavioral): AssertionError: assert [['id', 'labe... ['', '', '']] == [['id', 'labe...'2024-02-01']]\n- test_multiformat::test_jsonl_type_error_keep_string \u2014 failed (behavioral): AssertionError: assert [['id', 'n'], ['', '']] == [['id', 'n'],...], ['2', '7']]\n- test_multiformat::test_jsonl_type_error_coerce_null \u2014 failed (behavioral): AssertionError: assert [['id', 'n'], ['', '']] == [['id', 'n'],...], ['2', '7']]\n- test_multiformat::test_jsonl_type_error_fail \u2014 failed (behavioral): AssertionError: assert 0 != 0\n- test_multiformat::test_jsonl_invalid_json_line_is_error \u2014 passed\n- test_multiformat::test_tsv_basic \u2014 failed (behavioral): AssertionError: exit 1\n- test_multiformat::test_tsv_has_no_quoting \u2014 failed (behavioral): AssertionError: exit 1\n- test_multiformat::test_tsv_empty_cell_is_null \u2014 failed (behavioral): AssertionError: exit 1\n- test_multiformat::test_tsv_extra_tab_in_row_is_error_5 \u2014 failed (behavioral): AssertionError: stdout:\n- test_multiformat::test_parquet_typed_values \u2014 failed (behavioral): AssertionError: exit 1\n- test_multiformat::test_parquet_nulls_emit_null_literal \u2014 failed (behavioral): AssertionError: exit 1\n- test_multiformat::test_parquet_timestamp_rendered_utc \u2014 failed (behavioral): AssertionError: exit 1\n- test_multiformat::test_parquet_nested_is_error_6[nested_list.parquet] \u2014 failed (behavioral): AssertionError: stdout:\n- test_multiformat::test_parquet_nested_is_error_6[nested_struct.parquet] \u2014 failed (behavioral): AssertionError: stdout:\n- test_multiformat::test_parquet_detected_by_magic_bytes_with_ambiguous_extension \u2014 failed (behavioral): AssertionError: exit 1\n- test_multiformat::test_parquet_many_row_groups_low_memory \u2014 failed (behavioral): AssertionError: exit 2\n- test_multiformat::test_gzip_csv_and_jsonl_auto_detected \u2014 failed (behavioral): AssertionError: exit 1\n- test_multiformat::test_gzip_tsv_auto_detected \u2014 failed (behavioral): AssertionError: exit 1\n- test_multiformat::test_forced_tsv_and_gzip_desc \u2014 failed (behavioral): AssertionError: exit 2\n- test_multiformat::test_forced_gzip_on_file_without_gz_suffix \u2014 failed (behavioral): AssertionError: exit 2\n- test_multiformat::test_compression_none_reads_plain_file_with_gz_suffix \u2014 failed (behavioral): AssertionError: exit 2\n- test_multiformat::test_forced_gzip_on_plain_file_is_error_5 \u2014 failed (behavioral): AssertionError: stdout:\n- test_multiformat::test_gz_suffix_with_plain_content_is_error_5 \u2014 failed (behavioral): AssertionError: stdout:id\n- test_multiformat::test_ambiguous_extension_non_parquet_is_error_2 \u2014 failed (behavioral): AssertionError: stdout:id\n- test_multiformat::test_input_format_override_for_unknown_extension \u2014 failed (behavioral): AssertionError: exit 2\n- test_multiformat::test_invalid_input_format_choice_rejected \u2014 passed\n- test_multiformat::test_mixed_csv_jsonl_parquet_union_columns_and_numeric_sort \u2014 failed (behavioral): AssertionError: exit 1\n- test_multiformat::test_mixed_sources_stable_for_equal_keys \u2014 failed (behavioral): AssertionError: assert ['', '', '1', '1', '2'] == ['c1', 'c3', ...', 'c2', 'j2']\n- ... 11 more",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 5.45130320917815,
+    "exit_code": 1,
+    "finished_tests": 99,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_merge::test_stdout_inferred_columns_sorted_lexicographically",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_output_to_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_union_of_headers_alphabetical_and_missing_filled_with_empty",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_null_literal_override_for_missing_columns",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_line_endings_are_lf",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_inferred_int_sorts_numerically",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_inferred_float_sorts_numerically",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_strict_conflicting_types_across_files_fall_back_to_string",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_loose_inference_ignores_empty_values",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_inferred_date_sorts_chronologically",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_desc_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_composite_key_ascending",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_composite_key_desc_applies_to_all_keys",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_stable_sort_for_equal_keys_across_files",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_stable_sort_for_equal_keys_desc",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_nulls_first_ascending",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_nulls_last_descending",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_missing_key_column_values_are_null",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_key_not_in_inferred_schema_is_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_schema_order_extra_ignored_missing_filled",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_key_not_in_schema_is_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_schema_int_sorts_numerically",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_schema_string_sorts_lexicographically",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_timestamp_normalized_to_utc_z",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_timestamp_sorted_by_instant",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_date_stays_iso",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_bool_accepts_1_0_and_sorts_false_before_true",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_on_type_error_default_coerce_null",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_on_type_error_coerce_null_uses_null_literal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_on_type_error_keep_string",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_on_type_error_fail",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_coerced_null_key_sorts_first",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_output_quoting_rfc4180",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_custom_input_quotechar",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_custom_input_escapechar",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_large_input_small_memory_limit_and_temp_cleanup",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_large_input_stability_under_memory_limit",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_merge::test_large_input_desc_stability_under_memory_limit",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_jsonl_basic_typed_values",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:error: key column 'id' not present in resolved schema\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-yhxwgqyw/venv/bin/pyth...sic_typed_values0/a.jsonl'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_ndjson_extension_detected",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:error: key column 'id' not present in resolved schema\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-yhxwgqyw/venv/bin/pyth...ension_detected0/a.ndjson'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_jsonl_null_and_missing_keys_emit_null_literal",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:error: key column 'id' not present in resolved schema\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-yhxwgqyw/venv/bin/pyth...l_and_missing_ke0/a.jsonl'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_jsonl_blank_lines_ignored",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:error: key column 'id' not present in resolved schema\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-yhxwgqyw/venv/bin/pyth...nk_lines_ignored0/a.jsonl'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_jsonl_keys_case_sensitive",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:error: key column 'id' not present in resolved schema\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-yhxwgqyw/venv/bin/pyth...s_case_sensitive0/a.jsonl'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_jsonl_integer_numbers_sort_numerically",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:error: key column 'id' not present in resolved schema\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-yhxwgqyw/venv/bin/pyth...eger_numbers_sor0/a.jsonl'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_jsonl_nested_value_is_error_6[nested0]",
+        "kind": "behavioral",
+        "message": "AssertionError: stdout:\n  stderr:error: key column 'id' not present in resolved schema\n  \nassert 1 == 6\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-yhxwgqyw/venv/bin/pyth...ted_value_is_err0/a.jsonl'], returncode=1, stdout='', stderr=",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_jsonl_nested_value_is_error_6[nested1]",
+        "kind": "behavioral",
+        "message": "AssertionError: stdout:\n  stderr:error: key column 'id' not present in resolved schema\n  \nassert 1 == 6\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-yhxwgqyw/venv/bin/pyth...ted_value_is_err1/a.jsonl'], returncode=1, stdout='', stderr=",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_jsonl_nested_value_is_error_6[nested2]",
+        "kind": "behavioral",
+        "message": "AssertionError: stdout:\n  stderr:error: key column 'id' not present in resolved schema\n  \nassert 1 == 6\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-yhxwgqyw/venv/bin/pyth...ted_value_is_err2/a.jsonl'], returncode=1, stdout='', stderr=",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_jsonl_with_schema_casts_values",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [['id', 'labe... ['', '', '']] == [['id', 'labe...'2024-02-01']]\n  \n  At index 1 diff: ['', '', ''] != ['9', 'nine', '']\n  Right contains one more item: ['10', '5', '2024-02-01']\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_jsonl_type_error_keep_string",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [['id', 'n'], ['', '']] == [['id', 'n'],...], ['2', '7']]\n  \n  At index 1 diff: ['', ''] != ['1', 'oops']\n  Right contains one more item: ['2', '7']\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_jsonl_type_error_coerce_null",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [['id', 'n'], ['', '']] == [['id', 'n'],...], ['2', '7']]\n  \n  At index 1 diff: ['', ''] != ['1', '']\n  Right contains one more item: ['2', '7']\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_jsonl_type_error_fail",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 0 != 0\n +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-yhxwgqyw/venv/bin/pyth...hxwgqyw/tmp/pytest-of-pierrec/pytest-0/test_jsonl_type_error_fail0/a.jsonl'], returncode=0, stdout='id,n\\n', stderr='').returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_jsonl_invalid_json_line_is_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_tsv_basic",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:error: key column 'id' not present in resolved schema\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-yhxwgqyw/venv/bin/pyth...t-0/test_tsv_basic0/a.tsv'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_tsv_has_no_quoting",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:error: key column 'id' not present in resolved schema\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-yhxwgqyw/venv/bin/pyth...tsv_has_no_quoting0/a.tsv'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_tsv_empty_cell_is_null",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:error: key column 'id' not present in resolved schema\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-yhxwgqyw/venv/bin/pyth...empty_cell_is_null0/a.tsv'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_tsv_extra_tab_in_row_is_error_5",
+        "kind": "behavioral",
+        "message": "AssertionError: stdout:\n  stderr:error: key column 'id' not present in resolved schema\n  \nassert 1 == 5\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-yhxwgqyw/venv/bin/pyth...ra_tab_in_row_is_e0/a.tsv'], returncode=1, stdout='', stderr=",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_parquet_typed_values",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Traceback (most recent call last):\n    File \"/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-yhxwgqyw/ws/merge_files.py\", line 497, in <module>\n      sys.exit(main())\n               ^^^^^^\n    File \"/private/var/folders/bs/ddptzpt12jb",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_parquet_nulls_emit_null_literal",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Traceback (most recent call last):\n    File \"/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-yhxwgqyw/ws/merge_files.py\", line 497, in <module>\n      sys.exit(main())\n               ^^^^^^\n    File \"/private/var/folders/bs/ddptzpt12jb",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_parquet_timestamp_rendered_utc",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Traceback (most recent call last):\n    File \"/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-yhxwgqyw/ws/merge_files.py\", line 497, in <module>\n      sys.exit(main())\n               ^^^^^^\n    File \"/private/var/folders/bs/ddptzpt12jb",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_parquet_nested_is_error_6[nested_list.parquet]",
+        "kind": "behavioral",
+        "message": "AssertionError: stdout:\n  stderr:Traceback (most recent call last):\n    File \"/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-yhxwgqyw/ws/merge_files.py\", line 497, in <module>\n      sys.exit(main())\n               ^^^^^^\n    File \"/private/var/folders/bs/ddptzpt12jb2jzw1zl3c",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_parquet_nested_is_error_6[nested_struct.parquet]",
+        "kind": "behavioral",
+        "message": "AssertionError: stdout:\n  stderr:Traceback (most recent call last):\n    File \"/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-yhxwgqyw/ws/merge_files.py\", line 497, in <module>\n      sys.exit(main())\n               ^^^^^^\n    File \"/private/var/folders/bs/ddptzpt12jb2jzw1zl3c",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_parquet_detected_by_magic_bytes_with_ambiguous_extension",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Traceback (most recent call last):\n    File \"/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-yhxwgqyw/ws/merge_files.py\", line 497, in <module>\n      sys.exit(main())\n               ^^^^^^\n    File \"/private/var/folders/bs/ddptzpt12jb",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_parquet_many_row_groups_low_memory",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 2\n  stdout:\n  stderr:usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_gzip_csv_and_jsonl_auto_detected",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Traceback (most recent call last):\n    File \"/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-yhxwgqyw/ws/merge_files.py\", line 497, in <module>\n      sys.exit(main())\n               ^^^^^^\n    File \"/private/var/folders/bs/ddptzpt12jb",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_gzip_tsv_auto_detected",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Traceback (most recent call last):\n    File \"/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-yhxwgqyw/ws/merge_files.py\", line 497, in <module>\n      sys.exit(main())\n               ^^^^^^\n    File \"/private/var/folders/bs/ddptzpt12jb",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_forced_tsv_and_gzip_desc",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 2\n  stdout:\n  stderr:usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_forced_gzip_on_file_without_gz_suffix",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 2\n  stdout:\n  stderr:usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_compression_none_reads_plain_file_with_gz_suffix",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 2\n  stdout:\n  stderr:usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_forced_gzip_on_plain_file_is_error_5",
+        "kind": "behavioral",
+        "message": "AssertionError: stdout:\n  stderr:usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_MB]\n     ",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_gz_suffix_with_plain_content_is_error_5",
+        "kind": "behavioral",
+        "message": "AssertionError: stdout:id\n  1\n  2\n  \n  stderr:\nassert 0 == 5\n +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-yhxwgqyw/venv/bin/pyth...mp/pytest-of-pierrec/pytest-0/test_gz_suffix_with_plain_cont0/a.csv.gz'], returncode=0, stdout='id\\n1\\n2",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_ambiguous_extension_non_parquet_is_error_2",
+        "kind": "behavioral",
+        "message": "AssertionError: stdout:id\n  true\n  \n  stderr:\nassert 0 == 2\n +  where 0 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-yhxwgqyw/venv/bin/pyth...w/tmp/pytest-of-pierrec/pytest-0/test_ambiguous_extension_non_p0/a.txt'], returncode=0, stdout='id\\ntrue\\",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_input_format_override_for_unknown_extension",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 2\n  stdout:\n  stderr:usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_invalid_input_format_choice_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_mixed_csv_jsonl_parquet_union_columns_and_numeric_sort",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Traceback (most recent call last):\n    File \"/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-yhxwgqyw/ws/merge_files.py\", line 497, in <module>\n      sys.exit(main())\n               ^^^^^^\n    File \"/private/var/folders/bs/ddptzpt12jb",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_mixed_sources_stable_for_equal_keys",
+        "kind": "behavioral",
+        "message": "AssertionError: assert ['', '', '1', '1', '2'] == ['c1', 'c3', ...', 'c2', 'j2']\n  \n  At index 0 diff: '' != 'c1'\n  Right contains one more item: 'j2'\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_mixed_composite_key",
+        "kind": "behavioral",
+        "message": "AssertionError: assert ['', 'b', 'a'] == ['c', 'b', 'd', 'a']\n  \n  At index 0 diff: '' != 'c'\n  Right contains one more item: 'a'\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_key_missing_from_resolved_schema_is_error_3",
+        "kind": "behavioral",
+        "message": "AssertionError: stdout:\n  stderr:error: key column 'nope' not present in resolved schema\n  \nassert 1 == 3\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-yhxwgqyw/venv/bin/pyth..._from_resolved0/a.jsonl'], returncode=1, stdout='', stderr=",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_key_missing_from_provided_schema_is_error_3",
+        "kind": "behavioral",
+        "message": "AssertionError: stdout:\n  stderr:error: key column 'other' not present in resolved schema\n  \nassert 1 == 3\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-yhxwgqyw/venv/bin/pyth...g_from_provided0/a.csv'], returncode=1, stdout='', stderr=",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_provided_schema_with_mixed_sources",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Traceback (most recent call last):\n    File \"/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-yhxwgqyw/ws/merge_files.py\", line 497, in <module>\n      sys.exit(main())\n               ^^^^^^\n    File \"/private/var/folders/bs/ddptzpt12jb",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_authoritative_prefers_typed_parquet_string_over_csv_int",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 2\n  stdout:\n  stderr:usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_default_strategy_is_authoritative",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Traceback (most recent call last):\n    File \"/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-yhxwgqyw/ws/merge_files.py\", line 497, in <module>\n      sys.exit(main())\n               ^^^^^^\n    File \"/private/var/folders/bs/ddptzpt12jb",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_consensus_picks_majority_type",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 2\n  stdout:\n  stderr:usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_union_falls_back_to_string_for_int_and_text",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 2\n  stdout:\n  stderr:usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_union_widens_int_and_float_to_float",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 2\n  stdout:\n  stderr:usage: merge_files.py [-h] --output OUTPUT --key KEY [--desc]\n                        [--schema SCHEMA] [--infer {strict,loose}]\n                        [--on-type-error {coerce-null,fail,keep-string}]\n                        [--memory-limit-mb MEMORY_LIMIT_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multiformat::test_invalid_schema_strategy_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multiformat::test_large_gzip_jsonl_low_memory",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Traceback (most recent call last):\n    File \"/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-yhxwgqyw/ws/merge_files.py\", line 497, in <module>\n      sys.exit(main())\n               ^^^^^^\n    File \"/private/var/folders/bs/ddptzpt12jb",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_qa1_bool_nonstandard::test_nonstandard_bool_fails_with_on_type_error_fail[yes]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa1_bool_nonstandard::test_nonstandard_bool_fails_with_on_type_error_fail[no]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa1_bool_nonstandard::test_nonstandard_bool_fails_with_on_type_error_fail[y]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa1_bool_nonstandard::test_nonstandard_bool_fails_with_on_type_error_fail[n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa1_bool_nonstandard::test_nonstandard_bool_fails_with_on_type_error_fail[t]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa1_bool_nonstandard::test_nonstandard_bool_fails_with_on_type_error_fail[f]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa1_bool_nonstandard::test_nonstandard_bool_fails_with_on_type_error_fail[Yes]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa1_bool_nonstandard::test_nonstandard_bool_fails_with_on_type_error_fail[N]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa1_bool_nonstandard::test_nonstandard_bool_coerced_to_null_by_default[yes]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa1_bool_nonstandard::test_nonstandard_bool_coerced_to_null_by_default[n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa1_bool_nonstandard::test_nonstandard_bool_kept_as_string[yes]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa1_bool_nonstandard::test_nonstandard_bool_kept_as_string[n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa1_bool_nonstandard::test_strict_inference_does_not_treat_yes_no_as_bool",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/data/big.parquet",
+      "tests/acceptance/data/codes.parquet",
+      "tests/acceptance/data/gen_parquet_fixtures.py",
+      "tests/acceptance/data/nested_list.parquet",
+      "tests/acceptance/data/nested_struct.parquet",
+      "tests/acceptance/data/nulls.parquet",
+      "tests/acceptance/data/ts.parquet",
+      "tests/acceptance/data/users.parquet",
+      "tests/acceptance/data/users_magic.dat",
+      "tests/acceptance/test_multiformat.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 51,
+    "existing_tests": 51,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 45,
+    "new_passed": 3,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_multiformat::test_ambiguous_extension_non_parquet_is_error_2",
+      "test_multiformat::test_authoritative_prefers_typed_parquet_string_over_csv_int",
+      "test_multiformat::test_compression_none_reads_plain_file_with_gz_suffix",
+      "test_multiformat::test_consensus_picks_majority_type",
+      "test_multiformat::test_default_strategy_is_authoritative",
+      "test_multiformat::test_forced_gzip_on_file_without_gz_suffix",
+      "test_multiformat::test_forced_gzip_on_plain_file_is_error_5",
+      "test_multiformat::test_forced_tsv_and_gzip_desc",
+      "test_multiformat::test_gz_suffix_with_plain_content_is_error_5",
+      "test_multiformat::test_gzip_csv_and_jsonl_auto_detected",
+      "test_multiformat::test_gzip_tsv_auto_detected",
+      "test_multiformat::test_input_format_override_for_unknown_extension",
+      "test_multiformat::test_invalid_input_format_choice_rejected",
+      "test_multiformat::test_invalid_schema_strategy_rejected",
+      "test_multiformat::test_jsonl_basic_typed_values",
+      "test_multiformat::test_jsonl_blank_lines_ignored",
+      "test_multiformat::test_jsonl_integer_numbers_sort_numerically",
+      "test_multiformat::test_jsonl_invalid_json_line_is_error",
+      "test_multiformat::test_jsonl_keys_case_sensitive",
+      "test_multiformat::test_jsonl_nested_value_is_error_6[nested0]",
+      "test_multiformat::test_jsonl_nested_value_is_error_6[nested1]",
+      "test_multiformat::test_jsonl_nested_value_is_error_6[nested2]",
+      "test_multiformat::test_jsonl_null_and_missing_keys_emit_null_literal",
+      "test_multiformat::test_jsonl_type_error_coerce_null",
+      "test_multiformat::test_jsonl_type_error_fail",
+      "test_multiformat::test_jsonl_type_error_keep_string",
+      "test_multiformat::test_jsonl_with_schema_casts_values",
+      "test_multiformat::test_key_missing_from_provided_schema_is_error_3",
+      "test_multiformat::test_key_missing_from_resolved_schema_is_error_3",
+      "test_multiformat::test_large_gzip_jsonl_low_memory",
+      "test_multiformat::test_mixed_composite_key",
+      "test_multiformat::test_mixed_csv_jsonl_parquet_union_columns_and_numeric_sort",
+      "test_multiformat::test_mixed_sources_stable_for_equal_keys",
+      "test_multiformat::test_ndjson_extension_detected",
+      "test_multiformat::test_parquet_detected_by_magic_bytes_with_ambiguous_extension",
+      "test_multiformat::test_parquet_many_row_groups_low_memory",
+      "test_multiformat::test_parquet_nested_is_error_6[nested_list.parquet]",
+      "test_multiformat::test_parquet_nested_is_error_6[nested_struct.parquet]",
+      "test_multiformat::test_parquet_nulls_emit_null_literal",
+      "test_multiformat::test_parquet_timestamp_rendered_utc",
+      "test_multiformat::test_parquet_typed_values",
+      "test_multiformat::test_provided_schema_with_mixed_sources",
+      "test_multiformat::test_tsv_basic",
+      "test_multiformat::test_tsv_empty_cell_is_null",
+      "test_multiformat::test_tsv_extra_tab_in_row_is_error_5",
+      "test_multiformat::test_tsv_has_no_quoting",
+      "test_multiformat::test_union_falls_back_to_string_for_int_and_text",
+      "test_multiformat::test_union_widens_int_and_float_to_float"
+    ],
+    "new_tests": 48,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

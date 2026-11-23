@@ -1,0 +1,1913 @@
+{
+  "agent_explanation": "I've written the Part 4 acceptance tests, but **I couldn't run them**. The sandbox blocks binding a local port (`socket.bind` raises `PermissionError: Operation not permitted`), so the server can't start. All 302 tests collect and compile, but in my run 301 errored and 1 failed on that error, previous checkpoints included. So I can't confirm which new tests fail against the current code for the expected reason. To run them, either set `sandbox.network.allowLocalBinding: true` in your Claude Code settings or run `python -m pytest -q tests/acceptance` yourself.\n\nThe venv on PATH is in a folder the sandbox won't let me read, and pip's SSL check fails through the proxy. So I installed pytest with `uv` into a scratch venv under `$TMPDIR`. That venv is outside the workspace and `requirements.txt` is unchanged.\n\n**New file: `tests/acceptance/test_tools.py`.** Each test uses its own environment name, so tests sharing one server don't affect each other. It covers:\n- **Upload:** the 201 response fields, the SHA-256 hash, and `grammar_len` counted in UTF-8 bytes (the grammar contains `\u00e9`).\n- **Versions:** numbering 1, 2, 3; the list in descending order with `active_version`; activation moving the active flag; versions kept separate per environment, with case-sensitive names; 404 for an unknown environment.\n- **Bad input:** 422 `INVALID_GRAMMAR` for missing required rules, broken syntax or unbalanced brackets, with no version created. 400 `INVALID_INPUT` for a missing, empty or non-string grammar, a grammar over 200,000 bytes, bad `notes`/`activate`, or a body that isn't a JSON object. Also 415 and 413.\n- **Extraction:** `environment_version` is null and there are no tool calls when the environment has no grammar or only inactive versions. With an active grammar, the tests check exact `tool_calls`:\n  - byte offsets after non-ASCII text;\n  - `args_raw` kept exactly, including empty and space-padded values;\n  - several calls per step, in order;\n  - user and environment steps ignored, and malformed calls yielding nothing;\n  - the step content left unchanged.\n- **Spec grammar:** example 1's grammar as written, which uses `letter`, `digit` and `? ... ?`.\n- **Repeatability and re-parsing:** identical results for identical content. Activating a version re-parses existing, in-progress and forked trajectories; uploading without activating changes nothing; other environments are untouched.\n- **Append and fork:** append re-parses the trajectory; a forked child is parsed with the active version.\n- **Search:** the `has_tools`, `tool_name` and `env_version` filters, alone and combined with existing filters, plus `environment_version` and `tool_call_count` on search items.\n\n**Changes to earlier tests:** five tests compared `derived` exactly, which conflicts with the new `derived.tool_calls` and `derived.tool_call_count`. I added `base_derived()` to `helpers.py`, and those tests now compare only `steps`, `final_output_tokens` and `final_cost`. The files are `test_fork.py`, `test_get_totals.py`, `test_qa_cp2_round1.py`, `test_qa_cp2_round3.py` and `test_qa_cp3_round3.py`.\n\n**Expected results against the current code, by reading it rather than running it:**\n- Every new test in `test_tools.py` should fail for the right reason: `/environments/...` returns 404, and responses lack `environment_version` and `tool_calls`.\n- The new filters are ignored today, so the filter tests would get the wrong result sets.\n- None of the new behaviour is already in place.\n- The edited earlier tests should still pass.\n\n**Choices the spec doesn't settle:**\n- `span` covers the whole `TOOL_CALL` match.\n- The version list is newest-first, as in the spec's example.\n- A non-boolean `activate` or a body that isn't a JSON object returns 400.",
+  "production_sha256": "0341a3d026613eb0a7e1be2b1dbaaea474fc32570a627b555dfe91457dca75f4",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 45 (39 failed for a behavioral reason, 1 passed, 5 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 257 (257 passed).\n- test_tools::test_upload_without_activate_returns_metadata \u2014 failed (behavioral): AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'field_path': None, 'message': 'resource not found'}})\n- test_tools::test_upload_activate_true_marks_active \u2014 failed (behavioral): AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'field_path': None, 'message': 'resource not found'}})\n- test_tools::test_versions_increment_and_list \u2014 failed (behavioral): AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'field_path': None, 'message': 'resource not found'}})\n- test_tools::test_list_no_active_version_is_null \u2014 failed (behavioral): AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'field_path': None, 'message': 'resource not found'}})\n- test_tools::test_activation_moves_active_flag \u2014 failed (behavioral): AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'field_path': None, 'message': 'resource not found'}})\n- test_tools::test_versions_are_per_environment_and_case_sensitive \u2014 failed (behavioral): AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'field_path': None, 'message': 'resource not found'}})\n- test_tools::test_list_unknown_environment_404 \u2014 passed\n- test_tools::test_invalid_grammar_422[TOOL_CALL = \"<\", TOOL_NAME, \">\"; TOOL_NAME = \"a\", { \"a\" };] \u2014 failed (behavioral): AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})\n- test_tools::test_invalid_grammar_422[TOOL_CALL = \"<\", TOOL_ARGS, \">\"; TOOL_ARGS = { \"a\" };] \u2014 failed (behavioral): AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})\n- test_tools::test_invalid_grammar_422[TOOL_NAME = \"a\"; TOOL_ARGS = { \"a\" };] \u2014 failed (behavioral): AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})\n- test_tools::test_invalid_grammar_422[tool_call = \"<\", TOOL_NAME, \"|\", TOOL_ARGS, \">\"; TOOL_NAME = \"a\"; TOOL_ARGS = { \"a\" };] \u2014 failed (behavioral): AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})\n- test_tools::test_invalid_grammar_422[TOOL_CALL = \"<call , TOOL_NAME, TOOL_ARGS; TOOL_NAME = \"a\"; TOOL_ARGS = \"b\";] \u2014 failed (behavioral): AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})\n- test_tools::test_invalid_grammar_422[TOOL_CALL = \"<\", TOOL_NAME, \"|\", TOOL_ARGS, \">\" TOOL_NAME = \"a\"; TOOL_ARGS = \"b\"] \u2014 failed (behavioral): AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})\n- test_tools::test_invalid_grammar_422[TOOL_CALL = \"<\", TOOL_NAME, \"|\", TOOL_ARGS, \">\"; TOOL_NAME = { \"a\" ; TOOL_ARGS = \"b\";] \u2014 failed (behavioral): AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})\n- test_tools::test_invalid_grammar_422[this is not a grammar at all] \u2014 failed (behavioral): AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})\n- test_tools::test_invalid_grammar_creates_no_version \u2014 failed (behavioral): AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})\n- test_tools::test_upload_invalid_input_400[missing] \u2014 failed (behavioral): AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})\n- test_tools::test_upload_invalid_input_400[empty] \u2014 failed (behavioral): AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})\n- test_tools::test_upload_invalid_input_400[int] \u2014 failed (behavioral): AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})\n- test_tools::test_upload_invalid_input_400[null] \u2014 failed (behavioral): AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})\n- test_tools::test_upload_invalid_input_400[notes-long] \u2014 failed (behavioral): AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})\n- test_tools::test_upload_invalid_input_400[notes-int] \u2014 failed (behavioral): AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})\n- test_tools::test_upload_invalid_input_400[activate-str] \u2014 failed (behavioral): AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})\n- test_tools::test_upload_invalid_input_400[grammar-too-big] \u2014 failed (behavioral): AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})\n- test_tools::test_upload_notes_max_500_ok \u2014 failed (behavioral): AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'field_path': None, 'message': 'resource not found'}})\n- test_tools::test_upload_body_not_json_object_400 \u2014 failed (behavioral): AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})\n- test_tools::test_upload_unsupported_media_type_415 \u2014 failed (behavioral): AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})\n- test_tools::test_upload_payload_too_large_413 \u2014 failed (behavioral): AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})\n- test_tools::test_trajectory_without_grammar_has_null_version_and_no_tools \u2014 failed (behavioral): KeyError: 'environment_version'\n- test_tools::test_inactive_upload_does_not_parse \u2014 failed (behavioral): AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'field_path': None, 'message': 'resource not found'}})\n- test_tools::test_create_parses_with_active_version \u2014 failed (behavioral): AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'field_path': None, 'message': 'resource not found'}})\n- test_tools::test_non_ascii_inside_args_exact \u2014 failed (behavioral): AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'field_path': None, 'message': 'resource not found'}})\n- test_tools::test_spec_example_grammar \u2014 failed (behavioral): AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'field_path': None, 'message': 'resource not found'}})\n- test_tools::test_parsing_is_reproducible \u2014 failed (behavioral): AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'field_path': None, 'message': 'resource not found'}})\n- test_tools::test_activation_reparses_existing_trajectories \u2014 failed (behavioral): KeyError: 'environment_version'\n- test_tools::test_activation_case_sensitive_environment \u2014 failed (behavioral): AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'field_path': None, 'message': 'resource not found'}})\n- test_tools::test_activation_reparses_in_progress_and_forks \u2014 failed (behavioral): AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'field_path': None, 'message': 'resource not found'}})\n- ... 8 more",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 1.8334125420078635,
+    "exit_code": 1,
+    "finished_tests": 302,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_create::test_create_example",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_ids_unique",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_no_assistant_steps_finals_zero",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_metrics_echo_exact",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_charset_content_type_accepted",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_equal_running_totals_allowed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_example_2_invalid_running_totals",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_decreasing_cost",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[missing_date]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[date_no_z]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[date_offset]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[date_garbage]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[date_future]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[date_number]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[task_empty]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[task_missing]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[task_too_long]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[env_number]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[model_null]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[framework_empty]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[metrics_list]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[metrics_nested]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[metrics_array_val]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[metrics_null_val]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[metrics_too_many]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[metrics_key_empty]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[metrics_key_long]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[traj_empty]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[traj_not_list]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[traj_missing]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[role_bad]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[role_unknown]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[content_empty]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[content_number]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[content_too_long]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[user_tokens_set]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[user_output_set]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[user_cost_set]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[asst_input_null]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[asst_output_null]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[asst_cost_null]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[asst_input_neg]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[asst_output_float]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[asst_output_str]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[asst_output_bool]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[asst_cost_neg]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[asst_cost_str]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_input[step_not_object]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_body_not_object",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_malformed_json",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_unsupported_media_type",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_missing_content_type",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_payload_too_large",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_create::test_invalid_not_stored",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_root_get_has_null_lineage",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_root_search_item_has_lineage_status_rev",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_example_with_append",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_finalized_no_append_example",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_defaults",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_up_to_step_zero",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_explicit_date_and_overrides",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_copies_steps_verbatim",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_parent_unchanged",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_records_current_parent_rev",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_of_in_progress_fork_is_mutable",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_of_fork",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_append_without_prior_assistant_starts_fresh",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_append_equal_totals_allowed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_empty_append_with_finalized",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_append_100_steps_allowed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_from_in_progress_parent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_branch_normalization[  spaced  -spaced]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_branch_normalization[   -None]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_branch_normalization[-None]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_branch_normalization[bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_branch_too_long",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_missing_if_match",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_stale_if_match",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_invalid_fork_point[5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_invalid_fork_point[9999]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_invalid_fork_point[-1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_missing_up_to_step",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_append_validation[append_steps0-append[0].output_tokens]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_append_validation[append_steps1-append[0].cost]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_append_validation[append_steps2-append[3].cost]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_append_validation[append_steps3-append[1].cost]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_append_validation[append_steps4-append[0].content]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_append_validation[append_steps5-append[0].role]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_append_validation[append_steps6-append[0].input_tokens]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_append_too_many",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_finalized_with_append_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_top_level_validation[task-]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_top_level_validation[model-mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_top_level_validation[environment-5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_top_level_validation[framework-None]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_top_level_validation[status-done]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_top_level_validation[metrics-value5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_top_level_validation[date-2025-10-12]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_unsupported_media_type",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_fork_payload_too_large",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_search_parent_id_and_has_parent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_fork::test_search_parent_id_unknown_returns_empty",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_get_totals::test_get_by_id",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_get_totals::test_get_no_assistant",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_get_totals::test_get_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_get_totals::test_get_not_found_garbage_id",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_get_totals::test_totals_example",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_get_totals::test_totals_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_default_status_finalized_rev1",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_create_in_progress",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_create_explicit_finalized",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_create_invalid_status_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_in_progress_create_allows_assistant_only_at_end",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_append_success_example",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_append_multiple_increments_rev",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_append_reflected_in_totals_and_search",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_append_to_trajectory_without_assistant",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_append_running_total_violation_output_tokens",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_append_running_total_violation_vs_existing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_append_cost_violation_within_batch",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_append_step_schema_violation[bad0-steps[1].role]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_append_step_schema_violation[bad1-steps[1].content]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_append_step_schema_violation[bad2-steps[1].output_tokens]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_append_step_schema_violation[bad3-steps[1].output_tokens]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_append_step_schema_violation[bad4-steps[1].input_tokens]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_append_step_schema_violation[bad5-steps[1].cost]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_append_bad_envelope[body0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_append_bad_envelope[body1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_append_bad_envelope[body2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_append_bad_envelope[body3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_append_bad_envelope[body4]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_append_100_steps_ok",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_append_missing_if_match",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_append_wrong_rev[0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_append_wrong_rev[2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_append_wrong_rev[99]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_append_stale_rev_after_mutation",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_append_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_append_to_finalized_default",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_append_unsupported_media_type",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_append_payload_too_large",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_finalize_with_metrics_example",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_finalize_without_body_keeps_metrics",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_finalize_empty_object_keeps_metrics",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_finalize_metrics_replaced_entirely",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_finalize_invalid_metrics[metrics0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_finalize_invalid_metrics[metrics1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_finalize_invalid_metrics[metrics2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_finalize_invalid_metrics[metrics3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_finalize_invalid_metrics[notanobject]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_finalize_metrics_50_entries_ok",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_finalize_requires_assistant_before_end",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_finalize_no_assistant_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_finalize_twice",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_finalize_default_created",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_finalize_missing_if_match",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_finalize_wrong_rev",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_finalize_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_finalize_body_not_json_media_type",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mutable::test_search_status_filter",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp2_round1::test_create_finalized_trajectory_default[system_user_assistant]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp2_round1::test_create_finalized_trajectory_default[user_assistant]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp2_round1::test_create_explicit_finalized[system_user_assistant]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp2_round1::test_create_explicit_finalized[user_assistant]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp2_round1::test_search_status_finalized_only",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp2_round1::test_finalize_metrics_exactly_50_entries[system_user_assistant]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp2_round1::test_finalize_metrics_exactly_50_entries[user_assistant]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp2_round2::test_create_rejects_assistant_only_at_end[only_assistant]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp2_round2::test_create_in_progress_allows_assistant_at_end[only_assistant]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp2_round2::test_finalize_rejects_assistant_at_end[only_assistant]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp2_round3::test_create_finalized_trajectory_default[system_user]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp2_round3::test_create_finalized_trajectory_default[system_user_env]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp2_round3::test_create_finalized_trajectory_default[user_only]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp2_round3::test_create_explicit_finalized[system_user]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp2_round3::test_create_explicit_finalized[system_user_env]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp2_round3::test_create_explicit_finalized[user_only]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp2_round3::test_search_status_finalized_only",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp2_round3::test_finalize_metrics_exactly_50_entries[system_user]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp2_round3::test_finalize_metrics_exactly_50_entries[system_user_env]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp2_round3::test_finalize_metrics_exactly_50_entries[user_only]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round1::test_search_parent_id_invalid_format[not-a-uuid]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round1::test_search_parent_id_invalid_format[123]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round1::test_search_parent_id_invalid_format[00000000-0000-4000-8000-00000000000]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round1::test_search_parent_id_invalid_format[zzzzzzzz-zzzz-4zzz-8zzz-zzzzzzzzzzzz]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round1::test_search_parent_id_valid_format_still_ok",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round1::test_create_finalized_without_assistant_allowed[system_user]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round1::test_create_finalized_without_assistant_allowed[user_env]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round1::test_create_finalized_without_assistant_allowed[user_only]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round1::test_create_in_progress_without_assistant_allowed[system_user]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round1::test_create_in_progress_without_assistant_allowed[user_env]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round1::test_create_in_progress_without_assistant_allowed[user_only]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round1::test_finalize_without_assistant_allowed[system_user]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round1::test_finalize_without_assistant_allowed[user_env]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round1::test_finalize_without_assistant_allowed[user_only]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round3::test_create_finalized_default_status[system_user_assistant]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round3::test_create_finalized_default_status[user_assistant]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round3::test_create_explicit_finalized[system_user_assistant]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round3::test_create_explicit_finalized[user_assistant]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round3::test_search_status_finalized_only",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round3::test_finalize_metrics_exactly_50_entries[system_user_assistant]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round3::test_finalize_metrics_exactly_50_entries[user_assistant]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round3::test_fork_from_finalized_parent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round3::test_fork_metrics_override_parent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round3::test_fork_status_finalized_empty_append[system_user_assistant]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round3::test_fork_status_finalized_empty_append[user_assistant]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_cp3_round3::test_fork_append_finalize_sequence",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_payload_too_large_rejected_from_declared_length",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_server_still_serves_after_payload_too_large",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_create_requires_assistant_before_end[only_assistant]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_create_assistant_before_end_valid_cases[assistant_then_env]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_create_assistant_before_end_valid_cases[two_assistants_last_at_end]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_create_assistant_before_end_valid_cases[no_assistant]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_create_assistant_before_end_valid_cases[user_then_assistant]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_create_assistant_before_end_valid_cases[system_user_assistant]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reports::test_report_example_5",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reports::test_report_none_none",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reports::test_report_rounding",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reports::test_report_rounding_up",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reports::test_report_no_assistant_counts_zero",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reports::test_report_empty",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reports::test_report_group_by_task_sorted",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reports::test_report_group_by_environment",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reports::test_report_window_day_only",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reports::test_report_window_week",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reports::test_report_window_month",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reports::test_report_group_and_window_sort",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reports::test_report_filters",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reports::test_report_invalid_query[group_by=framework]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reports::test_report_invalid_query[group_by=bogus]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reports::test_report_invalid_query[window=year]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reports::test_report_invalid_query[window=Day]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reports::test_report_invalid_query[start=bad]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_reports::test_report_invalid_query[end=2025-01-01]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search::test_search_example_pagination",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search::test_search_empty",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search::test_sort_and_pagination",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search::test_cursor_exact_boundary_null",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search::test_handmade_cursor",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search::test_default_limit_50",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search::test_exact_filters",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search::test_time_range",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search::test_full_text_q",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search::test_q_does_not_match_other_fields",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search::test_invalid_query[limit=0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search::test_invalid_query[limit=101]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search::test_invalid_query[limit=abc]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search::test_invalid_query[limit=-1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search::test_invalid_query[start=2025-01-01]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search::test_invalid_query[start=not-a-date]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search::test_invalid_query[end=2025-01-01T00:00:00+01:00]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search::test_invalid_query[cursor=!!!notbase64!!!]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search::test_invalid_query[cursor=bm90IGpzb24=]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search::test_invalid_query[cursor=eyJvZmZzZXQiOiAtMX0=]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_search::test_limit_bounds_valid",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_startup::test_ready_line",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_startup::test_default_address_with_port",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_tools::test_upload_without_activate_returns_metadata",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'field_path': None, 'message': 'resource not found'}})\nassert 404 == 201\n +  where 404 = <conftest.Resp object at 0x1095faea0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_tools::test_upload_activate_true_marks_active",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'field_path': None, 'message': 'resource not found'}})\nassert 404 == 201\n +  where 404 = <conftest.Resp object at 0x10944a360>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_tools::test_versions_increment_and_list",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'field_path': None, 'message': 'resource not found'}})\nassert 404 == 201\n +  where 404 = <conftest.Resp object at 0x1094485c0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_tools::test_list_no_active_version_is_null",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'field_path': None, 'message': 'resource not found'}})\nassert 404 == 201\n +  where 404 = <conftest.Resp object at 0x109448fb0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_tools::test_activation_moves_active_flag",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'field_path': None, 'message': 'resource not found'}})\nassert 404 == 201\n +  where 404 = <conftest.Resp object at 0x1094499a0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_tools::test_versions_are_per_environment_and_case_sensitive",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'field_path': None, 'message': 'resource not found'}})\nassert 404 == 201\n +  where 404 = <conftest.Resp object at 0x10944a870>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_tools::test_list_unknown_environment_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_tools::test_invalid_grammar_422[TOOL_CALL = \"<\", TOOL_NAME, \">\"; TOOL_NAME = \"a\", { \"a\" };]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_tools::test_invalid_grammar_422[TOOL_CALL = \"<\", TOOL_ARGS, \">\"; TOOL_ARGS = { \"a\" };]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_tools::test_invalid_grammar_422[TOOL_NAME = \"a\"; TOOL_ARGS = { \"a\" };]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_tools::test_invalid_grammar_422[tool_call = \"<\", TOOL_NAME, \"|\", TOOL_ARGS, \">\"; TOOL_NAME = \"a\"; TOOL_ARGS = { \"a\" };]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_tools::test_invalid_grammar_422[TOOL_CALL = \"<call , TOOL_NAME, TOOL_ARGS; TOOL_NAME = \"a\"; TOOL_ARGS = \"b\";]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_tools::test_invalid_grammar_422[TOOL_CALL = \"<\", TOOL_NAME, \"|\", TOOL_ARGS, \">\" TOOL_NAME = \"a\"; TOOL_ARGS = \"b\"]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_tools::test_invalid_grammar_422[TOOL_CALL = \"<\", TOOL_NAME, \"|\", TOOL_ARGS, \">\"; TOOL_NAME = { \"a\" ; TOOL_ARGS = \"b\";]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_tools::test_invalid_grammar_422[this is not a grammar at all]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_tools::test_invalid_grammar_creates_no_version",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_tools::test_upload_invalid_input_400[missing]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_tools::test_upload_invalid_input_400[empty]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_tools::test_upload_invalid_input_400[int]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_tools::test_upload_invalid_input_400[null]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_tools::test_upload_invalid_input_400[notes-long]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_tools::test_upload_invalid_input_400[notes-int]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_tools::test_upload_invalid_input_400[activate-str]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_tools::test_upload_invalid_input_400[grammar-too-big]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_tools::test_upload_notes_max_500_ok",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'field_path': None, 'message': 'resource not found'}})\nassert 404 == 201\n +  where 404 = <conftest.Resp object at 0x1094486e0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_tools::test_upload_body_not_json_object_400",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_tools::test_upload_unsupported_media_type_415",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_tools::test_upload_payload_too_large_413",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'message': 'resource not found', 'field_path': None}})",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_tools::test_trajectory_without_grammar_has_null_version_and_no_tools",
+        "kind": "behavioral",
+        "message": "KeyError: 'environment_version'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_tools::test_inactive_upload_does_not_parse",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'field_path': None, 'message': 'resource not found'}})\nassert 404 == 201\n +  where 404 = <conftest.Resp object at 0x109449400>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_tools::test_create_parses_with_active_version",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'field_path': None, 'message': 'resource not found'}})\nassert 404 == 201\n +  where 404 = <conftest.Resp object at 0x10945c290>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_tools::test_non_ascii_inside_args_exact",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'field_path': None, 'message': 'resource not found'}})\nassert 404 == 201\n +  where 404 = <conftest.Resp object at 0x109413e60>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_tools::test_spec_example_grammar",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'field_path': None, 'message': 'resource not found'}})\nassert 404 == 201\n +  where 404 = <conftest.Resp object at 0x109410890>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_tools::test_parsing_is_reproducible",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'field_path': None, 'message': 'resource not found'}})\nassert 404 == 201\n +  where 404 = <conftest.Resp object at 0x109410fb0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_tools::test_activation_reparses_existing_trajectories",
+        "kind": "behavioral",
+        "message": "KeyError: 'environment_version'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_tools::test_activation_case_sensitive_environment",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'field_path': None, 'message': 'resource not found'}})\nassert 404 == 201\n +  where 404 = <conftest.Resp object at 0x10948cf80>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_tools::test_activation_reparses_in_progress_and_forks",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'field_path': None, 'message': 'resource not found'}})\nassert 404 == 201\n +  where 404 = <conftest.Resp object at 0x10948e060>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_tools::test_append_reparses",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'field_path': None, 'message': 'resource not found'}})\nassert 404 == 201\n +  where 404 = <conftest.Resp object at 0x10948eea0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_tools::test_append_without_grammar_stays_null",
+        "kind": "behavioral",
+        "message": "KeyError: 'environment_version'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_tools::test_fork_parses_child_with_active_version",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'field_path': None, 'message': 'resource not found'}})\nassert 404 == 201\n +  where 404 = <conftest.Resp object at 0x1094425d0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_tools::test_filter_has_tools",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'field_path': None, 'message': 'resource not found'}})\nassert 404 == 201\n +  where 404 = <conftest.Resp object at 0x1094431d0>.status\"",
+        "outcome": "error"
+      },
+      {
+        "id": "test_tools::test_filter_tool_name",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'field_path': None, 'message': 'resource not found'}})\nassert 404 == 201\n +  where 404 = <conftest.Resp object at 0x1094431d0>.status\"",
+        "outcome": "error"
+      },
+      {
+        "id": "test_tools::test_filter_env_version",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'field_path': None, 'message': 'resource not found'}})\nassert 404 == 201\n +  where 404 = <conftest.Resp object at 0x1094431d0>.status\"",
+        "outcome": "error"
+      },
+      {
+        "id": "test_tools::test_filters_combine",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'field_path': None, 'message': 'resource not found'}})\nassert 404 == 201\n +  where 404 = <conftest.Resp object at 0x1094431d0>.status\"",
+        "outcome": "error"
+      },
+      {
+        "id": "test_tools::test_search_items_include_new_fields",
+        "kind": "setup",
+        "message": "failed on setup with \"AssertionError: (404, {'error': {'code': 'NOT_FOUND', 'field_path': None, 'message': 'resource not found'}})\nassert 404 == 201\n +  where 404 = <conftest.Resp object at 0x1094431d0>.status\"",
+        "outcome": "error"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/helpers.py",
+      "tests/acceptance/test_fork.py",
+      "tests/acceptance/test_get_totals.py",
+      "tests/acceptance/test_qa_cp2_round1.py",
+      "tests/acceptance/test_qa_cp2_round3.py",
+      "tests/acceptance/test_qa_cp3_round3.py",
+      "tests/acceptance/test_tools.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 257,
+    "existing_tests": 257,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 39,
+    "new_passed": 1,
+    "new_skipped": 0,
+    "new_structural_or_setup": 5,
+    "new_test_ids": [
+      "test_tools::test_activation_case_sensitive_environment",
+      "test_tools::test_activation_moves_active_flag",
+      "test_tools::test_activation_reparses_existing_trajectories",
+      "test_tools::test_activation_reparses_in_progress_and_forks",
+      "test_tools::test_append_reparses",
+      "test_tools::test_append_without_grammar_stays_null",
+      "test_tools::test_create_parses_with_active_version",
+      "test_tools::test_filter_env_version",
+      "test_tools::test_filter_has_tools",
+      "test_tools::test_filter_tool_name",
+      "test_tools::test_filters_combine",
+      "test_tools::test_fork_parses_child_with_active_version",
+      "test_tools::test_inactive_upload_does_not_parse",
+      "test_tools::test_invalid_grammar_422[TOOL_CALL = \"<\", TOOL_ARGS, \">\"; TOOL_ARGS = { \"a\" };]",
+      "test_tools::test_invalid_grammar_422[TOOL_CALL = \"<\", TOOL_NAME, \">\"; TOOL_NAME = \"a\", { \"a\" };]",
+      "test_tools::test_invalid_grammar_422[TOOL_CALL = \"<\", TOOL_NAME, \"|\", TOOL_ARGS, \">\" TOOL_NAME = \"a\"; TOOL_ARGS = \"b\"]",
+      "test_tools::test_invalid_grammar_422[TOOL_CALL = \"<\", TOOL_NAME, \"|\", TOOL_ARGS, \">\"; TOOL_NAME = { \"a\" ; TOOL_ARGS = \"b\";]",
+      "test_tools::test_invalid_grammar_422[TOOL_CALL = \"<call , TOOL_NAME, TOOL_ARGS; TOOL_NAME = \"a\"; TOOL_ARGS = \"b\";]",
+      "test_tools::test_invalid_grammar_422[TOOL_NAME = \"a\"; TOOL_ARGS = { \"a\" };]",
+      "test_tools::test_invalid_grammar_422[this is not a grammar at all]",
+      "test_tools::test_invalid_grammar_422[tool_call = \"<\", TOOL_NAME, \"|\", TOOL_ARGS, \">\"; TOOL_NAME = \"a\"; TOOL_ARGS = { \"a\" };]",
+      "test_tools::test_invalid_grammar_creates_no_version",
+      "test_tools::test_list_no_active_version_is_null",
+      "test_tools::test_list_unknown_environment_404",
+      "test_tools::test_non_ascii_inside_args_exact",
+      "test_tools::test_parsing_is_reproducible",
+      "test_tools::test_search_items_include_new_fields",
+      "test_tools::test_spec_example_grammar",
+      "test_tools::test_trajectory_without_grammar_has_null_version_and_no_tools",
+      "test_tools::test_upload_activate_true_marks_active",
+      "test_tools::test_upload_body_not_json_object_400",
+      "test_tools::test_upload_invalid_input_400[activate-str]",
+      "test_tools::test_upload_invalid_input_400[empty]",
+      "test_tools::test_upload_invalid_input_400[grammar-too-big]",
+      "test_tools::test_upload_invalid_input_400[int]",
+      "test_tools::test_upload_invalid_input_400[missing]",
+      "test_tools::test_upload_invalid_input_400[notes-int]",
+      "test_tools::test_upload_invalid_input_400[notes-long]",
+      "test_tools::test_upload_invalid_input_400[null]",
+      "test_tools::test_upload_notes_max_500_ok",
+      "test_tools::test_upload_payload_too_large_413",
+      "test_tools::test_upload_unsupported_media_type_415",
+      "test_tools::test_upload_without_activate_returns_metadata",
+      "test_tools::test_versions_are_per_environment_and_case_sensitive",
+      "test_tools::test_versions_increment_and_list"
+    ],
+    "new_tests": 45,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

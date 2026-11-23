@@ -1,0 +1,826 @@
+{
+  "agent_explanation": "I wrote the acceptance tests for this checkpoint, but I couldn't run them. The sandbox blocks local port binding, so the session-scoped server fixture errors with `PermissionError: Operation not permitted` before any test starts. Every test errored, 119 of 119, including the earlier checkpoints' tests. That's the sandbox, not the code. The suite does collect cleanly (119 tests). To run it, allow local binding with `sandbox.network.allowLocalBinding: true` in your settings, or run `python -m pytest -q tests/acceptance` outside the sandbox.\n\n**What I added:** `tests/acceptance/test_schemas.py`, with 76 test cases (some parametrized). I didn't change the earlier tests or `conftest.py`. Coverage:\n- **Schema registry:** creating schemas (version numbers count up per name), listing versions in ascending order, fetching a version, raw YAML/JSON schemas, `415` for an unknown format, `422 schema_invalid` (including `external_ref_not_allowed`), in-document `$ref` that is actually enforced, `413` for an oversized raw schema, and `409` on the 1001st version.\n- **Bindings:** the response matches the spec's example, rebinding replaces the old binding, bindings are per scope, reading a missing binding gives `404`, an unknown schema gives `404`, a missing schema version gives `409`, and binding doesn't create config versions.\n- **Create + validation:** the YAML example from the spec, the exact `validation_failed` body, no version created on failure, `schema_ref` taking precedence without changing the binding, the smallest-path rule for picking the reported error, and the `enum`, `required` and `pattern` rules.\n- **Raw parsing:**\n  - JSON: keys are sorted and numbers normalized (`1.0` becomes `1`); trailing commas and comments are rejected.\n  - Root must be an object.\n  - YAML: basic types; `yes`/`off` stay strings (YAML 1.2); anchors, aliases, custom tags and `<<` give `yaml_feature_not_allowed`; non-string keys and syntax errors are rejected.\n  - TOML: tables and arrays parse; every datetime kind gives `non_json_type`; syntax errors are rejected.\n- **Resolve:** includes `validated_against`; returns `422` when the merged result is invalid even though the stored config is valid; supports a `schema_ref` override.\n- **Validate:** the exact OK body, the spec's failure example, `stored` vs `resolved` modes giving different results, a specific `version`, `schema_not_bound` when no schema applies, and no state change.\n\n**Expected results against the current code** (worked out by reading it, not by running):\n- **Already passing:**\n  - `test_create_without_schema_no_validation` and `test_resolve_without_schema_still_works`: this is Part 1 behaviour.\n  - `test_get_missing_schema_version_404`: passes only because the whole `/v1/schemas` route doesn't exist yet and returns `404 not_found`.\n- **Failing for the expected reason:** everything else.\n  - `/v1/schemas/...` routes return 404.\n  - `:bind` and `:validate` aren't recognised actions, so those requests get a 400 or are treated as a config create.\n  - `/v1/configs/{name}/schema` is read as a version number, so it returns `400 invalid_input`.\n  - `raw_config`, `raw_format` and `schema_ref` are refused as unknown fields (`400 invalid_input`).\n  - Resolve doesn't return `validated_against` yet.\n\n**Where the spec was ambiguous, the tests accept either reading:**\n- The schema list can be a bare list or `{\"versions\": [...]}`, with items as integers or `{\"version\": n}`.\n- A fetched schema can be returned bare or under a `\"schema\"` key.\n- Reading a missing binding can return `not_found` or `schema_not_bound`.\n- Resolve with no schema can return `validated_against` as null or leave it out.\n\n**Choices the next phase has to match:**\n- `:validate` with no schema must return `404 schema_not_bound`.\n- For a missing `required` key, the tests check only the `rule`, not the path.",
+  "production_sha256": "33d10b6b34656b2a725ca136eb45e64890a0438a3d5ed14a814536a2ddbedd9e",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 62 (58 failed for a behavioral reason, 4 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 57 (57 passed).\n- test_schemas::test_create_schema_first_version \u2014 failed (behavioral): AssertionError: <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_create_schema_first_version\"},\"message\":\"route not found\"}}\n- test_schemas::test_schema_versions_increment_per_name \u2014 failed (behavioral): KeyError: 'version'\n- test_schemas::test_list_schema_versions_ascending \u2014 failed (behavioral): AssertionError: <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_list_schema_versions_ascending\"},\"message\":\"route not found\"}}\n- test_schemas::test_get_schema_version_returns_stored_schema \u2014 failed (behavioral): AssertionError: <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_get_schema_version_returns_stored_schema/2\"},\"message\":\"route n\n- test_schemas::test_get_missing_schema_version_404 \u2014 passed\n- test_schemas::test_create_schema_from_raw_yaml \u2014 failed (behavioral): AssertionError: <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_create_schema_from_raw_yaml\"},\"message\":\"route not found\"}}\n- test_schemas::test_create_schema_from_raw_json \u2014 failed (behavioral): AssertionError: <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_create_schema_from_raw_json\"},\"message\":\"route not found\"}}\n- test_schemas::test_create_schema_unsupported_raw_format \u2014 failed (behavioral): AssertionError: <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_create_schema_unsupported_raw_format\"},\"message\":\"route not fou\n- test_schemas::test_create_schema_invalid_definition \u2014 failed (behavioral): AssertionError: <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_create_schema_invalid_definition\"},\"message\":\"route not found\"}\n- test_schemas::test_create_schema_external_ref_rejected \u2014 failed (behavioral): AssertionError: <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_create_schema_external_ref_rejected\"},\"message\":\"route not foun\n- test_schemas::test_create_schema_internal_ref_allowed_and_enforced \u2014 failed (behavioral): AssertionError: <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_create_schema_internal_ref_allowed_and_enforced\"},\"message\":\"ro\n- test_schemas::test_raw_schema_too_large \u2014 passed\n- test_schemas::test_schema_versions_limit_1000 \u2014 failed (behavioral): AssertionError: <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_schema_versions_limit_1000\"},\"message\":\"route not found\"}}\n- test_schemas::test_bind_and_read_binding \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"schema_ref\"]},\"message\":\"unknown fields in body\"}}\n- test_schemas::test_rebind_updates_active_binding \u2014 failed (behavioral): assert 400 == 200\n- test_schemas::test_binding_is_per_scope \u2014 failed (behavioral): assert 400 == 200\n- test_schemas::test_read_binding_missing_404 \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"version\":\"schema\"},\"message\":\"version must be a positive integer\"}}\n- test_schemas::test_bind_missing_schema_404 \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"schema_ref\"]},\"message\":\"unknown fields in body\"}}\n- test_schemas::test_bind_missing_schema_version_409 \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"schema_ref\"]},\"message\":\"unknown fields in body\"}}\n- test_schemas::test_bind_does_not_create_config_versions \u2014 failed (behavioral): assert 400 == 200\n- test_schemas::test_create_with_yaml_and_binding_example \u2014 failed (behavioral): AssertionError: <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_create_with_yaml_and_binding_example_cfg\"},\"message\":\"route not\n- test_schemas::test_create_violating_bound_schema_rejected \u2014 failed (behavioral): AssertionError: <Response 201 b'{\"active\":true,\"name\":\"test_create_violating_bound_schema_rejected\",\"scope\":{\"app\":\"billing\",\"env\":\"prod\"},\"version\":1}\n- test_schemas::test_create_raw_yaml_violation_rejected \u2014 failed (behavioral): AssertionError: <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_create_raw_yaml_violation_rejected_cfg\"},\"message\":\"route not f\n- test_schemas::test_create_without_schema_no_validation \u2014 passed\n- test_schemas::test_create_schema_ref_override_validates \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"schema_ref\"]},\"message\":\"unknown fields in body\"}}\n- test_schemas::test_create_schema_ref_override_takes_precedence_and_keeps_binding \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"schema_ref\"]},\"message\":\"unknown fields in body\"}}\n- test_schemas::test_create_unsupported_raw_format \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":\"unknown fields in body\"}}\n- test_schemas::test_error_ordering_smallest_pointer \u2014 failed (behavioral): AssertionError: <Response 201 b'{\"active\":true,\"name\":\"test_error_ordering_smallest_pointer\",\"scope\":{\"env\":\"prod\"},\"version\":1}\n- test_schemas::test_pattern_rule_reported \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"schema_ref\"]},\"message\":\"unknown fields in body\"}}\n- test_schemas::test_raw_json_config \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":\"unknown fields in body\"}}\n- test_schemas::test_raw_json_trailing_comma_rejected \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":\"unknown fields in body\"}}\n- test_schemas::test_raw_json_comment_rejected \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":\"unknown fields in body\"}}\n- test_schemas::test_raw_non_object_root_rejected[json-[1, 2]] \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":\"unknown fields in body\"}}\n- test_schemas::test_raw_non_object_root_rejected[json-42] \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":\"unknown fields in body\"}}\n- test_schemas::test_raw_non_object_root_rejected[yaml-- a\\n- b\\n] \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":\"unknown fields in body\"}}\n- test_schemas::test_raw_non_object_root_rejected[yaml-just a string\\n] \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":\"unknown fields in body\"}}\n- test_schemas::test_raw_yaml_basic_types \u2014 failed (behavioral): AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":\"unknown fields in body\"}}\n- ... 25 more",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 1.7856715410016477,
+    "exit_code": 1,
+    "finished_tests": 119,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_config_service::test_healthz",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_unknown_route_is_json_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_first_version",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_increments_versions",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_versions_are_per_scope",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_versions_are_per_name",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_scope_key_order_irrelevant",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_idempotent_identical_body",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_different_body_creates_new_version",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_invalid_json",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_validation_errors[body0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_validation_errors[body1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_validation_errors[body2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_validation_errors[body3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_validation_errors[body4]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_validation_errors[body5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_validation_errors[body6]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_validation_errors[body7]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_create_validation_errors[body8]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_body_too_large",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_list_versions",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_get_raw_version",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_get_raw_version_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_get_active",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_get_active_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_list_versions_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_empty_scope_allowed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_activate",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_activate_does_not_mutate_contents",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_new_version_after_activate_becomes_active",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_activate_missing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_rollback",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_rollback_forward_conflict",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_rollback_missing_pair",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_spec_example",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_no_includes",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_specific_version",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_follows_active_after_rollback",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_include_unpinned_uses_current_active",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_include_pinned_version",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_include_order_and_merge_semantics",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_transitive",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_diamond_dedup",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_self_include_pinned_older_version",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_cycle_detected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_self_cycle_unpinned",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_type_conflict",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_type_conflict_scalar_vs_object",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_idempotent",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_resolve_max_depth",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_inherits_active_fills_omitted_includes",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_inherits_active_fills_omitted_config",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_without_inherits_active_includes_not_inherited",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_config_service::test_canonical_json_output",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_resolve_billing_active_after_second_inherits_active",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_resolve_inactive_version_dry_run_inherits_active",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_first_version",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_create_schema_first_version\"},\"message\":\"route not found\"}}\n  '>\nassert 404 == 201\n +  where 404 = <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_create_schema_first_ver",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_schema_versions_increment_per_name",
+        "kind": "behavioral",
+        "message": "KeyError: 'version'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_list_schema_versions_ascending",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_list_schema_versions_ascending\"},\"message\":\"route not found\"}}\n  '>\nassert 404 == 201\n +  where 404 = <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_list_schema_versions",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_get_schema_version_returns_stored_schema",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_get_schema_version_returns_stored_schema/2\"},\"message\":\"route not found\"}}\n  '>\nassert 404 == 200\n +  where 404 = <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_get_sche",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_get_missing_schema_version_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_from_raw_yaml",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_create_schema_from_raw_yaml\"},\"message\":\"route not found\"}}\n  '>\nassert 404 == 201\n +  where 404 = <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_create_schema_from_raw_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_from_raw_json",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_create_schema_from_raw_json\"},\"message\":\"route not found\"}}\n  '>\nassert 404 == 201\n +  where 404 = <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_create_schema_from_raw_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_unsupported_raw_format",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_create_schema_unsupported_raw_format\"},\"message\":\"route not found\"}}\n  '>\nassert 404 == 415\n +  where 404 = <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_create_schema_",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_invalid_definition",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_create_schema_invalid_definition\"},\"message\":\"route not found\"}}\n  '>\nassert 404 == 422\n +  where 404 = <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_create_schema_inva",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_external_ref_rejected",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_create_schema_external_ref_rejected\"},\"message\":\"route not found\"}}\n  '>\nassert 404 == 422\n +  where 404 = <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_create_schema_e",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_internal_ref_allowed_and_enforced",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_create_schema_internal_ref_allowed_and_enforced\"},\"message\":\"route not found\"}}\n  '>\nassert 404 == 201\n +  where 404 = <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_cre",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_schema_too_large",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_schema_versions_limit_1000",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_schema_versions_limit_1000\"},\"message\":\"route not found\"}}\n  '>\nassert 404 == 201\n +  where 404 = <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_schema_versions_limit_10",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_bind_and_read_binding",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"schema_ref\"]},\"message\":\"unknown fields in body\"}}\n  '>\nassert 400 == 200\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"schema_ref\"]},\"message\":\"unknown fields in body\"}}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_rebind_updates_active_binding",
+        "kind": "behavioral",
+        "message": "assert 400 == 200\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"schema_ref\"]},\"message\":\"unknown fields in body\"}}\\n'>.status\n +    where <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"schema_ref\"]},\"message\":\"unknown fields in body\"",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_binding_is_per_scope",
+        "kind": "behavioral",
+        "message": "assert 400 == 200\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"schema_ref\"]},\"message\":\"unknown fields in body\"}}\\n'>.status\n +    where <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"schema_ref\"]},\"message\":\"unknown fields in body\"",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_read_binding_missing_404",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"version\":\"schema\"},\"message\":\"version must be a positive integer\"}}\n  '>\nassert 400 == 404\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"version\":\"schema\"},\"message\":\"version must be a positiv",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_bind_missing_schema_404",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"schema_ref\"]},\"message\":\"unknown fields in body\"}}\n  '>\nassert 400 == 404\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"schema_ref\"]},\"message\":\"unknown fields in body\"}}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_bind_missing_schema_version_409",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"schema_ref\"]},\"message\":\"unknown fields in body\"}}\n  '>\nassert 400 == 409\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"schema_ref\"]},\"message\":\"unknown fields in body\"}}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_bind_does_not_create_config_versions",
+        "kind": "behavioral",
+        "message": "assert 400 == 200\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"schema_ref\"]},\"message\":\"unknown fields in body\"}}\\n'>.status\n +    where <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"schema_ref\"]},\"message\":\"unknown fields in body\"",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_create_with_yaml_and_binding_example",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_create_with_yaml_and_binding_example_cfg\"},\"message\":\"route not found\"}}\n  '>\nassert 404 == 201\n +  where 404 = <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_create_wit",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_create_violating_bound_schema_rejected",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 201 b'{\"active\":true,\"name\":\"test_create_violating_bound_schema_rejected\",\"scope\":{\"app\":\"billing\",\"env\":\"prod\"},\"version\":1}\n  '>\nassert 201 == 422\n +  where 201 = <Response 201 b'{\"active\":true,\"name\":\"test_create_violating_bound_schema_rejected\",\"scope\":{\"app\":\"billing\",",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_create_raw_yaml_violation_rejected",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_create_raw_yaml_violation_rejected_cfg\"},\"message\":\"route not found\"}}\n  '>\nassert 404 == 201\n +  where 404 = <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_create_raw_y",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_create_without_schema_no_validation",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_ref_override_validates",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"schema_ref\"]},\"message\":\"unknown fields in body\"}}\n  '>\nassert 400 == 422\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"schema_ref\"]},\"message\":\"unknown fields in body\"}}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_create_schema_ref_override_takes_precedence_and_keeps_binding",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"schema_ref\"]},\"message\":\"unknown fields in body\"}}\n  '>\nassert 400 == 201\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"schema_ref\"]},\"message\":\"unknown fields in body\"}}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_create_unsupported_raw_format",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":\"unknown fields in body\"}}\n  '>\nassert 400 == 415\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_error_ordering_smallest_pointer",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 201 b'{\"active\":true,\"name\":\"test_error_ordering_smallest_pointer\",\"scope\":{\"env\":\"prod\"},\"version\":1}\n  '>\nassert 201 == 422\n +  where 201 = <Response 201 b'{\"active\":true,\"name\":\"test_error_ordering_smallest_pointer\",\"scope\":{\"env\":\"prod\"},\"version\":1}\\n'>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_pattern_rule_reported",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"schema_ref\"]},\"message\":\"unknown fields in body\"}}\n  '>\nassert 400 == 422\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"schema_ref\"]},\"message\":\"unknown fields in body\"}}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_json_config",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":\"unknown fields in body\"}}\n  '>\nassert 400 == 201\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_json_trailing_comma_rejected",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":\"unknown fields in body\"}}\n  '>\nassert 400 == 422\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_json_comment_rejected",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":\"unknown fields in body\"}}\n  '>\nassert 400 == 422\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_non_object_root_rejected[json-[1, 2]]",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":\"unknown fields in body\"}}\n  '>\nassert 400 == 422\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_non_object_root_rejected[json-42]",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":\"unknown fields in body\"}}\n  '>\nassert 400 == 422\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_non_object_root_rejected[yaml-- a\\n- b\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":\"unknown fields in body\"}}\n  '>\nassert 400 == 422\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_non_object_root_rejected[yaml-just a string\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":\"unknown fields in body\"}}\n  '>\nassert 400 == 422\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_basic_types",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":\"unknown fields in body\"}}\n  '>\nassert 400 == 201\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_12_semantics_yes_is_string",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":\"unknown fields in body\"}}\n  '>\nassert 400 == 201\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_disallowed_features[anchor_alias]",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":\"unknown fields in body\"}}\n  '>\nassert 400 == 422\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_disallowed_features[merge_with_alias]",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":\"unknown fields in body\"}}\n  '>\nassert 400 == 422\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_disallowed_features[custom_tag]",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":\"unknown fields in body\"}}\n  '>\nassert 400 == 422\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_disallowed_features[merge_key]",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":\"unknown fields in body\"}}\n  '>\nassert 400 == 422\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_non_string_key_rejected",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":\"unknown fields in body\"}}\n  '>\nassert 400 == 422\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_yaml_syntax_error_rejected",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":\"unknown fields in body\"}}\n  '>\nassert 400 == 422\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_toml_config",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":\"unknown fields in body\"}}\n  '>\nassert 400 == 201\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_toml_datetime_rejected[offset_dt]",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":\"unknown fields in body\"}}\n  '>\nassert 400 == 422\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_toml_datetime_rejected[local_dt]",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":\"unknown fields in body\"}}\n  '>\nassert 400 == 422\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_toml_datetime_rejected[local_date]",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":\"unknown fields in body\"}}\n  '>\nassert 400 == 422\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_toml_datetime_rejected[local_time]",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":\"unknown fields in body\"}}\n  '>\nassert 400 == 422\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_toml_datetime_rejected[nested]",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":\"unknown fields in body\"}}\n  '>\nassert 400 == 422\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_toml_syntax_error_rejected",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":\"unknown fields in body\"}}\n  '>\nassert 400 == 422\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_raw_config_validated_against_schema_toml",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":\"unknown fields in body\"}}\n  '>\nassert 400 == 422\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"raw_config\",\"raw_format\"]},\"message\":",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_resolve_validated_against",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_resolve_validated_against_cfg\"},\"message\":\"route not found\"}}\n  '>\nassert 404 == 201\n +  where 404 = <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_resolve_validated_aga",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_resolve_without_schema_still_works",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_schemas::test_resolve_fails_when_merged_result_invalid",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 200 b'{\"name\":\"test_resolve_fails_when_merged_result_invalid_app\",\"resolution_graph\":[{\"name\":\"test_resolve_...used\":1}],\"resolved_config\":{\"db\":{\"host\":\"h\",\"pool\":\"8\"}},\"scope\":{\"app\":\"billing\",\"env\":\"prod\"},\"version_used\":1}\n  '>\nassert 200 == 422\n +  where 200 = <Respons",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_resolve_schema_ref_override",
+        "kind": "behavioral",
+        "message": "KeyError: 'validated_against'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_validate_resolved_ok",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_validate_resolved_ok_cfg\"},\"message\":\"route not found\"}}\n  '>\nassert 404 == 201\n +  where 404 = <Response 404 b'{\"error\":{\"code\":\"not_found\",\"details\":{\"path\":\"/v1/schemas/test_validate_resolved_ok_cfg\"}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_validate_failure_example",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"mode\"]},\"message\":\"unknown fields in body\"}}\n  '>\nassert 400 == 422\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"mode\"]},\"message\":\"unknown fields in body\"}}\\n'>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_validate_stored_vs_resolved",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"mode\",\"schema_ref\"]},\"message\":\"unknown fields in body\"}}\n  '>\nassert 400 == 200\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"unknown\":[\"mode\",\"schema_ref\"]},\"message\":\"unknown fie",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_validate_specific_version",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  '>\nassert 400 == 200\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n'>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_validate_no_schema_bound",
+        "kind": "behavioral",
+        "message": "AssertionError: <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\n  '>\nassert 400 == 404\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n'>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schemas::test_validate_does_not_change_state",
+        "kind": "behavioral",
+        "message": "assert (400 == 200)\n +  where 400 = <Response 400 b'{\"error\":{\"code\":\"invalid_input\",\"details\":{\"field\":\"config\"},\"message\":\"config is required\"}}\\n'>.status",
+        "outcome": "failed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/test_schemas.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 57,
+    "existing_tests": 57,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 58,
+    "new_passed": 4,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_schemas::test_bind_and_read_binding",
+      "test_schemas::test_bind_does_not_create_config_versions",
+      "test_schemas::test_bind_missing_schema_404",
+      "test_schemas::test_bind_missing_schema_version_409",
+      "test_schemas::test_binding_is_per_scope",
+      "test_schemas::test_create_raw_yaml_violation_rejected",
+      "test_schemas::test_create_schema_external_ref_rejected",
+      "test_schemas::test_create_schema_first_version",
+      "test_schemas::test_create_schema_from_raw_json",
+      "test_schemas::test_create_schema_from_raw_yaml",
+      "test_schemas::test_create_schema_internal_ref_allowed_and_enforced",
+      "test_schemas::test_create_schema_invalid_definition",
+      "test_schemas::test_create_schema_ref_override_takes_precedence_and_keeps_binding",
+      "test_schemas::test_create_schema_ref_override_validates",
+      "test_schemas::test_create_schema_unsupported_raw_format",
+      "test_schemas::test_create_unsupported_raw_format",
+      "test_schemas::test_create_violating_bound_schema_rejected",
+      "test_schemas::test_create_with_yaml_and_binding_example",
+      "test_schemas::test_create_without_schema_no_validation",
+      "test_schemas::test_error_ordering_smallest_pointer",
+      "test_schemas::test_get_missing_schema_version_404",
+      "test_schemas::test_get_schema_version_returns_stored_schema",
+      "test_schemas::test_list_schema_versions_ascending",
+      "test_schemas::test_pattern_rule_reported",
+      "test_schemas::test_raw_config_validated_against_schema_toml",
+      "test_schemas::test_raw_json_comment_rejected",
+      "test_schemas::test_raw_json_config",
+      "test_schemas::test_raw_json_trailing_comma_rejected",
+      "test_schemas::test_raw_non_object_root_rejected[json-42]",
+      "test_schemas::test_raw_non_object_root_rejected[json-[1, 2]]",
+      "test_schemas::test_raw_non_object_root_rejected[yaml-- a\\n- b\\n]",
+      "test_schemas::test_raw_non_object_root_rejected[yaml-just a string\\n]",
+      "test_schemas::test_raw_schema_too_large",
+      "test_schemas::test_raw_toml_config",
+      "test_schemas::test_raw_toml_datetime_rejected[local_date]",
+      "test_schemas::test_raw_toml_datetime_rejected[local_dt]",
+      "test_schemas::test_raw_toml_datetime_rejected[local_time]",
+      "test_schemas::test_raw_toml_datetime_rejected[nested]",
+      "test_schemas::test_raw_toml_datetime_rejected[offset_dt]",
+      "test_schemas::test_raw_toml_syntax_error_rejected",
+      "test_schemas::test_raw_yaml_12_semantics_yes_is_string",
+      "test_schemas::test_raw_yaml_basic_types",
+      "test_schemas::test_raw_yaml_disallowed_features[anchor_alias]",
+      "test_schemas::test_raw_yaml_disallowed_features[custom_tag]",
+      "test_schemas::test_raw_yaml_disallowed_features[merge_key]",
+      "test_schemas::test_raw_yaml_disallowed_features[merge_with_alias]",
+      "test_schemas::test_raw_yaml_non_string_key_rejected",
+      "test_schemas::test_raw_yaml_syntax_error_rejected",
+      "test_schemas::test_read_binding_missing_404",
+      "test_schemas::test_rebind_updates_active_binding",
+      "test_schemas::test_resolve_fails_when_merged_result_invalid",
+      "test_schemas::test_resolve_schema_ref_override",
+      "test_schemas::test_resolve_validated_against",
+      "test_schemas::test_resolve_without_schema_still_works",
+      "test_schemas::test_schema_versions_increment_per_name",
+      "test_schemas::test_schema_versions_limit_1000",
+      "test_schemas::test_validate_does_not_change_state",
+      "test_schemas::test_validate_failure_example",
+      "test_schemas::test_validate_no_schema_bound",
+      "test_schemas::test_validate_resolved_ok",
+      "test_schemas::test_validate_specific_version",
+      "test_schemas::test_validate_stored_vs_resolved"
+    ],
+    "new_tests": 62,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

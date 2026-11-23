@@ -1,0 +1,200 @@
+"""Command-line interface."""
+import json
+import sys
+
+from . import __version__
+from .errors import CircError, CliUsageError, InternalError
+
+HELP = """\
+usage: circopt [--help] [--version] [--json] <command> [args]
+
+Circuit optimizer toolkit.
+
+Global flags:
+  --help       Show this help and exit
+  --version    Show version and exit
+  --json       Emit exactly one JSON object on stdout
+
+Commands:
+  check <file.circ>   Parse and validate a circuit file
+  eval <file.circ> [--set name=value ...] [--default 0|1] [--allow-extra]
+                   [--radix bin|hex|dec]
+                      Evaluate the circuit (2-valued) and print outputs
+
+Exit codes:
+  0 success, 1 usage error, 2 parse error, 3 validation error,
+  4 internal error, 10 non-equivalence
+"""
+
+COMMANDS = ("check", "eval")
+VALUE_FLAGS = ("--set", "--default", "--radix")
+RADIXES = ("bin", "hex", "dec")
+# flags accepted per command
+COMMAND_FLAGS = {
+    "check": (),
+    "eval": ("--set", "--default", "--allow-extra", "--radix"),
+}
+
+
+def _emit_json(obj):
+    sys.stdout.write(json.dumps(obj, separators=(",", ":")) + "\n")
+
+
+def _sig(name, msb=0, lsb=0):
+    return {"name": name, "msb": msb, "lsb": lsb}
+
+
+def cmd_check(args, opts):
+    from .circ import load_circ
+    if len(args) != 1:
+        raise CliUsageError("check requires exactly one file argument")
+    circ = load_circ(args[0])
+    return {
+        "format": "circ",
+        "inputs": [_sig(n, *circ.ranges[n]) for n in sorted(circ.inputs)],
+        "outputs": [_sig(n, *circ.ranges[n]) for n in sorted(circ.outputs)],
+    }
+
+
+def _format_check_text(res):
+    def fmt(lst):
+        return ", ".join(s["name"] for s in lst) or "(none)"
+    return f"ok: inputs: {fmt(res['inputs'])}; outputs: {fmt(res['outputs'])}"
+
+
+def cmd_eval(args, opts):
+    from .circ import load_circ
+    from .evaluate import evaluate, parse_bit, resolve_inputs
+    from .literals import format_value
+    if len(args) != 1:
+        raise CliUsageError("eval requires exactly one file argument")
+    radix = "bin"
+    for f, v in opts:
+        if f == "--radix":
+            if v not in RADIXES:
+                raise CliUsageError(f"invalid --radix '{v}' (expected bin, hex or dec)")
+            radix = v
+    default = None
+    defaults = [v for f, v in opts if f == "--default"]
+    if defaults:
+        default = parse_bit(defaults[-1], "--default")
+    assignments = []
+    for f, v in opts:
+        if f != "--set":
+            continue
+        name, eq, raw = v.partition("=")
+        if not eq or not name:
+            raise CliUsageError(f"--set expects name=value, got '{v}'")
+        assignments.append((name, raw))
+    allow_extra = any(f == "--allow-extra" for f, _ in opts)
+    circ = load_circ(args[0])
+    values = resolve_inputs(circ, assignments, default, allow_extra)
+    env = evaluate(circ, values)
+    return {
+        "mode": "2val",
+        "radix": radix,
+        "outputs": [{**_sig(n, *circ.ranges[n]),
+                     "value": format_value(env[n], circ.width(n), radix)}
+                    for n in sorted(circ.outputs)],
+    }
+
+
+def _format_eval_text(res):
+    return "\n".join(f"{o['name']}={o['value']}" for o in res["outputs"])
+
+
+HANDLERS = {
+    "check": (cmd_check, _format_check_text),
+    "eval": (cmd_eval, _format_eval_text),
+}
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    json_mode = "--json" in argv
+    if "--help" in argv or "-h" in argv:
+        sys.stdout.write(HELP)
+        return 0
+
+    command = "__cli__"
+    try:
+        flags = []
+        opts = []  # (flag, value-or-None) in order
+        positionals = []
+        pending_error = None
+        i = 0
+        while i < len(argv):
+            a = argv[i]
+            i += 1
+            if a == "--json":
+                continue
+            if a in VALUE_FLAGS:
+                if i >= len(argv):
+                    pending_error = pending_error or CliUsageError(f"{a} requires a value")
+                    flags.append(a)
+                    continue
+                flags.append(a)
+                opts.append((a, argv[i]))
+                i += 1
+            elif a.startswith("--") and "=" in a and a.split("=", 1)[0] in VALUE_FLAGS:
+                f, v = a.split("=", 1)
+                flags.append(f)
+                opts.append((f, v))
+            elif a.startswith("-") and a != "-":
+                flags.append(a)
+                opts.append((a, None))
+            else:
+                positionals.append(a)
+        if positionals and positionals[0] in COMMANDS:
+            command = positionals[0]
+        if pending_error is not None:
+            raise pending_error
+        if "--version" in flags and command == "__cli__":
+            others = [f for f in flags if f != "--version"]
+            if others:
+                raise CliUsageError(f"unknown flag: {others[0]}")
+            if json_mode:
+                _emit_json({"ok": True, "command": "__version__", "version": __version__})
+            else:
+                print(__version__)
+            return 0
+        if not positionals:
+            if flags:
+                raise CliUsageError(f"unknown flag: {flags[0]}")
+            raise CliUsageError("no command given (see --help)")
+        if command == "__cli__":
+            raise CliUsageError(f"unknown command: {positionals[0]}")
+        for f in flags:
+            if f not in COMMAND_FLAGS[command]:
+                raise CliUsageError(f"unknown flag for {command}: {f}")
+        handler, text_fmt = HANDLERS[command]
+        result = handler(positionals[1:], opts)
+        if json_mode:
+            _emit_json({"ok": True, "command": command, **result})
+        else:
+            text = text_fmt(result)
+            if text:
+                print(text)
+        return 0
+    except CircError as e:
+        return _report(e, command, json_mode)
+    except Exception as e:  # pragma: no cover - safety net
+        return _report(InternalError(f"internal error: {type(e).__name__}: {e}"),
+                       command, json_mode)
+
+
+def _report(err, command, json_mode):
+    if json_mode:
+        _emit_json({"ok": False, "command": command, "exit_code": err.exit_code,
+                    "error": err.to_dict()})
+    else:
+        loc = ""
+        if err.file is not None:
+            loc = err.file
+            if err.line is not None:
+                loc += f":{err.line}"
+                if err.col is not None:
+                    loc += f":{err.col}"
+            loc += ": "
+        sys.stderr.write(f"{loc}{err.type_name}: {err.message}\n")
+    return err.exit_code

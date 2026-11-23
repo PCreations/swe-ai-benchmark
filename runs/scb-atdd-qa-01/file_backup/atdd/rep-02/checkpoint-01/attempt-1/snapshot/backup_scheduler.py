@@ -1,0 +1,353 @@
+#!/usr/bin/env python3
+"""Single-run backup scheduler (simulation).
+
+Reads a YAML schedule, determines which jobs are due within a time window,
+simulates running them over a mounted source tree, and emits JSON Lines events
+on stdout.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+from datetime import date, datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+DAY_NAMES = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+
+
+# --------------------------------------------------------------------------- YAML
+
+
+def load_yaml(text: str):
+    try:
+        import yaml  # type: ignore
+    except ImportError:  # pragma: no cover - fallback for minimal environments
+        return _mini_yaml(text)
+    return yaml.safe_load(text)
+
+
+def _strip_comment(line: str) -> str:
+    out, quote = [], None
+    for i, ch in enumerate(line):
+        if quote:
+            if ch == quote:
+                quote = None
+        elif ch in "\"'":
+            quote = ch
+        elif ch == "#" and (i == 0 or line[i - 1] in " \t"):
+            break
+        out.append(ch)
+    return "".join(out).rstrip()
+
+
+def _scalar(tok: str):
+    tok = tok.strip()
+    if tok == "":
+        return None
+    if tok[0] in "\"'" and tok[-1] == tok[0] and len(tok) >= 2:
+        return tok[1:-1]
+    if tok.startswith("[") or tok.startswith("{"):
+        parts = _split_flow(tok[1:-1])
+        if tok.startswith("["):
+            return [_scalar(p) for p in parts]
+        out = {}
+        for p in parts:
+            kv = _split_kv(p)
+            if kv is None:
+                raise ValueError(f"cannot parse flow mapping entry: {p!r}")
+            out[kv[0]] = _scalar(kv[1])
+        return out
+    low = tok.lower()
+    if low in ("true", "yes", "on"):
+        return True
+    if low in ("false", "no", "off"):
+        return False
+    if low in ("null", "~"):
+        return None
+    if re.fullmatch(r"-?\d+", tok):
+        return int(tok)
+    return tok
+
+
+def _split_flow(inner: str):
+    """Split a flow collection body on top-level commas."""
+    if not inner.strip():
+        return []
+    items, cur, quote, depth = [], [], None, 0
+    for ch in inner:
+        if quote:
+            if ch == quote:
+                quote = None
+        elif ch in "\"'":
+            quote = ch
+        elif ch in "[{":
+            depth += 1
+        elif ch in "]}":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            items.append("".join(cur).strip())
+            cur = []
+            continue
+        cur.append(ch)
+    items.append("".join(cur).strip())
+    return [i for i in items if i]
+
+
+def _split_kv(s: str):
+    m = re.match(r"""^("[^"]*"|'[^']*'|[^:]+?):(\s+(.*)|$)""", s)
+    if not m:
+        return None
+    return _scalar(m.group(1)), (m.group(3) or "")
+
+
+def _mini_yaml(text: str):
+    lines = []
+    for raw in text.splitlines():
+        line = _strip_comment(raw)
+        if line.strip():
+            lines.append((len(line) - len(line.lstrip(" ")), line.strip()))
+    pos = 0
+
+    def parse_block(indent):
+        nonlocal pos
+        if pos >= len(lines):
+            return None
+        if lines[pos][1].startswith("- ") or lines[pos][1] == "-":
+            result = []
+            while pos < len(lines) and lines[pos][0] == indent and (
+                lines[pos][1].startswith("- ") or lines[pos][1] == "-"
+            ):
+                rest = lines[pos][1][1:].strip()
+                if not rest:
+                    pos += 1
+                    result.append(parse_block(lines[pos][0]) if pos < len(lines) and lines[pos][0] > indent else None)
+                elif _split_kv(rest) and not rest.startswith(("[", '"', "'")):
+                    # mapping starting on the dash line
+                    lines[pos] = (indent + 2, rest)
+                    result.append(parse_block(indent + 2))
+                else:
+                    pos += 1
+                    result.append(_scalar(rest))
+            return result
+        result = {}
+        while pos < len(lines) and lines[pos][0] == indent:
+            kv = _split_kv(lines[pos][1])
+            if kv is None:
+                raise ValueError(f"cannot parse line: {lines[pos][1]}")
+            key, val = kv
+            pos += 1
+            if val.strip() == "":
+                if pos < len(lines) and (lines[pos][0] > indent or (
+                    lines[pos][0] == indent and lines[pos][1].startswith("-"))):
+                    result[key] = parse_block(lines[pos][0])
+                else:
+                    result[key] = None
+            else:
+                result[key] = _scalar(val)
+        return result
+
+    return parse_block(lines[0][0]) if lines else None
+
+
+# --------------------------------------------------------------------------- glob
+
+
+def glob_to_regex(pattern: str) -> re.Pattern:
+    i, n, out = 0, len(pattern), []
+    while i < n:
+        c = pattern[i]
+        if c == "*":
+            if i + 1 < n and pattern[i + 1] == "*":
+                j = i + 2
+                at_seg_start = i == 0 or pattern[i - 1] == "/"
+                if at_seg_start and j < n and pattern[j] == "/":
+                    out.append("(?:.*/)?")
+                    i = j + 1
+                else:
+                    out.append(".*")
+                    i = j
+                continue
+            out.append("[^/]*")
+        elif c == "?":
+            out.append("[^/]")
+        elif c == "[":
+            j = i + 1
+            if j < n and pattern[j] in "!^":
+                j += 1
+            if j < n and pattern[j] == "]":
+                j += 1
+            while j < n and pattern[j] != "]":
+                j += 1
+            if j >= n:
+                out.append(re.escape(c))
+            else:
+                body = pattern[i + 1 : j]
+                neg = body[:1] in ("!", "^")
+                if neg:
+                    body = body[1:]
+                body = body.replace("\\", "\\\\")
+                out.append("[" + ("^" if neg else "") + body + "]")
+                i = j
+        else:
+            out.append(re.escape(c))
+        i += 1
+    return re.compile("".join(out), re.DOTALL)
+
+
+# --------------------------------------------------------------------------- time
+
+
+def fmt_local(dt: datetime) -> str:
+    s = dt.isoformat(timespec="seconds")
+    if s.endswith("+00:00"):
+        s = s[:-6] + "Z"
+    return s
+
+
+def parse_now(value: str, tz: ZoneInfo) -> datetime:
+    v = value.strip()
+    if v.endswith(("Z", "z")):
+        v = v[:-1] + "+00:00"
+    dt = datetime.fromisoformat(v)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=tz)
+    return dt.astimezone(timezone.utc).replace(second=0, microsecond=0)
+
+
+def parse_hhmm(value) -> time:
+    if isinstance(value, int):  # YAML 1.1 sexagesimal e.g. 03:30 unquoted
+        return time(value // 60, value % 60)
+    m = re.fullmatch(r"\s*(\d{1,2}):(\d{2})\s*", str(value))
+    if not m:
+        raise ValueError(f"invalid time: {value!r}")
+    return time(int(m.group(1)), int(m.group(2)))
+
+
+def local_to_utc(d: date, t: time, tz: ZoneInfo) -> datetime:
+    return datetime.combine(d, t).replace(tzinfo=tz).astimezone(timezone.utc)
+
+
+def triggers(job: dict, tz: ZoneInfo, start: datetime, end: datetime):
+    """Return sorted UTC trigger datetimes of job within [start, end]."""
+    when = job.get("when") or {}
+    kind = str(when.get("kind", "")).lower()
+    at = when.get("at")
+    found = []
+    if kind == "once":
+        if isinstance(at, datetime):
+            dt = at
+        elif isinstance(at, date):
+            dt = datetime.combine(at, time())
+        else:
+            s = str(at).strip()
+            if s.endswith(("Z", "z")):
+                s = s[:-1] + "+00:00"
+            dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=tz)
+        dt = dt.astimezone(timezone.utc).replace(second=0, microsecond=0)
+        if start <= dt <= end:
+            found.append(dt)
+        return found
+    t = parse_hhmm(at)
+    days = None
+    if kind == "weekly":
+        days = {str(d).strip().lower()[:3] for d in (when.get("days") or [])}
+    elif kind != "daily":
+        raise ValueError(f"unknown kind: {kind!r}")
+    d = start.astimezone(tz).date() - timedelta(days=1)
+    last = end.astimezone(tz).date() + timedelta(days=1)
+    while d <= last:
+        if days is None or DAY_NAMES[d.weekday()] in days:
+            dt = local_to_utc(d, t, tz)
+            if start <= dt <= end:
+                found.append(dt)
+        d += timedelta(days=1)
+    return sorted(set(found))
+
+
+# --------------------------------------------------------------------------- files
+
+
+def resolve_source(source: str, mount: str) -> str:
+    source = str(source or "mount://")
+    if source.startswith("mount://"):
+        rel = source[len("mount://") :].strip("/")
+    else:
+        rel = source.strip("/")
+    return os.path.join(mount, rel) if rel else mount
+
+
+def list_files(root: str):
+    paths = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        for fn in filenames:
+            full = os.path.join(dirpath, fn)
+            rel = os.path.relpath(full, root).replace(os.sep, "/")
+            paths.append(rel)
+    return sorted(paths)
+
+
+# --------------------------------------------------------------------------- main
+
+
+def emit(obj: dict) -> None:
+    sys.stdout.write(json.dumps(obj, separators=(",", ":"), ensure_ascii=False) + "\n")
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="Backup scheduler (simulation)")
+    ap.add_argument("--schedule", required=True)
+    ap.add_argument("--now", required=True)
+    ap.add_argument("--duration", type=float, default=24.0)
+    ap.add_argument("--mount", default=".")
+    args = ap.parse_args(argv)
+
+    with open(args.schedule, "r", encoding="utf-8") as fh:
+        data = load_yaml(fh.read()) or {}
+    tz_name = data.get("timezone") or "UTC"
+    tz = ZoneInfo(str(tz_name))
+    jobs = data.get("jobs") or []
+
+    start = parse_now(args.now, tz)
+    end = start + timedelta(hours=args.duration)
+
+    emit({"event": "SCHEDULE_PARSED", "timezone": tz_name, "jobs_total": len(jobs)})
+
+    due = []
+    for job in jobs:
+        if job.get("enabled", True) is False:
+            continue
+        occ = triggers(job, tz, start, end)
+        if occ:
+            due.append((str(job.get("id")), occ[0], job))
+    due.sort(key=lambda x: x[0])
+
+    for job_id, trig, job in due:
+        excludes = [str(p) for p in (job.get("exclude") or [])]
+        compiled = [(p, glob_to_regex(p)) for p in excludes]
+        emit({
+            "event": "JOB_ELIGIBLE",
+            "job_id": job_id,
+            "kind": str((job.get("when") or {}).get("kind")),
+            "now_local": fmt_local(trig.astimezone(tz)),
+        })
+        emit({"event": "JOB_STARTED", "job_id": job_id, "exclude_count": len(excludes)})
+        selected = excluded = 0
+        for path in list_files(resolve_source(job.get("source"), args.mount)):
+            match = next((p for p, rx in compiled if rx.fullmatch(path)), None)
+            if match is None:
+                selected += 1
+                emit({"event": "FILE_SELECTED", "job_id": job_id, "path": path})
+            else:
+                excluded += 1
+                emit({"event": "FILE_EXCLUDED", "job_id": job_id, "path": path, "pattern": match})
+        emit({"event": "JOB_COMPLETED", "job_id": job_id, "selected": selected, "excluded": excluded})
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

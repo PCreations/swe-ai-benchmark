@@ -1,0 +1,165 @@
+...................F......FFFFFF                                         [100%]
+=================================== FAILURES ===================================
+_______________________________ test_type_detail _______________________________
+
+server = <conftest.Client object at 0x106fa2840>
+
+    def test_type_detail(server):
+        _load_region(server)
+        status, body = server.get(f"/v1/market/{FORGE}/{PLEX}")
+        assert status == 200, body
+        assert body["name"] == "PLEX"
+        assert body["buy"] == approx(4_000_000.0)
+        assert body["sell"] == approx(5_000_000.0)
+        # sells 400 units -> 20 units: 10@5e6 + 10@6e6
+        assert body["sell_5pct"] == approx(5_500_000.0)
+        # buys 500 units -> 25 units: 20@4e6 + 5@3e6
+        assert body["buy_5pct"] == approx(3_800_000.0)
+        assert body["buy_orders"] == 3
+        assert body["sell_orders"] == 3
+        assert body["buy_threshold"] == approx(400_000.0)
+        assert body["sell_threshold"] == approx(50_000_000.0)
+        assert body["buy_volume"] == 500
+        assert body["sell_volume"] == 400
+        # total_value is reported in billions (QA round 1: "domain vargur")
+>       assert body["total_value"] == approx(5_500_000.0 * 400 / 1e9)
+E       assert 2200000000.0 == 2.2 ± 2.2e-06
+E         
+E         comparison failed
+E         Obtained: 2200000000.0
+E         Expected: 2.2 ± 2.2e-06
+
+tests/acceptance/test_market_tools.py:310: AssertionError
+_________ test_region_overview_excludes_outliers_vs_region_best_prices _________
+
+server = <conftest.Client object at 0x106fa1d60>
+
+    def test_region_overview_excludes_outliers_vs_region_best_prices(server):
+        _load(server, _region_book())
+        status, body = server.get(f"/v1/market/{FORGE}")
+        assert status == 200, body
+>       assert body["sell_orders"] == 3
+E       assert 4 == 3
+
+tests/acceptance/test_qa_round1.py:50: AssertionError
+___________ test_region_hubs_exclude_outliers_vs_region_best_prices ____________
+
+server = <conftest.Client object at 0x106fb7f20>
+
+    def test_region_hubs_exclude_outliers_vs_region_best_prices(server):
+        _load(server, _region_book())
+        status, body = server.get(f"/v1/market/{FORGE}", params={"hubs": 2})
+        assert status == 200, body
+        hubs = body["hubs"]
+        assert [h["station"] for h in hubs] == [
+            "Jita IV - Moon 4 - Caldari Navy Assembly Plant", STRUCTURE_NAME]
+>       assert [h["orders"] for h in hubs] == [2, 1]
+E       assert [3, 1] == [2, 1]
+E         
+E         At index 0 diff: 3 != 2
+E         Use -v to get more diff
+
+tests/acceptance/test_qa_round1.py:66: AssertionError
+_________________ test_region_type_ids_counts_exclude_outliers _________________
+
+server = <conftest.Client object at 0x106fba870>
+
+    def test_region_type_ids_counts_exclude_outliers(server):
+        _load(server, _region_book())
+        status, body = server.get(f"/v1/market/{FORGE}", params={"type_ids": str(PLEX)})
+        assert status == 200, body
+        plex = body["types"]["PLEX"]
+        # buy/sell/split come from the hub (Jita)
+        assert plex["buy"] == approx(4_000_000.0)
+        assert plex["sell"] == approx(5_000_000.0)
+        assert plex["split"] == approx(4_500_000.0)
+>       assert plex["buy_orders"] == 2
+E       assert 3 == 2
+
+tests/acceptance/test_qa_round1.py:81: AssertionError
+_____________ test_type_detail_thresholds_from_region_best_prices ______________
+
+server = <conftest.Client object at 0x106fb8da0>
+
+    def test_type_detail_thresholds_from_region_best_prices(server):
+        rows = [
+            order(1, TRITANIUM, 4.0, 1000, False),
+            order(2, TRITANIUM, 4.5, 1000, False),
+            order(3, TRITANIUM, 35.0, 100, False),  # > 10x region lowest (3.0)
+            order(4, TRITANIUM, 3.5, 1000, True),
+            order(5, TRITANIUM, 0.45, 1000, True),  # < 10% region highest (5.0)
+            order(6, TRITANIUM, 3.0, 1000, False, location_id=STRUCTURE_ID,
+                  system_id=PERIMETER_SYSTEM),
+            order(7, TRITANIUM, 5.0, 1000, True, location_id=STRUCTURE_ID,
+                  system_id=PERIMETER_SYSTEM),
+        ]
+        _load(server, rows)
+        status, body = server.get(f"/v1/market/{FORGE}/{TRITANIUM}")
+        assert status == 200, body
+>       assert body["sell_orders"] == 3
+E       assert 4 == 3
+
+tests/acceptance/test_qa_round1.py:103: AssertionError
+___________________ test_type_detail_total_value_in_billions ___________________
+
+server = <conftest.Client object at 0x106fb90d0>
+
+    def test_type_detail_total_value_in_billions(server):
+        rows = [
+            order(1, VARGUR, 1_100_000_000.0, 10, False, location_id=AMARR_STATION,
+                  system_id=AMARR_SYSTEM),
+            order(2, VARGUR, 1_200_000_000.0, 10, False, location_id=AMARR_STATION,
+                  system_id=AMARR_SYSTEM),
+            order(3, VARGUR, 900_000_000.0, 5, True, location_id=AMARR_STATION,
+                  system_id=AMARR_SYSTEM),
+        ]
+        _load(server, rows)
+        status, body = server.get(f"/v1/market/{DOMAIN}/{VARGUR}")
+        assert status == 200, body
+        assert body["name"] == "Vargur"
+        # 20 units -> 5% = 1 unit @ 1.1e9; total = 1.1e9 * 20 = 22e9 -> 22.0
+        assert body["sell_5pct"] == approx(1_100_000_000.0)
+        assert body["sell_volume"] == 20
+>       assert body["total_value"] == approx(22.0)
+E       assert 22000000000.0 == 22.0 ± 2.2e-05
+E         
+E         comparison failed
+E         Obtained: 22000000000.0
+E         Expected: 22.0 ± 2.2e-05
+
+tests/acceptance/test_qa_round1.py:130: AssertionError
+____________ test_hub_compare_ignores_non_hub_orders_in_market_book ____________
+
+server = <conftest.Client object at 0x106fb6de0>
+
+    def test_hub_compare_ignores_non_hub_orders_in_market_book(server):
+        rows = [
+            order(1, VARGUR, 1_100_000_000.0, 10, False),
+            order(2, VARGUR, 940_700_000.0, 30, True),
+            # In The Forge but not at the Jita station: must be ignored
+            order(3, VARGUR, 1_000_000_000.0, 104, True, location_id=STRUCTURE_ID,
+                  system_id=PERIMETER_SYSTEM),
+            order(4, VARGUR, 1_050_000_000.0, 5, False, location_id=STRUCTURE_ID,
+                  system_id=PERIMETER_SYSTEM),
+        ]
+        _load(server, rows, market="jita")
+        status, body = server.get(f"/v1/hub-compare/{VARGUR}")
+        assert status == 200, body
+>       assert body["jita_buy"] == approx(940_700_000.0)
+E       assert 1000000000.0 == 940700000.0 ± 9.4e+02
+E         
+E         comparison failed
+E         Obtained: 1000000000.0
+E         Expected: 940700000.0 ± 9.4e+02
+
+tests/acceptance/test_qa_round1.py:147: AssertionError
+- generated xml file: /var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-roe3_ump/junit.xml -
+=========================== short test summary info ============================
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-roe3_ump/ws/test_market_tools.py::test_type_detail
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-roe3_ump/ws/test_qa_round1.py::test_region_overview_excludes_outliers_vs_region_best_prices
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-roe3_ump/ws/test_qa_round1.py::test_region_hubs_exclude_outliers_vs_region_best_prices
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-roe3_ump/ws/test_qa_round1.py::test_region_type_ids_counts_exclude_outliers
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-roe3_ump/ws/test_qa_round1.py::test_type_detail_thresholds_from_region_best_prices
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-roe3_ump/ws/test_qa_round1.py::test_type_detail_total_value_in_billions
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-roe3_ump/ws/test_qa_round1.py::test_hub_compare_ignores_non_hub_orders_in_market_book
+7 failed, 25 passed in 14.18s

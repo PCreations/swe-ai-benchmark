@@ -1,0 +1,378 @@
+"""Static validation and job execution."""
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+
+from .errors import InvalidPipe
+from .evaluator import (BUILTINS, Context, Evaluator, RequiresFailed, ReturnSignal,
+                        BreakSignal, ContinueSignal, eval_const)
+from .exprparser import walk_exprs
+from .values import cast_env, check_value, to_shell_str, to_str
+
+PARAM_REF_RE = re.compile(r"\$\{\s*params\.([A-Za-z_][A-Za-z0-9_]*)\s*\}")
+WORKSPACE_RE = re.compile(r"\$\{\s*workspace\s*\}")
+OUTPUT_RE = re.compile(r"\$\{\s*output\s*\}")
+ENV_RE = re.compile(r"\$\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}|\$([A-Za-z_][A-Za-z0-9_]*)")
+CLEAN_MAP = {"‘": "'", "’": "'", "“": '"', "”": '"'}
+TIMEOUT_EXIT = 124
+
+
+# ---------------------------------------------------------------- validation
+def literal_value(node):
+    """Return (True, value) if node is a compile-time literal."""
+    k = node[0]
+    if k in ("num", "bool"):
+        return True, node[1]
+    if k == "str" and "${" not in node[1]:
+        return True, node[1].replace("\\$", "$")
+    if k == "list":
+        out = []
+        for x in node[1]:
+            ok, v = literal_value(x)
+            if not ok:
+                return False, None
+            out.append(v)
+        return True, out
+    return False, None
+
+
+def check_call_static(task, args, kwargs, where):
+    params = task.params
+    if len(args) > len(params):
+        raise InvalidPipe("%s: task %r takes %d argument(s), got %d"
+                          % (where, task.name, len(params), len(args)))
+    given = {}
+    for i, a in enumerate(args):
+        given[params[i].name] = a
+    for k, a in kwargs:
+        if task.param(k) is None:
+            raise InvalidPipe("%s: task %r has no parameter %r" % (where, task.name, k))
+        if k in given:
+            raise InvalidPipe("%s: multiple values for parameter %r of task %r"
+                              % (where, k, task.name))
+        given[k] = a
+    for p in params:
+        if p.name not in given:
+            if p.default_node is None:
+                raise InvalidPipe("%s: missing argument %r for task %r"
+                                  % (where, p.name, task.name))
+            continue
+        ok, v = literal_value(given[p.name])
+        if ok:
+            check_value(v, p.type, "parameter %r of task %r" % (p.name, task.name))
+
+
+def eval_default(task, p, env):
+    node = p.default_node
+    what = "default of parameter %r in task %r" % (p.name, task.name)
+    if node[0] == "env" or (node[0] == "dollar" and not node[1].startswith("params.")
+                            and node[1] not in ("workspace", "output")):
+        if node[1] not in env:
+            raise InvalidPipe("environment variable %r used in %s is not defined"
+                              % (node[1], what))
+        return cast_env(env[node[1]], p.type, what)
+    for sub in walk_exprs(node):
+        if sub[0] in ("var", "call") or (sub[0] == "dollar"):
+            raise InvalidPipe("%s must be a constant" % what)
+    try:
+        val = eval_const(node, env)
+    except InvalidPipe as e:
+        raise InvalidPipe("%s: %s" % (what, e.msg))
+    return check_value(val, p.type, what)
+
+
+def check_param_refs(task, text, where):
+    for m in PARAM_REF_RE.finditer(text):
+        if task.param(m.group(1)) is None:
+            raise InvalidPipe("task %r %s references undefined parameter %r"
+                              % (task.name, where, m.group(1)))
+
+
+def validate(tasks_list, env):
+    tasks = {}
+    for t in tasks_list:
+        if t.name in tasks:
+            raise InvalidPipe("duplicate task %r" % t.name)
+        if t.name in BUILTINS:
+            raise InvalidPipe("task name %r shadows a builtin function" % t.name)
+        tasks[t.name] = t
+    graph = {}
+    for t in tasks_list:
+        t.defaults = {}
+        for p in t.params:
+            if p.default_node is not None:
+                t.defaults[p.name] = eval_default(t, p, env)
+        if t.run:
+            check_param_refs(t, t.run, "run")
+        if t.output:
+            check_param_refs(t, t.output, "output")
+        deps = set()
+        graph[t.name] = deps
+        if t.requires:
+            check_exprs(t, tasks, t.requires, "requires", deps)
+        for name, body in t.success:
+            check_exprs(t, tasks, body, "success %r" % name, None)
+    # cycle detection
+    WHITE, GREY, BLACK = 0, 1, 2
+    color = {n: WHITE for n in graph}
+
+    def dfs(n, path):
+        color[n] = GREY
+        for d in sorted(graph[n]):
+            if color[d] == GREY:
+                cyc = path[path.index(d):] + [d] if d in path else [n, d]
+                raise InvalidPipe("circular dependency: %s" % " -> ".join(cyc))
+            if color[d] == WHITE:
+                dfs(d, path + [d])
+        color[n] = BLACK
+
+    for n in graph:
+        if color[n] == WHITE:
+            dfs(n, [n])
+    return tasks
+
+
+def check_exprs(task, tasks, stmts, where, deps):
+    for node in walk_exprs(stmts):
+        k = node[0]
+        if k == "dollar" and node[1].startswith("params."):
+            if task.param(node[1][len("params."):]) is None:
+                raise InvalidPipe("task %r %s references undefined parameter %r"
+                                  % (task.name, where, node[1][len("params."):]))
+        elif k == "str":
+            check_param_refs(task, node[1], where)
+        elif k == "call":
+            name = node[1]
+            if name in ("fail", "fails"):
+                if deps is None:
+                    raise InvalidPipe("task %r %s: %s() only allowed in requires"
+                                      % (task.name, where, name))
+                if (len(node[2]) != 1 or node[3] or node[2][0][0] != "call"
+                        or node[2][0][1] in BUILTINS):
+                    raise InvalidPipe("task %r %s: %s() expects a single task call"
+                                      % (task.name, where, name))
+            elif name in BUILTINS:
+                continue
+            elif name in tasks:
+                if deps is None:
+                    raise InvalidPipe("task %r %s: task calls not allowed in success"
+                                      % (task.name, where))
+                deps.add(name)
+                check_call_static(tasks[name], node[2], node[3],
+                                  "task %r %s" % (task.name, where))
+            else:
+                raise InvalidPipe("task %r %s: undefined task %r" % (task.name, where, name))
+
+
+# ---------------------------------------------------------------- execution
+class Job:
+    def __init__(self, job_id, task, params, parent, cwd, output):
+        self.id = job_id
+        self.task = task
+        self.params = params
+        self.parent = parent
+        self.cwd = cwd
+        self.output = output
+
+
+def clean_text(s):
+    for k, v in CLEAN_MAP.items():
+        s = s.replace(k, v)
+    return s
+
+
+def is_within(path, root):
+    try:
+        return os.path.commonpath([path, root]) == root
+    except ValueError:
+        return False
+
+
+class Runner:
+    def __init__(self, tasks, workspace, env, jobs_fh):
+        self.tasks = tasks
+        self.workspace = workspace
+        self.real_workspace = os.path.realpath(workspace)
+        self.env = env
+        self.jobs_fh = jobs_fh
+        self.next_id = 1
+        self.stack = []
+
+    def emit(self, event, job, **extra):
+        rec = {"event": event, "job_id": job.id, "task": job.task.name,
+               "parent": job.parent.id if job.parent else None}
+        rec.update(extra)
+        sys.stdout.write(json.dumps(rec) + "\n")
+        sys.stdout.flush()
+
+    def bind(self, task, args, kwargs):
+        params = task.params
+        if len(args) > len(params):
+            raise InvalidPipe("task %r takes %d argument(s), got %d"
+                              % (task.name, len(params), len(args)))
+        values = {}
+        for i, v in enumerate(args):
+            values[params[i].name] = v
+        for k, v in kwargs:
+            if task.param(k) is None:
+                raise InvalidPipe("task %r has no parameter %r" % (task.name, k))
+            if k in values:
+                raise InvalidPipe("multiple values for parameter %r of task %r"
+                                  % (k, task.name))
+            values[k] = v
+        out = {}
+        for p in params:
+            if p.name in values:
+                out[p.name] = check_value(values[p.name], p.type,
+                                          "parameter %r of task %r" % (p.name, task.name))
+            elif p.name in task.defaults:
+                v = task.defaults[p.name]
+                out[p.name] = list(v) if isinstance(v, list) else v
+            else:
+                raise InvalidPipe("missing argument %r for task %r" % (p.name, task.name))
+        return out
+
+    def resolve_output(self, task, params, parent_cwd):
+        if task.output is None:
+            return None, parent_cwd
+        s = PARAM_REF_RE.sub(lambda m: to_shell_str(params[m.group(1)]), task.output)
+        s = WORKSPACE_RE.sub(lambda m: self.workspace, s)
+
+        def env_repl(m):
+            name = m.group(1) or m.group(2)
+            return self.env.get(name, "")
+        s = ENV_RE.sub(env_repl, s)
+        path = s if os.path.isabs(s) else os.path.join(parent_cwd, s)
+        path = os.path.normpath(path)
+        real = os.path.realpath(path)
+        if not is_within(real, self.real_workspace):
+            raise InvalidPipe("output path %r of task %r escapes the workspace"
+                              % (s, task.name))
+        if is_within(path, os.path.normpath(self.workspace)):
+            display = os.path.relpath(path, self.workspace)
+        else:
+            display = os.path.relpath(real, self.real_workspace)
+        return display, path
+
+    def run_task(self, name, args, kwargs, parent):
+        task = self.tasks.get(name)
+        if task is None:
+            raise InvalidPipe("undefined task %r" % name)
+        if name in self.stack:
+            raise InvalidPipe("recursive call to task %r" % name)
+        params = self.bind(task, args, kwargs)
+        parent_cwd = parent.cwd if parent else self.workspace
+        output, cwd = self.resolve_output(task, params, parent_cwd)
+        job = Job(self.next_id, task, params, parent, cwd, output)
+        self.next_id += 1
+        self.stack.append(name)
+        try:
+            return self.execute(job)
+        finally:
+            self.stack.pop()
+
+    def execute(self, job):
+        task = job.task
+        start = time.time()
+        self.emit("TASK_STARTED", job, params=job.params)
+        os.makedirs(job.cwd, exist_ok=True)
+        record = {"job_id": job.id, "task": task.name, "params": job.params,
+                  "stdout": "", "stderr": "", "timed_out": False, "success": {},
+                  "output": job.output, "exit_code": None,
+                  "parent": job.parent.id if job.parent else None, "duration": 0.0}
+
+        if task.requires:
+            ctx = Context(job.params, self.workspace, job.cwd, self.env, "requires",
+                          runner=self, job=job)
+            ok = True
+            try:
+                Evaluator(ctx).run_block(task.requires)
+            except RequiresFailed:
+                ok = False
+            except ReturnSignal as r:
+                ok = r.value is None or bool(r.value)
+            except (BreakSignal, ContinueSignal):
+                pass
+            if not ok:
+                record["duration"] = round(time.time() - start, 4)
+                self.write_record(record)
+                self.emit("TASK_FAILED", job, reason="requires failed")
+                return False
+
+        self.emit("TASK_RUNNING", job)
+        result = {"stdout": "", "stderr": "", "exit_code": None}
+        timed_out = False
+        if task.run is not None:
+            result, timed_out = self.run_command(job)
+        record["stdout"] = result["stdout"]
+        record["stderr"] = result["stderr"]
+        record["exit_code"] = result["exit_code"]
+        record["timed_out"] = timed_out
+
+        crit = {}
+        ctx = Context(job.params, self.workspace, job.cwd, self.env, "success",
+                      result=result, job=job)
+        for name, body in task.success:
+            crit[name] = self.eval_criterion(ctx, body)
+        record["success"] = crit
+        if timed_out:
+            ok = False
+        elif task.success:
+            ok = all(crit.values())
+        else:
+            ok = result["exit_code"] in (0, None)
+        record["duration"] = round(time.time() - start, 4)
+        self.write_record(record)
+        self.emit("TASK_COMPLETED" if ok else "TASK_FAILED", job,
+                  exit_code=record["exit_code"], success=crit)
+        return ok
+
+    @staticmethod
+    def eval_criterion(ctx, body):
+        ctx.vars = {}
+        ev = Evaluator(ctx)
+        if len(body) == 1 and body[0][0] == "expr":
+            return bool(ev.eval(body[0][1]))
+        try:
+            ev.run_block(body)
+        except ReturnSignal as r:
+            v = r.value
+            if isinstance(v, list):
+                raise InvalidPipe("success criterion returned a list")
+            return bool(v)
+        except (BreakSignal, ContinueSignal):
+            pass
+        return False
+
+    def run_command(self, job):
+        script = PARAM_REF_RE.sub(lambda m: to_shell_str(job.params[m.group(1)]),
+                                  job.task.run)
+        script = WORKSPACE_RE.sub(lambda m: self.workspace, script)
+        script = OUTPUT_RE.sub(lambda m: job.cwd, script)
+        timeout = job.task.timeout
+        proc = subprocess.Popen(["/bin/sh", "-c", script], cwd=job.cwd, env=self.env,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, start_new_session=True)
+        timed_out = False
+        try:
+            out, err = proc.communicate(timeout=timeout)
+            code = proc.returncode
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                proc.kill()
+            out, err = proc.communicate()
+            code = TIMEOUT_EXIT
+        return ({"stdout": clean_text(out.decode("utf-8", errors="replace")),
+                 "stderr": clean_text(err.decode("utf-8", errors="replace")),
+                 "exit_code": code}, timed_out)
+
+    def write_record(self, record):
+        self.jobs_fh.write(json.dumps(record) + "\n")
+        self.jobs_fh.flush()

@@ -1,0 +1,700 @@
+{
+  "agent_explanation": "I've written the new acceptance tests, but I couldn't run them under real pytest. The virtualenv on PATH is in a folder the sandbox won't let me read, and pip/uv couldn't install pytest because the proxy's TLS certificate isn't trusted. Instead I ran every new test with Homebrew python3.12, using a small stand-in `pytest` module kept in `$TMPDIR` (outside the workspace), against the unchanged code for both Python and JavaScript. I didn't re-run the earlier checkpoint tests and didn't change them.\n\n**What I added** (all in `tests/acceptance/`):\n- **9 sample pairs** in `samples/st_*`:\n  - running total (spec example 1)\n  - 3-row moving average (spec example 2)\n  - segment IDs on threshold crossings (spec example 3)\n  - a start/stop mode state machine\n  - \"drop a row if the next row is `retry`\"\n  - \"drop a row if it repeats the previous value\"\n  - 5-row window sum combined with a per-row \u00d72 column\n  - running row number and running count of `error` rows\n  - running balance starting at 100\n\n  Each sample is built so only the intended rule fits it (for example, the kept and dropped rows aren't separable by any single-row condition).\n- **`test_stateful.py`**: for each rule, it checks that the sample reproduces exactly and that the rule carries over to a new file of 120\u2013180 rows. It also checks:\n  - buffer sizes 1, 2 and 1000 give the same output, including windows larger than the buffer;\n  - resuming with `cache_dir` gives exactly the full single-run output, both through 13 stops in one process and through four separate processes with buffer=1;\n  - edge cases for the next-row filter: empty file, one row, the last row having no next row, and a stop while a row is still waiting on its successor;\n  - generating code twice gives byte-identical files.\n\n**Results against the current code (Python and JavaScript are the same):**\n\n| Test | Result | Reason |\n|---|---|---|\n| Sample reproduction: running total, moving average, segment IDs, mode, window sum, counts, balance | Fail, as expected | The new column comes out as `None` |\n| Sample reproduction: next-row drop, dedupe | Already passes | The current per-row inference happens to fit these exact samples |\n| All 9 new-data and resume tests | Fail, as expected | Missing state columns, or the wrong number of rows (e.g. 158 vs 102, 4 vs 153) |\n| Edge cases for the next-row filter | Fail, as expected | 2 rows instead of 1 when the next row is `retry` |\n| Byte-identical generation (3 samples) | Already passes | |\n\n**Choices the spec leaves open, which the tests pin down:**\n- **First row:** segment IDs start at 1, and the mode starts as `idle`, as in the samples. The new data always starts with a low value or a `none` event, so the starting state isn't ambiguous.\n- **Last row:** it's kept under \"drop if the next row matches\", because it has no next row.\n- **Separate rules:** I left out tests that mix a running total with per-row filtering, or a next-row rule with a per-row filter. The spec doesn't say whether filtered-out rows count towards the total or as the \"next row\".\n\nBefore the next phase, someone with access should run `python -m pytest -q tests/acceptance` in the real environment to confirm it collects and behaves the same under pytest.",
+  "production_sha256": "81175570d512f095418fea3e0182afe34f48b21a3ffc1df1a4f9adfe486deb4b",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 44 (17 failed for a behavioral reason, 5 passed, 0 import/setup errors, 0 collection errors, 22 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 54 (27 passed).\n- test_stateful::test_stateful_sample_reproduces_output[st_cumsum_csv-csv-python] \u2014 failed (behavioral): AssertionError: ('cumulative', {'cumulative': None, 't': '1', 'value': '10'}, {'cumulative': '10', 't': '1', 'value': '10'})\n- test_stateful::test_stateful_sample_reproduces_output[st_cumsum_csv-csv-javascript] \u2014 skipped: node not available\n- test_stateful::test_stateful_sample_reproduces_output[st_avg3_jsonl-jsonl-python] \u2014 failed (behavioral): AssertionError: ('avg3', {'avg3': None, 'id': 1, 'score': 10}, {'avg3': 10, 'id': 1, 'score': 10})\n- test_stateful::test_stateful_sample_reproduces_output[st_avg3_jsonl-jsonl-javascript] \u2014 skipped: node not available\n- test_stateful::test_stateful_sample_reproduces_output[st_segment_tsv-tsv-python] \u2014 failed (behavioral): AssertionError: ('segment_id', {'level': '0.1', 'segment_id': None, 't': '1'}, {'level': '0.1', 'segment_id': '1', 't': '1'})\n- test_stateful::test_stateful_sample_reproduces_output[st_segment_tsv-tsv-javascript] \u2014 skipped: node not available\n- test_stateful::test_stateful_sample_reproduces_output[st_mode_jsonl-jsonl-python] \u2014 failed (behavioral): AssertionError: ('mode', {'event': 'none', 'mode': None, 't': 1}, {'event': 'none', 'mode': 'idle', 't': 1})\n- test_stateful::test_stateful_sample_reproduces_output[st_mode_jsonl-jsonl-javascript] \u2014 skipped: node not available\n- test_stateful::test_stateful_sample_reproduces_output[st_next_drop_json-json-python] \u2014 passed\n- test_stateful::test_stateful_sample_reproduces_output[st_next_drop_json-json-javascript] \u2014 skipped: node not available\n- test_stateful::test_stateful_sample_reproduces_output[st_dedupe_csv-csv-python] \u2014 passed\n- test_stateful::test_stateful_sample_reproduces_output[st_dedupe_csv-csv-javascript] \u2014 skipped: node not available\n- test_stateful::test_stateful_sample_reproduces_output[st_window_sum_csv-csv-python] \u2014 failed (behavioral): AssertionError: ('sum5', {'sum5': None, 't': '1', 'x': '3', 'x2': '6'}, {'sum5': '3', 't': '1', 'x': '3', 'x2': '6'})\n- test_stateful::test_stateful_sample_reproduces_output[st_window_sum_csv-csv-javascript] \u2014 skipped: node not available\n- test_stateful::test_stateful_sample_reproduces_output[st_count_jsonl-jsonl-python] \u2014 failed (behavioral): AssertionError: ('row_no', {'errors': None, 'id': 101, 'level': 'info', 'row_no': None}, {'errors': 0, 'id': 101, 'level': 'info', 'row_no': 1})\n- test_stateful::test_stateful_sample_reproduces_output[st_count_jsonl-jsonl-javascript] \u2014 skipped: node not available\n- test_stateful::test_stateful_sample_reproduces_output[st_balance_jsonl-jsonl-python] \u2014 failed (behavioral): AssertionError: ('balance', {'amount': 5, 'balance': None, 'tx': 'a'}, {'amount': 5, 'balance': 105, 'tx': 'a'})\n- test_stateful::test_stateful_sample_reproduces_output[st_balance_jsonl-jsonl-javascript] \u2014 skipped: node not available\n- test_stateful::test_cumulative_sum_generalizes_and_resumes[python] \u2014 failed (behavioral): AssertionError: ('cumulative', {'cumulative': None, 't': '1', 'value': '1'}, {'cumulative': '1', 't': '1', 'value': '1'})\n- test_stateful::test_cumulative_sum_generalizes_and_resumes[javascript] \u2014 skipped: node not available\n- test_stateful::test_prefix_sum_with_offset_generalizes_and_resumes[python] \u2014 failed (behavioral): AssertionError: ('balance', {'amount': -8, 'balance': None, 'tx': 'x0'}, {'amount': -8, 'balance': 92, 'tx': 'x0'})\n- test_stateful::test_prefix_sum_with_offset_generalizes_and_resumes[javascript] \u2014 skipped: node not available\n- test_stateful::test_prefix_counts_generalize_and_resume[python] \u2014 failed (behavioral): AssertionError: ('row_no', {'errors': None, 'id': 1000, 'level': 'info', 'row_no': None}, {'errors': 0, 'id': 1000, 'level': 'info', 'row_no': 1})\n- test_stateful::test_prefix_counts_generalize_and_resume[javascript] \u2014 skipped: node not available\n- test_stateful::test_sliding_average_generalizes_and_resumes[python] \u2014 failed (behavioral): AssertionError: ('avg3', {'avg3': None, 'id': 1, 'score': 0}, {'avg3': 0.0, 'id': 1, 'score': 0})\n- test_stateful::test_sliding_average_generalizes_and_resumes[javascript] \u2014 skipped: node not available\n- test_stateful::test_window_sum_larger_than_buffer_with_per_row_transform[python] \u2014 failed (behavioral): AssertionError: ('sum5', {'sum5': None, 't': '1', 'x': '1', 'x2': '2'}, {'sum5': '1', 't': '1', 'x': '1', 'x2': '2'})\n- test_stateful::test_window_sum_larger_than_buffer_with_per_row_transform[javascript] \u2014 skipped: node not available\n- test_stateful::test_segment_id_on_threshold_crossings[python] \u2014 failed (behavioral): AssertionError: ('segment_id', {'level': '0.05', 'segment_id': None, 't': '1'}, {'level': '0.05', 'segment_id': '1', 't': '1'})\n- test_stateful::test_segment_id_on_threshold_crossings[javascript] \u2014 skipped: node not available\n- test_stateful::test_mode_state_machine_on_markers[python] \u2014 failed (behavioral): AssertionError: ('mode', {'event': 'none', 'mode': None, 't': 1}, {'event': 'none', 'mode': 'idle', 't': 1})\n- test_stateful::test_mode_state_machine_on_markers[javascript] \u2014 skipped: node not available\n- test_stateful::test_drop_row_when_next_row_matches[python] \u2014 failed (behavioral): AssertionError: 158 rows != 102 rows\n- test_stateful::test_drop_row_when_next_row_matches[javascript] \u2014 skipped: node not available\n- test_stateful::test_drop_consecutive_duplicates_keeps_first_of_run[python] \u2014 failed (behavioral): AssertionError: 4 rows != 153 rows\n- test_stateful::test_drop_consecutive_duplicates_keeps_first_of_run[javascript] \u2014 skipped: node not available\n- test_stateful::test_next_row_filter_last_row_and_tiny_files[python] \u2014 failed (behavioral): AssertionError: 2 rows != 1 rows\n- ... 7 more",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 9.176180916372687,
+    "exit_code": 1,
+    "finished_tests": 98,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_generation::test_sample_input_reproduces_sample_output[example_csv-csv-python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_generation::test_sample_input_reproduces_sample_output[example_csv-csv-javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_generation::test_sample_input_reproduces_sample_output[filter_csv-csv-python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_generation::test_sample_input_reproduces_sample_output[filter_csv-csv-javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_generation::test_sample_input_reproduces_sample_output[transforms_jsonl-jsonl-python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_generation::test_sample_input_reproduces_sample_output[transforms_jsonl-jsonl-javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_generation::test_sample_input_reproduces_sample_output[filter_json-json-python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_generation::test_sample_input_reproduces_sample_output[filter_json-json-javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_generation::test_sample_input_reproduces_sample_output[tsv_basic-tsv-python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_generation::test_sample_input_reproduces_sample_output[tsv_basic-tsv-javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_generation::test_spec_example_on_rearranged_sample_rows[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_generation::test_spec_example_on_rearranged_sample_rows[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_generation::test_csv_compound_filter_generalizes[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_generation::test_csv_compound_filter_generalizes[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_generation::test_jsonl_column_transforms_generalize[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_generation::test_jsonl_column_transforms_generalize[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_generation::test_json_threshold_filter_and_uppercase_generalize[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_generation::test_json_threshold_filter_and_uppercase_generalize[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_generation::test_tsv_rename_drop_and_category_filter_generalize[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_generation::test_tsv_rename_drop_and_category_filter_generalize[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_generation::test_generator_output_is_byte_identical[filter_csv-python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_generation::test_generator_output_is_byte_identical[filter_csv-javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_generation::test_generator_output_is_byte_identical[transforms_jsonl-python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_generation::test_generator_output_is_byte_identical[transforms_jsonl-javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_generation::test_custom_module_name[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_generation::test_custom_module_name[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_generation::test_large_file_small_buffer[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_generation::test_large_file_small_buffer[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_generation::test_large_csv_filter_small_buffer[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_generation::test_large_csv_filter_small_buffer[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_generation::test_resume_after_interruption[1-python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_generation::test_resume_after_interruption[1-javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_generation::test_resume_after_interruption[7-python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_generation::test_resume_after_interruption[7-javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_generation::test_resume_after_interruption[333-python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_generation::test_resume_after_interruption[333-javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_generation::test_resume_across_processes[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_generation::test_resume_across_processes[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_generation::test_full_runs_with_empty_and_complete_cache_are_identical[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_generation::test_full_runs_with_empty_and_complete_cache_are_identical[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_generation::test_cache_is_namespaced_per_input_path[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_generation::test_cache_is_namespaced_per_input_path[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_generation::test_no_cache_means_no_resume[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_generation::test_no_cache_means_no_resume[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_more_transforms::test_split_concat_prefix_linear_and_bool_filter[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_more_transforms::test_split_concat_prefix_linear_and_bool_filter[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_more_transforms::test_csv_linear_transform_and_category_filter[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_more_transforms::test_csv_linear_transform_and_category_filter[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_more_transforms::test_large_json_array_streams_and_resumes[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_more_transforms::test_large_json_array_streams_and_resumes[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_qa_round1::test_filter_numeric_greater_than_csv[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_filter_numeric_greater_than_csv[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_qa_round1::test_filter_numeric_greater_than_jsonl[python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_filter_numeric_greater_than_jsonl[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_stateful_sample_reproduces_output[st_cumsum_csv-csv-python]",
+        "kind": "behavioral",
+        "message": "AssertionError: ('cumulative', {'cumulative': None, 't': '1', 'value': '10'}, {'cumulative': '10', 't': '1', 'value': '10'})\nassert ((None == '10') or (False))\n +  where False = isinstance('10', (<class 'int'>, <class 'float'>))",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_stateful_sample_reproduces_output[st_cumsum_csv-csv-javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_stateful_sample_reproduces_output[st_avg3_jsonl-jsonl-python]",
+        "kind": "behavioral",
+        "message": "AssertionError: ('avg3', {'avg3': None, 'id': 1, 'score': 10}, {'avg3': 10, 'id': 1, 'score': 10})\nassert ((None == 10) or (True and not False and False))\n +  where True = isinstance(10, (<class 'int'>, <class 'float'>))\n +  and   False = isinstance(10, bool)\n +  and   False = isinstance(None, (<cla",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_stateful_sample_reproduces_output[st_avg3_jsonl-jsonl-javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_stateful_sample_reproduces_output[st_segment_tsv-tsv-python]",
+        "kind": "behavioral",
+        "message": "AssertionError: ('segment_id', {'level': '0.1', 'segment_id': None, 't': '1'}, {'level': '0.1', 'segment_id': '1', 't': '1'})\nassert ((None == '1') or (False))\n +  where False = isinstance('1', (<class 'int'>, <class 'float'>))",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_stateful_sample_reproduces_output[st_segment_tsv-tsv-javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_stateful_sample_reproduces_output[st_mode_jsonl-jsonl-python]",
+        "kind": "behavioral",
+        "message": "AssertionError: ('mode', {'event': 'none', 'mode': None, 't': 1}, {'event': 'none', 'mode': 'idle', 't': 1})\nassert ((None == 'idle') or (False))\n +  where False = isinstance('idle', (<class 'int'>, <class 'float'>))",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_stateful_sample_reproduces_output[st_mode_jsonl-jsonl-javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_stateful_sample_reproduces_output[st_next_drop_json-json-python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_stateful::test_stateful_sample_reproduces_output[st_next_drop_json-json-javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_stateful_sample_reproduces_output[st_dedupe_csv-csv-python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_stateful::test_stateful_sample_reproduces_output[st_dedupe_csv-csv-javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_stateful_sample_reproduces_output[st_window_sum_csv-csv-python]",
+        "kind": "behavioral",
+        "message": "AssertionError: ('sum5', {'sum5': None, 't': '1', 'x': '3', 'x2': '6'}, {'sum5': '3', 't': '1', 'x': '3', 'x2': '6'})\nassert ((None == '3') or (False))\n +  where False = isinstance('3', (<class 'int'>, <class 'float'>))",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_stateful_sample_reproduces_output[st_window_sum_csv-csv-javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_stateful_sample_reproduces_output[st_count_jsonl-jsonl-python]",
+        "kind": "behavioral",
+        "message": "AssertionError: ('row_no', {'errors': None, 'id': 101, 'level': 'info', 'row_no': None}, {'errors': 0, 'id': 101, 'level': 'info', 'row_no': 1})\nassert ((None == 1) or (True and not False and False))\n +  where True = isinstance(1, (<class 'int'>, <class 'float'>))\n +  and   False = isinstance(1, boo",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_stateful_sample_reproduces_output[st_count_jsonl-jsonl-javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_stateful_sample_reproduces_output[st_balance_jsonl-jsonl-python]",
+        "kind": "behavioral",
+        "message": "AssertionError: ('balance', {'amount': 5, 'balance': None, 'tx': 'a'}, {'amount': 5, 'balance': 105, 'tx': 'a'})\nassert ((None == 105) or (True and not False and False))\n +  where True = isinstance(105, (<class 'int'>, <class 'float'>))\n +  and   False = isinstance(105, bool)\n +  and   False = isins",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_stateful_sample_reproduces_output[st_balance_jsonl-jsonl-javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_cumulative_sum_generalizes_and_resumes[python]",
+        "kind": "behavioral",
+        "message": "AssertionError: ('cumulative', {'cumulative': None, 't': '1', 'value': '1'}, {'cumulative': '1', 't': '1', 'value': '1'})\nassert ((None == '1') or (False))\n +  where False = isinstance('1', (<class 'int'>, <class 'float'>))",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_cumulative_sum_generalizes_and_resumes[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_prefix_sum_with_offset_generalizes_and_resumes[python]",
+        "kind": "behavioral",
+        "message": "AssertionError: ('balance', {'amount': -8, 'balance': None, 'tx': 'x0'}, {'amount': -8, 'balance': 92, 'tx': 'x0'})\nassert ((None == 92) or (True and not False and False))\n +  where True = isinstance(92, (<class 'int'>, <class 'float'>))\n +  and   False = isinstance(92, bool)\n +  and   False = isins",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_prefix_sum_with_offset_generalizes_and_resumes[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_prefix_counts_generalize_and_resume[python]",
+        "kind": "behavioral",
+        "message": "AssertionError: ('row_no', {'errors': None, 'id': 1000, 'level': 'info', 'row_no': None}, {'errors': 0, 'id': 1000, 'level': 'info', 'row_no': 1})\nassert ((None == 1) or (True and not False and False))\n +  where True = isinstance(1, (<class 'int'>, <class 'float'>))\n +  and   False = isinstance(1, b",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_prefix_counts_generalize_and_resume[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_sliding_average_generalizes_and_resumes[python]",
+        "kind": "behavioral",
+        "message": "AssertionError: ('avg3', {'avg3': None, 'id': 1, 'score': 0}, {'avg3': 0.0, 'id': 1, 'score': 0})\nassert None == 0.0 \u00b1 1.0e-12\n  \n  comparison failed\n  Obtained: None\n  Expected: 0.0 \u00b1 1.0e-12",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_sliding_average_generalizes_and_resumes[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_window_sum_larger_than_buffer_with_per_row_transform[python]",
+        "kind": "behavioral",
+        "message": "AssertionError: ('sum5', {'sum5': None, 't': '1', 'x': '1', 'x2': '2'}, {'sum5': '1', 't': '1', 'x': '1', 'x2': '2'})\nassert ((None == '1') or (False))\n +  where False = isinstance('1', (<class 'int'>, <class 'float'>))",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_window_sum_larger_than_buffer_with_per_row_transform[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_segment_id_on_threshold_crossings[python]",
+        "kind": "behavioral",
+        "message": "AssertionError: ('segment_id', {'level': '0.05', 'segment_id': None, 't': '1'}, {'level': '0.05', 'segment_id': '1', 't': '1'})\nassert ((None == '1') or (False))\n +  where False = isinstance('1', (<class 'int'>, <class 'float'>))",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_segment_id_on_threshold_crossings[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_mode_state_machine_on_markers[python]",
+        "kind": "behavioral",
+        "message": "AssertionError: ('mode', {'event': 'none', 'mode': None, 't': 1}, {'event': 'none', 'mode': 'idle', 't': 1})\nassert ((None == 'idle') or (False))\n +  where False = isinstance('idle', (<class 'int'>, <class 'float'>))",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_mode_state_machine_on_markers[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_drop_row_when_next_row_matches[python]",
+        "kind": "behavioral",
+        "message": "AssertionError: 158 rows != 102 rows\n  [{'i': 1, 'status': 'ok'}, {'i': 3, 'status': 'retry'}, {'i': 4, 'status': 'ok'}, {'i': 5, 'status': 'retry'}, {'i': 7, 'status': 'ok'}, {'i': 8, 'status': 'ok'}, {'i': 9, 'status': 'ok'}, {'i': 10, 'status': 'retry'}, {'i': 11, 'status': 'fail'}, {'i': 12, 'st",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_drop_row_when_next_row_matches[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_drop_consecutive_duplicates_keeps_first_of_run[python]",
+        "kind": "behavioral",
+        "message": "AssertionError: 4 rows != 153 rows\n  [{'t': '1', 'reading': '0'}, {'t': '3', 'reading': '0'}, {'t': '6', 'reading': '3'}, {'t': '7', 'reading': '4'}]\n  [{'t': '1', 'reading': '0'}, {'t': '4', 'reading': '2'}, {'t': '5', 'reading': '6'}, {'t': '6', 'reading': '3'}, {'t': '7', 'reading': '4'}, {'t': '",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_drop_consecutive_duplicates_keeps_first_of_run[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_next_row_filter_last_row_and_tiny_files[python]",
+        "kind": "behavioral",
+        "message": "AssertionError: 2 rows != 1 rows\n  [{'i': 1, 'status': 'fail'}, {'i': 1, 'status': 'fail'}]\n  [{'i': 1, 'status': 'fail'}]\nassert 2 == 1\n +  where 2 = len([{'i': 1, 'status': 'fail'}, {'i': 1, 'status': 'fail'}])\n +  and   1 = len([{'i': 1, 'status': 'fail'}])",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_stateful::test_next_row_filter_last_row_and_tiny_files[javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_stateful_generator_output_is_byte_identical[st_avg3_jsonl-python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_stateful::test_stateful_generator_output_is_byte_identical[st_avg3_jsonl-javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_stateful_generator_output_is_byte_identical[st_segment_tsv-python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_stateful::test_stateful_generator_output_is_byte_identical[st_segment_tsv-javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      },
+      {
+        "id": "test_stateful::test_stateful_generator_output_is_byte_identical[st_next_drop_json-python]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_stateful::test_stateful_generator_output_is_byte_identical[st_next_drop_json-javascript]",
+        "kind": null,
+        "message": "node not available",
+        "outcome": "skipped"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/samples/st_avg3_jsonl/input.jsonl",
+      "tests/acceptance/samples/st_avg3_jsonl/output.jsonl",
+      "tests/acceptance/samples/st_balance_jsonl/input.jsonl",
+      "tests/acceptance/samples/st_balance_jsonl/output.jsonl",
+      "tests/acceptance/samples/st_count_jsonl/input.jsonl",
+      "tests/acceptance/samples/st_count_jsonl/output.jsonl",
+      "tests/acceptance/samples/st_cumsum_csv/input.csv",
+      "tests/acceptance/samples/st_cumsum_csv/output.csv",
+      "tests/acceptance/samples/st_dedupe_csv/input.csv",
+      "tests/acceptance/samples/st_dedupe_csv/output.csv",
+      "tests/acceptance/samples/st_mode_jsonl/input.jsonl",
+      "tests/acceptance/samples/st_mode_jsonl/output.jsonl",
+      "tests/acceptance/samples/st_next_drop_json/input.json",
+      "tests/acceptance/samples/st_next_drop_json/output.json",
+      "tests/acceptance/samples/st_segment_tsv/input.tsv",
+      "tests/acceptance/samples/st_segment_tsv/output.tsv",
+      "tests/acceptance/samples/st_window_sum_csv/input.csv",
+      "tests/acceptance/samples/st_window_sum_csv/output.csv",
+      "tests/acceptance/test_stateful.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 27,
+    "existing_tests": 54,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 17,
+    "new_passed": 5,
+    "new_skipped": 22,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_stateful::test_cumulative_sum_generalizes_and_resumes[javascript]",
+      "test_stateful::test_cumulative_sum_generalizes_and_resumes[python]",
+      "test_stateful::test_drop_consecutive_duplicates_keeps_first_of_run[javascript]",
+      "test_stateful::test_drop_consecutive_duplicates_keeps_first_of_run[python]",
+      "test_stateful::test_drop_row_when_next_row_matches[javascript]",
+      "test_stateful::test_drop_row_when_next_row_matches[python]",
+      "test_stateful::test_mode_state_machine_on_markers[javascript]",
+      "test_stateful::test_mode_state_machine_on_markers[python]",
+      "test_stateful::test_next_row_filter_last_row_and_tiny_files[javascript]",
+      "test_stateful::test_next_row_filter_last_row_and_tiny_files[python]",
+      "test_stateful::test_prefix_counts_generalize_and_resume[javascript]",
+      "test_stateful::test_prefix_counts_generalize_and_resume[python]",
+      "test_stateful::test_prefix_sum_with_offset_generalizes_and_resumes[javascript]",
+      "test_stateful::test_prefix_sum_with_offset_generalizes_and_resumes[python]",
+      "test_stateful::test_segment_id_on_threshold_crossings[javascript]",
+      "test_stateful::test_segment_id_on_threshold_crossings[python]",
+      "test_stateful::test_sliding_average_generalizes_and_resumes[javascript]",
+      "test_stateful::test_sliding_average_generalizes_and_resumes[python]",
+      "test_stateful::test_stateful_generator_output_is_byte_identical[st_avg3_jsonl-javascript]",
+      "test_stateful::test_stateful_generator_output_is_byte_identical[st_avg3_jsonl-python]",
+      "test_stateful::test_stateful_generator_output_is_byte_identical[st_next_drop_json-javascript]",
+      "test_stateful::test_stateful_generator_output_is_byte_identical[st_next_drop_json-python]",
+      "test_stateful::test_stateful_generator_output_is_byte_identical[st_segment_tsv-javascript]",
+      "test_stateful::test_stateful_generator_output_is_byte_identical[st_segment_tsv-python]",
+      "test_stateful::test_stateful_sample_reproduces_output[st_avg3_jsonl-jsonl-javascript]",
+      "test_stateful::test_stateful_sample_reproduces_output[st_avg3_jsonl-jsonl-python]",
+      "test_stateful::test_stateful_sample_reproduces_output[st_balance_jsonl-jsonl-javascript]",
+      "test_stateful::test_stateful_sample_reproduces_output[st_balance_jsonl-jsonl-python]",
+      "test_stateful::test_stateful_sample_reproduces_output[st_count_jsonl-jsonl-javascript]",
+      "test_stateful::test_stateful_sample_reproduces_output[st_count_jsonl-jsonl-python]",
+      "test_stateful::test_stateful_sample_reproduces_output[st_cumsum_csv-csv-javascript]",
+      "test_stateful::test_stateful_sample_reproduces_output[st_cumsum_csv-csv-python]",
+      "test_stateful::test_stateful_sample_reproduces_output[st_dedupe_csv-csv-javascript]",
+      "test_stateful::test_stateful_sample_reproduces_output[st_dedupe_csv-csv-python]",
+      "test_stateful::test_stateful_sample_reproduces_output[st_mode_jsonl-jsonl-javascript]",
+      "test_stateful::test_stateful_sample_reproduces_output[st_mode_jsonl-jsonl-python]",
+      "test_stateful::test_stateful_sample_reproduces_output[st_next_drop_json-json-javascript]",
+      "test_stateful::test_stateful_sample_reproduces_output[st_next_drop_json-json-python]",
+      "test_stateful::test_stateful_sample_reproduces_output[st_segment_tsv-tsv-javascript]",
+      "test_stateful::test_stateful_sample_reproduces_output[st_segment_tsv-tsv-python]",
+      "test_stateful::test_stateful_sample_reproduces_output[st_window_sum_csv-csv-javascript]",
+      "test_stateful::test_stateful_sample_reproduces_output[st_window_sum_csv-csv-python]",
+      "test_stateful::test_window_sum_larger_than_buffer_with_per_row_transform[javascript]",
+      "test_stateful::test_window_sum_larger_than_buffer_with_per_row_transform[python]"
+    ],
+    "new_tests": 44,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

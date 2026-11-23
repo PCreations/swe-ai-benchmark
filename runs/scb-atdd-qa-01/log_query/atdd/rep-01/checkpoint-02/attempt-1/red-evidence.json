@@ -1,0 +1,1153 @@
+{
+  "agent_explanation": "I added the Part 2 tests in `tests/acceptance/test_aggregations.py`. Against the unchanged code, 43 fail as expected, all because GROUP BY and aggregates aren't implemented yet. Results were the same over two runs: 43 failed, 128 passed. The Part 1 tests are untouched and all still pass.\n\n**Why the 43 fail:** every one exits with `ParseError: expected FROM \u2026 found '('` (an aggregate call) or `found 'AS'` (an alias). The current parser rejects aggregate calls and `AS`. They cover:\n- **The 7 examples from the spec**, with the spec's data.\n- **Output names:** the default names such as `COUNT(*)`, `SUM(bytes)` and `MAX(http.status)`; function names in any case being uppercased; `AVERAGE` producing the key `AVG(x)`; `AS` on plain fields and on aggregates; and lowercase `group by` / `as`.\n- **Grouping:** grouping by a field that isn't selected; grouping by several fields; groups listed in the order first seen; `1`, `true`, `\"1\"`, `0`, `false` and `null` as separate groups; missing, null, array and object values all landing in one null group; no rows when nothing matches the WHERE; WHERE applied before grouping.\n- **Aggregate behaviour:**\n  - Empty input: aggregating without GROUP BY over no rows, or over an empty file, gives one row (count 0, the others null).\n  - `COUNT(field)`: counts values like `0`, `false`, `\"\"`, `[]` and `{}`, and works on dotted fields.\n  - `SUM`/`AVG`: ignore booleans, strings, arrays and objects, and return null when there are no numbers.\n  - `MIN`/`MAX`: fall back to comparing strings alphabetically only when there are no numbers, and ignore booleans.\n  - `UNIQUE`: objects match regardless of key order (also when nested), arrays only in the same order, the first-seen version is kept, and different JSON types stay distinct.\n  - `--output` works with aggregates, and a 60,000-line file groups correctly.\n\n**Already passing (34 tests):** the `test_invalid_aggregate_queries` cases. These are queries that must be rejected: `SELECT *` mixed with an aggregate, a selected field missing from GROUP BY, duplicate output names, duplicate GROUP BY fields, a malformed function call or GROUP BY clause, an unknown function. They pass today only because the current parser rejects everything with `(` or `AS`. They'll start checking real rules once the parser accepts aggregates.\n\n**Choices I made where the spec is unclear:**\n- The error tests only check that the program fails with a JSON error on stderr and nothing on stdout. They don't check for the code `E_SEMANTIC`, because Part 1 reports errors as types like `ParseError`.\n- I left out `SELECT * \u2026 GROUP BY` with no aggregates, and `UNIQUE` on missing fields, because the spec doesn't settle either.\n- Three tests go beyond what the spec says outright:\n  - Aggregating without GROUP BY over no rows returns one row.\n  - `UNIQUE` treats `1` and `true` as different values.\n  - Lowercase `as` is accepted.\n\n  I based these on the Part 1 case rules and on treating each JSON type as distinct.",
+  "production_sha256": "7defd0f1919d8efcca736dfd051685f90d6d1299d35ef6e75ecf8a75cbfeacd2",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 77 (43 failed for a behavioral reason, 34 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 94 (94 passed).\n- test_aggregations::test_example1_global_aggregates \u2014 failed (behavioral): AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 12, found \\'(\\'\"}}\\n'\n- test_aggregations::test_example2_group_by_selected_key \u2014 failed (behavioral): AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 21, found \\'(\\'\"}}\\n'\n- test_aggregations::test_example3_count_field \u2014 failed (behavioral): AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 19, found \\'(\\'\"}}\\n'\n- test_aggregations::test_example4_min_max \u2014 failed (behavioral): AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 19, found \\'(\\'\"}}\\n'\n- test_aggregations::test_example5_unique_hosts \u2014 failed (behavioral): AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 20, found \\'(\\'\"}}\\n'\n- test_aggregations::test_example6_unique_deep_equality \u2014 failed (behavioral): AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 13, found \\'(\\'\"}}\\n'\n- test_aggregations::test_example7_dotted_group_by_complex_as_null \u2014 failed (behavioral): AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 13, found \\'AS\\'\"}}\\n'\n- test_aggregations::test_default_aggregate_names \u2014 failed (behavioral): AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 12, found \\'(\\'\"}}\\n'\n- test_aggregations::test_function_names_case_insensitive_and_uppercased \u2014 failed (behavioral): AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 12, found \\'(\\'\"}}\\n'\n- test_aggregations::test_average_synonym_canonical_avg \u2014 failed (behavioral): AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 14, found \\'(\\'\"}}\\n'\n- test_aggregations::test_lowercase_average_and_avg_default_names \u2014 failed (behavioral): AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 14, found \\'(\\'\"}}\\n'\n- test_aggregations::test_dotted_argument_default_name \u2014 failed (behavioral): AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 10, found \\'(\\'\"}}\\n'\n- test_aggregations::test_group_key_default_name_is_field_text \u2014 failed (behavioral): AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 17, found \\'(\\'\"}}\\n'\n- test_aggregations::test_field_alias_without_aggregates \u2014 failed (behavioral): AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 13, found \\'AS\\'\"}}\\n'\n- test_aggregations::test_field_alias_with_group_by \u2014 failed (behavioral): AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 13, found \\'AS\\'\"}}\\n'\n- test_aggregations::test_lowercase_keywords_group_by_and_as \u2014 failed (behavioral): AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 13, found \\'as\\'\"}}\\n'\n- test_aggregations::test_group_by_unselected_key \u2014 failed (behavioral): AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 12, found \\'(\\'\"}}\\n'\n- test_aggregations::test_group_by_multiple_keys \u2014 failed (behavioral): AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 27, found \\'(\\'\"}}\\n'\n- test_aggregations::test_group_by_multiple_keys_selecting_subset \u2014 failed (behavioral): AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 18, found \\'(\\'\"}}\\n'\n- test_aggregations::test_group_keys_types_are_distinct \u2014 failed (behavioral): AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 15, found \\'(\\'\"}}\\n'\n- test_aggregations::test_group_by_missing_null_array_object_merge \u2014 failed (behavioral): AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 15, found \\'(\\'\"}}\\n'\n- test_aggregations::test_group_by_empty_input_returns_empty_array \u2014 failed (behavioral): AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 19, found \\'(\\'\"}}\\n'\n- test_aggregations::test_where_applied_before_grouping \u2014 failed (behavioral): AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 19, found \\'(\\'\"}}\\n'\n- test_aggregations::test_global_aggregates_on_empty_input \u2014 failed (behavioral): AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 12, found \\'(\\'\"}}\\n'\n- test_aggregations::test_global_aggregates_on_empty_file \u2014 failed (behavioral): AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 12, found \\'(\\'\"}}\\n'\n- test_aggregations::test_count_field_counts_falsy_values \u2014 failed (behavioral): AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 12, found \\'(\\'\"}}\\n'\n- test_aggregations::test_count_dotted_field \u2014 failed (behavioral): AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 12, found \\'(\\'\"}}\\n'\n- test_aggregations::test_sum_ignores_booleans_strings_and_complex \u2014 failed (behavioral): AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 10, found \\'(\\'\"}}\\n'\n- test_aggregations::test_sum_avg_null_when_no_numbers \u2014 failed (behavioral): AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 10, found \\'(\\'\"}}\\n'\n- test_aggregations::test_sum_with_floats \u2014 failed (behavioral): AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 10, found \\'(\\'\"}}\\n'\n- test_aggregations::test_min_max_string_mode \u2014 failed (behavioral): AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 10, found \\'(\\'\"}}\\n'\n- test_aggregations::test_min_max_lexicographic_not_numeric_for_strings \u2014 failed (behavioral): AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 10, found \\'(\\'\"}}\\n'\n- test_aggregations::test_min_max_numbers_take_precedence_over_strings \u2014 failed (behavioral): AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 10, found \\'(\\'\"}}\\n'\n- test_aggregations::test_min_max_ignore_booleans \u2014 failed (behavioral): AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 10, found \\'(\\'\"}}\\n'\n- test_aggregations::test_min_max_null_when_only_booleans_and_complex \u2014 failed (behavioral): AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 10, found \\'(\\'\"}}\\n'\n- test_aggregations::test_unique_preserves_first_seen_representation \u2014 failed (behavioral): AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 13, found \\'(\\'\"}}\\n'\n- test_aggregations::test_unique_arrays_order_sensitive \u2014 failed (behavioral): AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 13, found \\'(\\'\"}}\\n'\n- ... 40 more",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 7.500185041688383,
+    "exit_code": 1,
+    "finished_tests": 171,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_aggregations::test_example1_global_aggregates",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 12, found \\'(\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x105703ad0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_example2_group_by_selected_key",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 21, found \\'(\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1063c1cd0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_example3_count_field",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 19, found \\'(\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1063c0200>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_example4_min_max",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 19, found \\'(\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1063849b0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_example5_unique_hosts",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 20, found \\'(\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106387860>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_example6_unique_deep_equality",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 13, found \\'(\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1063d6ea0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_example7_dotted_group_by_complex_as_null",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 13, found \\'AS\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1063d7350>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_default_aggregate_names",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 12, found \\'(\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106b111f0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_function_names_case_insensitive_and_uppercased",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 12, found \\'(\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1063d70b0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_average_synonym_canonical_avg",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 14, found \\'(\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1063d7980>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_lowercase_average_and_avg_default_names",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 14, found \\'(\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1063c0260>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_dotted_argument_default_name",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 10, found \\'(\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106b12c30>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_group_key_default_name_is_field_text",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 17, found \\'(\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106b101a0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_field_alias_without_aggregates",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 13, found \\'AS\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106b13e60>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_field_alias_with_group_by",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 13, found \\'AS\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1063c28d0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_lowercase_keywords_group_by_and_as",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 13, found \\'as\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1063d7b90>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_group_by_unselected_key",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 12, found \\'(\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106b13020>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_group_by_multiple_keys",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 27, found \\'(\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106b13a10>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_group_by_multiple_keys_selecting_subset",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 18, found \\'(\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106b332c0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_group_keys_types_are_distinct",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 15, found \\'(\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106b30a70>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_group_by_missing_null_array_object_merge",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 15, found \\'(\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106b137d0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_group_by_empty_input_returns_empty_array",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 19, found \\'(\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1063d7980>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_where_applied_before_grouping",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 19, found \\'(\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1063c0a10>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_global_aggregates_on_empty_input",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 12, found \\'(\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106b331a0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_global_aggregates_on_empty_file",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 12, found \\'(\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106b32690>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_count_field_counts_falsy_values",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 12, found \\'(\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106b310d0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_count_dotted_field",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 12, found \\'(\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1063d7710>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_sum_ignores_booleans_strings_and_complex",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 10, found \\'(\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106b11070>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_sum_avg_null_when_no_numbers",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 10, found \\'(\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106b31be0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_sum_with_floats",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 10, found \\'(\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106af46b0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_min_max_string_mode",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 10, found \\'(\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106af5cd0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_min_max_lexicographic_not_numeric_for_strings",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 10, found \\'(\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106af69c0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_min_max_numbers_take_precedence_over_strings",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 10, found \\'(\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106b328a0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_min_max_ignore_booleans",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 10, found \\'(\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106b13020>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_min_max_null_when_only_booleans_and_complex",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 10, found \\'(\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106af4950>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_unique_preserves_first_seen_representation",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 13, found \\'(\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106af48c0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_unique_arrays_order_sensitive",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 13, found \\'(\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106af7e30>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_unique_nested_objects_key_order_ignored",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 13, found \\'(\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106b4c380>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_unique_json_types_distinct",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 13, found \\'(\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106af6060>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_unique_per_group",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 22, found \\'(\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106af73b0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_same_field_multiple_aggregates",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 15, found \\'(\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106b31190>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_aggregates_written_to_output_file",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 19, found \\'(\\'\"}}\n  '\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106b4fbf0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_large_file_grouping",
+        "kind": "behavioral",
+        "message": "AssertionError: exit=1 stderr=b'{\"error\": {\"type\": \"ParseError\", \"message\": \"expected FROM at position 15, found \\'(\\'\"}}\\n'\nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x106b4f170>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_aggregations::test_invalid_aggregate_queries[SELECT *, COUNT(*) FROM logs]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_aggregations::test_invalid_aggregate_queries[SELECT COUNT(*), * FROM logs]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_aggregations::test_invalid_aggregate_queries[SELECT level, COUNT(*) FROM logs]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_aggregations::test_invalid_aggregate_queries[SELECT level, COUNT(*) FROM logs GROUP BY service]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_aggregations::test_invalid_aggregate_queries[SELECT level, service, COUNT(*) FROM logs GROUP BY level]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_aggregations::test_invalid_aggregate_queries[SELECT COUNT(*), COUNT(*) FROM logs]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_aggregations::test_invalid_aggregate_queries[SELECT COUNT(*) AS n, SUM(bytes) AS n FROM logs]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_aggregations::test_invalid_aggregate_queries[SELECT level, COUNT(*) AS level FROM logs GROUP BY level]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_aggregations::test_invalid_aggregate_queries[SELECT AVG(bytes), AVERAGE(bytes) FROM logs]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_aggregations::test_invalid_aggregate_queries[SELECT level AS x, host AS x FROM logs]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_aggregations::test_invalid_aggregate_queries[SELECT level, level AS level FROM logs]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_aggregations::test_invalid_aggregate_queries[SELECT level, COUNT(*) FROM logs GROUP BY level, level]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_aggregations::test_invalid_aggregate_queries[SELECT COUNT(*) FROM logs GROUP BY level, host, level]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_aggregations::test_invalid_aggregate_queries[SELECT COUNT() FROM logs]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_aggregations::test_invalid_aggregate_queries[SELECT SUM(*) FROM logs]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_aggregations::test_invalid_aggregate_queries[SELECT AVG(*) FROM logs]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_aggregations::test_invalid_aggregate_queries[SELECT UNIQUE(*) FROM logs]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_aggregations::test_invalid_aggregate_queries[SELECT MIN(*) FROM logs]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_aggregations::test_invalid_aggregate_queries[SELECT MEDIAN(bytes) FROM logs]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_aggregations::test_invalid_aggregate_queries[SELECT SUM(bytes, latency_ms) FROM logs]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_aggregations::test_invalid_aggregate_queries[SELECT SUM(COUNT(bytes)) FROM logs]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_aggregations::test_invalid_aggregate_queries[SELECT SUM(\"x\") FROM logs]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_aggregations::test_invalid_aggregate_queries[SELECT SUM(1) FROM logs]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_aggregations::test_invalid_aggregate_queries[SELECT SUM(bytes FROM logs]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_aggregations::test_invalid_aggregate_queries[SELECT COUNT(*) FROM logs GROUP BY]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_aggregations::test_invalid_aggregate_queries[SELECT COUNT(*) FROM logs GROUP level]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_aggregations::test_invalid_aggregate_queries[SELECT COUNT(*) FROM logs GROUP BY level,]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_aggregations::test_invalid_aggregate_queries[SELECT COUNT(*) FROM logs GROUP BY COUNT(*)]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_aggregations::test_invalid_aggregate_queries[SELECT COUNT(*) FROM logs GROUP BY \"level\"]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_aggregations::test_invalid_aggregate_queries[SELECT COUNT(*) AS FROM logs]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_aggregations::test_invalid_aggregate_queries[SELECT level AS FROM logs]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_aggregations::test_invalid_aggregate_queries[SELECT COUNT(*) AS a.b FROM logs]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_aggregations::test_invalid_aggregate_queries[SELECT COUNT(*) FROM logs GROUP BY level WHERE level = \"INFO\"]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_aggregations::test_invalid_aggregate_queries[SELECT COUNT(*) FROM logs WHERE COUNT(*) > 1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[SELECT]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[SELECT level]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[SELECT level FROM]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[SELECT FROM logs]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[SELECT level FROM other]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[SELECT level FROM Logs]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[SELECT level FROM LOGS]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[SELECT level, level FROM logs]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[SELECT http.status, level, http.status FROM logs]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[SELECT *, level FROM logs]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[SELECT level, FROM logs]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[SELECT level FROM logs WHERE]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[SELECT level FROM logs WHERE level]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[SELECT level FROM logs WHERE level =]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[SELECT level FROM logs WHERE = \"INFO\"]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[SELECT level FROM logs WHERE \"INFO\" = level]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[SELECT level FROM logs WHERE level == \"INFO\"]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[SELECT level FROM logs WHERE level <> \"INFO\"]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[SELECT level FROM logs WHERE level = 'INFO']",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[SELECT level FROM logs WHERE level = \"INFO]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[SELECT level FROM logs WHERE level = INFO]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[SELECT level FROM logs WHERE level = status]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[SELECT level FROM logs WHERE status = 1e3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[SELECT level FROM logs WHERE status = 01]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[SELECT level FROM logs WHERE status = 1.]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[SELECT level FROM logs WHERE status = .5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[SELECT level FROM logs WHERE status = +5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[SELECT level FROM logs WHERE (level = \"INFO\"]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[SELECT level FROM logs WHERE level = \"INFO\")]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[SELECT level FROM logs WHERE level = \"INFO\" AND]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[SELECT level FROM logs WHERE OR level = \"INFO\"]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[SELECT level FROM logs WHERE level = \"INFO\" level = \"WARN\"]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[SELECT level FROM logs extra]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[SELECT level FROM logs WHERE ()]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[SELECT level FROM logs WHERE level = \"a\\\\nb\"]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[SELECT 1abc FROM logs]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[SELECT level. FROM logs]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[SELECT .level FROM logs]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_query_errors[SELECT level FROM logs WHERE NOT level = \"INFO\"]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_missing_log_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_invalid_json_line",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_error_not_written_to_output_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_missing_query_argument",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors::test_missing_log_file_argument",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_select_star_no_where_returns_all_unchanged",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_empty_result_is_empty_array",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_empty_file_returns_empty_array",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_blank_and_whitespace_lines_ignored",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_no_trailing_newline",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_projection_only_contains_selected_keys",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_unicode_roundtrip",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_select_star_preserves_nested_structures",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_select_object_and_array_values",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_deep_dotted_access",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_traverse_through_null_number_string_array_is_null",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_identifiers_case_sensitive",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_underscore_and_digits_in_identifiers",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_literal_dotted_key_not_matched_by_path",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_numeric_ordering_operators",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_negative_and_decimal_numbers",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_int_and_float_compare_numerically",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_numbers_not_compared_as_strings",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_string_lexicographic_ordering",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_string_ordering_is_not_numeric",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_type_mismatch_is_false",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_not_equal_with_type_mismatch_is_false",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_boolean_equality",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_boolean_ordering_is_false",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_not_null_matches_present_scalars_only",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_ordering_with_null_literal_is_false",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_missing_field_comparisons_false",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_objects_and_arrays_not_comparable",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_parentheses_override_precedence",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_and_chain",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_or_chain",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_and_before_or_on_left_side",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_nested_parentheses",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_redundant_parentheses_around_predicate",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_keywords_case_insensitive",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_literal_keywords_case_insensitive",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_whitespace_flexibility",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_no_space_comparison_ops",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_string_escapes",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_string_literal_containing_keywords_and_symbols",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_empty_string_literal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_output_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_output_file_empty_result",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_semantics::test_stdout_is_only_json",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_spec_examples::test_example1_basic_projection",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_spec_examples::test_example2_select_star_numeric_filter",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_spec_examples::test_example3_and_binds_tighter_than_or",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_spec_examples::test_example4_null_equality",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_spec_examples::test_example5_dotted_selection",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/test_aggregations.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 94,
+    "existing_tests": 94,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 43,
+    "new_passed": 34,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_aggregations::test_aggregates_written_to_output_file",
+      "test_aggregations::test_average_synonym_canonical_avg",
+      "test_aggregations::test_count_dotted_field",
+      "test_aggregations::test_count_field_counts_falsy_values",
+      "test_aggregations::test_default_aggregate_names",
+      "test_aggregations::test_dotted_argument_default_name",
+      "test_aggregations::test_example1_global_aggregates",
+      "test_aggregations::test_example2_group_by_selected_key",
+      "test_aggregations::test_example3_count_field",
+      "test_aggregations::test_example4_min_max",
+      "test_aggregations::test_example5_unique_hosts",
+      "test_aggregations::test_example6_unique_deep_equality",
+      "test_aggregations::test_example7_dotted_group_by_complex_as_null",
+      "test_aggregations::test_field_alias_with_group_by",
+      "test_aggregations::test_field_alias_without_aggregates",
+      "test_aggregations::test_function_names_case_insensitive_and_uppercased",
+      "test_aggregations::test_global_aggregates_on_empty_file",
+      "test_aggregations::test_global_aggregates_on_empty_input",
+      "test_aggregations::test_group_by_empty_input_returns_empty_array",
+      "test_aggregations::test_group_by_missing_null_array_object_merge",
+      "test_aggregations::test_group_by_multiple_keys",
+      "test_aggregations::test_group_by_multiple_keys_selecting_subset",
+      "test_aggregations::test_group_by_unselected_key",
+      "test_aggregations::test_group_key_default_name_is_field_text",
+      "test_aggregations::test_group_keys_types_are_distinct",
+      "test_aggregations::test_invalid_aggregate_queries[SELECT *, COUNT(*) FROM logs]",
+      "test_aggregations::test_invalid_aggregate_queries[SELECT AVG(*) FROM logs]",
+      "test_aggregations::test_invalid_aggregate_queries[SELECT AVG(bytes), AVERAGE(bytes) FROM logs]",
+      "test_aggregations::test_invalid_aggregate_queries[SELECT COUNT() FROM logs]",
+      "test_aggregations::test_invalid_aggregate_queries[SELECT COUNT(*) AS FROM logs]",
+      "test_aggregations::test_invalid_aggregate_queries[SELECT COUNT(*) AS a.b FROM logs]",
+      "test_aggregations::test_invalid_aggregate_queries[SELECT COUNT(*) AS n, SUM(bytes) AS n FROM logs]",
+      "test_aggregations::test_invalid_aggregate_queries[SELECT COUNT(*) FROM logs GROUP BY \"level\"]",
+      "test_aggregations::test_invalid_aggregate_queries[SELECT COUNT(*) FROM logs GROUP BY COUNT(*)]",
+      "test_aggregations::test_invalid_aggregate_queries[SELECT COUNT(*) FROM logs GROUP BY level WHERE level = \"INFO\"]",
+      "test_aggregations::test_invalid_aggregate_queries[SELECT COUNT(*) FROM logs GROUP BY level, host, level]",
+      "test_aggregations::test_invalid_aggregate_queries[SELECT COUNT(*) FROM logs GROUP BY level,]",
+      "test_aggregations::test_invalid_aggregate_queries[SELECT COUNT(*) FROM logs GROUP BY]",
+      "test_aggregations::test_invalid_aggregate_queries[SELECT COUNT(*) FROM logs GROUP level]",
+      "test_aggregations::test_invalid_aggregate_queries[SELECT COUNT(*) FROM logs WHERE COUNT(*) > 1]",
+      "test_aggregations::test_invalid_aggregate_queries[SELECT COUNT(*), * FROM logs]",
+      "test_aggregations::test_invalid_aggregate_queries[SELECT COUNT(*), COUNT(*) FROM logs]",
+      "test_aggregations::test_invalid_aggregate_queries[SELECT MEDIAN(bytes) FROM logs]",
+      "test_aggregations::test_invalid_aggregate_queries[SELECT MIN(*) FROM logs]",
+      "test_aggregations::test_invalid_aggregate_queries[SELECT SUM(\"x\") FROM logs]",
+      "test_aggregations::test_invalid_aggregate_queries[SELECT SUM(*) FROM logs]",
+      "test_aggregations::test_invalid_aggregate_queries[SELECT SUM(1) FROM logs]",
+      "test_aggregations::test_invalid_aggregate_queries[SELECT SUM(COUNT(bytes)) FROM logs]",
+      "test_aggregations::test_invalid_aggregate_queries[SELECT SUM(bytes FROM logs]",
+      "test_aggregations::test_invalid_aggregate_queries[SELECT SUM(bytes, latency_ms) FROM logs]",
+      "test_aggregations::test_invalid_aggregate_queries[SELECT UNIQUE(*) FROM logs]",
+      "test_aggregations::test_invalid_aggregate_queries[SELECT level AS FROM logs]",
+      "test_aggregations::test_invalid_aggregate_queries[SELECT level AS x, host AS x FROM logs]",
+      "test_aggregations::test_invalid_aggregate_queries[SELECT level, COUNT(*) AS level FROM logs GROUP BY level]",
+      "test_aggregations::test_invalid_aggregate_queries[SELECT level, COUNT(*) FROM logs GROUP BY level, level]",
+      "test_aggregations::test_invalid_aggregate_queries[SELECT level, COUNT(*) FROM logs GROUP BY service]",
+      "test_aggregations::test_invalid_aggregate_queries[SELECT level, COUNT(*) FROM logs]",
+      "test_aggregations::test_invalid_aggregate_queries[SELECT level, level AS level FROM logs]",
+      "test_aggregations::test_invalid_aggregate_queries[SELECT level, service, COUNT(*) FROM logs GROUP BY level]",
+      "test_aggregations::test_large_file_grouping",
+      "test_aggregations::test_lowercase_average_and_avg_default_names",
+      "test_aggregations::test_lowercase_keywords_group_by_and_as",
+      "test_aggregations::test_min_max_ignore_booleans",
+      "test_aggregations::test_min_max_lexicographic_not_numeric_for_strings",
+      "test_aggregations::test_min_max_null_when_only_booleans_and_complex",
+      "test_aggregations::test_min_max_numbers_take_precedence_over_strings",
+      "test_aggregations::test_min_max_string_mode",
+      "test_aggregations::test_same_field_multiple_aggregates",
+      "test_aggregations::test_sum_avg_null_when_no_numbers",
+      "test_aggregations::test_sum_ignores_booleans_strings_and_complex",
+      "test_aggregations::test_sum_with_floats",
+      "test_aggregations::test_unique_arrays_order_sensitive",
+      "test_aggregations::test_unique_json_types_distinct",
+      "test_aggregations::test_unique_nested_objects_key_order_ignored",
+      "test_aggregations::test_unique_per_group",
+      "test_aggregations::test_unique_preserves_first_seen_representation",
+      "test_aggregations::test_where_applied_before_grouping"
+    ],
+    "new_tests": 77,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

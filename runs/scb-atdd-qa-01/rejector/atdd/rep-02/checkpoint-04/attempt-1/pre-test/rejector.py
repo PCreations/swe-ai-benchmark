@@ -1,0 +1,1088 @@
+#!/usr/bin/env python3
+"""rejector: run prompt tasks against an OpenAI-compatible chat completions API."""
+import argparse
+import json
+import os
+import signal
+import subprocess
+import random
+import re
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+
+SCHEMES = ("greedy", "sample", "rejection")
+EVAL_TYPES = ("exact_match", "contains", "regex", "script", "llm_judge")
+EXTRACTS = ("last_number", "last_line", "full", "letter", "first_number")
+SCRIPT_TIMEOUT = 10
+MAX_RETRIES = 3
+MAX_CONN_RETRIES = 8
+PLACEHOLDER_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
+NUMBER_RE = re.compile(r"-?\d+(?:,\d{3})*(?:\.\d+)?")
+FIRST_NUMBER_RE = re.compile(r"-?\d+(?:\.\d+)?")
+LETTER_ANSWER_RE = re.compile(r"(?i:answer)\s*(?:(?i:is)\s*)?[:\-]?\s*\(?([A-D])(?![A-Za-z0-9])")
+LETTER_RE = re.compile(r"(?<![A-Za-z0-9])\(?([A-D])(?![A-Za-z0-9])")
+
+
+class ConfigError(Exception):
+    pass
+
+
+# --------------------------------------------------------------------------- YAML
+
+
+def _load_yaml(text):
+    try:
+        import yaml  # type: ignore
+    except ImportError:
+        yaml = None
+    if yaml is not None:
+        try:
+            return yaml.safe_load(text)
+        except yaml.YAMLError as e:
+            raise ConfigError("invalid YAML: %s" % e)
+    try:
+        return json.loads(text)
+    except ValueError:
+        pass
+    return _mini_yaml(text)
+
+
+def _scalar(v):
+    v = v.strip()
+    if v == "" or v in ("null", "~", "Null", "NULL"):
+        return None
+    if v[0] in "\"'":
+        if v[0] == '"':
+            try:
+                return json.loads(v)
+            except ValueError:
+                raise ConfigError("invalid quoted string: %s" % v)
+        if v.endswith("'") and len(v) >= 2:
+            return v[1:-1].replace("''", "'")
+        raise ConfigError("invalid quoted string: %s" % v)
+    if v in ("true", "True", "TRUE"):
+        return True
+    if v in ("false", "False", "FALSE"):
+        return False
+    try:
+        return int(v)
+    except ValueError:
+        pass
+    try:
+        return float(v)
+    except ValueError:
+        pass
+    if " #" in v:
+        return _scalar(v.split(" #", 1)[0])
+    return v
+
+
+def _mini_yaml(text):
+    """Minimal block-mapping YAML parser (fallback when PyYAML is absent)."""
+    root = {}
+    stack = [(-1, root)]
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip(" "))
+        if ":" not in stripped:
+            raise ConfigError("cannot parse config line %d" % lineno)
+        key, _, val = stripped.partition(":")
+        key = key.strip().strip("\"'")
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        if not stack:
+            raise ConfigError("bad indentation at line %d" % lineno)
+        parent = stack[-1][1]
+        if val.strip() == "" or val.strip().startswith("#"):
+            child = {}
+            parent[key] = child
+            stack.append((indent, child))
+        else:
+            parent[key] = _scalar(val)
+    # empty mappings become None (as in YAML)
+    def fix(d):
+        for k, v in list(d.items()):
+            if isinstance(v, dict):
+                d[k] = fix(v) if v else None
+        return d
+    return fix(root)
+
+
+# --------------------------------------------------------------------------- config
+
+
+def _num(value, name, kind):
+    if isinstance(value, bool):
+        raise ConfigError("%s must be a number" % name)
+    try:
+        return kind(value)
+    except (TypeError, ValueError):
+        raise ConfigError("%s must be a %s, got %r" % (name, kind.__name__, value))
+
+
+MERGED_SECTIONS = ("prompt", "generation", "evaluation")
+
+
+def _merge(defaults, task):
+    out = dict(defaults)
+    for k, v in task.items():
+        if k in MERGED_SECTIONS and isinstance(v, dict) and isinstance(out.get(k), dict):
+            m = dict(out[k])
+            m.update(v)
+            out[k] = m
+        else:
+            out[k] = v
+    return out
+
+
+def load_config(path, args):
+    """Return (multi, {name: raw_task_mapping}) preserving config order."""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            text = f.read()
+    except OSError as e:
+        raise ConfigError("cannot read config file %s: %s" % (path, e))
+    data = _load_yaml(text)
+    if not isinstance(data, dict):
+        raise ConfigError("config must be a mapping")
+    if "task" in data:
+        task = data["task"]
+        if not isinstance(task, dict):
+            raise ConfigError("config 'task' must be a mapping")
+        name = task.get("name")
+        if name is None:
+            name = "task"
+        return False, {str(name): task}
+    tasks = data.get("tasks")
+    if not isinstance(tasks, dict) or not tasks:
+        raise ConfigError("config must contain a 'task' mapping or a non-empty 'tasks' mapping")
+    defaults = data.get("defaults") or {}
+    if not isinstance(defaults, dict):
+        raise ConfigError("config 'defaults' must be a mapping")
+    out = {}
+    for name, t in tasks.items():
+        if t is None:
+            t = {}
+        if not isinstance(t, dict):
+            raise ConfigError("task %r must be a mapping" % name)
+        merged = _merge(defaults, t)
+        merged["name"] = str(name)
+        out[str(name)] = merged
+    return True, out
+
+
+def build_task(task, args):
+    cfg = {}
+    cfg["name"] = task.get("name")
+    cfg["api_url"] = args.api_url if args.api_url is not None else task.get("api_url")
+    cfg["model"] = args.model if args.model is not None else task.get("model")
+    rpm = args.rpm if args.rpm is not None else task.get("rpm", 60)
+    cfg["rpm"] = _num(rpm, "rpm", int)
+    if cfg["rpm"] <= 0:
+        raise ConfigError("rpm must be > 0")
+    if not cfg["api_url"] or not isinstance(cfg["api_url"], str):
+        raise ConfigError("task.api_url is required")
+    if not cfg["model"] or not isinstance(cfg["model"], str):
+        raise ConfigError("task.model is required")
+
+    prompt = task.get("prompt")
+    if not isinstance(prompt, dict):
+        raise ConfigError("task.prompt is required and must be a mapping")
+    system = prompt.get("system")
+    user = prompt.get("user")
+    if user is None or not isinstance(user, str):
+        raise ConfigError("task.prompt.user is required and must be a string")
+    if system is not None and not isinstance(system, str):
+        raise ConfigError("task.prompt.system must be a string")
+    cfg["system"] = system
+    cfg["user"] = user
+
+    gen = task.get("generation") or {}
+    if not isinstance(gen, dict):
+        raise ConfigError("task.generation must be a mapping")
+    scheme = args.scheme if args.scheme is not None else gen.get("scheme", "greedy")
+    if scheme not in SCHEMES:
+        raise ConfigError(
+            "generation.scheme must be one of %s, got %r" % (", ".join(SCHEMES), scheme)
+        )
+    cfg["scheme"] = scheme
+    temp = args.temperature if args.temperature is not None else gen.get("temperature")
+    max_tokens = args.max_tokens if args.max_tokens is not None else gen.get("max_tokens", 512)
+    cfg["max_tokens"] = _num(max_tokens, "max_tokens", int)
+    if cfg["max_tokens"] <= 0:
+        raise ConfigError("max_tokens must be > 0")
+    n = args.n if args.n is not None else gen.get("n", 1)
+    n = _num(n if n is not None else 1, "n", int)
+
+    if scheme == "greedy":
+        cfg["temperature"] = 0.0
+        cfg["n"] = 1
+    else:
+        if temp is None:
+            raise ConfigError("generation.temperature is required and must be > 0 for scheme %r" % scheme)
+        temp = _num(temp, "temperature", float)
+        if not temp > 0:
+            raise ConfigError("generation.temperature must be > 0 for scheme %r, got %s" % (scheme, temp))
+        cfg["temperature"] = temp
+        if scheme == "rejection":
+            if n < 1:
+                raise ConfigError("generation.n must be >= 1 for rejection, got %d" % n)
+            cfg["n"] = n
+        else:
+            cfg["n"] = 1
+
+    ev = task.get("evaluation")
+    if ev is None:
+        if scheme == "rejection":
+            raise ConfigError("evaluation is required for scheme 'rejection'")
+        cfg["evaluation"] = None
+    else:
+        if not isinstance(ev, dict):
+            raise ConfigError("task.evaluation must be a mapping")
+        etype = ev.get("type")
+        if etype not in EVAL_TYPES:
+            raise ConfigError(
+                "evaluation.type must be one of %s, got %r" % (", ".join(EVAL_TYPES), etype)
+            )
+        extract = ev.get("extract", "full")
+        if extract is None:
+            extract = "full"
+        if extract not in EXTRACTS:
+            raise ConfigError(
+                "evaluation.extract must be one of %s, got %r" % (", ".join(EXTRACTS), extract)
+            )
+        e = {"type": etype, "extract": extract, "answer_field": None, "pattern": None}
+        if etype == "script":
+            ct = ev.get("command_template")
+            if not ct or not isinstance(ct, str):
+                raise ConfigError("evaluation.command_template is required for type 'script'")
+            e["command_template"] = ct
+            sc = ev.get("success_exit_code", 0)
+            e["success_exit_code"] = _num(0 if sc is None else sc, "success_exit_code", int)
+        elif etype == "llm_judge":
+            jp = ev.get("judge_prompt")
+            if not isinstance(jp, dict) or not isinstance(jp.get("user"), str):
+                raise ConfigError("evaluation.judge_prompt.user is required for type 'llm_judge'")
+            if jp.get("system") is not None and not isinstance(jp.get("system"), str):
+                raise ConfigError("evaluation.judge_prompt.system must be a string")
+            e["judge_system"] = jp.get("system")
+            e["judge_user"] = jp["user"]
+            if ev.get("threshold") is None:
+                raise ConfigError("evaluation.threshold is required for type 'llm_judge'")
+            e["threshold"] = _num(ev.get("threshold"), "threshold", float)
+            if ev.get("extract") is None:
+                e["extract"] = "first_number"
+            jm = getattr(args, "eval_model", None) or ev.get("model") or cfg["model"]
+            if not isinstance(jm, str):
+                raise ConfigError("evaluation.model must be a string")
+            e["model"] = jm
+        elif etype in ("exact_match", "contains"):
+            af = ev.get("answer_field")
+            if not af or not isinstance(af, str):
+                raise ConfigError("evaluation.answer_field is required for type %r" % etype)
+            e["answer_field"] = af
+        else:
+            pat = ev.get("pattern")
+            if not pat or not isinstance(pat, str):
+                raise ConfigError("evaluation.pattern is required for type 'regex'")
+            try:
+                e["regex"] = re.compile(pat)
+            except re.error as err:
+                raise ConfigError("evaluation.pattern is not a valid regex: %s" % err)
+            e["pattern"] = pat
+        cfg["evaluation"] = e
+
+    of = task.get("output_field", "output")
+    if not of or not isinstance(of, str):
+        raise ConfigError("task.output_field must be a non-empty string")
+    cfg["output_field"] = of
+
+    ns = getattr(args, "num_solutions", None)
+    if ns is None:
+        ns = task.get("num_solutions", 1)
+    ns = _num(1 if ns is None else ns, "num_solutions", int)
+    if ns < 1:
+        raise ConfigError("num_solutions must be >= 1, got %d" % ns)
+    cfg["num_solutions"] = ns
+    cfg["icl"] = parse_icl(task.get("icl"), cfg["user"], args)
+    ma = gen.get("max_attempts")
+    if ma is None:
+        ma = 3 * ns
+    ma = _num(ma, "max_attempts", int)
+    if ma < 1:
+        raise ConfigError("generation.max_attempts must be >= 1, got %d" % ma)
+    cfg["max_attempts"] = ma
+    cfg["list_mode"] = cfg["icl"] is not None or ns > 1
+    return cfg
+
+
+ICL_STRATEGIES = ("fixed", "random", "round_robin")
+
+
+def _check_example(ex, where):
+    if not isinstance(ex, dict) or "input" not in ex or "output" not in ex:
+        raise ConfigError("%s: ICL example must have 'input' and 'output'" % where)
+    if not isinstance(ex["input"], dict):
+        raise ConfigError("%s: ICL example 'input' must be an object" % where)
+    if not isinstance(ex["output"], str):
+        raise ConfigError("%s: ICL example 'output' must be a string" % where)
+    return {"input": ex["input"], "output": ex["output"]}
+
+
+def _load_icl_file(path):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError as e:
+        raise ConfigError("cannot read ICL file %s: %s" % (path, e))
+    out = []
+    for i, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError as e:
+            raise ConfigError("%s line %d is not valid JSON: %s" % (path, i, e))
+        out.append(_check_example(obj, "%s line %d" % (path, i)))
+    return out
+
+
+def parse_icl(icl, user_template, args):
+    if icl is None:
+        return None
+    if not isinstance(icl, dict):
+        raise ConfigError("task.icl must be a mapping")
+    setups_raw = icl.get("setups")
+    if not isinstance(setups_raw, list) or not setups_raw:
+        raise ConfigError("icl.setups must be a non-empty list")
+    base = getattr(args, "config_dir", None) or "."
+    setups = []
+    for j, s in enumerate(setups_raw):
+        if not isinstance(s, dict):
+            raise ConfigError("icl.setups[%d] must be a mapping" % j)
+        name = s.get("name")
+        if not isinstance(name, str) or not name:
+            raise ConfigError("icl.setups[%d].name is required" % j)
+        has_ex = s.get("examples") is not None
+        has_file = s.get("file") is not None
+        if has_ex == has_file:
+            raise ConfigError("icl setup %r must have exactly one of 'examples' or 'file'" % name)
+        if has_ex:
+            if not isinstance(s["examples"], list):
+                raise ConfigError("icl setup %r: examples must be a list" % name)
+            exs = [_check_example(e, "icl setup %r" % name) for e in s["examples"]]
+        else:
+            if not isinstance(s["file"], str):
+                raise ConfigError("icl setup %r: file must be a string" % name)
+            exs = _load_icl_file(os.path.join(base, s["file"]))
+        setups.append({"name": name, "examples": exs})
+    k = getattr(args, "icl_k", None)
+    if k is None:
+        k = icl.get("k")
+    if k is not None:
+        k = _num(k, "icl.k", int)
+        if k < 0:
+            raise ConfigError("icl.k must be >= 0, got %d" % k)
+    strategy = getattr(args, "icl_strategy", None) or icl.get("strategy") or "fixed"
+    if strategy not in ICL_STRATEGIES:
+        raise ConfigError("icl.strategy must be one of %s, got %r" % (", ".join(ICL_STRATEGIES), strategy))
+    for s in setups:
+        if k is not None:
+            s["examples"] = s["examples"][:k]
+        turns = []
+        for ex in s["examples"]:
+            try:
+                turns.append({"role": "user", "content": render(user_template, ex["input"])})
+            except KeyError as e:
+                raise ConfigError("icl setup %r: example input missing field %s" % (s["name"], e))
+            turns.append({"role": "assistant", "content": ex["output"]})
+        s["turns"] = turns
+    return {"setups": setups, "strategy": strategy}
+
+
+# --------------------------------------------------------------------------- input
+
+
+def load_input(path, cfg):
+    prefix = "task %r: " % cfg["name"] if cfg.get("name") else ""
+    try:
+        return _load_input(path, cfg)
+    except ConfigError as e:
+        raise ConfigError(prefix + str(e))
+
+
+def _load_input(path, cfg):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError as e:
+        raise ConfigError("cannot read input file %s: %s" % (path, e))
+    rows = []
+    for lineno, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError as e:
+            raise ConfigError("input line %d is not valid JSON: %s" % (lineno, e))
+        if not isinstance(row, dict):
+            raise ConfigError("input line %d must be a JSON object" % lineno)
+        rows.append(row)
+
+    templates = [cfg["user"]] + ([cfg["system"]] if cfg["system"] else [])
+    fields = []
+    for t in templates:
+        for name in PLACEHOLDER_RE.findall(t):
+            if name not in fields:
+                fields.append(name)
+    ev = cfg["evaluation"]
+    if ev and ev["type"] == "llm_judge":
+        extra = [ev["judge_user"]] + ([ev["judge_system"]] if ev["judge_system"] else [])
+    elif ev and ev["type"] == "script":
+        extra = [ev["command_template"]]
+    else:
+        extra = []
+    for t in extra:
+        for name in PLACEHOLDER_RE.findall(t):
+            if name != "__response__" and name not in fields:
+                fields.append(name)
+    for idx, row in enumerate(rows):
+        for name in fields:
+            if name not in row:
+                raise ConfigError(
+                    "row %d: missing field '%s' referenced by prompt template" % (idx, name)
+                )
+        if ev and ev["answer_field"] and ev["answer_field"] not in row:
+            raise ConfigError(
+                "row %d: missing answer field '%s'" % (idx, ev["answer_field"])
+            )
+    return rows
+
+
+def render(template, row):
+    def repl(m):
+        v = row[m.group(1)]
+        return v if isinstance(v, str) else json.dumps(v) if not isinstance(v, (int, float)) else str(v)
+    return PLACEHOLDER_RE.sub(repl, template)
+
+
+# --------------------------------------------------------------------------- evaluation
+
+
+def extract(text, method):
+    if method == "last_number":
+        nums = NUMBER_RE.findall(text)
+        return nums[-1].replace(",", "") if nums else None
+    if method == "first_number":
+        m = FIRST_NUMBER_RE.search(text)
+        return m.group(0) if m else None
+    if method == "letter":
+        m = LETTER_ANSWER_RE.search(text) or LETTER_RE.search(text)
+        return m.group(1) if m else None
+    if method == "last_line":
+        lines = [l.strip() for l in text.splitlines() if l.strip()]
+        return lines[-1] if lines else None
+    return text
+
+
+def _as_str(v):
+    if isinstance(v, str):
+        return v
+    if isinstance(v, bool) or v is None:
+        return json.dumps(v)
+    return str(v)
+
+
+def _numeq(a, b):
+    try:
+        return float(a.replace(",", "")) == float(b.replace(",", ""))
+    except (ValueError, AttributeError):
+        return False
+
+
+def run_script(command):
+    """Run command in a shell; return exit code or None on timeout/error."""
+    try:
+        proc = subprocess.Popen(
+            command,
+            shell=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
+    except OSError:
+        return None
+    try:
+        proc.communicate(timeout=SCRIPT_TIMEOUT)  # output captured, discarded
+        return proc.returncode
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        try:
+            proc.communicate(timeout=5)
+        except Exception:
+            pass
+        return None
+
+
+def script_eval(text, row, ev):
+    ctx = dict(row)
+    ctx["__response__"] = text
+    command = render(ev["command_template"], ctx).replace("{__response__}", text)
+    code = run_script(command)
+    return code is not None and code == ev["success_exit_code"]
+
+
+def _parse_score(s):
+    if s is None:
+        return None
+    try:
+        v = float(s.replace(",", ""))
+    except ValueError:
+        return None
+    return int(v) if v.is_integer() else v
+
+
+def judge_eval(cfg, text, row, ev, stats):
+    """Return (passed, extracted, judge_score, judge_meta)."""
+    ctx = dict(row)
+    ctx["__response__"] = text
+    messages = []
+    if ev["judge_system"] is not None:
+        messages.append({"role": "system", "content": render(ev["judge_system"], ctx)})
+    messages.append({"role": "user", "content": render(ev["judge_user"], ctx)})
+    jcfg = dict(cfg)
+    jcfg["model"] = ev["model"]
+    jcfg["temperature"] = 0.0
+    ok, content, meta = call_api(jcfg, messages, stats)
+    if not ok:
+        return False, None, None, meta
+    extracted = extract(content, ev["extract"])
+    score = _parse_score(extracted)
+    passed = score is not None and score >= ev["threshold"]
+    return passed, extracted, score, meta
+
+
+def evaluate(text, row, ev):
+    """Return (passed, extracted_answer)."""
+    if ev["type"] == "script":
+        return script_eval(text, row, ev), None
+    extracted = extract(text, ev["extract"])
+    if ev["type"] == "exact_match":
+        expected = _as_str(row[ev["answer_field"]]).strip()
+        if extracted is None:
+            return False, None
+        got = extracted.strip()
+        passed = got == expected or (ev["extract"] == "last_number" and _numeq(got, expected))
+        return passed, extracted
+    if ev["type"] == "contains":
+        expected = _as_str(row[ev["answer_field"]])
+        return expected in text, extracted
+    # regex
+    target = extracted if extracted is not None else ""
+    return ev["regex"].search(target) is not None, extracted
+
+
+# --------------------------------------------------------------------------- client
+
+
+class Stats:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.calls = 0
+        self.first_start = None
+        self.last_end = None
+
+    def started(self, t):
+        with self.lock:
+            if self.first_start is None or t < self.first_start:
+                self.first_start = t
+
+    def pace(self, interval):
+        """Space out request starts slightly (never slower than 2x rpm)."""
+        with self.lock:
+            now = time.monotonic()
+            slot = max(now, getattr(self, "_next_slot", now))
+            self._next_slot = slot + interval
+        delay = slot - now
+        if delay > 0:
+            time.sleep(delay)
+
+    def counted(self):
+        with self.lock:
+            self.calls += 1
+
+    def ended(self, t):
+        with self.lock:
+            if self.last_end is None or t > self.last_end:
+                self.last_end = t
+
+
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def call_api(cfg, messages, stats):
+    """Perform one logical call with retries. Returns (ok, content, meta)."""
+    url = cfg["api_url"].rstrip("/") + "/v1/chat/completions"
+    body = json.dumps(
+        {
+            "model": cfg["model"],
+            "messages": messages,
+            "temperature": cfg["temperature"],
+            "max_tokens": cfg["max_tokens"],
+        }
+    ).encode("utf-8")
+    meta = None
+    attempt = 0  # HTTP-level (5xx) retries
+    conn_failures = 0  # connection-level failures (no HTTP response received)
+    while True:
+        req = urllib.request.Request(
+            url, data=body, headers={"Content-Type": "application/json"}, method="POST"
+        )
+        stats.pace(min(30.0 / cfg["rpm"], 0.05))
+        t0 = time.monotonic()
+        stats.started(t0)
+        status = None
+        payload = None
+        try:
+            with _OPENER.open(req, timeout=300) as resp:
+                status = resp.status
+                payload = resp.read()
+        except urllib.error.HTTPError as e:
+            status = e.code
+            try:
+                e.read()
+            except Exception:
+                pass
+        except Exception:
+            status = None  # connection error: no HTTP response received
+        t1 = time.monotonic()
+        stats.ended(t1)
+        if status is not None:
+            stats.counted()
+            counter = cfg.get("_counter")
+            if counter is not None:
+                counter.counted()
+        latency = int(round((t1 - t0) * 1000))
+        meta = {
+            "model": cfg["model"],
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+            "latency_ms": latency,
+            "finish_reason": None,
+        }
+        if status is not None and 200 <= status < 300:
+            try:
+                data = json.loads(payload.decode("utf-8"))
+                choice = data["choices"][0]
+                content = choice["message"]["content"] or ""
+                usage = data.get("usage") or {}
+                meta["prompt_tokens"] = int(usage.get("prompt_tokens") or 0)
+                meta["completion_tokens"] = int(usage.get("completion_tokens") or 0)
+                meta["total_tokens"] = int(
+                    usage.get("total_tokens") or meta["prompt_tokens"] + meta["completion_tokens"]
+                )
+                meta["finish_reason"] = choice.get("finish_reason")
+                return True, content, meta
+            except Exception:
+                return False, None, meta
+        if status is None:
+            # Connection refused/reset (e.g. server accept backlog full):
+            # nothing reached the server, so retry without counting a call.
+            if conn_failures >= MAX_CONN_RETRIES:
+                return False, None, meta
+            time.sleep(min(0.05 * (2 ** conn_failures), 1.0))
+            conn_failures += 1
+            continue
+        attempt += 1  # number of 5xx (or other HTTP error) failures so far
+        # "After the third failure, treat that row as failed": at most
+        # MAX_RETRIES HTTP requests in total for a failing call.
+        if status < 500 or attempt >= MAX_RETRIES:
+            return False, None, meta
+        time.sleep(min(0.1 * (2 ** (attempt - 1)), 1.0))
+
+
+def _usage(metas):
+    return (
+        sum(m["prompt_tokens"] for m in metas),
+        sum(m["completion_tokens"] for m in metas),
+    )
+
+
+def process_row_list(cfg, row, stats):
+    """Multi-solution / ICL processing; returns list-format record."""
+    ev = cfg["evaluation"]
+    of = cfg["output_field"]
+    icl = cfg["icl"]
+    ns = cfg["num_solutions"]
+    scheme = cfg["scheme"]
+    head = []
+    if cfg["system"] is not None:
+        head.append({"role": "system", "content": render(cfg["system"], row)})
+    final_user = {"role": "user", "content": render(cfg["user"], row)}
+
+    if scheme == "greedy":
+        if icl is not None and ns > 1:
+            max_att = min(ns, len(icl["setups"]))
+        else:
+            max_att = 1
+    elif scheme == "sample":
+        max_att = ns
+    else:
+        max_att = cfg["max_attempts"]
+
+    rng = random.Random()
+
+    def pick(i):
+        if icl is None:
+            return None
+        setups = icl["setups"]
+        if scheme == "greedy" and ns > 1:
+            return setups[i]
+        st = icl["strategy"]
+        if st == "fixed":
+            return setups[0]
+        if st == "round_robin":
+            return setups[i % len(setups)]
+        return rng.choice(setups)
+
+    outputs = []
+    metas = []
+    judge_metas = []
+    passed = 0
+    attempts = 0
+    for i in range(max_att):
+        if scheme == "rejection" and passed >= ns:
+            break
+        setup = pick(i)
+        messages = list(head)
+        if setup is not None:
+            messages.extend(setup["turns"])
+        messages.append(final_user)
+        attempts += 1
+        ok, content, meta = call_api(cfg, messages, stats)
+        sname = setup["name"] if setup is not None else None
+        meta["icl_setup"] = sname
+        meta["evaluation_passed"] = None
+        metas.append(meta)
+        if not ok:
+            if ev is not None:
+                meta["evaluation_passed"] = False
+            continue
+        if ev is None:
+            outputs.append({of: content, "icl_setup": sname})
+            passed += 1
+            continue
+        if ev["type"] == "llm_judge":
+            p, _x, score, jmeta = judge_eval(cfg, content, row, ev, stats)
+            meta["judge_meta"] = jmeta
+            meta["judge_score"] = score
+            judge_metas.append(jmeta)
+        else:
+            p, _x = evaluate(content, row, ev)
+        p = bool(p)
+        meta["evaluation_passed"] = p
+        if p:
+            passed += 1
+        if scheme != "rejection" or p:
+            outputs.append({of: content, "icl_setup": sname})
+    rec = {
+        "input": row,
+        "output": outputs,
+        "result": {"passed": passed, "failed": attempts - passed, "attempts": attempts},
+        "meta": metas,
+    }
+    return rec, _usage(metas + judge_metas)
+
+
+def process_row(cfg, row, stats):
+    if cfg.get("list_mode"):
+        return process_row_list(cfg, row, stats)
+    messages = []
+    if cfg["system"] is not None:
+        messages.append({"role": "system", "content": render(cfg["system"], row)})
+    messages.append({"role": "user", "content": render(cfg["user"], row)})
+    ev = cfg["evaluation"]
+    of = cfg["output_field"]
+    metas = []
+    attempts = cfg["n"] if cfg["scheme"] == "rejection" else 1
+    output = None
+    passed = None if ev is None else False
+    extracted = None
+    judge_score = None
+    judge_metas = []
+    used = 0
+    for _ in range(attempts):
+        used += 1
+        ok, content, meta = call_api(cfg, messages, stats)
+        metas.append(meta)
+        if not ok:
+            continue
+        if ev is None:
+            output = {of: content}
+            passed = None
+            break
+        if ev["type"] == "llm_judge":
+            p, x, score, jmeta = judge_eval(cfg, content, row, ev, stats)
+            meta["judge_meta"] = jmeta
+            judge_metas.append(jmeta)
+            judge_score = score
+        else:
+            p, x = evaluate(content, row, ev)
+        if cfg["scheme"] != "rejection" or p:
+            output = {of: content}
+            passed = p
+            extracted = x
+            break
+    if output is None and ev is None:
+        passed = None
+    rec = {
+        "input": row,
+        "output": output,
+        "result": {"passed": passed, "extracted_answer": extracted, "attempts": used},
+        "meta": metas[0] if len(metas) == 1 else metas,
+    }
+    if ev is not None and ev["type"] == "llm_judge":
+        rec["result"]["judge_score"] = judge_score
+    all_metas = metas + judge_metas
+    usage = (
+        sum(m["prompt_tokens"] for m in all_metas),
+        sum(m["completion_tokens"] for m in all_metas),
+    )
+    return rec, usage
+
+
+# --------------------------------------------------------------------------- main
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        sys.stderr.write("error: %s\n" % message)
+        sys.exit(1)
+
+
+def build_parser():
+    p = _Parser(prog="rejector.py")
+    sub = p.add_subparsers(dest="command")
+    sub.required = True
+    r = sub.add_parser("run", help="run a task")
+    r.error = p.error
+    r.add_argument("--config", required=True)
+    r.add_argument("--input", action="append")
+    r.add_argument("--input-dir", dest="input_dir")
+    r.add_argument("--output", required=True)
+    r.add_argument("--task", action="append")
+    r.add_argument("--eval-model", dest="eval_model")
+    r.add_argument("--api-url", dest="api_url")
+    r.add_argument("--model")
+    r.add_argument("--rpm", type=int)
+    r.add_argument("--max-tokens", dest="max_tokens", type=int)
+    r.add_argument("--scheme", choices=SCHEMES)
+    r.add_argument("--temperature", type=float)
+    r.add_argument("--n", type=int)
+    r.add_argument("--num-solutions", dest="num_solutions", type=int)
+    r.add_argument("--icl-strategy", dest="icl_strategy", choices=ICL_STRATEGIES)
+    r.add_argument("--icl-k", dest="icl_k", type=int)
+    return p
+
+
+class Counter:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.calls = 0
+
+    def counted(self):
+        with self.lock:
+            self.calls += 1
+
+
+def _select(raw_tasks, selected):
+    if not selected:
+        return list(raw_tasks)
+    names = []
+    for name in selected:
+        if name not in raw_tasks:
+            raise ConfigError("unknown task %r (available: %s)" % (name, ", ".join(raw_tasks)))
+        if name not in names:
+            names.append(name)
+    # keep config order
+    return [n for n in raw_tasks if n in names]
+
+
+def _resolve_inputs(multi, names, args):
+    """Return {name: path}."""
+    if not multi:
+        name = names[0]
+        if args.input_dir:
+            if args.input:
+                raise ConfigError("--input and --input-dir cannot be combined")
+            return {name: os.path.join(args.input_dir, "%s.jsonl" % name)}
+        if not args.input or len(args.input) != 1:
+            raise ConfigError("exactly one --input is required for a single-task config")
+        value = args.input[0]
+        if not os.path.exists(value) and value.startswith(name + "="):
+            value = value[len(name) + 1:]
+        return {name: value}
+    if args.input and args.input_dir:
+        raise ConfigError("--input <task=path> and --input-dir cannot be combined")
+    if not args.input and not args.input_dir:
+        raise ConfigError("multi-task configs require --input <task=path> or --input-dir")
+    paths = {}
+    if args.input_dir:
+        if not os.path.isdir(args.input_dir):
+            raise ConfigError("input directory %s does not exist" % args.input_dir)
+        for name in names:
+            paths[name] = os.path.join(args.input_dir, "%s.jsonl" % name)
+    else:
+        mapping = {}
+        for item in args.input:
+            if "=" not in item:
+                raise ConfigError("--input for multi-task configs must be <task>=<path>, got %r" % item)
+            tname, _, path = item.partition("=")
+            mapping[tname.strip()] = path
+        for name in names:
+            if name not in mapping:
+                raise ConfigError("no --input given for task %r" % name)
+            paths[name] = mapping[name]
+    for name, path in paths.items():
+        if not os.path.isfile(path):
+            raise ConfigError("input file for task %r not found: %s" % (name, path))
+    return paths
+
+
+def run(args):
+    multi, raw_tasks = load_config(args.config, args)
+    args.config_dir = os.path.dirname(os.path.abspath(args.config))
+    names = _select(raw_tasks, args.task)
+    cfgs = {}
+    for name in names:
+        try:
+            cfg = build_task(raw_tasks[name], args)
+        except ConfigError as e:
+            raise ConfigError("task %r: %s" % (name, e) if multi else str(e))
+        cfg["name"] = name
+        cfg["_counter"] = Counter()
+        cfgs[name] = cfg
+    paths = _resolve_inputs(multi, names, args)
+    rows_by = {name: load_input(paths[name], cfgs[name]) for name in names}
+
+    out_files = {}
+    if multi:
+        if os.path.exists(args.output) and not os.path.isdir(args.output):
+            raise ConfigError("--output must be a directory for multi-task configs: %s" % args.output)
+        try:
+            os.makedirs(args.output, exist_ok=True)
+        except OSError as e:
+            raise ConfigError("cannot create output directory %s: %s" % (args.output, e))
+        for name in names:
+            out_files[name] = os.path.join(args.output, "%s.jsonl" % name)
+    else:
+        out_files[names[0]] = args.output
+    handles = {}
+    try:
+        for name in names:
+            handles[name] = open(out_files[name], "w", encoding="utf-8")
+    except OSError as e:
+        for h in handles.values():
+            h.close()
+        raise ConfigError("cannot open output file: %s" % e)
+
+    stats = Stats()
+    total_rows = sum(len(r) for r in rows_by.values())
+    max_rpm = max(c["rpm"] for c in cfgs.values())
+    workers = max(8, min(256, max_rpm // 2))
+    workers = max(1, min(workers, total_rows)) if total_rows else 1
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {}
+        # interleave submission across tasks
+        maxlen = max([len(r) for r in rows_by.values()] + [0])
+        for i in range(maxlen):
+            for name in names:
+                rows = rows_by[name]
+                if i < len(rows):
+                    futures[(name, i)] = pool.submit(process_row, cfgs[name], rows[i], stats)
+        results = {
+            name: [futures[(name, i)].result() for i in range(len(rows_by[name]))]
+            for name in names
+        }
+
+    passed = 0
+    pt = ct = 0
+    per_task = {}
+    for name in names:
+        tp = 0
+        sols = 0
+        with handles[name] as out_f:
+            for rec, (p, c) in results[name]:
+                out_f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                pt += p
+                ct += c
+                r = rec["result"]["passed"]
+                out = rec["output"]
+                if isinstance(out, list):
+                    sols += len(out)
+                    if r > 0:
+                        tp += 1
+                else:
+                    if out is not None:
+                        sols += 1
+                    if r is True or (r is None and out is not None):
+                        tp += 1
+        n = len(rows_by[name])
+        passed += tp
+        per_task[name] = {
+            "total": n,
+            "passed": tp,
+            "failed": n - tp,
+            "total_solutions": sols,
+            "avg_solutions_per_input": round(sols / n, 2) if n else 0.0,
+            "total_api_calls": cfgs[name]["_counter"].calls,
+        }
+
+    if stats.first_start is not None and stats.last_end is not None:
+        elapsed_raw = max(stats.last_end - stats.first_start, 0.0)
+    else:
+        elapsed_raw = 0.0
+    elapsed = round(elapsed_raw, 1)
+    throughput = round(stats.calls / elapsed * 60, 1) if elapsed > 0 else 0.0
+    summary = {
+        "total": total_rows,
+        "passed": passed,
+        "failed": total_rows - passed,
+        "total_prompt_tokens": pt,
+        "total_completion_tokens": ct,
+        "total_api_calls": stats.calls,
+        "elapsed_seconds": elapsed,
+        "throughput_rpm": throughput,
+    }
+    if multi:
+        summary["tasks"] = per_task
+    print(json.dumps(summary))
+    return 0
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    try:
+        return run(args)
+    except ConfigError as e:
+        sys.stderr.write("error: %s\n" % e)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

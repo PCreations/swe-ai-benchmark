@@ -1,0 +1,91 @@
+........................................................................ [ 43%]
+........................................................................ [ 86%]
+................FFF....                                                  [100%]
+=================================== FAILURES ===================================
+______ test_drop_column_on_parent_keeps_composite_unique_key_for_children ______
+
+migrate = <function migrate.<locals>._migrate at 0x1095b9a80>
+workdir = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-lqqx4njh/tmp/pytest-of-pierrec/pytest-0/test_drop_column_on_parent_kee0')
+
+    def test_drop_column_on_parent_keeps_composite_unique_key_for_children(migrate, workdir):
+        db = workdir / "app.db"
+        make_db(db,
+                "CREATE TABLE users (a INTEGER, b INTEGER, age INTEGER, UNIQUE (a, b));"
+                "CREATE TABLE posts (id INTEGER PRIMARY KEY, a INTEGER, b INTEGER, "
+                "FOREIGN KEY (a, b) REFERENCES users (a, b) ON DELETE CASCADE);"
+                "INSERT INTO users VALUES (1, 2, 30), (3, 4, 40);"
+                "INSERT INTO posts VALUES (1, 1, 2), (2, 3, 4);")
+        r = migrate(drop_col("users", "age"))
+        assert r.returncode == 0, r.stderr
+        assert r.events == expected_events("users", "age")
+        assert [c[1] for c in query(db, "PRAGMA table_info(users)")] == ["a", "b"]
+    
+        conn = sqlite3.connect(str(db))
+        try:
+            conn.execute("PRAGMA foreign_keys = ON")
+            # Uniqueness of (a, b) is still enforced.
+            try:
+                conn.execute("INSERT INTO users VALUES (1, 2)")
+                duplicated = True
+            except sqlite3.IntegrityError:
+                duplicated = False
+>           assert not duplicated, "composite UNIQUE (a, b) was lost by drop_column"
+E           AssertionError: composite UNIQUE (a, b) was lost by drop_column
+E           assert not True
+
+tests/acceptance/test_qa_cp3_round3.py:64: AssertionError
+____________ test_drop_column_keeps_deferrable_foreign_key_deferred ____________
+
+migrate = <function migrate.<locals>._migrate at 0x1095bea20>
+workdir = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-lqqx4njh/tmp/pytest-of-pierrec/pytest-0/test_drop_column_keeps_deferra0')
+
+    def test_drop_column_keeps_deferrable_foreign_key_deferred(migrate, workdir):
+        db = workdir / "app.db"
+        make_db(db,
+                "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT);"
+                "CREATE TABLE posts (id INTEGER PRIMARY KEY, "
+                "user_id INTEGER REFERENCES users(id) DEFERRABLE INITIALLY DEFERRED, extra TEXT);"
+                "INSERT INTO users VALUES (1, 'ada');"
+                "INSERT INTO posts VALUES (1, 1, 'x');")
+        r = migrate(drop_col("posts", "extra"))
+        assert r.returncode == 0, r.stderr
+        assert r.events == expected_events("posts", "extra")
+        assert query(db, "SELECT id, user_id FROM posts") == [(1, 1)]
+    
+        conn = sqlite3.connect(str(db), isolation_level=None)
+        try:
+            conn.execute("PRAGMA foreign_keys = ON")
+            conn.execute("BEGIN")
+            # Child inserted before its parent: allowed because the check is deferred.
+>           conn.execute("INSERT INTO posts (id, user_id) VALUES (2, 5)")
+E           sqlite3.IntegrityError: FOREIGN KEY constraint failed
+
+tests/acceptance/test_qa_cp3_round3.py:92: IntegrityError
+_____________________ test_drop_column_with_view_on_table ______________________
+
+migrate = <function migrate.<locals>._migrate at 0x1095bee80>
+workdir = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-lqqx4njh/tmp/pytest-of-pierrec/pytest-0/test_drop_column_with_view_on_0')
+
+    def test_drop_column_with_view_on_table(migrate, workdir):
+        db = workdir / "app.db"
+        make_db(db,
+                "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, age INTEGER);"
+                "CREATE TABLE posts (id INTEGER PRIMARY KEY, "
+                "user_id INTEGER REFERENCES users(id) ON DELETE CASCADE, title TEXT);"
+                "CREATE VIEW user_names AS SELECT id, name FROM users;"
+                "INSERT INTO users VALUES (1, 'ada', 36), (2, 'alan', 41);"
+                "INSERT INTO posts VALUES (1, 1, 't1'), (2, 2, 't2');")
+        r = migrate(drop_col("users", "age"))
+>       assert r.returncode == 0, r.stderr
+E       AssertionError: Error: SQL error: error in view user_names: no such table: main.users
+E         
+E       assert 1 == 0
+E        +  where 1 = <conftest.Result object at 0x1094e79e0>.returncode
+
+tests/acceptance/test_qa_cp3_round3.py:111: AssertionError
+- generated xml file: /var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-lqqx4njh/junit.xml -
+=========================== short test summary info ============================
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-lqqx4njh/ws/test_qa_cp3_round3.py::test_drop_column_on_parent_keeps_composite_unique_key_for_children
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-lqqx4njh/ws/test_qa_cp3_round3.py::test_drop_column_keeps_deferrable_foreign_key_deferred
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-lqqx4njh/ws/test_qa_cp3_round3.py::test_drop_column_with_view_on_table
+3 failed, 164 passed in 10.89s

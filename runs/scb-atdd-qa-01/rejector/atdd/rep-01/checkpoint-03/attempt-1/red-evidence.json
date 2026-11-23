@@ -1,0 +1,600 @@
+{
+  "agent_explanation": "I wrote 22 new acceptance tests in `tests/acceptance/test_icl_multi.py`, but **I couldn't run any of them**. The sandbox blocks two things the suite needs:\n\n1. **Reading the project's venv.** The `python` on PATH lives in `/Users/pierrec/Moon/repositories/swe-ai-benchmark/.venv`, which the sandbox won't let me read, so even `python` fails. As a workaround I made a temporary Python 3.12 venv in `$TMPDIR` with pytest and PyYAML. The project's own environment and `requirements.txt` are unchanged.\n2. **Local port binding.** Every test starts a mock API server on `127.0.0.1`, and `bind()` fails with `PermissionError`. So every server-based test errors at setup, the earlier checkpoints' tests included. You can allow it with `sandbox.network.allowLocalBinding: true` in your settings (it applies without a restart).\n\nThe only thing I could confirm is that the suite collects without errors: 88 tests, 22 of them new. The pass/fail picture below comes from reading `rejector.py`, not from a run.\n\n**What the new tests cover**, all through `python rejector.py run`:\n- **ICL prompts:** example turns sit between the system message and the final user message, rendered with the `prompt.user` template. They also check that `k` keeps only the first examples, the `--icl-k` override, and file-backed setups found relative to the config's directory (blank lines allowed).\n- **Bad ICL files:** malformed JSON, a missing `output` key or a missing `input` key each give exit code 1 with no API requests.\n- **Strategies:**\n  - `round_robin` gives A, B, C, A, B.\n  - `fixed` always uses the first setup.\n  - With `random`, each output's `icl_setup` matches the setup actually sent.\n  - `--icl-strategy` overrides the config.\n- **Greedy with ICL:** capped at the number of setups, walks setups in declared order even when the strategy is `random`, stops once `num_solutions` is reached, and uses temperature 0.\n- **Sample:** without ICL it makes `num_solutions` requests. Evaluation doesn't decide what gets included, and `passed`/`failed` and `evaluation_passed` are reported correctly. `num_solutions` can come from `defaults` and `--num-solutions` overrides it.\n- **Rejection:**\n  - The spec's partial-result example (2 passed, 8 failed, 10 attempts).\n  - Stopping early once enough solutions pass.\n  - `max_attempts` defaulting to `3 * num_solutions`.\n  - Round-robin ICL where only one setup passes.\n  - The legacy case (`num_solutions: 1`, no ICL), which ignores `max_attempts` and keeps the Part 1 format.\n- **Summary:** per-task `total_solutions`, `avg_solutions_per_input` and `total_api_calls`.\n\n**Expected results against the current code:**\n- **Should fail for the intended reasons (21 tests):**\n  - The code ignores `icl`, so prompts have no examples and `output` stays a dict.\n  - It ignores `num_solutions`, so there's only one output per row.\n  - The new CLI flags are unknown, so the run exits with code 2.\n  - Bad ICL files aren't checked, so the run exits 0.\n  - The summary lacks the new fields.\n- **Probably already passing (1 test):** `test_rejection_legacy_single_solution_ignores_max_attempts`, since the current code already ignores `max_attempts` and keeps the Part 1 format.\n\nWhere the spec is ambiguous (which strategy picks setups across rows, and the top-level `passed` in the summary), I used single-row inputs or left the point untested. Once local binding is allowed, I can run the suite to confirm these results.",
+  "production_sha256": "3230d5370d7870c68bbc8f4656782efd712a4d2c8cf906f31168f209e9faa4a0",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 22 (22 failed for a behavioral reason, 0 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 66 (66 passed).\n- test_icl_multi::test_icl_single_solution_messages_and_list_output \u2014 failed (behavioral): AssertionError: assert [{'content': ...ole': 'user'}] == [{'content': ...ole': 'user'}]\n- test_icl_multi::test_icl_k_uses_first_k_examples \u2014 failed (behavioral): AssertionError: assert [{'content': ...ole': 'user'}] == [{'content': ...ole': 'user'}]\n- test_icl_multi::test_icl_k_cli_override \u2014 failed (behavioral): AssertionError: usage: rejector.py [-h] {run} ...\n- test_icl_multi::test_icl_file_setup_relative_to_config_dir \u2014 failed (behavioral): AssertionError: assert [{'content': ...ole': 'user'}] == [{'content': ...ole': 'user'}]\n- test_icl_multi::test_icl_file_malformed_json_is_error \u2014 failed (behavioral): AssertionError: ('{\"total\": 1, \"passed\": 1, \"failed\": 0, \"total_prompt_tokens\": 10, \"total_completion_tokens\": 5, \"total_api_calls\": 1...: 0.0, \"throughput_rpm\"\n- test_icl_multi::test_icl_file_missing_output_key_is_error \u2014 failed (behavioral): AssertionError: ('{\"total\": 1, \"passed\": 1, \"failed\": 0, \"total_prompt_tokens\": 10, \"total_completion_tokens\": 5, \"total_api_calls\": 1...: 0.0, \"throughput_rpm\"\n- test_icl_multi::test_icl_file_missing_input_key_is_error \u2014 failed (behavioral): AssertionError: ('{\"total\": 1, \"passed\": 1, \"failed\": 0, \"total_prompt_tokens\": 10, \"total_completion_tokens\": 5, \"total_api_calls\": 1...: 0.0, \"throughput_rpm\"\n- test_icl_multi::test_round_robin_sample_cycles_setups \u2014 failed (behavioral): AssertionError: assert [None] == ['A', 'B', 'C', 'A', 'B']\n- test_icl_multi::test_icl_strategy_cli_override \u2014 failed (behavioral): AssertionError: usage: rejector.py [-h] {run} ...\n- test_icl_multi::test_fixed_strategy_always_first_setup \u2014 failed (behavioral): AssertionError: assert [None] == ['B', 'B', 'B']\n- test_icl_multi::test_random_strategy_records_used_setup \u2014 failed (behavioral): assert (1 == 6)\n- test_icl_multi::test_greedy_icl_capped_by_number_of_setups \u2014 failed (behavioral): AssertionError: assert 1 == 2\n- test_icl_multi::test_greedy_icl_walks_setups_even_with_random_strategy \u2014 failed (behavioral): AssertionError: assert [None] == ['C', 'A', 'B']\n- test_icl_multi::test_greedy_icl_stops_at_num_solutions \u2014 failed (behavioral): AssertionError: assert [None] == ['A', 'B']\n- test_icl_multi::test_sample_without_icl_multiple_solutions \u2014 failed (behavioral): AssertionError: assert 1 == 3\n- test_icl_multi::test_num_solutions_from_defaults_and_cli_override \u2014 failed (behavioral): AssertionError: assert 1 == 2\n- test_icl_multi::test_rejection_partial_result \u2014 failed (behavioral): AssertionError: assert 3 == 10\n- test_icl_multi::test_rejection_stops_when_enough_solutions \u2014 failed (behavioral): AssertionError: assert 1 == 3\n- test_icl_multi::test_rejection_default_max_attempts_is_three_times_num_solutions \u2014 failed (behavioral): AssertionError: assert 1 == 6\n- test_icl_multi::test_rejection_legacy_single_solution_ignores_max_attempts \u2014 failed (behavioral): AssertionError: assert None == {'solution': '#### 0'}\n- test_icl_multi::test_rejection_with_icl_round_robin \u2014 failed (behavioral): AssertionError: assert [None] == ['A', 'B', 'A', 'B']\n- test_icl_multi::test_summary_solution_counts \u2014 failed (behavioral): KeyError: 'total_solutions'",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 74.12909595901147,
+    "exit_code": 1,
+    "finished_tests": 88,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_errors_and_retries::test_transient_5xx_is_retried",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors_and_retries::test_two_5xx_then_success_sample",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors_and_retries::test_persistent_5xx_marks_row_failed_and_continues",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors_and_retries::test_persistent_5xx_without_evaluation_counts_failed",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors_and_retries::test_missing_placeholder_field_row0",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors_and_retries::test_missing_placeholder_field_names_row_index",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors_and_retries::test_missing_answer_field_in_input",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors_and_retries::test_rejection_requires_evaluation",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors_and_retries::test_sample_requires_positive_temperature",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors_and_retries::test_rejection_requires_positive_temperature",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors_and_retries::test_cli_temperature_override_zero_for_sample_rejected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors_and_retries::test_unknown_scheme",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors_and_retries::test_exact_match_requires_answer_field",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors_and_retries::test_contains_requires_answer_field",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors_and_retries::test_regex_requires_pattern",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors_and_retries::test_unknown_evaluation_type",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors_and_retries::test_empty_config_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors_and_retries::test_missing_config_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors_and_retries::test_missing_input_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors_and_retries::test_malformed_input_jsonl",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_errors_and_retries::test_requests_are_issued_concurrently",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_evaluation::test_exact_match_last_number_integer_and_decimal",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_evaluation::test_exact_match_last_line",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_evaluation::test_exact_match_full",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_evaluation::test_contains",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_evaluation::test_regex_does_not_need_answer_field",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_evaluation::test_rejection_with_regex",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_generation::test_greedy_basic_row_shape_and_request",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_generation::test_greedy_forces_temperature_zero",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_generation::test_sample_uses_temperature_and_ignores_n",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_generation::test_placeholders_in_system_and_user_prompts",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_generation::test_no_evaluation_passed_null_and_summary",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_generation::test_output_order_preserved_with_out_of_order_completion",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_generation::test_summary_fields_and_counts",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_generation::test_output_file_overwritten",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_generation::test_rejection_keeps_first_passing_attempt",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_generation::test_rejection_first_attempt_passes",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_generation::test_rejection_all_attempts_fail",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_generation::test_rejection_mixed_rows_api_calls",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_generation::test_cli_overrides",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_generation::test_cli_scheme_override_to_greedy_forces_zero_temperature",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_icl_multi::test_icl_single_solution_messages_and_list_output",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [{'content': ...ole': 'user'}] == [{'content': ...ole': 'user'}]\n  \n  At index 1 diff: {'role': 'user', 'content': 'Q: q1'} != {'role': 'user', 'content': 'Q: exA1'}\n  Right contains 4 more items, first extra item: {'content': 'outA1', 'role': 'assistant'}\n  Use -v to get more",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_icl_multi::test_icl_k_uses_first_k_examples",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [{'content': ...ole': 'user'}] == [{'content': ...ole': 'user'}]\n  \n  At index 1 diff: {'role': 'user', 'content': 'Q: q1'} != {'role': 'user', 'content': 'Q: exA1'}\n  Right contains 2 more items, first extra item: {'content': 'outA1', 'role': 'assistant'}\n  Use -v to get more",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_icl_multi::test_icl_k_cli_override",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: rejector.py [-h] {run} ...\n  rejector.py: error: unrecognized arguments: --icl-k 1\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-ncrtjgor/venv/bin/pyth...code=1, stdout='', stderr='usage: rejector",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_icl_multi::test_icl_file_setup_relative_to_config_dir",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [{'content': ...ole': 'user'}] == [{'content': ...ole': 'user'}]\n  \n  At index 1 diff: {'role': 'user', 'content': 'Q: q1'} != {'role': 'user', 'content': 'Q: exF1'}\n  Right contains 4 more items, first extra item: {'content': 'outF1', 'role': 'assistant'}\n  Use -v to get more",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_icl_multi::test_icl_file_malformed_json_is_error",
+        "kind": "behavioral",
+        "message": "AssertionError: ('{\"total\": 1, \"passed\": 1, \"failed\": 0, \"total_prompt_tokens\": 10, \"total_completion_tokens\": 5, \"total_api_calls\": 1...: 0.0, \"throughput_rpm\": 28755.7, \"tasks\": {\"t\": {\"total\": 1, \"passed\": 1, \"failed\": 0, \"total_api_calls\": 1}}}\n  ', '')\nassert 0 == 1\n +  where 0 = CompletedProce",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_icl_multi::test_icl_file_missing_output_key_is_error",
+        "kind": "behavioral",
+        "message": "AssertionError: ('{\"total\": 1, \"passed\": 1, \"failed\": 0, \"total_prompt_tokens\": 10, \"total_completion_tokens\": 5, \"total_api_calls\": 1...: 0.0, \"throughput_rpm\": 28291.3, \"tasks\": {\"t\": {\"total\": 1, \"passed\": 1, \"failed\": 0, \"total_api_calls\": 1}}}\n  ', '')\nassert 0 == 1\n +  where 0 = CompletedProce",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_icl_multi::test_icl_file_missing_input_key_is_error",
+        "kind": "behavioral",
+        "message": "AssertionError: ('{\"total\": 1, \"passed\": 1, \"failed\": 0, \"total_prompt_tokens\": 10, \"total_completion_tokens\": 5, \"total_api_calls\": 1...: 0.0, \"throughput_rpm\": 29887.3, \"tasks\": {\"t\": {\"total\": 1, \"passed\": 1, \"failed\": 0, \"total_api_calls\": 1}}}\n  ', '')\nassert 0 == 1\n +  where 0 = CompletedProce",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_icl_multi::test_round_robin_sample_cycles_setups",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [None] == ['A', 'B', 'C', 'A', 'B']\n  \n  At index 0 diff: None != 'A'\n  Right contains 4 more items, first extra item: 'B'\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_icl_multi::test_icl_strategy_cli_override",
+        "kind": "behavioral",
+        "message": "AssertionError: usage: rejector.py [-h] {run} ...\n  rejector.py: error: unrecognized arguments: --icl-strategy round_robin\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-ncrtjgor/venv/bin/pyth..., stderr='usage: rejector",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_icl_multi::test_fixed_strategy_always_first_setup",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [None] == ['B', 'B', 'B']\n  \n  At index 0 diff: None != 'B'\n  Right contains 2 more items, first extra item: 'B'\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_icl_multi::test_random_strategy_records_used_setup",
+        "kind": "behavioral",
+        "message": "assert (1 == 6)\n +  where 1 = len([None])",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_icl_multi::test_greedy_icl_capped_by_number_of_setups",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 1 == 2\n +  where 1 = len([{'body': {'max_tokens': 512, 'messages': [{'content': 'SYS', 'role': 'system'}, {'content': 'Q: q1', 'role': 'user'}], 'model': 'm', 'temperature': 0.0}, 'path': '/v1/chat/completions'}])\n +    where [{'body': {'max_tokens': 512, 'messages': [{'conten",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_icl_multi::test_greedy_icl_walks_setups_even_with_random_strategy",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [None] == ['C', 'A', 'B']\n  \n  At index 0 diff: None != 'C'\n  Right contains 2 more items, first extra item: 'A'\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_icl_multi::test_greedy_icl_stops_at_num_solutions",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [None] == ['A', 'B']\n  \n  At index 0 diff: None != 'A'\n  Right contains one more item: 'B'\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_icl_multi::test_sample_without_icl_multiple_solutions",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 1 == 3\n +  where 1 = len([{'body': {'max_tokens': 512, 'messages': [{'content': 'SYS', 'role': 'system'}, {'content': 'Q: q1', 'role': 'user'}], 'model': 'm', 'temperature': 0.9}, 'path': '/v1/chat/completions'}])\n +    where [{'body': {'max_tokens': 512, 'messages': [{'conten",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_icl_multi::test_num_solutions_from_defaults_and_cli_override",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 1 == 2\n +  where 1 = len({'solution': 'x'})",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_icl_multi::test_rejection_partial_result",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 3 == 10\n +  where 3 = len([{'body': {'max_tokens': 512, 'messages': [{'content': 'SYS', 'role': 'system'}, {'content': 'Q: q1', 'role': 'user'}]...: 'system'}, {'content': 'Q: q1', 'role': 'user'}], 'model': 'm', 'temperature': 0.7}, 'path': '/v1/chat/completions'}])\n +    whe",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_icl_multi::test_rejection_stops_when_enough_solutions",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 1 == 3\n +  where 1 = len([{'body': {'max_tokens': 512, 'messages': [{'content': 'SYS', 'role': 'system'}, {'content': 'Q: q1', 'role': 'user'}], 'model': 'm', 'temperature': 0.7}, 'path': '/v1/chat/completions'}])\n +    where [{'body': {'max_tokens': 512, 'messages': [{'conten",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_icl_multi::test_rejection_default_max_attempts_is_three_times_num_solutions",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 1 == 6\n +  where 1 = len([{'body': {'max_tokens': 512, 'messages': [{'content': 'SYS', 'role': 'system'}, {'content': 'Q: q1', 'role': 'user'}], 'model': 'm', 'temperature': 0.7}, 'path': '/v1/chat/completions'}])\n +    where [{'body': {'max_tokens': 512, 'messages': [{'conten",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_icl_multi::test_rejection_legacy_single_solution_ignores_max_attempts",
+        "kind": "behavioral",
+        "message": "AssertionError: assert None == {'solution': '#### 0'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_icl_multi::test_rejection_with_icl_round_robin",
+        "kind": "behavioral",
+        "message": "AssertionError: assert [None] == ['A', 'B', 'A', 'B']\n  \n  At index 0 diff: None != 'A'\n  Right contains 3 more items, first extra item: 'B'\n  Use -v to get more diff",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_icl_multi::test_summary_solution_counts",
+        "kind": "behavioral",
+        "message": "KeyError: 'total_solutions'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multitask::test_multi_task_explicit_inputs_outputs_and_summary",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_defaults_merged_with_task_overrides",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_input_dir_mode",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_task_selection_only_runs_selected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_task_selection_with_input_dir_missing_unselected_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_repeated_task_flag",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_missing_input_for_task_is_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_input_dir_missing_file_for_selected_task_is_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_input_and_input_dir_cannot_be_combined",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_required_field_missing_from_defaults_and_task",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_api_url_provided_by_task_only",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_single_task_summary_keeps_part1_shape_without_tasks",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_single_task_summary_no_tasks_with_one_row",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_letter_extract_forms",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_first_number_extract",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_script_nested_response_placeholder",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_script_direct_response_and_row_fields",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_script_custom_success_exit_code",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_script_output_not_in_jsonl_or_stdout",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_script_rejection_retries_until_pass",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_script_timeout_is_failure",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_llm_judge_scores_threshold_and_meta",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_llm_judge_prompt_rendering",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_llm_judge_evaluation_model",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multitask::test_eval_model_cli_override",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/test_icl_multi.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 66,
+    "existing_tests": 66,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 22,
+    "new_passed": 0,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_icl_multi::test_fixed_strategy_always_first_setup",
+      "test_icl_multi::test_greedy_icl_capped_by_number_of_setups",
+      "test_icl_multi::test_greedy_icl_stops_at_num_solutions",
+      "test_icl_multi::test_greedy_icl_walks_setups_even_with_random_strategy",
+      "test_icl_multi::test_icl_file_malformed_json_is_error",
+      "test_icl_multi::test_icl_file_missing_input_key_is_error",
+      "test_icl_multi::test_icl_file_missing_output_key_is_error",
+      "test_icl_multi::test_icl_file_setup_relative_to_config_dir",
+      "test_icl_multi::test_icl_k_cli_override",
+      "test_icl_multi::test_icl_k_uses_first_k_examples",
+      "test_icl_multi::test_icl_single_solution_messages_and_list_output",
+      "test_icl_multi::test_icl_strategy_cli_override",
+      "test_icl_multi::test_num_solutions_from_defaults_and_cli_override",
+      "test_icl_multi::test_random_strategy_records_used_setup",
+      "test_icl_multi::test_rejection_default_max_attempts_is_three_times_num_solutions",
+      "test_icl_multi::test_rejection_legacy_single_solution_ignores_max_attempts",
+      "test_icl_multi::test_rejection_partial_result",
+      "test_icl_multi::test_rejection_stops_when_enough_solutions",
+      "test_icl_multi::test_rejection_with_icl_round_robin",
+      "test_icl_multi::test_round_robin_sample_cycles_setups",
+      "test_icl_multi::test_sample_without_icl_multiple_solutions",
+      "test_icl_multi::test_summary_solution_counts"
+    ],
+    "new_tests": 22,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

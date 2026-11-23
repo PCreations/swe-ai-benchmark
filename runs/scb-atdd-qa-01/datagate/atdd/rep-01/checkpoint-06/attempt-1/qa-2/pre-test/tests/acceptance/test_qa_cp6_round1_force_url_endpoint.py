@@ -1,0 +1,86 @@
+"""Checkpoint 6, QA round 1: checkpoint-5 ``force`` regressions.
+
+QA reported that with caching enabled a forced refresh (``force`` with any
+value) returned a *new* dataset endpoint. Dataset ids are derived from the
+source URL only, so:
+
+* the endpoint returned by a forced ``/convert`` equals the URL-derived one
+  (the one returned before the refresh, or by any other instance);
+* the refreshed data is served behind that same, original endpoint;
+* later non-forced requests (even with the source down) return that endpoint
+  with the refreshed data.
+"""
+
+import pytest
+
+from test_cache import (ROWS_V1, ROWS_V2, V1, V2, convert_raw,  # noqa: F401
+                        ingest, launch, mutable, rows)
+
+V3 = b"name,score\nZed,9\n"
+
+
+def _setup(launch, mutable):
+    dg = launch()
+    src = mutable.base + "/d.csv"
+    mutable.set("/d.csv", V1)
+    ep1 = ingest(dg.base, src)
+    assert rows(dg.base, ep1) == ROWS_V1
+    return dg, src, ep1
+
+
+def test_dataset_id_url_deterministic_after_force(launch, mutable):
+    """[test dataset id url deterministic] force keeps the URL-derived id."""
+    dg, src, ep1 = _setup(launch, mutable)
+    mutable.set("/d.csv", V2)
+    forced = ingest(dg.base, src, "force=1")
+    # Another instance (caching disabled) derives the id from the URL only.
+    other = launch("false")
+    assert ingest(other.base, src) == ep1
+    assert forced == ep1
+
+
+def test_force_updates_dataset_behind_original_endpoint(launch, mutable):
+    """[test force updates dataset] the original endpoint shows new data."""
+    dg, src, ep1 = _setup(launch, mutable)
+    mutable.set("/d.csv", V2)
+    ingest(dg.base, src, "force=true")
+    assert rows(dg.base, ep1) == ROWS_V2
+
+
+@pytest.mark.parametrize("value", ["1", "true", "yes", "on", "banana"])
+def test_force_variants_return_same_endpoint(launch, mutable, value):
+    """[test force variants trigger refresh / arbitrary force]."""
+    dg, src, ep1 = _setup(launch, mutable)
+    mutable.set("/d.csv", V2)
+    hits = mutable.hit_count("/d.csv")
+    resp = convert_raw(dg.base, src, f"force={value}")
+    assert resp.status == 200, resp.raw
+    body = resp.json()
+    assert body == {"ok": True, "endpoint": ep1}, body
+    assert mutable.hit_count("/d.csv") > hits
+    assert rows(dg.base, ep1) == ROWS_V2
+
+
+def test_force_then_cache_with_source_down(launch, mutable):
+    """[test force then cache source down] cached endpoint is the URL one."""
+    dg, src, ep1 = _setup(launch, mutable)
+    mutable.set("/d.csv", V2)
+    ingest(dg.base, src, "force=1")
+    mutable.set("/d.csv", b"boom", status=500)
+    resp = convert_raw(dg.base, src)
+    assert resp.status == 200, resp.raw
+    assert resp.json()["endpoint"] == ep1
+    assert rows(dg.base, ep1) == ROWS_V2
+
+
+def test_no_force_after_refresh_returns_updated_original(launch, mutable):
+    """[test no force after refresh updated]."""
+    dg, src, ep1 = _setup(launch, mutable)
+    mutable.set("/d.csv", V2)
+    ingest(dg.base, src, "force=yes")
+    mutable.set("/d.csv", V3)
+    hits = mutable.hit_count("/d.csv")
+    later = ingest(dg.base, src)
+    assert mutable.hit_count("/d.csv") == hits
+    assert rows(dg.base, ep1) == ROWS_V2
+    assert later == ep1

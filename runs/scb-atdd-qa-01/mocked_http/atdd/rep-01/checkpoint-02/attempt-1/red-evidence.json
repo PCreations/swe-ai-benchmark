@@ -1,0 +1,509 @@
+{
+  "agent_explanation": "I added 21 acceptance tests in `tests/acceptance/test_helpers_and_body_file.py`, but **none of them have actually run**. The sandbox won't let processes open local ports (`[Errno 1] Operation not permitted` on bind), so the mock server can't start. That blocks the earlier checkpoints' tests too: the full suite here gives 72 failed and 1 passed, all from that error. If you want to run them, set `sandbox.network.allowLocalBinding: true` in your settings; whether to do that is your call.\n\nWhat I could check: the file collects without errors (21 tests), and calling the current template engine directly with `gJsonPath` raises `TemplateError: function \"gJsonPath\" not defined`. Unknown functions are render errors, so the server answers with a 500. The predictions below come from reading the current code, not from a run.\n\n**What's covered:**\n- **`jsonPath`, `xmlPath`:** single-name and `//` queries, nested paths, no match gives `\"\"`, empty data gives `\"\"`.\n- **`gJsonPath`:**\n  - nested fields, array indexes, `items.#` (count) and `items.#.id` (wildcard)\n  - numbers, booleans and a whole element as the result\n  - no match or empty data gives `\"\"`\n  - invalid JSON gives a non-200 render error, and a valid request to the same route still works afterwards\n- **`uuidv5`:** checked against Python's `uuid.uuid5(NAMESPACE_OID, \u2026)`; stays the same across requests and across a server restart.\n- **`regexFindAllSubmatch` / `regexFindFirstSubmatch`:** index 0 is the full match, then the groups; no match gives an empty list; no match or no capture group gives `\"\"`.\n- **`hmacSHA256`:** checked against Python's `hmac` hex digest.\n- **`isLastIndex`:** true and false cases, plus use inside a `range` loop.\n- **`htmlEscapeString`:** `<`, `>`, `&`, `\"` and `'` are all escaped and the output unescapes back to the input. The quote escapes aren't pinned to one form (Go's `&#34;` vs `&quot;`), because the spec doesn't say which.\n- **`body_from_file`:** path relative to `HM_TEMPLATES_DIR` (including subdirectories); rendered on each request with path params, headers, body and the template functions; a non-empty `body` wins; an empty `body` falls back to the file; editing the file after startup doesn't change the response.\n- **Templated headers:** request header, path param, `gJsonPath`, `uuidv5`, a plain static value, and a header on a file-backed reply.\n\n**Expected result against the unchanged code:**\n- **Should fail for the right reason (19 tests):** every helper test, because the new functions are undefined and the server returns 500. All `body_from_file` tests except one, because the field is ignored and the body comes back empty. The header test, because its `gJsonPath`/`uuidv5` values fail to render.\n- **Probably already satisfied (2 tests):**\n  - `test_body_takes_precedence_over_body_from_file`: the current code ignores `body_from_file`, so the inline body is returned anyway.\n  - `test_gjson_path_invalid_json_is_render_error`: only partly. The bad-JSON half already passes (a 500 for an undefined function counts as non-200), but the follow-up valid request should fail, which makes the whole test fail.\n\nAll tests use fixed inputs with no time, randomness or network involved. I changed nothing outside `tests/acceptance/`.",
+  "production_sha256": "7d217da96b6b11962b55bd2df7335ded043170c864dcd5b8a189398054e8dd15",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 21 (20 failed for a behavioral reason, 1 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 52 (52 passed).\n- test_helpers_and_body_file::test_json_path \u2014 failed (behavioral): AssertionError: [{'data': b'{\"foo\": \"fooval\", \"nested\": {\"bar\": \"barval\"}}', 'expected': 'fooval', 'got': 'template error: function \"j....}, {'data': b'', 'expe\n- test_helpers_and_body_file::test_gjson_path \u2014 failed (behavioral): AssertionError: [{'data': b'{\"context\": {\"type\": \"order\"}, \"user\": {\"address\": {\"city\": \"Paris\"}}, \"items\": [{\"id\": 1, \"name\": \"a\"}, {... \"flag\": true}', 'expec\n- test_helpers_and_body_file::test_gjson_path_array_wildcard \u2014 failed (behavioral): assert 500 == 200\n- test_helpers_and_body_file::test_gjson_path_items_index_whole_element \u2014 failed (behavioral): assert 500 == 200\n- test_helpers_and_body_file::test_gjson_path_invalid_json_is_render_error \u2014 failed (behavioral): assert 500 == 200\n- test_helpers_and_body_file::test_xml_path \u2014 failed (behavioral): AssertionError: [{'data': b'<root><a>hello</a><b><c>deep</c></b></root>', 'expected': 'hello', 'got': 'template error: function \"xmlPa...00, ...}, {'data': b'',\n- test_helpers_and_body_file::test_uuidv5_is_deterministic_oid_namespace \u2014 failed (behavioral): AssertionError: [{'data': b'', 'expected': '4d71d03f-f19b-5d9e-8523-9628ba18063c', 'got': 'template error: function \"uuidv5\" not defin...63c|4d71d03f-f19b-5d9e-\n- test_helpers_and_body_file::test_uuidv5_same_across_restarts \u2014 failed (behavioral): assert 500 == 200\n- test_helpers_and_body_file::test_regex_submatch_helpers \u2014 failed (behavioral): AssertionError: [{'data': b'', 'expected': 'abc-123', 'got': 'template error: function \"regexFindAllSubmatch\" not defined', 'status': ...: b'', 'expected': '0',\n- test_helpers_and_body_file::test_hmac_sha256 \u2014 failed (behavioral): AssertionError: [{'data': b'', 'expected': 'b82fcb791acec57859b989b430a826488ce2e479fdf92326bd0a2e8375a42ba4', 'got': 'template error:...ec6dcbbdbd0038a87e7a11b\n- test_helpers_and_body_file::test_is_last_index \u2014 failed (behavioral): AssertionError: [{'data': b'', 'expected': 'true', 'got': 'template error: function \"isLastIndex\" not defined', 'status': 500, ...}, {...}, {'data': b'', 'expec\n- test_helpers_and_body_file::test_html_escape_string \u2014 failed (behavioral): assert 500 == 200\n- test_helpers_and_body_file::test_body_from_file_static \u2014 failed (behavioral): json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)\n- test_helpers_and_body_file::test_body_from_file_relative_to_templates_dir_subdirectory \u2014 failed (behavioral): AssertionError: assert '' == 'from-subdir'\n- test_helpers_and_body_file::test_body_from_file_is_rendered_with_request_context \u2014 failed (behavioral): json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)\n- test_helpers_and_body_file::test_body_from_file_rendered_per_request \u2014 failed (behavioral): AssertionError: assert '' == 'got:one'\n- test_helpers_and_body_file::test_body_takes_precedence_over_body_from_file \u2014 passed\n- test_helpers_and_body_file::test_body_from_file_used_when_body_empty \u2014 failed (behavioral): AssertionError: assert '' == 'file-body'\n- test_helpers_and_body_file::test_body_from_file_snapshot_is_stable_after_file_change \u2014 failed (behavioral): AssertionError: assert '' == 'original'\n- test_helpers_and_body_file::test_body_from_file_with_template_functions_and_header \u2014 failed (behavioral): AssertionError: {\"time\": \"2026-11-21T01:47:15.387935+00:00\", \"level\": \"info\", \"msg\": \"mocks loaded\", \"count\": 1, \"dir\": \"/private/var/folders/bs/ddptzpt12jb2jzw\n- test_helpers_and_body_file::test_header_values_are_templates \u2014 failed (behavioral): AssertionError: {\"time\": \"2026-11-21T01:47:16.061917+00:00\", \"level\": \"info\", \"msg\": \"mocks loaded\", \"count\": 1, \"dir\": \"/private/var/folders/bs/ddptzpt12jb2jzw",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 49.399555542040616,
+    "exit_code": 1,
+    "finished_tests": 73,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_helpers_and_body_file::test_json_path",
+        "kind": "behavioral",
+        "message": "AssertionError: [{'data': b'{\"foo\": \"fooval\", \"nested\": {\"bar\": \"barval\"}}', 'expected': 'fooval', 'got': 'template error: function \"j....}, {'data': b'', 'expected': '[]', 'got': 'template error: function \"jsonPath\" not defined', 'status': 500, ...}, ...]\nassert not [{'data': b'{\"foo\": \"fooval\", \"n",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_helpers_and_body_file::test_gjson_path",
+        "kind": "behavioral",
+        "message": "AssertionError: [{'data': b'{\"context\": {\"type\": \"order\"}, \"user\": {\"address\": {\"city\": \"Paris\"}}, \"items\": [{\"id\": 1, \"name\": \"a\"}, {... \"flag\": true}', 'expected': '42', 'got': 'template error: function \"gJsonPath\" not defined', 'status': 500, ...}, ...]\nassert not [{'data': b'{\"context\": {\"type\":",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_helpers_and_body_file::test_gjson_path_array_wildcard",
+        "kind": "behavioral",
+        "message": "assert 500 == 200\n +  where 500 = <conftest.Response object at 0x10662a180>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_helpers_and_body_file::test_gjson_path_items_index_whole_element",
+        "kind": "behavioral",
+        "message": "assert 500 == 200\n +  where 500 = <conftest.Response object at 0x106654200>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_helpers_and_body_file::test_gjson_path_invalid_json_is_render_error",
+        "kind": "behavioral",
+        "message": "assert 500 == 200\n +  where 500 = <conftest.Response object at 0x10662af90>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_helpers_and_body_file::test_xml_path",
+        "kind": "behavioral",
+        "message": "AssertionError: [{'data': b'<root><a>hello</a><b><c>deep</c></b></root>', 'expected': 'hello', 'got': 'template error: function \"xmlPa...00, ...}, {'data': b'', 'expected': '[]', 'got': 'template error: function \"xmlPath\" not defined', 'status': 500, ...}]\nassert not [{'data': b'<root><a>hello</a><b",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_helpers_and_body_file::test_uuidv5_is_deterministic_oid_namespace",
+        "kind": "behavioral",
+        "message": "AssertionError: [{'data': b'', 'expected': '4d71d03f-f19b-5d9e-8523-9628ba18063c', 'got': 'template error: function \"uuidv5\" not defin...63c|4d71d03f-f19b-5d9e-8523-9628ba18063c', 'got': 'template error: function \"uuidv5\" not defined', 'status': 500, ...}]\nassert not [{'data': b'', 'expected': '4d71",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_helpers_and_body_file::test_uuidv5_same_across_restarts",
+        "kind": "behavioral",
+        "message": "assert 500 == 200\n +  where 500 = <conftest.Response object at 0x106654b60>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_helpers_and_body_file::test_regex_submatch_helpers",
+        "kind": "behavioral",
+        "message": "AssertionError: [{'data': b'', 'expected': 'abc-123', 'got': 'template error: function \"regexFindAllSubmatch\" not defined', 'status': ...: b'', 'expected': '0', 'got': 'template error: function \"regexFindAllSubmatch\" not defined', 'status': 500, ...}, ...]\nassert not [{'data': b'', 'expected': 'abc-",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_helpers_and_body_file::test_hmac_sha256",
+        "kind": "behavioral",
+        "message": "AssertionError: [{'data': b'', 'expected': 'b82fcb791acec57859b989b430a826488ce2e479fdf92326bd0a2e8375a42ba4', 'got': 'template error:...ec6dcbbdbd0038a87e7a11baef2028fd8bff', 'got': 'template error: function \"hmacSHA256\" not defined', 'status': 500, ...}]\nassert not [{'data': b'', 'expected': 'b82f",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_helpers_and_body_file::test_is_last_index",
+        "kind": "behavioral",
+        "message": "AssertionError: [{'data': b'', 'expected': 'true', 'got': 'template error: function \"isLastIndex\" not defined', 'status': 500, ...}, {...}, {'data': b'', 'expected': 'a,b,c', 'got': 'template error: function \"isLastIndex\" not defined', 'status': 500, ...}]\nassert not [{'data': b'', 'expected': 'true",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_helpers_and_body_file::test_html_escape_string",
+        "kind": "behavioral",
+        "message": "assert 500 == 200\n +  where 500 = <conftest.Response object at 0x10716f290>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_helpers_and_body_file::test_body_from_file_static",
+        "kind": "behavioral",
+        "message": "json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_helpers_and_body_file::test_body_from_file_relative_to_templates_dir_subdirectory",
+        "kind": "behavioral",
+        "message": "AssertionError: assert '' == 'from-subdir'\n  \n  - from-subdir",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_helpers_and_body_file::test_body_from_file_is_rendered_with_request_context",
+        "kind": "behavioral",
+        "message": "json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_helpers_and_body_file::test_body_from_file_rendered_per_request",
+        "kind": "behavioral",
+        "message": "AssertionError: assert '' == 'got:one'\n  \n  - got:one",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_helpers_and_body_file::test_body_takes_precedence_over_body_from_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_helpers_and_body_file::test_body_from_file_used_when_body_empty",
+        "kind": "behavioral",
+        "message": "AssertionError: assert '' == 'file-body'\n  \n  - file-body",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_helpers_and_body_file::test_body_from_file_snapshot_is_stable_after_file_change",
+        "kind": "behavioral",
+        "message": "AssertionError: assert '' == 'original'\n  \n  - original",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_helpers_and_body_file::test_body_from_file_with_template_functions_and_header",
+        "kind": "behavioral",
+        "message": "AssertionError: {\"time\": \"2026-11-21T01:47:15.387935+00:00\", \"level\": \"info\", \"msg\": \"mocks loaded\", \"count\": 1, \"dir\": \"/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2cgtysbc/tmp/pytest-of-pierrec/pytest-0/test_body_from_file_with_templ0/srv0/templates\"}\n  {\"time\": \"2026-1",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_helpers_and_body_file::test_header_values_are_templates",
+        "kind": "behavioral",
+        "message": "AssertionError: {\"time\": \"2026-11-21T01:47:16.061917+00:00\", \"level\": \"info\", \"msg\": \"mocks loaded\", \"count\": 1, \"dir\": \"/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-2cgtysbc/tmp/pytest-of-pierrec/pytest-0/test_header_values_are_templat0/srv0/templates\"}\n  {\"time\": \"2026-1",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_http_mock::test_basic_get_ping",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_mock::test_unmatched_path_returns_404_not_found",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_mock::test_method_mismatch_returns_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_mock::test_empty_templates_dir_returns_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_mock::test_default_content_type_is_json_and_content_length",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_mock::test_missing_body_defaults_to_empty",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_mock::test_custom_headers_are_returned",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_mock::test_kind_may_be_omitted",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_mock::test_post_method_matching",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_mock::test_path_parameter_matches_any_segment",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_mock::test_path_parameter_does_not_match_other_shapes",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_mock::test_http_path_and_query_string_in_context",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_mock::test_query_string_does_not_affect_path_matching",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_mock::test_condition_routing_matching_token",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_mock::test_condition_routing_other_token",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_mock::test_first_matching_behavior_in_load_order_wins",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_mock::test_condition_must_render_exactly_true",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_mock::test_false_condition_falls_through_to_next",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_mock::test_condition_render_error_skips_behavior",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_mock::test_condition_render_error_alone_gives_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_mock::test_condition_on_request_body",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_mock::test_condition_on_query_string",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_mock::test_body_echoes_request_body_and_header",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_mock::test_content_length_matches_rendered_multibyte_body",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_mock::test_newlines_and_tabs_replaced_with_spaces",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_mock::test_template_functions",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_mock::test_uuidv4_function",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_mock::test_sleep_action_delays_reply",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_mock::test_sleep_duration_units_accepted[1ns]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_mock::test_sleep_duration_units_accepted[5us]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_mock::test_sleep_duration_units_accepted[1ms]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_mock::test_sleep_duration_units_accepted[0s]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_mock::test_sleep_duration_units_accepted[0m]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_mock::test_sleep_duration_units_accepted[0h]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_mock::test_recursive_scan_and_both_extensions",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_mock::test_duplicate_key_last_wins_and_warns",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_mock::test_invalid_behavior_is_rejected[missing-key]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_mock::test_request_response_logged_as_json",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_mock::test_unmatched_request_is_logged",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_http_mock::test_log_level_error_suppresses_request_logs",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_http_log_required_fields",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_normalizes_whitespace_in_body_template",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_normalizes_whitespace_in_condition",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_invalid_behavior_aborts_startup[empty-key]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1::test_invalid_behavior_aborts_startup[multiple-reply-http]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round2::test_http_log_required_fields_on_stdout",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round2::test_unmatched_request_logged_on_stdout",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round2::test_normalizes_whitespace_in_block_scalar_condition",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round2::test_normalizes_whitespace_in_body_template_with_block_condition",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round2::test_normalizes_whitespace_in_body_template_tab_separated_yaml",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round3::test_http_log_path_excludes_query_string",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round3::test_normalizes_whitespace_in_body_template_with_tab_blank_lines",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/test_helpers_and_body_file.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 52,
+    "existing_tests": 52,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 20,
+    "new_passed": 1,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_helpers_and_body_file::test_body_from_file_is_rendered_with_request_context",
+      "test_helpers_and_body_file::test_body_from_file_relative_to_templates_dir_subdirectory",
+      "test_helpers_and_body_file::test_body_from_file_rendered_per_request",
+      "test_helpers_and_body_file::test_body_from_file_snapshot_is_stable_after_file_change",
+      "test_helpers_and_body_file::test_body_from_file_static",
+      "test_helpers_and_body_file::test_body_from_file_used_when_body_empty",
+      "test_helpers_and_body_file::test_body_from_file_with_template_functions_and_header",
+      "test_helpers_and_body_file::test_body_takes_precedence_over_body_from_file",
+      "test_helpers_and_body_file::test_gjson_path",
+      "test_helpers_and_body_file::test_gjson_path_array_wildcard",
+      "test_helpers_and_body_file::test_gjson_path_invalid_json_is_render_error",
+      "test_helpers_and_body_file::test_gjson_path_items_index_whole_element",
+      "test_helpers_and_body_file::test_header_values_are_templates",
+      "test_helpers_and_body_file::test_hmac_sha256",
+      "test_helpers_and_body_file::test_html_escape_string",
+      "test_helpers_and_body_file::test_is_last_index",
+      "test_helpers_and_body_file::test_json_path",
+      "test_helpers_and_body_file::test_regex_submatch_helpers",
+      "test_helpers_and_body_file::test_uuidv5_is_deterministic_oid_namespace",
+      "test_helpers_and_body_file::test_uuidv5_same_across_restarts",
+      "test_helpers_and_body_file::test_xml_path"
+    ],
+    "new_tests": 21,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

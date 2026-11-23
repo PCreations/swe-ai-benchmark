@@ -1,0 +1,101 @@
+........................................................................ [ 26%]
+........................................................................ [ 52%]
+.............................................................FF......... [ 79%]
+.........................................................                [100%]
+=================================== FAILURES ===================================
+_____ test_release_archives_reproduce_package_and_profiles_do_not_collide ______
+
+rig = <function rig.<locals>.run at 0x10a9051c0>
+cfgdir = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f5fiu2hp/tmp/pytest-of-pierrec/pytest-0/test_release_archives_reproduc0/cfg')
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f5fiu2hp/tmp/pytest-of-pierrec/pytest-0/test_release_archives_reproduc0')
+
+    def test_release_archives_reproduce_package_and_profiles_do_not_collide(rig, cfgdir, tmp_path):
+        # Profile names chosen so that naive "<profile>-release"/"<profile>-package"
+        # style naming could collide between profiles.
+        write(cfgdir, "manifest.json", {"version": "1", "schema": "manifest", "profiles": {
+            "alpha": {"modules": ["alpha"]},
+            "alpha-release": {"modules": ["beta"]},
+            "alpha-package": {"modules": ["gamma"]},
+        }})
+        write(cfgdir, "alpha/module.json", mod(actions=[
+            {"type": "copy", "source": "alpha.txt", "destination": "/opt/rig/alpha.txt"}]))
+        write(cfgdir, "alpha/alpha.txt", "alpha\n")
+        write(cfgdir, "beta/module.json", mod(actions=[
+            {"type": "copy", "source": "beta.txt", "destination": "/opt/rig/beta.txt"}]))
+        write(cfgdir, "beta/beta.txt", "beta\n")
+        write(cfgdir, "gamma/module.json", mod(actions=[
+            {"type": "copy", "source": "gamma.txt", "destination": "/opt/rig/gamma.txt"}]))
+        write(cfgdir, "gamma/gamma.txt", "gamma\n")
+        out = tmp_path / "out"
+        res = _build(rig, cfgdir, "--os", "linux", "--output", out, "--release")
+        pkgs = {p["profile"]: p for p in res["packages"]}
+        assert sorted(pkgs) == ["alpha", "alpha-package", "alpha-release"]
+        dirs = {name: _abs(p["directory"]) for name, p in pkgs.items()}
+        archives = {name: _abs(p["archive"]) for name, p in pkgs.items()}
+        assert len(set(dirs.values())) == 3
+        assert len(set(archives.values())) == 3
+        expected_module = {"alpha": "alpha", "alpha-release": "beta", "alpha-package": "gamma"}
+        for name, module in expected_module.items():
+            assert (dirs[name] / module / f"{module}.txt").read_text() == f"{module}\n"
+            assert archives[name].is_file()
+            ex = _extract(archives[name], tmp_path / f"{name}-extracted")
+            # extracting the archive must reproduce the package contents
+            got, want = _files(ex), _files(dirs[name])
+>           assert sorted(got) == sorted(want)
+E           AssertionError: assert ['alpha-linux...e/install.sh'] == ['alpha/alpha... 'install.sh']
+E             
+E             At index 0 diff: 'alpha-linux-package/alpha/alpha.txt' != 'alpha/alpha.txt'
+E             Use -v to get more diff
+
+tests/acceptance/test_qa_round1_build.py:81: AssertionError
+_______ test_install_script_executes_pyenv_runtime_plugin_and_virtualenv _______
+
+rig = <function rig.<locals>.run at 0x10a91eb60>
+cfgdir = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f5fiu2hp/tmp/pytest-of-pierrec/pytest-0/test_install_script_executes_p0/cfg')
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f5fiu2hp/tmp/pytest-of-pierrec/pytest-0/test_install_script_executes_p0')
+home = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f5fiu2hp/tmp/pytest-of-pierrec/pytest-0/test_install_script_executes_p0/home')
+
+    def test_install_script_executes_pyenv_runtime_plugin_and_virtualenv(rig, cfgdir, tmp_path, home):
+        write(cfgdir, "py/module.json", mod())
+        write(cfgdir, "py/environments.json", {
+            "version": "1", "schema": "environments",
+            "environments": [{
+                "language": "python", "versions": ["3.11.2"],
+                "manager": {"name": "pyenv", "plugins": [{
+                    "name": "pyenv-virtualenv",
+                    "virtual_environments": [{"version": "3.11.2", "name": "default-3.11"}],
+                }]},
+            }],
+        })
+        res = _build(rig, cfgdir, "--os", "linux", "--output", tmp_path / "out")
+        pkg = _abs(res["packages"][0]["directory"])
+        exes = [p for p in pkg.iterdir() if p.is_file() and os.access(p, os.X_OK)]
+        assert len(exes) == 1
+        inst = exes[0]
+    
+        bindir = tmp_path / "bin"
+        bindir.mkdir()
+        for name, body in (("pyenv", PYENV_STUB), ("git", GIT_STUB)):
+            (bindir / name).write_text(body)
+            os.chmod(bindir / name, 0o755)
+        log = tmp_path / "calls.log"
+        pyenv_root = home / ".pyenv"
+        env = dict(os.environ)
+        env["HOME"] = str(home)
+        env["PYENV_ROOT"] = str(pyenv_root)
+        env["RIG_LOG"] = str(log)
+        env["PATH"] = str(bindir) + os.pathsep + env.get("PATH", "")
+        proc = subprocess.run(["./" + inst.name], capture_output=True, text=True, timeout=30,
+                              env=env, cwd=str(pkg), stdin=subprocess.DEVNULL)
+        calls = log.read_text().splitlines() if log.exists() else []
+>       assert proc.returncode == 0, (proc.stdout, proc.stderr, calls)
+E       AssertionError: ('', '', ['pyenv install -s 3.11.2', 'pyenv root'])
+E       assert 88 == 0
+E        +  where 88 = CompletedProcess(args=['./install.sh'], returncode=88, stdout='', stderr='').returncode
+
+tests/acceptance/test_qa_round1_build.py:145: AssertionError
+- generated xml file: /var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f5fiu2hp/junit.xml -
+=========================== short test summary info ============================
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f5fiu2hp/ws/test_qa_round1_build.py::test_release_archives_reproduce_package_and_profiles_do_not_collide
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-f5fiu2hp/ws/test_qa_round1_build.py::test_install_script_executes_pyenv_runtime_plugin_and_virtualenv
+2 failed, 271 passed in 35.00s

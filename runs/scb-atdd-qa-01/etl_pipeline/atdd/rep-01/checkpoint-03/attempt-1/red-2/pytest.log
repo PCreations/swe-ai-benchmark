@@ -1,0 +1,1266 @@
+FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF....................................... [ 37%]
+........................................................................ [ 75%]
+................................................                         [100%]
+=================================== FAILURES ===================================
+_________________ test_example_1_basic_routing_with_otherwise __________________
+
+    def test_example_1_basic_routing_with_otherwise():
+        res = call(
+            [
+                {
+                    "op": "branch",
+                    "branches": [
+                        {"id": "cheap", "when": "price < 20",
+                         "steps": [{"op": "map", "as": "tag", "expr": "\"cheap\""}]},
+                        {"id": "otherwise", "when": "otherwise",
+                         "steps": [{"op": "map", "as": "tag", "expr": "\"premium\""}]},
+                    ],
+                    "merge": {"strategy": "concat"},
+                }
+            ],
+            [{"id": 1, "price": 10}, {"id": 2, "price": 25}, {"id": 3, "price": 5}],
+        )
+>       assert_ok(
+            res,
+            [
+                {"id": 1, "price": 10, "tag": "cheap"},
+                {"id": 3, "price": 5, "tag": "cheap"},
+                {"id": 2, "price": 25, "tag": "premium"},
+            ],
+            rows_in=3,
+        )
+
+tests/acceptance/test_branch.py:83: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+res = <test_branch.Res object at 0x108ac24b0>
+data = [{'id': 1, 'price': 10, 'tag': 'cheap'}, {'id': 3, 'price': 5, 'tag': 'cheap'}, {'id': 2, 'price': 25, 'tag': 'premium'}]
+rows_in = 3
+
+    def assert_ok(res, data, rows_in):
+>       assert res.returncode == 0, (res.stdout, res.stderr)
+E       AssertionError: ('{"status": "error", "error_code": "UNKNOWN_OP", "message": "ETL_ERROR: unsupported op \'branch\'", "path": "pipeline.steps[0].op"}
+E         ', '')
+E       assert 1 == 0
+E        +  where 1 = <test_branch.Res object at 0x108ac24b0>.returncode
+
+tests/acceptance/test_branch.py:39: AssertionError
+___________________ test_example_2_error_path_inside_branch ____________________
+
+    def test_example_2_error_path_inside_branch():
+        res = call(
+            [
+                {
+                    "op": "branch",
+                    "branches": [
+                        {"id": "s1", "when": "qty >= 1",
+                         "steps": [{"op": "select", "columns": ["id", "missing"]}]},
+                        {"id": "otherwise", "when": "otherwise", "steps": []},
+                    ],
+                    "merge": {"strategy": "concat"},
+                }
+            ],
+            [{"id": 1, "qty": 2}],
+        )
+>       assert_error(res, "MISSING_COLUMN", "pipeline.steps[0].branches[0].steps[0].columns[1]")
+
+tests/acceptance/test_branch.py:110: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+res = <test_branch.Res object at 0x108ea4050>, code = 'MISSING_COLUMN'
+path = 'pipeline.steps[0].branches[0].steps[0].columns[1]'
+
+    def assert_error(res, code, path=None):
+        assert res.returncode == 1, (res.stdout, res.stderr)
+        assert res.data is not None, res.stdout
+        assert res.data["status"] == "error", res.data
+        if isinstance(code, (set, tuple)):
+            assert res.data["error_code"] in code, res.data
+        else:
+>           assert res.data["error_code"] == code, res.data
+E           AssertionError: {'error_code': 'UNKNOWN_OP', 'message': "ETL_ERROR: unsupported op 'branch'", 'path': 'pipeline.steps[0].op', 'status': 'error'}
+E           assert 'UNKNOWN_OP' == 'MISSING_COLUMN'
+E             
+E             - MISSING_COLUMN
+E             + UNKNOWN_OP
+
+tests/acceptance/test_branch.py:53: AssertionError
+____________________________ test_first_match_wins _____________________________
+
+    def test_first_match_wins():
+        res = call(
+            [
+                {
+                    "op": "branch",
+                    "branches": [
+                        {"id": "big", "when": "x > 10", "steps": [tag("big")]},
+                        {"id": "pos", "when": "x > 0", "steps": [tag("pos")]},
+                        {"when": "otherwise", "steps": [tag("other")]},
+                    ],
+                }
+            ],
+            [{"x": 5}, {"x": 50}, {"x": -1}, {"x": 1}, {"x": 20}],
+        )
+>       assert_ok(
+            res,
+            [
+                {"x": 50, "tag": "big"},
+                {"x": 20, "tag": "big"},
+                {"x": 5, "tag": "pos"},
+                {"x": 1, "tag": "pos"},
+                {"x": -1, "tag": "other"},
+            ],
+            rows_in=5,
+        )
+
+tests/acceptance/test_branch.py:130: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+res = <test_branch.Res object at 0x108ea57f0>
+data = [{'tag': 'big', 'x': 50}, {'tag': 'big', 'x': 20}, {'tag': 'pos', 'x': 5}, {'tag': 'pos', 'x': 1}, {'tag': 'other', 'x': -1}]
+rows_in = 5
+
+    def assert_ok(res, data, rows_in):
+>       assert res.returncode == 0, (res.stdout, res.stderr)
+E       AssertionError: ('{"status": "error", "error_code": "UNKNOWN_OP", "message": "ETL_ERROR: unsupported op \'branch\'", "path": "pipeline.steps[0].op"}
+E         ', '')
+E       assert 1 == 0
+E        +  where 1 = <test_branch.Res object at 0x108ea57f0>.returncode
+
+tests/acceptance/test_branch.py:39: AssertionError
+________________ test_unmatched_rows_dropped_without_otherwise _________________
+
+    def test_unmatched_rows_dropped_without_otherwise():
+        res = call(
+            [
+                {
+                    "op": "branch",
+                    "branches": [
+                        {"id": "a", "when": "k == \"a\"", "steps": []},
+                        {"id": "b", "when": "k == \"b\"", "steps": []},
+                    ],
+                    "merge": {"strategy": "concat"},
+                }
+            ],
+            [{"k": "b", "i": 1}, {"k": "c", "i": 2}, {"k": "a", "i": 3}, {"k": "b", "i": 4}],
+        )
+>       assert_ok(
+            res,
+            [{"k": "a", "i": 3}, {"k": "b", "i": 1}, {"k": "b", "i": 4}],
+            rows_in=4,
+        )
+
+tests/acceptance/test_branch.py:157: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+res = <test_branch.Res object at 0x108ea7110>
+data = [{'i': 3, 'k': 'a'}, {'i': 1, 'k': 'b'}, {'i': 4, 'k': 'b'}], rows_in = 4
+
+    def assert_ok(res, data, rows_in):
+>       assert res.returncode == 0, (res.stdout, res.stderr)
+E       AssertionError: ('{"status": "error", "error_code": "UNKNOWN_OP", "message": "ETL_ERROR: unsupported op \'branch\'", "path": "pipeline.steps[0].op"}
+E         ', '')
+E       assert 1 == 0
+E        +  where 1 = <test_branch.Res object at 0x108ea7110>.returncode
+
+tests/acceptance/test_branch.py:39: AssertionError
+__________________ test_merge_defaults_to_concat_when_missing __________________
+
+    def test_merge_defaults_to_concat_when_missing():
+        res = call(
+            [
+                {
+                    "op": "branch",
+                    "branches": [
+                        {"id": "odd", "when": "n == 1 || n == 3", "steps": [tag("odd")]},
+                        {"id": "rest", "when": "otherwise", "steps": [tag("even")]},
+                    ],
+                }
+            ],
+            [{"n": 1}, {"n": 2}, {"n": 3}, {"n": 4}],
+        )
+>       assert_ok(
+            res,
+            [
+                {"n": 1, "tag": "odd"},
+                {"n": 3, "tag": "odd"},
+                {"n": 2, "tag": "even"},
+                {"n": 4, "tag": "even"},
+            ],
+            rows_in=4,
+        )
+
+tests/acceptance/test_branch.py:177: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+res = <test_branch.Res object at 0x108eec6b0>
+data = [{'n': 1, 'tag': 'odd'}, {'n': 3, 'tag': 'odd'}, {'n': 2, 'tag': 'even'}, {'n': 4, 'tag': 'even'}]
+rows_in = 4
+
+    def assert_ok(res, data, rows_in):
+>       assert res.returncode == 0, (res.stdout, res.stderr)
+E       AssertionError: ('{"status": "error", "error_code": "UNKNOWN_OP", "message": "ETL_ERROR: unsupported op \'branch\'", "path": "pipeline.steps[0].op"}
+E         ', '')
+E       assert 1 == 0
+E        +  where 1 = <test_branch.Res object at 0x108eec6b0>.returncode
+
+tests/acceptance/test_branch.py:39: AssertionError
+____________________________ test_branch_without_id ____________________________
+
+    def test_branch_without_id():
+        res = call(
+            [
+                {
+                    "op": "branch",
+                    "branches": [
+                        {"when": "v >= 2", "steps": [tag("hi")]},
+                        {"when": "otherwise", "steps": [tag("lo")]},
+                    ],
+                }
+            ],
+            [{"v": 1}, {"v": 3}],
+        )
+>       assert_ok(res, [{"v": 3, "tag": "hi"}, {"v": 1, "tag": "lo"}], rows_in=2)
+
+tests/acceptance/test_branch.py:202: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+res = <test_branch.Res object at 0x108eeff80>
+data = [{'tag': 'hi', 'v': 3}, {'tag': 'lo', 'v': 1}], rows_in = 2
+
+    def assert_ok(res, data, rows_in):
+>       assert res.returncode == 0, (res.stdout, res.stderr)
+E       AssertionError: ('{"status": "error", "error_code": "UNKNOWN_OP", "message": "ETL_ERROR: unsupported op \'branch\'", "path": "pipeline.steps[0].op"}
+E         ', '')
+E       assert 1 == 0
+E        +  where 1 = <test_branch.Res object at 0x108eeff80>.returncode
+
+tests/acceptance/test_branch.py:39: AssertionError
+______________ test_null_or_missing_field_in_when_is_not_a_match _______________
+
+    def test_null_or_missing_field_in_when_is_not_a_match():
+        res = call(
+            [
+                {
+                    "op": "branch",
+                    "branches": [
+                        {"id": "a", "when": "price > 5", "steps": [tag("a")]},
+                        {"id": "z", "when": "otherwise", "steps": [tag("z")]},
+                    ],
+                }
+            ],
+            [{"id": 1}, {"id": 2, "price": None}, {"id": 3, "price": 9}],
+        )
+>       assert_ok(
+            res,
+            [
+                {"id": 3, "price": 9, "tag": "a"},
+                {"id": 1, "tag": "z"},
+                {"id": 2, "price": None, "tag": "z"},
+            ],
+            rows_in=3,
+        )
+
+tests/acceptance/test_branch.py:218: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+res = <test_branch.Res object at 0x108eef500>
+data = [{'id': 3, 'price': 9, 'tag': 'a'}, {'id': 1, 'tag': 'z'}, {'id': 2, 'price': None, 'tag': 'z'}]
+rows_in = 3
+
+    def assert_ok(res, data, rows_in):
+>       assert res.returncode == 0, (res.stdout, res.stderr)
+E       AssertionError: ('{"status": "error", "error_code": "UNKNOWN_OP", "message": "ETL_ERROR: unsupported op \'branch\'", "path": "pipeline.steps[0].op"}
+E         ', '')
+E       assert 1 == 0
+E        +  where 1 = <test_branch.Res object at 0x108eef500>.returncode
+
+tests/acceptance/test_branch.py:39: AssertionError
+____________ test_branch_sub_pipelines_can_change_shape_and_filter _____________
+
+    def test_branch_sub_pipelines_can_change_shape_and_filter():
+        res = call(
+            [
+                {
+                    "op": "branch",
+                    "branches": [
+                        {
+                            "id": "a",
+                            "when": "kind == \"a\"",
+                            "steps": [
+                                {"op": "filter", "where": "v > 1"},
+                                {"op": "select", "columns": ["v"]},
+                                {"op": "rename", "from": "v", "to": "value"},
+                            ],
+                        },
+                        {
+                            "id": "b",
+                            "when": "otherwise",
+                            "steps": [{"op": "map", "as": "dbl", "expr": "v * 2"}, {"op": "limit", "n": 1}],
+                        },
+                    ],
+                }
+            ],
+            [
+                {"kind": "b", "v": 1},
+                {"kind": "a", "v": 1},
+                {"kind": "a", "v": 2},
+                {"kind": "b", "v": 3},
+                {"kind": "a", "v": 3},
+            ],
+        )
+>       assert_ok(
+            res,
+            [{"value": 2}, {"value": 3}, {"kind": "b", "v": 1, "dbl": 2}],
+            rows_in=5,
+        )
+
+tests/acceptance/test_branch.py:260: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+res = <test_branch.Res object at 0x108342d80>
+data = [{'value': 2}, {'value': 3}, {'dbl': 2, 'kind': 'b', 'v': 1}]
+rows_in = 5
+
+    def assert_ok(res, data, rows_in):
+>       assert res.returncode == 0, (res.stdout, res.stderr)
+E       AssertionError: ('{"status": "error", "error_code": "UNKNOWN_OP", "message": "ETL_ERROR: unsupported op \'branch\'", "path": "pipeline.steps[0].op"}
+E         ', '')
+E       assert 1 == 0
+E        +  where 1 = <test_branch.Res object at 0x108342d80>.returncode
+
+tests/acceptance/test_branch.py:39: AssertionError
+______________________ test_steps_before_and_after_branch ______________________
+
+    def test_steps_before_and_after_branch():
+        res = call(
+            [
+                {"op": "map", "as": "total", "expr": "price * qty"},
+                {
+                    "op": "branch",
+                    "branches": [
+                        {"id": "big", "when": "total >= 100", "steps": [tag("big")]},
+                        {"id": "small", "when": "otherwise", "steps": [tag("small")]},
+                    ],
+                    "merge": {"strategy": "concat"},
+                },
+                {"op": "select", "columns": ["id", "tag"]},
+                {"op": "limit", "n": 3},
+            ],
+            [
+                {"id": 1, "price": 1, "qty": 1},
+                {"id": 2, "price": 50, "qty": 3},
+                {"id": 3, "price": 2, "qty": 2},
+                {"id": 4, "price": 100, "qty": 1},
+            ],
+        )
+>       assert_ok(
+            res,
+            [{"id": 2, "tag": "big"}, {"id": 4, "tag": "big"}, {"id": 1, "tag": "small"}],
+            rows_in=4,
+        )
+
+tests/acceptance/test_branch.py:289: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+res = <test_branch.Res object at 0x1083a3470>
+data = [{'id': 2, 'tag': 'big'}, {'id': 4, 'tag': 'big'}, {'id': 1, 'tag': 'small'}]
+rows_in = 4
+
+    def assert_ok(res, data, rows_in):
+>       assert res.returncode == 0, (res.stdout, res.stderr)
+E       AssertionError: ('{"status": "error", "error_code": "UNKNOWN_OP", "message": "ETL_ERROR: unsupported op \'branch\'", "path": "pipeline.steps[1].op"}
+E         ', '')
+E       assert 1 == 0
+E        +  where 1 = <test_branch.Res object at 0x1083a3470>.returncode
+
+tests/acceptance/test_branch.py:39: AssertionError
+______________________________ test_nested_branch ______________________________
+
+    def test_nested_branch():
+        res = call(
+            [
+                {
+                    "op": "branch",
+                    "branches": [
+                        {
+                            "id": "pos",
+                            "when": "x > 0",
+                            "steps": [
+                                {
+                                    "op": "branch",
+                                    "branches": [
+                                        {"id": "big", "when": "x > 100", "steps": [tag("pos-big")]},
+                                        {"id": "rest", "when": "otherwise", "steps": [tag("pos-small")]},
+                                    ],
+                                    "merge": {"strategy": "concat"},
+                                }
+                            ],
+                        },
+                        {"id": "neg", "when": "otherwise", "steps": [tag("nonpos")]},
+                    ],
+                }
+            ],
+            [{"x": 5}, {"x": -3}, {"x": 500}, {"x": 0}, {"x": 7}],
+        )
+>       assert_ok(
+            res,
+            [
+                {"x": 500, "tag": "pos-big"},
+                {"x": 5, "tag": "pos-small"},
+                {"x": 7, "tag": "pos-small"},
+                {"x": -3, "tag": "nonpos"},
+                {"x": 0, "tag": "nonpos"},
+            ],
+            rows_in=5,
+        )
+
+tests/acceptance/test_branch.py:322: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+res = <test_branch.Res object at 0x108ea67b0>
+data = [{'tag': 'pos-big', 'x': 500}, {'tag': 'pos-small', 'x': 5}, {'tag': 'pos-small', 'x': 7}, {'tag': 'nonpos', 'x': -3}, {'tag': 'nonpos', 'x': 0}]
+rows_in = 5
+
+    def assert_ok(res, data, rows_in):
+>       assert res.returncode == 0, (res.stdout, res.stderr)
+E       AssertionError: ('{"status": "error", "error_code": "UNKNOWN_OP", "message": "ETL_ERROR: unsupported op \'branch\'", "path": "pipeline.steps[0].op"}
+E         ', '')
+E       assert 1 == 0
+E        +  where 1 = <test_branch.Res object at 0x108ea67b0>.returncode
+
+tests/acceptance/test_branch.py:39: AssertionError
+______________________ test_empty_dataset_through_branch _______________________
+
+    def test_empty_dataset_through_branch():
+        res = call(
+            [
+                {
+                    "op": "branch",
+                    "branches": [{"id": "a", "when": "x > 0", "steps": [tag("a")]}],
+                }
+            ],
+            [],
+        )
+>       assert_ok(res, [], rows_in=0)
+
+tests/acceptance/test_branch.py:345: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+res = <test_branch.Res object at 0x108ea76e0>, data = [], rows_in = 0
+
+    def assert_ok(res, data, rows_in):
+>       assert res.returncode == 0, (res.stdout, res.stderr)
+E       AssertionError: ('{"status": "error", "error_code": "UNKNOWN_OP", "message": "ETL_ERROR: unsupported op \'branch\'", "path": "pipeline.steps[0].op"}
+E         ', '')
+E       assert 1 == 0
+E        +  where 1 = <test_branch.Res object at 0x108ea76e0>.returncode
+
+tests/acceptance/test_branch.py:39: AssertionError
+__________________ test_only_otherwise_branch_keeps_all_rows ___________________
+
+    def test_only_otherwise_branch_keeps_all_rows():
+        res = call(
+            [{"op": "branch", "branches": [{"when": "otherwise", "steps": [tag("all")]}]}],
+            [{"i": 1}, {"i": 2}],
+        )
+>       assert_ok(res, [{"i": 1, "tag": "all"}, {"i": 2, "tag": "all"}], rows_in=2)
+
+tests/acceptance/test_branch.py:353: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+res = <test_branch.Res object at 0x108eee630>
+data = [{'i': 1, 'tag': 'all'}, {'i': 2, 'tag': 'all'}], rows_in = 2
+
+    def assert_ok(res, data, rows_in):
+>       assert res.returncode == 0, (res.stdout, res.stderr)
+E       AssertionError: ('{"status": "error", "error_code": "UNKNOWN_OP", "message": "ETL_ERROR: unsupported op \'branch\'", "path": "pipeline.steps[0].op"}
+E         ', '')
+E       assert 1 == 0
+E        +  where 1 = <test_branch.Res object at 0x108eee630>.returncode
+
+tests/acceptance/test_branch.py:39: AssertionError
+___________________ test_op_name_case_insensitive_for_branch ___________________
+
+    def test_op_name_case_insensitive_for_branch():
+        res = call(
+            [
+                {
+                    "op": " Branch ",
+                    "branches": [
+                        {"id": "a", "when": "x == 1", "steps": [{"op": "MAP", "as": "t", "expr": "1"}]},
+                        {"id": "b", "when": "otherwise", "steps": []},
+                    ],
+                }
+            ],
+            [{"x": 2}, {"x": 1}],
+        )
+>       assert_ok(res, [{"x": 1, "t": 1}, {"x": 2}], rows_in=2)
+
+tests/acceptance/test_branch.py:369: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+res = <test_branch.Res object at 0x108eed2b0>
+data = [{'t': 1, 'x': 1}, {'x': 2}], rows_in = 2
+
+    def assert_ok(res, data, rows_in):
+>       assert res.returncode == 0, (res.stdout, res.stderr)
+E       AssertionError: ('{"status": "error", "error_code": "UNKNOWN_OP", "message": "ETL_ERROR: unsupported op \'branch\'", "path": "pipeline.steps[0].op"}
+E         ', '')
+E       assert 1 == 0
+E        +  where 1 = <test_branch.Res object at 0x108eed2b0>.returncode
+
+tests/acceptance/test_branch.py:39: AssertionError
+______________________ test_parse_mode_normalizes_branch _______________________
+
+    def test_parse_mode_normalizes_branch():
+        res = call(
+            [
+                {
+                    "op": "BRANCH",
+                    "branches": [
+                        {"id": "cheap", "when": "price < 20",
+                         "steps": [{"op": "Select", "columns": ["id", "price"]},
+                                   {"op": "rename", "from": "price", "to": "p"}]},
+                        {"id": "other", "when": "otherwise", "steps": []},
+                    ],
+                }
+            ],
+            [],
+            execute=False,
+        )
+>       assert res.returncode == 0, (res.stdout, res.stderr)
+E       AssertionError: ('{"status": "error", "error_code": "UNKNOWN_OP", "message": "ETL_ERROR: unsupported op \'branch\'", "path": "pipeline.steps[0].op"}
+E         ', '')
+E       assert 1 == 0
+E        +  where 1 = <test_branch.Res object at 0x108eef350>.returncode
+
+tests/acceptance/test_branch.py:391: AssertionError
+_____________________ test_otherwise_not_last_is_malformed _____________________
+
+    def test_otherwise_not_last_is_malformed():
+        res = call(
+            [
+                {
+                    "op": "branch",
+                    "branches": [
+                        {"id": "o", "when": "otherwise", "steps": []},
+                        {"id": "a", "when": "x > 1", "steps": []},
+                    ],
+                }
+            ],
+            [{"x": 1}],
+        )
+>       assert_error(res, "MALFORMED_STEP", "pipeline.steps[0].branches")
+
+tests/acceptance/test_branch.py:427: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+res = <test_branch.Res object at 0x108eef140>, code = 'MALFORMED_STEP'
+path = 'pipeline.steps[0].branches'
+
+    def assert_error(res, code, path=None):
+        assert res.returncode == 1, (res.stdout, res.stderr)
+        assert res.data is not None, res.stdout
+        assert res.data["status"] == "error", res.data
+        if isinstance(code, (set, tuple)):
+            assert res.data["error_code"] in code, res.data
+        else:
+>           assert res.data["error_code"] == code, res.data
+E           AssertionError: {'error_code': 'UNKNOWN_OP', 'message': "ETL_ERROR: unsupported op 'branch'", 'path': 'pipeline.steps[0].op', 'status': 'error'}
+E           assert 'UNKNOWN_OP' == 'MALFORMED_STEP'
+E             
+E             - MALFORMED_STEP
+E             + UNKNOWN_OP
+
+tests/acceptance/test_branch.py:53: AssertionError
+_____________________ test_multiple_otherwise_is_malformed _____________________
+
+    def test_multiple_otherwise_is_malformed():
+        res = call(
+            [
+                {"op": "limit", "n": 10},
+                {
+                    "op": "branch",
+                    "branches": [
+                        {"id": "a", "when": "x > 1", "steps": []},
+                        {"id": "o1", "when": "otherwise", "steps": []},
+                        {"id": "o2", "when": "otherwise", "steps": []},
+                    ],
+                },
+            ],
+            [{"x": 1}],
+        )
+>       assert_error(res, "MALFORMED_STEP", "pipeline.steps[1].branches")
+
+tests/acceptance/test_branch.py:445: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+res = <test_branch.Res object at 0x108e9b500>, code = 'MALFORMED_STEP'
+path = 'pipeline.steps[1].branches'
+
+    def assert_error(res, code, path=None):
+        assert res.returncode == 1, (res.stdout, res.stderr)
+        assert res.data is not None, res.stdout
+        assert res.data["status"] == "error", res.data
+        if isinstance(code, (set, tuple)):
+            assert res.data["error_code"] in code, res.data
+        else:
+>           assert res.data["error_code"] == code, res.data
+E           AssertionError: {'error_code': 'UNKNOWN_OP', 'message': "ETL_ERROR: unsupported op 'branch'", 'path': 'pipeline.steps[1].op', 'status': 'error'}
+E           assert 'UNKNOWN_OP' == 'MALFORMED_STEP'
+E             
+E             - MALFORMED_STEP
+E             + UNKNOWN_OP
+
+tests/acceptance/test_branch.py:53: AssertionError
+_________ test_nested_otherwise_not_last_is_malformed_with_nested_path _________
+
+    def test_nested_otherwise_not_last_is_malformed_with_nested_path():
+        res = call(
+            [
+                {
+                    "op": "branch",
+                    "branches": [
+                        {
+                            "id": "a",
+                            "when": "x > 1",
+                            "steps": [
+                                {"op": "limit", "n": 5},
+                                {
+                                    "op": "branch",
+                                    "branches": [
+                                        {"when": "otherwise", "steps": []},
+                                        {"when": "x > 2", "steps": []},
+                                    ],
+                                },
+                            ],
+                        }
+                    ],
+                }
+            ],
+            [{"x": 1}],
+        )
+>       assert_error(res, "MALFORMED_STEP", "pipeline.steps[0].branches[0].steps[1].branches")
+
+tests/acceptance/test_branch.py:473: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+res = <test_branch.Res object at 0x108e9a870>, code = 'MALFORMED_STEP'
+path = 'pipeline.steps[0].branches[0].steps[1].branches'
+
+    def assert_error(res, code, path=None):
+        assert res.returncode == 1, (res.stdout, res.stderr)
+        assert res.data is not None, res.stdout
+        assert res.data["status"] == "error", res.data
+        if isinstance(code, (set, tuple)):
+            assert res.data["error_code"] in code, res.data
+        else:
+>           assert res.data["error_code"] == code, res.data
+E           AssertionError: {'error_code': 'UNKNOWN_OP', 'message': "ETL_ERROR: unsupported op 'branch'", 'path': 'pipeline.steps[0].op', 'status': 'error'}
+E           assert 'UNKNOWN_OP' == 'MALFORMED_STEP'
+E             
+E             - MALFORMED_STEP
+E             + UNKNOWN_OP
+
+tests/acceptance/test_branch.py:53: AssertionError
+_________________ test_otherwise_validation_also_in_parse_mode _________________
+
+    def test_otherwise_validation_also_in_parse_mode():
+        res = call(
+            [
+                {
+                    "op": "branch",
+                    "branches": [
+                        {"when": "otherwise", "steps": []},
+                        {"when": "otherwise", "steps": []},
+                    ],
+                }
+            ],
+            [],
+            execute=False,
+        )
+>       assert_error(res, "MALFORMED_STEP", "pipeline.steps[0].branches")
+
+tests/acceptance/test_branch.py:490: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+res = <test_branch.Res object at 0x108e99220>, code = 'MALFORMED_STEP'
+path = 'pipeline.steps[0].branches'
+
+    def assert_error(res, code, path=None):
+        assert res.returncode == 1, (res.stdout, res.stderr)
+        assert res.data is not None, res.stdout
+        assert res.data["status"] == "error", res.data
+        if isinstance(code, (set, tuple)):
+            assert res.data["error_code"] in code, res.data
+        else:
+>           assert res.data["error_code"] == code, res.data
+E           AssertionError: {'error_code': 'UNKNOWN_OP', 'message': "ETL_ERROR: unsupported op 'branch'", 'path': 'pipeline.steps[0].op', 'status': 'error'}
+E           assert 'UNKNOWN_OP' == 'MALFORMED_STEP'
+E             
+E             - MALFORMED_STEP
+E             + UNKNOWN_OP
+
+tests/acceptance/test_branch.py:53: AssertionError
+____________________ test_missing_branches_is_schema_error _____________________
+
+    def test_missing_branches_is_schema_error():
+        res = call([{"op": "branch"}], [{"x": 1}])
+>       assert_error(res, "SCHEMA_VALIDATION_FAILED")
+
+tests/acceptance/test_branch.py:495: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+res = <test_branch.Res object at 0x108e99eb0>, code = 'SCHEMA_VALIDATION_FAILED'
+path = None
+
+    def assert_error(res, code, path=None):
+        assert res.returncode == 1, (res.stdout, res.stderr)
+        assert res.data is not None, res.stdout
+        assert res.data["status"] == "error", res.data
+        if isinstance(code, (set, tuple)):
+            assert res.data["error_code"] in code, res.data
+        else:
+>           assert res.data["error_code"] == code, res.data
+E           AssertionError: {'error_code': 'UNKNOWN_OP', 'message': "ETL_ERROR: unsupported op 'branch'", 'path': 'pipeline.steps[0].op', 'status': 'error'}
+E           assert 'UNKNOWN_OP' == 'SCHEMA_VALIDATION_FAILED'
+E             
+E             - SCHEMA_VALIDATION_FAILED
+E             + UNKNOWN_OP
+
+tests/acceptance/test_branch.py:53: AssertionError
+___________________ test_branches_not_array_is_schema_error ____________________
+
+    def test_branches_not_array_is_schema_error():
+        res = call([{"op": "branch", "branches": {"when": "otherwise", "steps": []}}], [{"x": 1}])
+>       assert_error(res, "SCHEMA_VALIDATION_FAILED")
+
+tests/acceptance/test_branch.py:500: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+res = <test_branch.Res object at 0x108e9abd0>, code = 'SCHEMA_VALIDATION_FAILED'
+path = None
+
+    def assert_error(res, code, path=None):
+        assert res.returncode == 1, (res.stdout, res.stderr)
+        assert res.data is not None, res.stdout
+        assert res.data["status"] == "error", res.data
+        if isinstance(code, (set, tuple)):
+            assert res.data["error_code"] in code, res.data
+        else:
+>           assert res.data["error_code"] == code, res.data
+E           AssertionError: {'error_code': 'UNKNOWN_OP', 'message': "ETL_ERROR: unsupported op 'branch'", 'path': 'pipeline.steps[0].op', 'status': 'error'}
+E           assert 'UNKNOWN_OP' == 'SCHEMA_VALIDATION_FAILED'
+E             
+E             - SCHEMA_VALIDATION_FAILED
+E             + UNKNOWN_OP
+
+tests/acceptance/test_branch.py:53: AssertionError
+_______________________ test_empty_branches_is_rejected ________________________
+
+    def test_empty_branches_is_rejected():
+        res = call([{"op": "branch", "branches": []}], [{"x": 1}])
+>       assert_error(res, {"SCHEMA_VALIDATION_FAILED", "MALFORMED_STEP"})
+
+tests/acceptance/test_branch.py:505: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+res = <test_branch.Res object at 0x108e9b620>
+code = {'MALFORMED_STEP', 'SCHEMA_VALIDATION_FAILED'}, path = None
+
+    def assert_error(res, code, path=None):
+        assert res.returncode == 1, (res.stdout, res.stderr)
+        assert res.data is not None, res.stdout
+        assert res.data["status"] == "error", res.data
+        if isinstance(code, (set, tuple)):
+>           assert res.data["error_code"] in code, res.data
+E           AssertionError: {'error_code': 'UNKNOWN_OP', 'message': "ETL_ERROR: unsupported op 'branch'", 'path': 'pipeline.steps[0].op', 'status': 'error'}
+E           assert 'UNKNOWN_OP' in {'MALFORMED_STEP', 'SCHEMA_VALIDATION_FAILED'}
+
+tests/acceptance/test_branch.py:51: AssertionError
+___________________ test_branch_missing_when_is_schema_error ___________________
+
+    def test_branch_missing_when_is_schema_error():
+        res = call(
+            [{"op": "branch", "branches": [{"id": "a", "steps": []}]}],
+            [{"x": 1}],
+        )
+>       assert_error(res, "SCHEMA_VALIDATION_FAILED")
+
+tests/acceptance/test_branch.py:513: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+res = <test_branch.Res object at 0x108e9a6c0>, code = 'SCHEMA_VALIDATION_FAILED'
+path = None
+
+    def assert_error(res, code, path=None):
+        assert res.returncode == 1, (res.stdout, res.stderr)
+        assert res.data is not None, res.stdout
+        assert res.data["status"] == "error", res.data
+        if isinstance(code, (set, tuple)):
+            assert res.data["error_code"] in code, res.data
+        else:
+>           assert res.data["error_code"] == code, res.data
+E           AssertionError: {'error_code': 'UNKNOWN_OP', 'message': "ETL_ERROR: unsupported op 'branch'", 'path': 'pipeline.steps[0].op', 'status': 'error'}
+E           assert 'UNKNOWN_OP' == 'SCHEMA_VALIDATION_FAILED'
+E             
+E             - SCHEMA_VALIDATION_FAILED
+E             + UNKNOWN_OP
+
+tests/acceptance/test_branch.py:53: AssertionError
+_________________ test_branch_when_wrong_type_is_schema_error __________________
+
+    def test_branch_when_wrong_type_is_schema_error():
+        res = call(
+            [{"op": "branch", "branches": [{"id": "a", "when": 5, "steps": []}]}],
+            [{"x": 1}],
+        )
+>       assert_error(res, "SCHEMA_VALIDATION_FAILED", "pipeline.steps[0].branches[0].when")
+
+tests/acceptance/test_branch.py:522: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+res = <test_branch.Res object at 0x108e9bec0>, code = 'SCHEMA_VALIDATION_FAILED'
+path = 'pipeline.steps[0].branches[0].when'
+
+    def assert_error(res, code, path=None):
+        assert res.returncode == 1, (res.stdout, res.stderr)
+        assert res.data is not None, res.stdout
+        assert res.data["status"] == "error", res.data
+        if isinstance(code, (set, tuple)):
+            assert res.data["error_code"] in code, res.data
+        else:
+>           assert res.data["error_code"] == code, res.data
+E           AssertionError: {'error_code': 'UNKNOWN_OP', 'message': "ETL_ERROR: unsupported op 'branch'", 'path': 'pipeline.steps[0].op', 'status': 'error'}
+E           assert 'UNKNOWN_OP' == 'SCHEMA_VALIDATION_FAILED'
+E             
+E             - SCHEMA_VALIDATION_FAILED
+E             + UNKNOWN_OP
+
+tests/acceptance/test_branch.py:53: AssertionError
+_________________ test_branch_steps_wrong_type_is_schema_error _________________
+
+    def test_branch_steps_wrong_type_is_schema_error():
+        res = call(
+            [
+                {
+                    "op": "branch",
+                    "branches": [
+                        {"id": "a", "when": "x > 0", "steps": []},
+                        {"id": "b", "when": "otherwise", "steps": "nope"},
+                    ],
+                }
+            ],
+            [{"x": 1}],
+        )
+>       assert_error(res, "SCHEMA_VALIDATION_FAILED", "pipeline.steps[0].branches[1].steps")
+
+tests/acceptance/test_branch.py:538: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+res = <test_branch.Res object at 0x108e98170>, code = 'SCHEMA_VALIDATION_FAILED'
+path = 'pipeline.steps[0].branches[1].steps'
+
+    def assert_error(res, code, path=None):
+        assert res.returncode == 1, (res.stdout, res.stderr)
+        assert res.data is not None, res.stdout
+        assert res.data["status"] == "error", res.data
+        if isinstance(code, (set, tuple)):
+            assert res.data["error_code"] in code, res.data
+        else:
+>           assert res.data["error_code"] == code, res.data
+E           AssertionError: {'error_code': 'UNKNOWN_OP', 'message': "ETL_ERROR: unsupported op 'branch'", 'path': 'pipeline.steps[0].op', 'status': 'error'}
+E           assert 'UNKNOWN_OP' == 'SCHEMA_VALIDATION_FAILED'
+E             
+E             - SCHEMA_VALIDATION_FAILED
+E             + UNKNOWN_OP
+
+tests/acceptance/test_branch.py:53: AssertionError
+__________________ test_branch_id_wrong_type_is_schema_error ___________________
+
+    def test_branch_id_wrong_type_is_schema_error():
+        res = call(
+            [{"op": "branch", "branches": [{"id": 7, "when": "x > 0", "steps": []}]}],
+            [{"x": 1}],
+        )
+>       assert_error(res, "SCHEMA_VALIDATION_FAILED")
+
+tests/acceptance/test_branch.py:546: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+res = <test_branch.Res object at 0x108eecbc0>, code = 'SCHEMA_VALIDATION_FAILED'
+path = None
+
+    def assert_error(res, code, path=None):
+        assert res.returncode == 1, (res.stdout, res.stderr)
+        assert res.data is not None, res.stdout
+        assert res.data["status"] == "error", res.data
+        if isinstance(code, (set, tuple)):
+            assert res.data["error_code"] in code, res.data
+        else:
+>           assert res.data["error_code"] == code, res.data
+E           AssertionError: {'error_code': 'UNKNOWN_OP', 'message': "ETL_ERROR: unsupported op 'branch'", 'path': 'pipeline.steps[0].op', 'status': 'error'}
+E           assert 'UNKNOWN_OP' == 'SCHEMA_VALIDATION_FAILED'
+E             
+E             - SCHEMA_VALIDATION_FAILED
+E             + UNKNOWN_OP
+
+tests/acceptance/test_branch.py:53: AssertionError
+_____________________ test_bad_merge_strategy_is_rejected ______________________
+
+    def test_bad_merge_strategy_is_rejected():
+        res = call(
+            [
+                {
+                    "op": "branch",
+                    "branches": [{"when": "otherwise", "steps": []}],
+                    "merge": {"strategy": "zip"},
+                }
+            ],
+            [{"x": 1}],
+        )
+>       assert_error(res, {"SCHEMA_VALIDATION_FAILED", "MALFORMED_STEP"})
+
+tests/acceptance/test_branch.py:561: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+res = <test_branch.Res object at 0x108eec9b0>
+code = {'MALFORMED_STEP', 'SCHEMA_VALIDATION_FAILED'}, path = None
+
+    def assert_error(res, code, path=None):
+        assert res.returncode == 1, (res.stdout, res.stderr)
+        assert res.data is not None, res.stdout
+        assert res.data["status"] == "error", res.data
+        if isinstance(code, (set, tuple)):
+>           assert res.data["error_code"] in code, res.data
+E           AssertionError: {'error_code': 'UNKNOWN_OP', 'message': "ETL_ERROR: unsupported op 'branch'", 'path': 'pipeline.steps[0].op', 'status': 'error'}
+E           assert 'UNKNOWN_OP' in {'MALFORMED_STEP', 'SCHEMA_VALIDATION_FAILED'}
+
+tests/acceptance/test_branch.py:51: AssertionError
+_________________ test_bad_when_expression_reports_branch_path _________________
+
+    def test_bad_when_expression_reports_branch_path():
+        res = call(
+            [
+                {
+                    "op": "branch",
+                    "branches": [
+                        {"id": "a", "when": "x > 1", "steps": []},
+                        {"id": "b", "when": "x >", "steps": []},
+                    ],
+                }
+            ],
+            [{"x": 1}],
+        )
+>       assert_error(res, "BAD_EXPR", "pipeline.steps[0].branches[1].when")
+
+tests/acceptance/test_branch.py:578: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+res = <test_branch.Res object at 0x108ac24b0>, code = 'BAD_EXPR'
+path = 'pipeline.steps[0].branches[1].when'
+
+    def assert_error(res, code, path=None):
+        assert res.returncode == 1, (res.stdout, res.stderr)
+        assert res.data is not None, res.stdout
+        assert res.data["status"] == "error", res.data
+        if isinstance(code, (set, tuple)):
+            assert res.data["error_code"] in code, res.data
+        else:
+>           assert res.data["error_code"] == code, res.data
+E           AssertionError: {'error_code': 'UNKNOWN_OP', 'message': "ETL_ERROR: unsupported op 'branch'", 'path': 'pipeline.steps[0].op', 'status': 'error'}
+E           assert 'UNKNOWN_OP' == 'BAD_EXPR'
+E             
+E             - BAD_EXPR
+E             + UNKNOWN_OP
+
+tests/acceptance/test_branch.py:53: AssertionError
+______________ test_unknown_op_inside_branch_reports_nested_path _______________
+
+    def test_unknown_op_inside_branch_reports_nested_path():
+        res = call(
+            [
+                {"op": "limit", "n": 3},
+                {
+                    "op": "branch",
+                    "branches": [
+                        {"id": "a", "when": "x > 1", "steps": [{"op": "limit", "n": 1}]},
+                        {"id": "b", "when": "otherwise", "steps": [{"op": "limit", "n": 1}, {"op": "explode"}]},
+                    ],
+                },
+            ],
+            [{"x": 1}],
+        )
+>       assert_error(res, "UNKNOWN_OP", "pipeline.steps[1].branches[1].steps[1].op")
+
+tests/acceptance/test_branch.py:595: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+res = <test_branch.Res object at 0x108ea66f0>, code = 'UNKNOWN_OP'
+path = 'pipeline.steps[1].branches[1].steps[1].op'
+
+    def assert_error(res, code, path=None):
+        assert res.returncode == 1, (res.stdout, res.stderr)
+        assert res.data is not None, res.stdout
+        assert res.data["status"] == "error", res.data
+        if isinstance(code, (set, tuple)):
+            assert res.data["error_code"] in code, res.data
+        else:
+            assert res.data["error_code"] == code, res.data
+        assert isinstance(res.data.get("message"), str)
+        assert res.data["message"].startswith("ETL_ERROR:"), res.data
+        if path is not None:
+>           assert res.data["path"] == path, res.data
+E           AssertionError: {'error_code': 'UNKNOWN_OP', 'message': "ETL_ERROR: unsupported op 'branch'", 'path': 'pipeline.steps[1].op', 'status': 'error'}
+E           assert 'pipeline.steps[1].op' == 'pipeline.ste...].steps[1].op'
+E             
+E             - pipeline.steps[1].branches[1].steps[1].op
+E             + pipeline.steps[1].op
+
+tests/acceptance/test_branch.py:57: AssertionError
+___________ test_schema_error_inside_branch_step_reports_nested_path ___________
+
+    def test_schema_error_inside_branch_step_reports_nested_path():
+        res = call(
+            [
+                {
+                    "op": "branch",
+                    "branches": [
+                        {"id": "a", "when": "x > 1", "steps": [{"op": "limit", "n": -1}]},
+                    ],
+                }
+            ],
+            [{"x": 1}],
+        )
+>       assert_error(res, "SCHEMA_VALIDATION_FAILED", "pipeline.steps[0].branches[0].steps[0].n")
+
+tests/acceptance/test_branch.py:610: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+res = <test_branch.Res object at 0x109552e40>, code = 'SCHEMA_VALIDATION_FAILED'
+path = 'pipeline.steps[0].branches[0].steps[0].n'
+
+    def assert_error(res, code, path=None):
+        assert res.returncode == 1, (res.stdout, res.stderr)
+        assert res.data is not None, res.stdout
+        assert res.data["status"] == "error", res.data
+        if isinstance(code, (set, tuple)):
+            assert res.data["error_code"] in code, res.data
+        else:
+>           assert res.data["error_code"] == code, res.data
+E           AssertionError: {'error_code': 'UNKNOWN_OP', 'message': "ETL_ERROR: unsupported op 'branch'", 'path': 'pipeline.steps[0].op', 'status': 'error'}
+E           assert 'UNKNOWN_OP' == 'SCHEMA_VALIDATION_FAILED'
+E             
+E             - SCHEMA_VALIDATION_FAILED
+E             + UNKNOWN_OP
+
+tests/acceptance/test_branch.py:53: AssertionError
+___________________ test_bad_expr_inside_nested_branch_step ____________________
+
+    def test_bad_expr_inside_nested_branch_step():
+        res = call(
+            [
+                {
+                    "op": "branch",
+                    "branches": [
+                        {
+                            "when": "otherwise",
+                            "steps": [
+                                {
+                                    "op": "branch",
+                                    "branches": [
+                                        {"when": "x > 0", "steps": [{"op": "map", "as": "y", "expr": "x +* 2"}]},
+                                    ],
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ],
+            [{"x": 1}],
+        )
+>       assert_error(res, "BAD_EXPR", "pipeline.steps[0].branches[0].steps[0].branches[0].steps[0].expr")
+
+tests/acceptance/test_branch.py:635: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+res = <test_branch.Res object at 0x109553b00>, code = 'BAD_EXPR'
+path = 'pipeline.steps[0].branches[0].steps[0].branches[0].steps[0].expr'
+
+    def assert_error(res, code, path=None):
+        assert res.returncode == 1, (res.stdout, res.stderr)
+        assert res.data is not None, res.stdout
+        assert res.data["status"] == "error", res.data
+        if isinstance(code, (set, tuple)):
+            assert res.data["error_code"] in code, res.data
+        else:
+>           assert res.data["error_code"] == code, res.data
+E           AssertionError: {'error_code': 'UNKNOWN_OP', 'message': "ETL_ERROR: unsupported op 'branch'", 'path': 'pipeline.steps[0].op', 'status': 'error'}
+E           assert 'UNKNOWN_OP' == 'BAD_EXPR'
+E             
+E             - BAD_EXPR
+E             + UNKNOWN_OP
+
+tests/acceptance/test_branch.py:53: AssertionError
+_____________ test_runtime_error_in_branch_map_reports_nested_path _____________
+
+    def test_runtime_error_in_branch_map_reports_nested_path():
+        res = call(
+            [
+                {
+                    "op": "branch",
+                    "branches": [
+                        {"id": "a", "when": "x > 100", "steps": []},
+                        {"id": "b", "when": "otherwise", "steps": [{"op": "map", "as": "y", "expr": "name * 2"}]},
+                    ],
+                }
+            ],
+            [{"x": 1, "name": "abc"}],
+        )
+>       assert_error(res, "EXECUTION_FAILED", "pipeline.steps[0].branches[1].steps[0].expr")
+
+tests/acceptance/test_branch.py:654: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+res = <test_branch.Res object at 0x109550c20>, code = 'EXECUTION_FAILED'
+path = 'pipeline.steps[0].branches[1].steps[0].expr'
+
+    def assert_error(res, code, path=None):
+        assert res.returncode == 1, (res.stdout, res.stderr)
+        assert res.data is not None, res.stdout
+        assert res.data["status"] == "error", res.data
+        if isinstance(code, (set, tuple)):
+            assert res.data["error_code"] in code, res.data
+        else:
+>           assert res.data["error_code"] == code, res.data
+E           AssertionError: {'error_code': 'UNKNOWN_OP', 'message': "ETL_ERROR: unsupported op 'branch'", 'path': 'pipeline.steps[0].op', 'status': 'error'}
+E           assert 'UNKNOWN_OP' == 'EXECUTION_FAILED'
+E             
+E             - EXECUTION_FAILED
+E             + UNKNOWN_OP
+
+tests/acceptance/test_branch.py:53: AssertionError
+___________ test_runtime_error_in_when_expression_reports_when_path ____________
+
+    def test_runtime_error_in_when_expression_reports_when_path():
+        res = call(
+            [
+                {
+                    "op": "branch",
+                    "branches": [
+                        {"id": "a", "when": "name * 2 > 1", "steps": []},
+                        {"id": "b", "when": "otherwise", "steps": []},
+                    ],
+                }
+            ],
+            [{"name": "abc"}],
+        )
+>       assert_error(res, "EXECUTION_FAILED", "pipeline.steps[0].branches[0].when")
+
+tests/acceptance/test_branch.py:670: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+res = <test_branch.Res object at 0x109551af0>, code = 'EXECUTION_FAILED'
+path = 'pipeline.steps[0].branches[0].when'
+
+    def assert_error(res, code, path=None):
+        assert res.returncode == 1, (res.stdout, res.stderr)
+        assert res.data is not None, res.stdout
+        assert res.data["status"] == "error", res.data
+        if isinstance(code, (set, tuple)):
+            assert res.data["error_code"] in code, res.data
+        else:
+>           assert res.data["error_code"] == code, res.data
+E           AssertionError: {'error_code': 'UNKNOWN_OP', 'message': "ETL_ERROR: unsupported op 'branch'", 'path': 'pipeline.steps[0].op', 'status': 'error'}
+E           assert 'UNKNOWN_OP' == 'EXECUTION_FAILED'
+E             
+E             - EXECUTION_FAILED
+E             + UNKNOWN_OP
+
+tests/acceptance/test_branch.py:53: AssertionError
+_______________ test_missing_column_in_nested_branch_rename_path _______________
+
+    def test_missing_column_in_nested_branch_rename_path():
+        res = call(
+            [
+                {
+                    "op": "branch",
+                    "branches": [
+                        {
+                            "when": "x > 0",
+                            "steps": [
+                                {
+                                    "op": "branch",
+                                    "branches": [
+                                        {"when": "otherwise", "steps": [{"op": "rename", "mapping": {"nope": "z"}}]},
+                                    ],
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ],
+            [{"x": 1}],
+        )
+>       assert_error(
+            res, "MISSING_COLUMN", "pipeline.steps[0].branches[0].steps[0].branches[0].steps[0].mapping.nope"
+        )
+
+tests/acceptance/test_branch.py:695: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+res = <test_branch.Res object at 0x108ea58b0>, code = 'MISSING_COLUMN'
+path = 'pipeline.steps[0].branches[0].steps[0].branches[0].steps[0].mapping.nope'
+
+    def assert_error(res, code, path=None):
+        assert res.returncode == 1, (res.stdout, res.stderr)
+        assert res.data is not None, res.stdout
+        assert res.data["status"] == "error", res.data
+        if isinstance(code, (set, tuple)):
+            assert res.data["error_code"] in code, res.data
+        else:
+>           assert res.data["error_code"] == code, res.data
+E           AssertionError: {'error_code': 'UNKNOWN_OP', 'message': "ETL_ERROR: unsupported op 'branch'", 'path': 'pipeline.steps[0].op', 'status': 'error'}
+E           assert 'UNKNOWN_OP' == 'MISSING_COLUMN'
+E             
+E             - MISSING_COLUMN
+E             + UNKNOWN_OP
+
+tests/acceptance/test_branch.py:53: AssertionError
+- generated xml file: /var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-c4cp7nnr/junit.xml -
+=========================== short test summary info ============================
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-c4cp7nnr/ws/test_branch.py::test_example_1_basic_routing_with_otherwise
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-c4cp7nnr/ws/test_branch.py::test_example_2_error_path_inside_branch
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-c4cp7nnr/ws/test_branch.py::test_first_match_wins
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-c4cp7nnr/ws/test_branch.py::test_unmatched_rows_dropped_without_otherwise
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-c4cp7nnr/ws/test_branch.py::test_merge_defaults_to_concat_when_missing
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-c4cp7nnr/ws/test_branch.py::test_branch_without_id
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-c4cp7nnr/ws/test_branch.py::test_null_or_missing_field_in_when_is_not_a_match
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-c4cp7nnr/ws/test_branch.py::test_branch_sub_pipelines_can_change_shape_and_filter
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-c4cp7nnr/ws/test_branch.py::test_steps_before_and_after_branch
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-c4cp7nnr/ws/test_branch.py::test_nested_branch
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-c4cp7nnr/ws/test_branch.py::test_empty_dataset_through_branch
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-c4cp7nnr/ws/test_branch.py::test_only_otherwise_branch_keeps_all_rows
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-c4cp7nnr/ws/test_branch.py::test_op_name_case_insensitive_for_branch
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-c4cp7nnr/ws/test_branch.py::test_parse_mode_normalizes_branch
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-c4cp7nnr/ws/test_branch.py::test_otherwise_not_last_is_malformed
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-c4cp7nnr/ws/test_branch.py::test_multiple_otherwise_is_malformed
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-c4cp7nnr/ws/test_branch.py::test_nested_otherwise_not_last_is_malformed_with_nested_path
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-c4cp7nnr/ws/test_branch.py::test_otherwise_validation_also_in_parse_mode
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-c4cp7nnr/ws/test_branch.py::test_missing_branches_is_schema_error
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-c4cp7nnr/ws/test_branch.py::test_branches_not_array_is_schema_error
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-c4cp7nnr/ws/test_branch.py::test_empty_branches_is_rejected
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-c4cp7nnr/ws/test_branch.py::test_branch_missing_when_is_schema_error
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-c4cp7nnr/ws/test_branch.py::test_branch_when_wrong_type_is_schema_error
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-c4cp7nnr/ws/test_branch.py::test_branch_steps_wrong_type_is_schema_error
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-c4cp7nnr/ws/test_branch.py::test_branch_id_wrong_type_is_schema_error
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-c4cp7nnr/ws/test_branch.py::test_bad_merge_strategy_is_rejected
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-c4cp7nnr/ws/test_branch.py::test_bad_when_expression_reports_branch_path
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-c4cp7nnr/ws/test_branch.py::test_unknown_op_inside_branch_reports_nested_path
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-c4cp7nnr/ws/test_branch.py::test_schema_error_inside_branch_step_reports_nested_path
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-c4cp7nnr/ws/test_branch.py::test_bad_expr_inside_nested_branch_step
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-c4cp7nnr/ws/test_branch.py::test_runtime_error_in_branch_map_reports_nested_path
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-c4cp7nnr/ws/test_branch.py::test_runtime_error_in_when_expression_reports_when_path
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-c4cp7nnr/ws/test_branch.py::test_missing_column_in_nested_branch_rename_path
+33 failed, 159 passed in 11.53s

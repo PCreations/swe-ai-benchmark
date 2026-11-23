@@ -1,0 +1,106 @@
+........................................................................ [ 34%]
+........................................................................ [ 68%]
+....................................................FFF............      [100%]
+=================================== FAILURES ===================================
+_______________ test_vault_pending_after_parent_becomes_unstable _______________
+
+mesh = <conftest.Mesh object at 0x106f73140>
+
+    def test_vault_pending_after_parent_becomes_unstable(mesh):
+        make_mesh(mesh, "m1")
+        rc, data = vcreate(mesh, vault_yaml("v1", "  meshRef: m1"))
+        assert rc == 0, data
+        assert ready_condition(data)["status"] == "True"
+    
+        # Scale the parent up: the mesh is now transient (not stable).
+        path = mesh.write("scale.yaml", mesh_yaml("m1", 3))
+        rc, upd = mesh.run("update", "-f", str(path))
+        assert rc == 0, upd
+        assert upd["status"]["stable"] is False
+    
+        rc, desc = run_vault(mesh, "describe", "v1")
+        assert rc == 0, desc
+>       assert ready_condition(desc)["status"] == "False"
+E       AssertionError: assert 'True' == 'False'
+E         
+E         - False
+E         + True
+
+tests/acceptance/test_qa1_cp3_feedback.py:36: AssertionError
+______________________ test_vault_ready_after_mesh_resume ______________________
+
+mesh = <conftest.Mesh object at 0x106fc9eb0>
+
+    def test_vault_ready_after_mesh_resume(mesh):
+        make_mesh(mesh, "m1")
+        # Stop the parent mesh: it becomes unstable.
+        path = mesh.write("stop.yaml", mesh_yaml("m1", 0))
+        rc, upd = mesh.run("update", "-f", str(path))
+        assert rc == 0, upd
+        assert upd["status"]["stable"] is False
+    
+        rc, data = vcreate(mesh, vault_yaml("v1", "  meshRef: m1"))
+        assert rc == 0, data
+        assert ready_condition(data)["status"] == "False"
+        assert data["status"]["state"] == "Pending"
+    
+        # Resume the mesh and let it settle (describe resolves transient states).
+        path = mesh.write("resume.yaml", mesh_yaml("m1", 2))
+        rc, upd = mesh.run("update", "-f", str(path))
+        assert rc == 0, upd
+        rc, mdesc = mesh.run("describe", "m1")
+        assert rc == 0, mdesc
+        assert mdesc["status"]["stable"] is True
+        assert mdesc["status"]["state"] == "Running"
+    
+        rc, desc = run_vault(mesh, "describe", "v1")
+        assert rc == 0, desc
+>       assert ready_condition(desc) == {"message": "", "status": "True", "type": "Ready"}
+E       assert {'message': "...ype': 'Ready'} == {'message': '...ype': 'Ready'}
+E         
+E         Omitting 1 identical items, use -vv to show
+E         Differing items:
+E         {'status': 'False'} != {'status': 'True'}
+E         {'message': "parent mesh 'm1' is not stable"} != {'message': ''}
+E         Use -v to get more diff
+
+tests/acceptance/test_qa1_cp3_feedback.py:69: AssertionError
+________________________ test_vault_update_mixed_errors ________________________
+
+mesh = <conftest.Mesh object at 0x106fcbaa0>
+
+    def test_vault_update_mixed_errors(mesh):
+        make_mesh(mesh, "m1")
+        make_mesh(mesh, "m2")
+        rc, data = vcreate(mesh, vault_yaml("v1", "  meshRef: m1\n  vaultName: orig"))
+        assert rc == 0, data
+    
+        rc, data = vupdate(
+            mesh,
+            vault_yaml(
+                "v1",
+                "  meshRef: m2\n  vaultName: changed\n  updatePolicy: sometimes\n"
+                "  template: a\n  templateRef: b",
+            ),
+        )
+        assert rc != 0
+        expected = [
+            ("spec.meshRef", "immutable"),
+            ("spec.template", "invalid"),
+            ("spec.updatePolicy", "invalid"),
+            ("spec.vaultName", "immutable"),
+        ]
+        assert error_set(data) == set(expected)
+>       assert [(e["field"], e["type"]) for e in data["errors"]] == expected
+E       AssertionError: assert [('spec.meshR...', 'invalid')] == [('spec.meshR... 'immutable')]
+E         
+E         At index 1 diff: ('spec.vaultName', 'immutable') != ('spec.template', 'invalid')
+E         Use -v to get more diff
+
+tests/acceptance/test_qa1_cp3_feedback.py:100: AssertionError
+- generated xml file: /var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wrqbkfjs/junit.xml -
+=========================== short test summary info ============================
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wrqbkfjs/ws/test_qa1_cp3_feedback.py::test_vault_pending_after_parent_becomes_unstable
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wrqbkfjs/ws/test_qa1_cp3_feedback.py::test_vault_ready_after_mesh_resume
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-wrqbkfjs/ws/test_qa1_cp3_feedback.py::test_vault_update_mixed_errors
+3 failed, 208 passed in 18.73s

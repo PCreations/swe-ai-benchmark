@@ -1,0 +1,1108 @@
+{
+  "agent_explanation": "I've written the acceptance tests for this checkpoint. Against the current, unchanged code the suite gives **165 failed, 3 passed**, identically on both runs.\n\n**Why almost everything fails:** the current `mtl.py` only accepts `--csv`, and this spec makes `--input` required in its place. So I changed one line in `tests/acceptance/conftest.py` to make the earlier tests call `--input`. That is the only change to old tests. Every test that runs a real pipeline now stops on a missing-argument error before reaching the behavior it checks.\n\n**Checking the tests themselves:** to make sure the new tests fail for the right reasons, I also ran the suite against a throwaway copy of `mtl.py` in `$TMPDIR` with only the flag renamed. The real code was not touched.\n- All 132 earlier tests pass, so the flag rename is the only thing they need.\n- The new tests fail on real missing behavior: multiple inputs are not combined (the last `--input` wins), globs and directories give I/O errors, `.gz` gives a decoding error, TSV can't find its headers, and Parquet files are read as CSV. `--recursive`, `--format`, `--nulls` and `--bad-records-out` are rejected as unknown flags. Null markers (empty, `null`, `NaN`) give type errors, bad rows abort the run instead of being skipped, and a missing column gives an I/O error.\n\n**What `tests/acceptance/test_multi_input.py` covers (52 tests):**\n- **Inputs:** several files combined; the same output whatever the file or row order; globs; a file matched twice is counted once; directories with and without `--recursive`; a missing path exits with code 3.\n- **Formats:** `.csv.gz`, `.tsv`, `.tsv.gz`, extensions in any letter case, quoted newlines and `\"\"` inside gz files, and `--format csv|tsv` for files without an extension.\n- **Parquet:** results identical to the same data in CSV; extra columns can't be used; naive timestamps follow `--tz`; ns timestamps with a non-UTC zone, float32, int32 and null values; int and bool columns; `--timestamp-format` doesn't apply to Parquet.\n- **Wrong Parquet types:** a text price column gives `PARQUET_TYPE_MISMATCH` rows; with `--strict` it exits 2 or 4.\n- **Nulls:** the default markers; `--nulls` replaces them, and an empty field still counts as null; `null` in a text column is kept as text; filters drop rows whose condition is null; aggregates over only nulls return null while `count(*)` still counts the rows; nulls carry through schema calcs; the spec's MixedIngest example.\n- **Bad records:** checked for unreadable numbers, `int` rejecting `2.5`, `float` accepting `3`, case-insensitive bools, timestamp errors (also with `--timestamp-format`), and division by zero in a `pre` calc. Bad rows are dropped normally; with `--strict` the run exits 2, or 4 for the runtime error. The bad-records file is sorted by file then line, doesn't depend on input order, and is not created when there are no bad rows. A missing column is null normally and exits 2 under `--strict`.\n\n**Already passing on the current code:**\n- `test_missing_input_path_is_io_error` passes today only because the unknown flag exits 3.\n- Three more pass once the flag is renamed: `test_row_order_within_files_does_not_change_output`, `test_parquet_extra_column_not_accessible` (the DSL check fires first), and the two strict-mode exit-code tests.\n- Two other tests passed for no real reason at first; I tightened them so they now check actual behavior.\n\n**Choices you should know about:**\n- **Field names in the bad-records file:** the spec doesn't name the JSON keys, so the tests look in each record's values for the error type, the file name (matched by its ending) and the 1-based line number, where the header is line 1.\n- **Strict-mode exit codes:** I chose 2 for parse errors and missing columns and 4 for runtime errors. The spec only says \"appropriate exit code\".\n- **Parquet fixtures:** pyarrow isn't in the venv or `requirements.txt`, so I installed it briefly in `$TMPDIR` and saved five small `.parquet` files in `tests/acceptance/",
+  "production_sha256": "65a4bebd70e90e38c624c12348ffb105ad7a570c3bd8b29a781d3b502c92e754",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 43 (42 failed for a behavioral reason, 1 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 125 (2 passed).\n- test_multi_input::test_two_input_files_are_unioned \u2014 failed (behavioral): AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\n- test_multi_input::test_input_order_does_not_change_output \u2014 failed (behavioral): AssertionError: ('ERROR:bad_io:invalid arguments: the following arguments are required: --csv\n- test_multi_input::test_row_order_within_files_does_not_change_output \u2014 failed (behavioral): AssertionError: ERROR:bad_io:invalid arguments: the following arguments are required: --csv\n- test_multi_input::test_glob_input \u2014 failed (behavioral): AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\n- test_multi_input::test_file_matched_twice_counted_once \u2014 failed (behavioral): AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\n- test_multi_input::test_directory_non_recursive_by_default \u2014 failed (behavioral): AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\n- test_multi_input::test_directory_recursive \u2014 failed (behavioral): AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\n- test_multi_input::test_missing_input_path_is_io_error \u2014 passed\n- test_multi_input::test_repeated_runs_identical \u2014 failed (behavioral): AssertionError: ERROR:bad_io:invalid arguments: the following arguments are required: --csv\n- test_multi_input::test_csv_gz \u2014 failed (behavioral): AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\n- test_multi_input::test_tsv_and_tsv_gz \u2014 failed (behavioral): AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\n- test_multi_input::test_tsv_commas_are_data \u2014 failed (behavioral): AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\n- test_multi_input::test_extensions_case_insensitive \u2014 failed (behavioral): AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\n- test_multi_input::test_quoted_newline_and_escaped_quote_in_gz \u2014 failed (behavioral): AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\n- test_multi_input::test_format_forced_for_extensionless_file[tsv-\\t] \u2014 failed (behavioral): AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\n- test_multi_input::test_format_forced_for_extensionless_file[csv-,] \u2014 failed (behavioral): AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\n- test_multi_input::test_parquet_matches_csv \u2014 failed (behavioral): AssertionError: ERROR:bad_io:invalid arguments: the following arguments are required: --csv\n- test_multi_input::test_parquet_extra_column_not_accessible \u2014 failed (behavioral): AssertionError: (3, 'ERROR:bad_io:invalid arguments: the following arguments are required: --csv\n- test_multi_input::test_mixed_csv_gz_and_parquet_directory \u2014 failed (behavioral): AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\n- test_multi_input::test_parquet_naive_timestamp_uses_tz \u2014 failed (behavioral): AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\n- test_multi_input::test_parquet_timestamp_format_ignored_for_parquet \u2014 failed (behavioral): AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\n- test_multi_input::test_parquet_ns_tz_timestamps_nulls_and_int32 \u2014 failed (behavioral): AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\n- test_multi_input::test_parquet_int_and_bool_types \u2014 failed (behavioral): AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\n- test_multi_input::test_parquet_type_mismatch_rows_dropped_and_logged \u2014 failed (behavioral): AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\n- test_multi_input::test_parquet_type_mismatch_strict_fails \u2014 failed (behavioral): AssertionError: ERROR:bad_io:invalid arguments: the following arguments are required: --csv\n- test_multi_input::test_default_null_markers \u2014 failed (behavioral): AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\n- test_multi_input::test_null_filter_drops_row \u2014 failed (behavioral): AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\n- test_multi_input::test_mixed_ingest_example_drops_nan_price \u2014 failed (behavioral): AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\n- test_multi_input::test_all_null_aggregates \u2014 failed (behavioral): AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\n- test_multi_input::test_null_propagates_through_schema_calc \u2014 failed (behavioral): AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\n- test_multi_input::test_custom_nulls_replace_defaults \u2014 failed (behavioral): AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\n- test_multi_input::test_default_null_marker_in_string_column \u2014 failed (behavioral): AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\n- test_multi_input::test_unparsable_float_skipped_non_strict \u2014 failed (behavioral): AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\n- test_multi_input::test_unparsable_float_strict_is_type_error \u2014 failed (behavioral): AssertionError: ERROR:bad_io:invalid arguments: the following arguments are required: --csv\n- test_multi_input::test_timestamp_parse_error_logged \u2014 failed (behavioral): AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\n- test_multi_input::test_timestamp_format_with_bad_row \u2014 failed (behavioral): AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\n- test_multi_input::test_int_rejects_float_float_accepts_int_bool_case_insensitive \u2014 failed (behavioral): AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\n- ... 6 more",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 10.863140290603042,
+    "exit_code": 1,
+    "finished_tests": 168,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_mtl::test_all_aggregates_no_group",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x1096ea3c0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_median_even_count",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a61aab0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_numbers_are_json_numbers",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a617770>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_empty_input_semantics",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a1437d0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_comments_and_blank_lines",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a143fe0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_group_by_single",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x109888ec0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_group_by_list_order_and_keys",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a141670>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_group_by_numeric_sorted_numerically",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a1425a0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_group_by_unicode_codepoint_order",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a143a70>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_window_only",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a142ab0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_window_days_aligned_to_epoch",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a140cb0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_window_minutes",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a140260>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_window_and_group_by",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a140470>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_offset_timestamps_converted_to_utc",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a617020>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_naive_timestamps_default_utc",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a15b8c0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_tz_option_applies_to_naive",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a15bf80>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_timestamp_format_option",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a15a660>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_filter_numeric_and_widening",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a159250>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_filter_string_eq_neq",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a15a090>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_filter_in_substring",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a15b7d0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_filter_logical_precedence",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10944e6c0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_filter_bool_literal",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a15a210>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_multiple_filters_chain",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a159070>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_column_to_column_comparison",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a15aa20>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_timestamp_column_comparison",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a15b500>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_apply_len_and_aggregate",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a617b30>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_apply_date_parts",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a140200>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_apply_date_parts_year_end",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a141ca0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_apply_round_half_away_from_zero",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a8cdfd0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_apply_round_with_digits",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a8ccfe0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_apply_overrides_column",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a8ce2d0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_apply_column_usable_in_group_by",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a8cf8c0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_reordered_and_extra_columns",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a8c8590>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_dsl_from_stdin",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a8cdee0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_out_file",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_io:invalid arguments: the following arguments are required: --csv\n  \nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a8cd910>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_missing_csv_is_io_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_missing_dsl_is_io_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_mtl::test_bad_dsl[filter(price > 1)\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 1, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 1\n +  where 3 = <conftest.Result object at 0x109df9160>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_bad_dsl[aggregate count(*) as n\\naggregate sum(price) as s\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 1, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 1\n +  where 3 = <conftest.Result object at 0x10a143170>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_bad_dsl[group_by(location)\\ngroup_by(item)\\naggregate count(*) as n\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 1, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 1\n +  where 3 = <conftest.Result object at 0x10a6169c0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_bad_dsl[window(1h)\\nwindow(2h)\\naggregate count(*) as n\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 1, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 1\n +  where 3 = <conftest.Result object at 0x10a15bb60>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_bad_dsl[aggregate count(*)\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 1, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 1\n +  where 3 = <conftest.Result object at 0x10a158620>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_bad_dsl[aggregate sum(price) as a, count(*) as a\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 1, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 1\n +  where 3 = <conftest.Result object at 0x10a8c9280>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_bad_dsl[aggregate frobnicate(price) as x\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 1, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 1\n +  where 3 = <conftest.Result object at 0x10a8c8d70>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_bad_dsl[filter(price > )\\naggregate count(*) as n\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 1, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 1\n +  where 3 = <conftest.Result object at 0x10a8c9df0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_bad_dsl[select price\\naggregate count(*) as n\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 1, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 1\n +  where 3 = <conftest.Result object at 0x10a8cbce0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_bad_dsl[window(1y)\\naggregate count(*) as n\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 1, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 1\n +  where 3 = <conftest.Result object at 0x10a8bc8c0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_bad_dsl[filter(item == \"apple\")\\naggregate count(*) as n\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 1, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 1\n +  where 3 = <conftest.Result object at 0x10a8caa20>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_bad_dsl[]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 1, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 1\n +  where 3 = <conftest.Result object at 0x10a8c9310>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_type_errors[aggregate sum(item) as s\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 2, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 2\n +  where 3 = <conftest.Result object at 0x10a8c8d70>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_type_errors[aggregate average(timestamp) as s\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 2, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 2\n +  where 3 = <conftest.Result object at 0x10a15ab10>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_type_errors[apply(len(price), x)\\naggregate count(*) as n\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 2, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 2\n +  where 3 = <conftest.Result object at 0x10a142ff0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_type_errors[apply(day(item), x)\\naggregate count(*) as n\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 2, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 2\n +  where 3 = <conftest.Result object at 0x10a8cd460>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_type_errors[apply(round(item), x)\\naggregate count(*) as n\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 2, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 2\n +  where 3 = <conftest.Result object at 0x10a8cc140>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_type_errors[filter(price > 'abc')\\naggregate count(*) as n\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 2, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 2\n +  where 3 = <conftest.Result object at 0x10a8bd4f0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_type_errors[filter(item == 3)\\naggregate count(*) as n\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 2, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 2\n +  where 3 = <conftest.Result object at 0x10a8bd6d0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_type_errors[filter(timestamp > 5)\\naggregate count(*) as n\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 2, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 2\n +  where 3 = <conftest.Result object at 0x10a8be8a0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_type_errors[filter(item in 'apple pie')\\naggregate count(*) as n\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 2, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 2\n +  where 3 = <conftest.Result object at 0x10a8bff80>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_type_errors[filter('1' in price)\\naggregate count(*) as n\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 2, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 2\n +  where 3 = <conftest.Result object at 0x109df9b80>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_mtl::test_type_errors[filter(item < price)\\naggregate count(*) as n\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 2, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 2\n +  where 3 = <conftest.Result object at 0x10a8becc0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_two_input_files_are_unioned",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <test_multi_input.Result object at 0x10a8bd940>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_input_order_does_not_change_output",
+        "kind": "behavioral",
+        "message": "AssertionError: ('ERROR:bad_io:invalid arguments: the following arguments are required: --csv\n  ', 'ERROR:bad_io:invalid arguments: the following arguments are required: --csv\n  ')\nassert (3 == 0)\n +  where 3 = <test_multi_input.Result object at 0x10a8cfdd0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_row_order_within_files_does_not_change_output",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_io:invalid arguments: the following arguments are required: --csv\n  \nassert 3 == 0\n +  where 3 = <test_multi_input.Result object at 0x10a0584a0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_glob_input",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <test_multi_input.Result object at 0x10a159910>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_file_matched_twice_counted_once",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <test_multi_input.Result object at 0x10a8c9c10>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_directory_non_recursive_by_default",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <test_multi_input.Result object at 0x10a7260f0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_directory_recursive",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <test_multi_input.Result object at 0x10a7266f0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_missing_input_path_is_io_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_multi_input::test_repeated_runs_identical",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_io:invalid arguments: the following arguments are required: --csv\n  \nassert 3 == 0\n +  where 3 = <test_multi_input.Result object at 0x109df9c70>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_csv_gz",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <test_multi_input.Result object at 0x10a725b20>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_tsv_and_tsv_gz",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <test_multi_input.Result object at 0x10a727dd0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_tsv_commas_are_data",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <test_multi_input.Result object at 0x10a754830>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_extensions_case_insensitive",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <test_multi_input.Result object at 0x10a726660>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_quoted_newline_and_escaped_quote_in_gz",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <test_multi_input.Result object at 0x10a056870>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_format_forced_for_extensionless_file[tsv-\\t]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <test_multi_input.Result object at 0x109e005c0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_format_forced_for_extensionless_file[csv-,]",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <test_multi_input.Result object at 0x109de6cf0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_parquet_matches_csv",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_io:invalid arguments: the following arguments are required: --csv\n  \nassert 3 == 0\n +  where 3 = <test_multi_input.Result object at 0x109de6e10>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_parquet_extra_column_not_accessible",
+        "kind": "behavioral",
+        "message": "AssertionError: (3, 'ERROR:bad_io:invalid arguments: the following arguments are required: --csv\n  ')\nassert 3 in (1, 2)\n +  where 3 = <test_multi_input.Result object at 0x109e63920>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_mixed_csv_gz_and_parquet_directory",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <test_multi_input.Result object at 0x109e61010>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_parquet_naive_timestamp_uses_tz",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <test_multi_input.Result object at 0x109e61be0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_parquet_timestamp_format_ignored_for_parquet",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <test_multi_input.Result object at 0x109e62f60>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_parquet_ns_tz_timestamps_nulls_and_int32",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <test_multi_input.Result object at 0x109eca9f0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_parquet_int_and_bool_types",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <test_multi_input.Result object at 0x109ecb110>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_parquet_type_mismatch_rows_dropped_and_logged",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <test_multi_input.Result object at 0x109ecaf00>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_parquet_type_mismatch_strict_fails",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_io:invalid arguments: the following arguments are required: --csv\n  \nassert 3 in (2, 4)\n +  where 3 = <test_multi_input.Result object at 0x109e2c4d0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_default_null_markers",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <test_multi_input.Result object at 0x109ecb800>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_null_filter_drops_row",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <test_multi_input.Result object at 0x109ecbc20>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_mixed_ingest_example_drops_nan_price",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <test_multi_input.Result object at 0x109e622a0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_all_null_aggregates",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <test_multi_input.Result object at 0x109e60d10>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_null_propagates_through_schema_calc",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <test_multi_input.Result object at 0x109e60980>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_custom_nulls_replace_defaults",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <test_multi_input.Result object at 0x109de6cf0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_default_null_marker_in_string_column",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <test_multi_input.Result object at 0x109e00440>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_unparsable_float_skipped_non_strict",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <test_multi_input.Result object at 0x109e2eff0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_unparsable_float_strict_is_type_error",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_io:invalid arguments: the following arguments are required: --csv\n  \nassert 3 == 2\n +  where 3 = <test_multi_input.Result object at 0x109e2ec30>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_timestamp_parse_error_logged",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <test_multi_input.Result object at 0x109e2e900>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_timestamp_format_with_bad_row",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <test_multi_input.Result object at 0x109e2d910>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_int_rejects_float_float_accepts_int_bool_case_insensitive",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <test_multi_input.Result object at 0x109e2a300>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_bad_records_sorted_by_file_then_line",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <test_multi_input.Result object at 0x109e2f0e0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_pre_stage_runtime_error_row_dropped",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <test_multi_input.Result object at 0x109e2eb40>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_pre_stage_runtime_error_strict",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_io:invalid arguments: the following arguments are required: --csv\n  \nassert 3 == 4\n +  where 3 = <test_multi_input.Result object at 0x10a056720>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_no_bad_records_file_when_clean",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <test_multi_input.Result object at 0x109de6270>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_missing_column_is_null_non_strict",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <test_multi_input.Result object at 0x109e60cb0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_multi_input::test_missing_column_strict_is_type_error",
+        "kind": "behavioral",
+        "message": "AssertionError: ERROR:bad_io:invalid arguments: the following arguments are required: --csv\n  \nassert 3 == 2\n +  where 3 = <test_multi_input.Result object at 0x109e63980>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_schema_calc_field_inherited",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x109ecb4d0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_inherited_fields_in_filter_and_group_by",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x109e2bb90>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_group_by_quoted_list",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x109e2a120>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_schema_calc_not_emitted_unless_used",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x109e293d0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_schema_chain_calc_references_earlier_calc",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x109e29430>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_numeric_widening_override_allowed",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x109e27440>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_illegal_override_is_type_error[float-int-1.5]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 2, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 2\n +  where 3 = <conftest.Result object at 0x109e29b50>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_illegal_override_is_type_error[string-int-abc]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 2, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 2\n +  where 3 = <conftest.Result object at 0x109e2bfb0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_illegal_override_is_type_error[int-string-3]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 2, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 2\n +  where 3 = <conftest.Result object at 0x109ecbb00>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_illegal_override_is_type_error[timestamp-string-2025-09-14T08:05:00Z]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 2, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 2\n +  where 3 = <conftest.Result object at 0x109e632f0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_illegal_override_is_type_error[bool-int-true]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 2, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 2\n +  where 3 = <conftest.Result object at 0x109e00380>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_illegal_override_is_type_error[int-bool-3]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 2, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 2\n +  where 3 = <conftest.Result object at 0x109e2f200>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_schema_inheritance_cycle_is_bad_dsl",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 1, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 1\n +  where 3 = <conftest.Result object at 0x109e255e0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_schema_calc_forward_reference_is_bad_dsl",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 1, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 1\n +  where 3 = <conftest.Result object at 0x109e26450>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_schema_calc_unknown_field_is_bad_dsl",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 1, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 1\n +  where 3 = <conftest.Result object at 0x109e26f60>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_unknown_using_schema_is_bad_dsl",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 1, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 1\n +  where 3 = <conftest.Result object at 0x10a03f8c0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_unknown_base_schema_is_bad_dsl",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 1, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 1\n +  where 3 = <conftest.Result object at 0x10a03da00>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_two_pipelines_is_bad_dsl",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 1, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 1\n +  where 3 = <conftest.Result object at 0x10a03d5b0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_pipeline_dsl_from_stdin",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x109e27fe0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_pre_calc_used_in_filter_not_emitted",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x109e262d0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_pre_calc_used_as_aggregate_input",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x109e2c770>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_pre_calc_as_group_key_emitted",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x109e63470>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_arithmetic_precedence",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x109e286e0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_calc_type_mismatch_is_type_error",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 2, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 2\n +  where 3 = <conftest.Result object at 0x109e2b380>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_post_calc_type_mismatch_is_type_error",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 2, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 2\n +  where 3 = <conftest.Result object at 0x10a03df40>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_calc_name_collides_with_physical_field",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 1, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 1\n +  where 3 = <conftest.Result object at 0x10a03c0b0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_duplicate_calc_name",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 1, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 1\n +  where 3 = <conftest.Result object at 0x10a03e780>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_pre_calc_referencing_aggregate_alias_is_bad_dsl",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 1, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 1\n +  where 3 = <conftest.Result object at 0x10a041d00>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_division_by_zero_in_calc_is_runtime_error",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 4, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 4\n +  where 3 = <conftest.Result object at 0x10a041e20>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_cast_in_pre_calc",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a0423f0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_starts_with_ends_with_contains_functions",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a03f860>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_starts_with_infix_with_param",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a03fce0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_param_default_and_override",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x109e29850>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_param_last_one_wins",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x109e61370>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_untyped_param_is_string",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x109e27770>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_untyped_param_compared_to_number_is_type_error",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 2, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 2\n +  where 3 = <conftest.Result object at 0x10a040a10>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_string_param_default",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a042840>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_bool_param",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a043fb0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_int_param_in_calc",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a047a70>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_missing_param_without_default_is_bad_dsl",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 1, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 1\n +  where 3 = <conftest.Result object at 0x10a047020>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_param_parse_failure_is_type_error[k: int = 1-k=abc]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 2, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 2\n +  where 3 = <conftest.Result object at 0x10a046d50>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_param_parse_failure_is_type_error[k: int = 1-k=1.5]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 2, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 2\n +  where 3 = <conftest.Result object at 0x10a12a390>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_param_parse_failure_is_type_error[k: float = 1.0-k=xyz]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 2, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 2\n +  where 3 = <conftest.Result object at 0x10a046e40>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_param_parse_failure_is_type_error[k: bool = true-k=maybe]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 2, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 2\n +  where 3 = <conftest.Result object at 0x10a047f50>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_param_undeclared_reference_is_error",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit in (1, 2), got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 in (1, 2)\n +  where 3 = <conftest.Result object at 0x10a040410>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_lag_over_window_and_group",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a042750>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_lead_over_window_and_group",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x109e60bc0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_lag_with_int_param",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x109e2b380>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_post_calc_coalesce_and_key_order",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a03c2f0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_post_calc_keys_after_aggregate_aliases",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a12b2c0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_post_calc_references_group_key",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a12bda0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_post_calc_cast",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a12b3e0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_lag_without_window_or_group_is_null",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a12ac00>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_lag_with_no_rows",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a1b27e0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_post_calc_on_window_only",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a12a750>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_full_spec_example",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a129130>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_lag_in_pre_stage_is_error",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit in (1, 2), got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 in (1, 2)\n +  where 3 = <conftest.Result object at 0x10a03c260>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_lag_invalid_k[0]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit in (1, 2), got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 in (1, 2)\n +  where 3 = <conftest.Result object at 0x109e2eff0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_lag_invalid_k[-1]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit in (1, 2), got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 in (1, 2)\n +  where 3 = <conftest.Result object at 0x109e26bd0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_lag_invalid_k['a']",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit in (1, 2), got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 in (1, 2)\n +  where 3 = <conftest.Result object at 0x10a0407a0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_lag_invalid_k[1.5]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit in (1, 2), got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 in (1, 2)\n +  where 3 = <conftest.Result object at 0x10a0470e0>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_lag_invalid_k[price]",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit in (1, 2), got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 in (1, 2)\n +  where 3 = <conftest.Result object at 0x10a1b3800>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_post_calc_referencing_row_field_is_type_error",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 2, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 2\n +  where 3 = <conftest.Result object at 0x10a1b3c50>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_coalesce_type_mismatch_is_type_error",
+        "kind": "behavioral",
+        "message": "AssertionError: expected exit 2, got 3; stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 2\n +  where 3 = <conftest.Result object at 0x10a1b3410>.code",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_schema_pipeline::test_part1_dsl_still_works_with_extra_column",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 3, stderr='ERROR:bad_io:invalid arguments: the following arguments are required: --csv\\n'\nassert 3 == 0\n +  where 3 = <conftest.Result object at 0x10a1b2750>.code",
+        "outcome": "failed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/conftest.py",
+      "tests/acceptance/data/make_parquet_fixtures.py",
+      "tests/acceptance/data/sales_bad_type.parquet",
+      "tests/acceptance/data/sales_naive.parquet",
+      "tests/acceptance/data/sales_nulls.parquet",
+      "tests/acceptance/data/sales_utc.parquet",
+      "tests/acceptance/data/typed.parquet",
+      "tests/acceptance/test_multi_input.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 2,
+    "existing_tests": 125,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 42,
+    "new_passed": 1,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_multi_input::test_all_null_aggregates",
+      "test_multi_input::test_bad_records_sorted_by_file_then_line",
+      "test_multi_input::test_csv_gz",
+      "test_multi_input::test_custom_nulls_replace_defaults",
+      "test_multi_input::test_default_null_marker_in_string_column",
+      "test_multi_input::test_default_null_markers",
+      "test_multi_input::test_directory_non_recursive_by_default",
+      "test_multi_input::test_directory_recursive",
+      "test_multi_input::test_extensions_case_insensitive",
+      "test_multi_input::test_file_matched_twice_counted_once",
+      "test_multi_input::test_format_forced_for_extensionless_file[csv-,]",
+      "test_multi_input::test_format_forced_for_extensionless_file[tsv-\\t]",
+      "test_multi_input::test_glob_input",
+      "test_multi_input::test_input_order_does_not_change_output",
+      "test_multi_input::test_int_rejects_float_float_accepts_int_bool_case_insensitive",
+      "test_multi_input::test_missing_column_is_null_non_strict",
+      "test_multi_input::test_missing_column_strict_is_type_error",
+      "test_multi_input::test_missing_input_path_is_io_error",
+      "test_multi_input::test_mixed_csv_gz_and_parquet_directory",
+      "test_multi_input::test_mixed_ingest_example_drops_nan_price",
+      "test_multi_input::test_no_bad_records_file_when_clean",
+      "test_multi_input::test_null_filter_drops_row",
+      "test_multi_input::test_null_propagates_through_schema_calc",
+      "test_multi_input::test_parquet_extra_column_not_accessible",
+      "test_multi_input::test_parquet_int_and_bool_types",
+      "test_multi_input::test_parquet_matches_csv",
+      "test_multi_input::test_parquet_naive_timestamp_uses_tz",
+      "test_multi_input::test_parquet_ns_tz_timestamps_nulls_and_int32",
+      "test_multi_input::test_parquet_timestamp_format_ignored_for_parquet",
+      "test_multi_input::test_parquet_type_mismatch_rows_dropped_and_logged",
+      "test_multi_input::test_parquet_type_mismatch_strict_fails",
+      "test_multi_input::test_pre_stage_runtime_error_row_dropped",
+      "test_multi_input::test_pre_stage_runtime_error_strict",
+      "test_multi_input::test_quoted_newline_and_escaped_quote_in_gz",
+      "test_multi_input::test_repeated_runs_identical",
+      "test_multi_input::test_row_order_within_files_does_not_change_output",
+      "test_multi_input::test_timestamp_format_with_bad_row",
+      "test_multi_input::test_timestamp_parse_error_logged",
+      "test_multi_input::test_tsv_and_tsv_gz",
+      "test_multi_input::test_tsv_commas_are_data",
+      "test_multi_input::test_two_input_files_are_unioned",
+      "test_multi_input::test_unparsable_float_skipped_non_strict",
+      "test_multi_input::test_unparsable_float_strict_is_type_error"
+    ],
+    "new_tests": 43,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

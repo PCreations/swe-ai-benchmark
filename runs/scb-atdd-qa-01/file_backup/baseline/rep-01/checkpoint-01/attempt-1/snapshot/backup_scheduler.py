@@ -1,0 +1,380 @@
+#!/usr/bin/env python3
+"""Single-run, CLI-driven backup scheduler (simulation only).
+
+Reads a YAML schedule, determines which jobs are due within a time window,
+simulates running them (file selection with exclusion rules) and writes the
+event history to stdout as JSON Lines.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+from datetime import datetime, timedelta, timezone, date, time as dtime
+from functools import lru_cache
+from typing import Any, Dict, Iterator, List, Optional, Tuple
+
+import yaml
+
+try:
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+except ImportError:  # pragma: no cover
+    from backports.zoneinfo import ZoneInfo, ZoneInfoNotFoundError  # type: ignore
+
+
+class ScheduleError(Exception):
+    pass
+
+
+DAY_NAMES = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+VALID_KINDS = ("daily", "weekly", "once")
+
+
+# --------------------------------------------------------------------------
+# Output
+# --------------------------------------------------------------------------
+
+def emit(event: Dict[str, Any]) -> None:
+    sys.stdout.write(json.dumps(event, separators=(",", ":"), ensure_ascii=False) + "\n")
+
+
+# --------------------------------------------------------------------------
+# Time helpers
+# --------------------------------------------------------------------------
+
+def parse_now(value: str) -> datetime:
+    s = value.strip()
+    if s.endswith(("Z", "z")):
+        s = s[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(s)
+    except ValueError:
+        raise ScheduleError(f"invalid --now timestamp: {value!r}")
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return floor_minute(dt.astimezone(timezone.utc))
+
+
+def floor_minute(dt: datetime) -> datetime:
+    return dt.replace(second=0, microsecond=0)
+
+
+def format_local(dt_utc: datetime, tz: ZoneInfo) -> str:
+    local = dt_utc.astimezone(tz)
+    s = local.strftime("%Y-%m-%dT%H:%M:%S")
+    off = local.utcoffset() or timedelta(0)
+    if off == timedelta(0):
+        return s + "Z"
+    total = int(off.total_seconds())
+    sign = "+" if total >= 0 else "-"
+    total = abs(total)
+    return f"{s}{sign}{total // 3600:02d}:{(total % 3600) // 60:02d}"
+
+
+def local_to_utc(d: date, t: dtime, tz: ZoneInfo) -> datetime:
+    naive = datetime.combine(d, t)
+    aware = naive.replace(tzinfo=tz, fold=0)
+    return floor_minute(aware.astimezone(timezone.utc))
+
+
+def parse_hhmm(value: Any, job_id: str) -> dtime:
+    if not isinstance(value, str):
+        raise ScheduleError(f"job {job_id!r}: 'at' must be a string HH:MM")
+    m = re.fullmatch(r"\s*(\d{1,2}):(\d{2})\s*", value)
+    if not m:
+        raise ScheduleError(f"job {job_id!r}: invalid 'at' time {value!r}")
+    h, mi = int(m.group(1)), int(m.group(2))
+    if not (0 <= h <= 23 and 0 <= mi <= 59):
+        raise ScheduleError(f"job {job_id!r}: invalid 'at' time {value!r}")
+    return dtime(h, mi)
+
+
+def parse_once_at(value: Any, tz: ZoneInfo, job_id: str) -> datetime:
+    if isinstance(value, datetime):
+        dt = value
+    elif isinstance(value, str):
+        s = value.strip()
+        if s.endswith(("Z", "z")):
+            s = s[:-1] + "+00:00"
+        try:
+            dt = datetime.fromisoformat(s)
+        except ValueError:
+            raise ScheduleError(f"job {job_id!r}: invalid 'at' timestamp {value!r}")
+    else:
+        raise ScheduleError(f"job {job_id!r}: invalid 'at' timestamp {value!r}")
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=tz, fold=0)
+    return floor_minute(dt.astimezone(timezone.utc))
+
+
+# --------------------------------------------------------------------------
+# Schedule parsing
+# --------------------------------------------------------------------------
+
+class Job:
+    def __init__(self, raw: Dict[str, Any], tz: ZoneInfo):
+        if not isinstance(raw, dict):
+            raise ScheduleError("each job must be a mapping")
+        job_id = raw.get("id")
+        if job_id is None or (isinstance(job_id, str) and job_id == ""):
+            raise ScheduleError("job is missing 'id'")
+        self.id = str(job_id)
+        enabled = raw.get("enabled", True)
+        self.enabled = True if enabled is None else bool(enabled)
+
+        when = raw.get("when")
+        if not isinstance(when, dict):
+            raise ScheduleError(f"job {self.id!r}: missing or invalid 'when'")
+        kind = when.get("kind")
+        if not isinstance(kind, str) or kind.lower() not in VALID_KINDS:
+            raise ScheduleError(f"job {self.id!r}: invalid kind {kind!r}")
+        self.kind = kind.lower()
+
+        self.at_time: Optional[dtime] = None
+        self.once_at: Optional[datetime] = None
+        self.days: List[int] = []
+        if self.kind == "once":
+            self.once_at = parse_once_at(when.get("at"), tz, self.id)
+        else:
+            self.at_time = parse_hhmm(when.get("at"), self.id)
+        if self.kind == "weekly":
+            days = when.get("days")
+            if isinstance(days, str):
+                days = [days]
+            if not isinstance(days, list) or not days:
+                raise ScheduleError(f"job {self.id!r}: weekly job requires 'days'")
+            for d in days:
+                key = str(d).strip().lower()
+                if key not in DAY_NAMES:
+                    raise ScheduleError(f"job {self.id!r}: invalid day {d!r}")
+                idx = DAY_NAMES.index(key)
+                if idx not in self.days:
+                    self.days.append(idx)
+
+        source = raw.get("source", "mount://")
+        if not isinstance(source, str):
+            raise ScheduleError(f"job {self.id!r}: invalid 'source'")
+        if not source.startswith("mount://"):
+            raise ScheduleError(f"job {self.id!r}: source must start with 'mount://'")
+        self.source_rel = source[len("mount://"):].strip("/")
+
+        exclude = raw.get("exclude") or []
+        if isinstance(exclude, str):
+            exclude = [exclude]
+        if not isinstance(exclude, list):
+            raise ScheduleError(f"job {self.id!r}: 'exclude' must be a list")
+        self.exclude: List[str] = [str(p) for p in exclude]
+
+        tags = raw.get("tags") or []
+        self.tags = [str(t) for t in tags] if isinstance(tags, list) else []
+
+    def triggers(self, start: datetime, end: datetime, tz: ZoneInfo) -> List[datetime]:
+        """Return trigger instants (UTC) within [start, end] inclusive."""
+        out: List[datetime] = []
+        if self.kind == "once":
+            assert self.once_at is not None
+            if start <= self.once_at <= end:
+                out.append(self.once_at)
+            return out
+        assert self.at_time is not None
+        d = start.astimezone(tz).date() - timedelta(days=1)
+        last = end.astimezone(tz).date() + timedelta(days=1)
+        while d <= last:
+            if self.kind == "daily" or d.weekday() in self.days:
+                t = local_to_utc(d, self.at_time, tz)
+                if start <= t <= end and t not in out:
+                    out.append(t)
+            d += timedelta(days=1)
+        return out
+
+
+def load_schedule(path: str) -> Tuple[str, ZoneInfo, List[Job]]:
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = yaml.safe_load(fh)
+    except OSError as e:
+        raise ScheduleError(f"cannot read schedule: {e}")
+    except yaml.YAMLError as e:
+        raise ScheduleError(f"invalid YAML: {e}")
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        raise ScheduleError("schedule must be a mapping")
+    tz_name = data.get("timezone") or "UTC"
+    tz_name = str(tz_name)
+    try:
+        tz = ZoneInfo(tz_name)
+    except (ZoneInfoNotFoundError, ValueError, KeyError):
+        raise ScheduleError(f"unknown timezone {tz_name!r}")
+    raw_jobs = data.get("jobs") or []
+    if not isinstance(raw_jobs, list):
+        raise ScheduleError("'jobs' must be a list")
+    jobs = [Job(j, tz) for j in raw_jobs]
+    return tz_name, tz, jobs
+
+
+# --------------------------------------------------------------------------
+# Glob matching
+# --------------------------------------------------------------------------
+
+@lru_cache(maxsize=None)
+def compile_glob(pattern: str) -> "re.Pattern[str]":
+    i, n = 0, len(pattern)
+    out: List[str] = []
+    while i < n:
+        c = pattern[i]
+        if c == "*":
+            if i + 1 < n and pattern[i + 1] == "*":
+                j = i
+                while j < n and pattern[j] == "*":
+                    j += 1
+                at_seg_start = i == 0 or pattern[i - 1] == "/"
+                if at_seg_start and j < n and pattern[j] == "/":
+                    # "**/" -> zero or more directories
+                    out.append("(?:.*/)?")
+                    i = j + 1
+                elif at_seg_start and j == n and i > 0:
+                    # trailing "/**" -> anything below
+                    out.append(".*")
+                    i = j
+                else:
+                    out.append(".*")
+                    i = j
+            else:
+                out.append("[^/]*")
+                i += 1
+        elif c == "?":
+            out.append("[^/]")
+            i += 1
+        elif c == "[":
+            j = i + 1
+            if j < n and pattern[j] in "!^":
+                j += 1
+            if j < n and pattern[j] == "]":
+                j += 1
+            while j < n and pattern[j] != "]":
+                j += 1
+            if j >= n:
+                out.append(re.escape(c))
+                i += 1
+            else:
+                body = pattern[i + 1:j]
+                neg = False
+                if body and body[0] in "!^":
+                    neg = True
+                    body = body[1:]
+                body = body.replace("\\", "\\\\").replace("^", "\\^")
+                if neg:
+                    out.append("[^/" + body + "]")
+                else:
+                    out.append("[" + body + "]")
+                i = j + 1
+        elif c == "\\" and i + 1 < n:
+            out.append(re.escape(pattern[i + 1]))
+            i += 2
+        else:
+            out.append(re.escape(c))
+            i += 1
+    return re.compile("".join(out) + r"\Z", re.DOTALL)
+
+
+def glob_match(pattern: str, path: str) -> bool:
+    pat = pattern
+    while pat.startswith("./"):
+        pat = pat[2:]
+    if pat.startswith("/"):
+        pat = pat.lstrip("/")
+    try:
+        return compile_glob(pat).match(path) is not None
+    except re.error:
+        return False
+
+
+def first_matching(patterns: List[str], path: str) -> Optional[str]:
+    for p in patterns:
+        if glob_match(p, path):
+            return p
+    return None
+
+
+# --------------------------------------------------------------------------
+# File walking
+# --------------------------------------------------------------------------
+
+def list_files(root: str) -> List[str]:
+    files: List[str] = []
+    if not os.path.isdir(root):
+        return files
+    for dirpath, dirnames, filenames in os.walk(root):
+        rel_dir = os.path.relpath(dirpath, root)
+        for name in filenames:
+            rel = name if rel_dir == "." else os.path.join(rel_dir, name)
+            files.append(rel.replace(os.sep, "/"))
+    files.sort()
+    return files
+
+
+# --------------------------------------------------------------------------
+# Main
+# --------------------------------------------------------------------------
+
+def run_job(job: Job, mount: str, trigger: datetime, tz: ZoneInfo) -> None:
+    emit({"event": "JOB_ELIGIBLE", "job_id": job.id, "kind": job.kind,
+          "now_local": format_local(trigger, tz)})
+    emit({"event": "JOB_STARTED", "job_id": job.id, "exclude_count": len(job.exclude)})
+    root = os.path.join(mount, job.source_rel) if job.source_rel else mount
+    selected = excluded = 0
+    for rel in list_files(root):
+        pat = first_matching(job.exclude, rel)
+        if pat is not None:
+            excluded += 1
+            emit({"event": "FILE_EXCLUDED", "job_id": job.id, "path": rel, "pattern": pat})
+        else:
+            selected += 1
+            emit({"event": "FILE_SELECTED", "job_id": job.id, "path": rel})
+    emit({"event": "JOB_COMPLETED", "job_id": job.id, "selected": selected,
+          "excluded": excluded})
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="Simulated backup scheduler")
+    parser.add_argument("--schedule", required=True)
+    parser.add_argument("--now", required=True)
+    parser.add_argument("--duration", default="24")
+    parser.add_argument("--mount", default=".")
+    args = parser.parse_args(argv)
+
+    try:
+        now = parse_now(args.now)
+        try:
+            duration = float(args.duration)
+        except ValueError:
+            raise ScheduleError(f"invalid --duration {args.duration!r}")
+        if duration < 0 or duration != duration:
+            raise ScheduleError("--duration must be non-negative")
+        end = floor_minute(now + timedelta(hours=duration))
+        tz_name, tz, jobs = load_schedule(args.schedule)
+    except ScheduleError as e:
+        sys.stderr.write(f"error: {e}\n")
+        return 1
+
+    emit({"event": "SCHEDULE_PARSED", "timezone": tz_name, "jobs_total": len(jobs)})
+
+    occurrences: List[Tuple[datetime, str, int, Job]] = []
+    for idx, job in enumerate(jobs):
+        if not job.enabled:
+            continue
+        for t in job.triggers(now, end, tz):
+            occurrences.append((t, job.id, idx, job))
+    occurrences.sort(key=lambda o: (o[0], o[1], o[2]))
+
+    for t, _, _, job in occurrences:
+        run_job(job, args.mount, t, tz)
+    sys.stdout.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

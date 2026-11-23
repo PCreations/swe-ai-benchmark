@@ -1,0 +1,567 @@
+#!/usr/bin/env python3
+"""Apply transformation rules from a rules.json file to a tree of config files."""
+
+import copy
+import io
+import json
+import os
+import re
+import sys
+from collections.abc import Mapping, MutableMapping
+
+SUPPORTED = {
+    ".json": "json",
+    ".yaml": "yaml",
+    ".yml": "yaml",
+    ".toml": "toml",
+    ".ini": "ini",
+}
+
+
+class ParseError(Exception):
+    pass
+
+
+# --------------------------------------------------------------------------- utils
+
+
+def to_plain(obj):
+    """Convert library-specific containers into plain Python data for comparison."""
+    if isinstance(obj, Mapping):
+        return {str(k): to_plain(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [to_plain(v) for v in obj]
+    if hasattr(obj, "unwrap"):
+        try:
+            return obj.unwrap()
+        except Exception:  # pragma: no cover
+            return obj
+    return obj
+
+
+def typed(obj):
+    """Plain data tagged with scalar types, so True/1/1.0 compare as different."""
+    obj = to_plain(obj)
+    if isinstance(obj, dict):
+        return ("dict", tuple((k, typed(v)) for k, v in obj.items()))
+    if isinstance(obj, list):
+        return ("list", tuple(typed(v) for v in obj))
+    for base in (bool, int, float, str):
+        if isinstance(obj, base):
+            return (base.__name__, base(obj))
+    return (type(obj).__name__, obj)
+
+
+def glob_to_regex(pattern):
+    """Translate a Unix shell-style glob (with ``**`` support) into a regex.
+
+    ``*`` and ``?`` do not cross ``/``; ``**/`` matches zero or more directories,
+    and a bare ``**`` matches anything.
+    """
+    i, n = 0, len(pattern)
+    out = []
+    while i < n:
+        c = pattern[i]
+        if c == "*":
+            if i + 1 < n and pattern[i + 1] == "*":
+                i += 2
+                if i < n and pattern[i] == "/":
+                    i += 1
+                    out.append("(?:.*/)?")
+                else:
+                    out.append(".*")
+                continue
+            out.append("[^/]*")
+        elif c == "?":
+            out.append("[^/]")
+        elif c == "[":
+            j = i + 1
+            if j < n and pattern[j] in "!^":
+                j += 1
+            if j < n and pattern[j] == "]":
+                j += 1
+            while j < n and pattern[j] != "]":
+                j += 1
+            if j >= n:
+                out.append("\\[")
+            else:
+                stuff = pattern[i + 1:j]
+                if stuff and stuff[0] in "!^":
+                    stuff = "^" + stuff[1:]
+                stuff = stuff.replace("\\", "\\\\")
+                out.append("[" + stuff + "]")
+                i = j
+        else:
+            out.append(re.escape(c))
+        i += 1
+    return re.compile("(?s:" + "".join(out) + r")\Z")
+
+
+def glob_match(rel_path, pattern):
+    pattern = pattern.lstrip("/")
+    if pattern.startswith("./"):
+        pattern = pattern[2:]
+    return glob_to_regex(pattern).match(rel_path) is not None
+
+
+def split_path(key):
+    return [p for p in str(key).split(".")]
+
+
+def resolve_parent(data, parts):
+    """Return the mapping containing the last path segment, or None."""
+    node = data
+    for p in parts[:-1]:
+        if not isinstance(node, Mapping) or p not in node:
+            return None
+        node = node[p]
+    if not isinstance(node, MutableMapping):
+        return None
+    return node
+
+
+def rename_in_place(mapping, old, new):
+    """Rename a key in a mapping, preserving its position where possible."""
+    value = mapping[old]
+    if hasattr(mapping, "insert") and not hasattr(mapping, "as_string"):
+        # ruamel CommentedMap
+        keys = list(mapping.keys())
+        pos = keys.index(old)
+        del mapping[old]
+        if new in mapping:
+            del mapping[new]
+            keys = list(mapping.keys())
+            pos = min(pos, len(keys))
+        mapping.insert(pos, new, value)
+        return
+    items = list(mapping.items())
+    for k, _ in items:
+        del mapping[k]
+    for k, v in items:
+        if k == old:
+            mapping[new] = v
+        elif k == new:
+            continue
+        else:
+            mapping[k] = v
+
+
+# --------------------------------------------------------------------------- rules
+
+
+def apply_replace(data, rule):
+    parts = split_path(rule["key"])
+    parent = resolve_parent(data, parts)
+    if parent is None or parts[-1] not in parent:
+        return False
+    parent[parts[-1]] = copy.deepcopy(rule.get("value"))
+    return True
+
+
+def apply_rename(data, rule):
+    old_parts = split_path(rule["old_key"])
+    new_parts = split_path(rule["new_key"])
+    parent = resolve_parent(data, old_parts)
+    if parent is None or old_parts[-1] not in parent:
+        return False
+    if old_parts == new_parts:
+        return False
+    if old_parts[:-1] == new_parts[:-1]:
+        rename_in_place(parent, old_parts[-1], new_parts[-1])
+        return True
+    # Move into a different parent: create intermediate mappings as needed.
+    value = parent[old_parts[-1]]
+    node = data
+    for p in new_parts[:-1]:
+        if p not in node or not isinstance(node[p], MutableMapping):
+            node[p] = {}
+        node = node[p]
+    del parent[old_parts[-1]]
+    node[new_parts[-1]] = value
+    return True
+
+
+def deep_merge(target, src):
+    for k, v in src.items():
+        if isinstance(v, Mapping) and k in target and isinstance(target[k], MutableMapping):
+            deep_merge(target[k], v)
+        else:
+            target[k] = copy.deepcopy(v)
+
+
+def apply_merge(data, rule):
+    src = rule.get("data") or {}
+    if not isinstance(src, Mapping) or not isinstance(data, MutableMapping):
+        return False
+    deep_merge(data, src)
+    return True
+
+
+RULES = {
+    "replace_value": apply_replace,
+    "rename_key": apply_rename,
+    "merge_data": apply_merge,
+}
+
+
+# --------------------------------------------------------------------------- JSON
+
+
+class JsonHandler:
+    def load(self, text):
+        try:
+            data = json.loads(text)
+        except ValueError as e:
+            raise ParseError(str(e))
+        return data, {"text": text}
+
+    def dump(self, data, ctx):
+        text = ctx["text"]
+        indent = None
+        m = re.search(r"\n([ \t]+)\S", text)
+        if m:
+            ws = m.group(1)
+            indent = "\t" if ws.startswith("\t") else len(ws)
+        out = json.dumps(data, indent=indent, ensure_ascii=False)
+        if text.endswith("\n"):
+            out += "\n"
+        return out
+
+    def normalize(self, data):
+        return data
+
+
+# --------------------------------------------------------------------------- YAML
+
+
+class YamlHandler:
+    def _yaml(self):
+        from ruamel.yaml import YAML
+
+        y = YAML(typ="rt")
+        y.preserve_quotes = True
+        y.width = 4096
+        return y
+
+    def load(self, text):
+        y = self._yaml()
+        try:
+            data = y.load(text)
+        except Exception as e:
+            raise ParseError(str(e))
+        if data is None:
+            from ruamel.yaml.comments import CommentedMap
+
+            data = CommentedMap()
+        return data, {"yaml": y, "text": text}
+
+    def dump(self, data, ctx):
+        y = ctx["yaml"]
+        text = ctx["text"]
+        mapping, sequence, offset = detect_yaml_indent(text)
+        y.indent(mapping=mapping, sequence=sequence, offset=offset)
+        buf = io.StringIO()
+        y.dump(data, buf)
+        out = buf.getvalue()
+        if text.startswith("---") and not out.startswith("---"):
+            out = "---\n" + out
+        return out
+
+    def normalize(self, data):
+        return data
+
+
+def detect_yaml_indent(text):
+    mapping = None
+    seq_offset = None
+    prev_indent = None
+    prev_was_key = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or stripped.startswith("---"):
+            continue
+        ind = len(line) - len(line.lstrip(" "))
+        if stripped.startswith("- "):
+            if prev_was_key and prev_indent is not None and seq_offset is None:
+                seq_offset = max(0, ind - prev_indent)
+            prev_was_key = False
+        else:
+            if prev_was_key and prev_indent is not None and ind > prev_indent and mapping is None:
+                mapping = ind - prev_indent
+            prev_was_key = stripped.endswith(":")
+        prev_indent = ind
+    mapping = mapping or 2
+    offset = seq_offset or 0
+    sequence = mapping + offset if offset else mapping
+    return mapping, sequence, offset
+
+
+# --------------------------------------------------------------------------- TOML
+
+
+class TomlHandler:
+    def load(self, text):
+        import tomlkit
+
+        try:
+            data = tomlkit.parse(text)
+        except Exception as e:
+            raise ParseError(str(e))
+        return data, {}
+
+    def dump(self, data, ctx):
+        import tomlkit
+
+        return tomlkit.dumps(data)
+
+    def normalize(self, data):
+        return data
+
+
+# --------------------------------------------------------------------------- INI
+
+
+def ini_str(value):
+    if isinstance(value, str):
+        return value
+    return str(to_plain(value))
+
+
+SECTION_RE = re.compile(r"^\s*\[([^\]]+)\]\s*$")
+KEY_RE = re.compile(r"^(?P<key>[^=:\s][^=:]*?)(?P<sep>\s*[=:]\s*)(?P<val>.*)$")
+
+
+class IniHandler:
+    """Line-preserving INI reader/writer.
+
+    Data model: {section: {key: value}}. Keys before any section header are
+    not allowed (as in configparser); the DEFAULT section is treated as a
+    normal section.
+    """
+
+    def load(self, text):
+        import configparser
+
+        cp = configparser.ConfigParser(interpolation=None, strict=True)
+        cp.optionxform = str
+        try:
+            cp.read_string(text)
+        except configparser.Error as e:
+            raise ParseError(str(e))
+
+        sections = []  # list of [name, header_line, entries, trailer]
+        preamble = []
+        current = None
+        pending = []
+        last_entry = None
+        for line in text.splitlines():
+            m = SECTION_RE.match(line)
+            if m:
+                if current is not None:
+                    current[3].extend(pending)
+                else:
+                    preamble.extend(pending)
+                pending = []
+                current = [m.group(1).strip(), line, [], []]
+                sections.append(current)
+                last_entry = None
+                continue
+            stripped = line.strip()
+            if current is None:
+                pending.append(line)
+                continue
+            if not stripped or stripped[0] in "#;":
+                pending.append(line)
+                if not stripped:
+                    last_entry = None
+                continue
+            if line[:1] in " \t" and last_entry is not None and not pending:
+                last_entry["cont"].append(line)
+                continue
+            km = KEY_RE.match(line)
+            if km:
+                entry = {
+                    "key": km.group("key").strip(),
+                    "sep": km.group("sep"),
+                    "prefix": pending,
+                    "line": line,
+                    "cont": [],
+                }
+            else:
+                entry = {"key": stripped, "sep": None, "prefix": pending, "line": line, "cont": []}
+            pending = []
+            current[2].append(entry)
+            last_entry = entry
+        if current is not None:
+            current[3].extend(pending)
+        else:
+            preamble.extend(pending)
+
+        data = {}
+        if cp.defaults():
+            data["DEFAULT"] = dict(cp.defaults())
+        for s in cp.sections():
+            data[s] = {k: v for k, v in cp.items(s, raw=True) if k not in cp.defaults() or k in cp._sections[s]}
+        ctx = {
+            "sections": sections,
+            "preamble": preamble,
+            "orig": copy.deepcopy(data),
+            "trailing_nl": text.endswith("\n"),
+        }
+        return data, ctx
+
+    def normalize(self, data):
+        for s, body in list(data.items()):
+            if isinstance(body, Mapping):
+                for k in list(body.keys()):
+                    body[k] = ini_str(body[k])
+            else:
+                data.setdefault("DEFAULT", {})
+                del data[s]
+                data["DEFAULT"][s] = ini_str(body)
+        return data
+
+    def dump(self, data, ctx):
+        orig = ctx["orig"]
+        sections = {s[0]: s for s in ctx["sections"]}
+        sep_default = " = "
+        for s in ctx["sections"]:
+            for e in s[2]:
+                if e["sep"]:
+                    sep_default = e["sep"]
+                    break
+            else:
+                continue
+            break
+
+        lines = list(ctx["preamble"])
+        for name, body in data.items():
+            info = sections.get(name)
+            if info is None:
+                if lines and lines[-1].strip():
+                    lines.append("")
+                lines.append(f"[{name}]")
+                for k, v in body.items():
+                    lines.append(f"{k}{sep_default}{v}")
+                continue
+            lines.append(info[1])
+            entries = {e["key"]: e for e in info[2]}
+            local_seps = [e["sep"] for e in info[2] if e["sep"]]
+            sec_sep = local_seps[0] if local_seps else sep_default
+            orig_body = orig.get(name, {})
+            for k, v in body.items():
+                e = entries.get(k)
+                if e is None:
+                    lines.append(f"{k}{sec_sep}{v}")
+                    continue
+                lines.extend(e["prefix"])
+                if orig_body.get(k) == v:
+                    lines.append(e["line"])
+                    lines.extend(e["cont"])
+                else:
+                    km = KEY_RE.match(e["line"])
+                    key_text = km.group("key") if km else k
+                    sep = e["sep"] or sep_default
+                    vlines = str(v).split("\n")
+                    lines.append(f"{key_text}{sep}{vlines[0]}")
+                    lines.extend("    " + vl for vl in vlines[1:])
+            # Keep comments attached to removed keys? Drop them along with the key.
+            lines.extend(info[3])
+        out = "\n".join(lines)
+        if ctx["trailing_nl"] or not out:
+            out += "\n"
+        return out
+
+
+HANDLERS = {
+    "json": JsonHandler(),
+    "yaml": YamlHandler(),
+    "toml": TomlHandler(),
+    "ini": IniHandler(),
+}
+
+
+# --------------------------------------------------------------------------- main
+
+
+def error(msg):
+    print(f"Error: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def find_files(target):
+    found = []
+    for root, dirs, files in os.walk(target):
+        dirs.sort()
+        for f in files:
+            ext = os.path.splitext(f)[1].lower()
+            if ext in SUPPORTED:
+                full = os.path.join(root, f)
+                rel = os.path.relpath(full, target).replace(os.sep, "/")
+                found.append((rel, full, SUPPORTED[ext]))
+    found.sort(key=lambda t: t[0])
+    return found
+
+
+def main(argv):
+    if len(argv) != 2:
+        print("Usage: python migrate.py RULES_FILE TARGET_DIR", file=sys.stderr)
+        sys.exit(1)
+    rules_path, target = argv
+
+    if not os.path.isfile(rules_path):
+        error(f"rules file not found: {rules_path}")
+    try:
+        with open(rules_path, encoding="utf-8") as f:
+            rules = json.load(f)
+    except (ValueError, OSError):
+        error(f"invalid rules file: {rules_path}")
+    if not isinstance(rules, dict):
+        error(f"invalid rules file: {rules_path}")
+    if not os.path.isdir(target):
+        error(f"target directory not found: {target}")
+
+    ordered = sorted(rules.items(), key=lambda kv: kv[0])
+
+    # Parse everything first so a broken file aborts before any writes.
+    parsed = []
+    for rel, full, fmt in find_files(target):
+        display = os.path.join(target, rel)
+        handler = HANDLERS[fmt]
+        try:
+            with open(full, encoding="utf-8") as f:
+                text = f.read()
+            data, ctx = handler.load(text)
+        except (ParseError, UnicodeDecodeError, OSError):
+            error(f"failed to parse {display}")
+        parsed.append((rel, full, handler, data, ctx))
+
+    for rel, full, handler, data, ctx in parsed:
+        applied = []
+        if not isinstance(data, MutableMapping):
+            continue
+        for name, rule in ordered:
+            if not isinstance(rule, Mapping):
+                continue
+            fn = RULES.get(rule.get("type"))
+            if fn is None:
+                continue
+            if rule.get("type") == "merge_data":
+                pattern = rule.get("glob", "**")
+                if not glob_match(rel, str(pattern)):
+                    continue
+            before = typed(data)
+            if fn(data, rule):
+                handler.normalize(data)
+                if typed(data) != before:
+                    applied.append(name)
+        if applied:
+            out = handler.dump(data, ctx)
+            with open(full, "w", encoding="utf-8", newline="") as f:
+                f.write(out)
+            print(json.dumps({"event": "file_updated", "file": rel, "rules_applied": applied}),
+                  flush=True)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

@@ -1,0 +1,1367 @@
+#!/usr/bin/env python3
+"""appctl - hierarchical command-line dispatcher."""
+import datetime
+import json
+import os
+import re
+import sys
+import time
+
+VERSION = "1.0.0"
+
+
+# --------------------------------------------------------------------------
+# Synopsis parsing
+# --------------------------------------------------------------------------
+
+class SynopsisError(Exception):
+    pass
+
+
+def parse_synopsis(synopsis):
+    """Parse a synopsis string into a list of token specs."""
+    specs = []
+    for raw in synopsis.split():
+        tok = raw
+        optional = False
+        if tok.startswith("[") and tok.endswith("]"):
+            optional = True
+            tok = tok[1:-1]
+        repeating = False
+        if tok.endswith("..."):
+            repeating = True
+            tok = tok[:-3]
+        spec = {"raw": raw, "optional": optional, "repeating": repeating}
+        m = re.fullmatch(r"<([A-Za-z0-9_-]+)>", tok)
+        if m:
+            spec.update(type="positional", name=m.group(1))
+            specs.append(spec)
+            continue
+        if tok == "--<field>=<value>":
+            spec.update(type="generic", name="field")
+            specs.append(spec)
+            continue
+        m = re.fullmatch(r"--([A-Za-z0-9_-]+)=<([A-Za-z0-9_-]+)>", tok)
+        if m:
+            spec.update(type="assoc", name=m.group(1), value=m.group(2))
+            specs.append(spec)
+            continue
+        m = re.fullmatch(r"--\[no-\]([A-Za-z0-9_-]+)", tok)
+        if m:
+            spec.update(type="flag", name=m.group(1), negatable=True)
+            specs.append(spec)
+            continue
+        m = re.fullmatch(r"--([A-Za-z0-9_-]+)", tok)
+        if m:
+            spec.update(type="flag", name=m.group(1), negatable=False)
+            specs.append(spec)
+            continue
+        raise SynopsisError("Invalid synopsis token: %s" % raw)
+    return specs
+
+
+# --------------------------------------------------------------------------
+# Command tree
+# --------------------------------------------------------------------------
+
+class Command:
+    def __init__(self, name, shortdesc="", synopsis="", handler=None,
+                 alias=None, defaults=None, longdesc=""):
+        self.name = name
+        self.shortdesc = shortdesc
+        self.synopsis = synopsis
+        self.handler = handler
+        self.alias = alias
+        self.defaults = defaults or {}
+        self.longdesc = longdesc
+        self.parent = None
+        self.children = {}
+        self.specs = parse_synopsis(synopsis) if synopsis else []
+
+    @property
+    def path(self):
+        parts = []
+        node = self
+        while node is not None and node.parent is not None:
+            parts.append(node.name)
+            node = node.parent
+        return " ".join(reversed(parts))
+
+    def add(self, cmd):
+        cmd.parent = self
+        self.children[cmd.name] = cmd
+        return cmd
+
+    def sorted_children(self):
+        return sorted(self.children.values(), key=lambda c: (c.name.lower(), c.name))
+
+    def find_child(self, name):
+        if name in self.children:
+            return self.children[name]
+        for child in self.sorted_children():
+            if child.alias and child.alias == name:
+                return child
+        return None
+
+    def usage_line(self):
+        s = "appctl %s" % self.path
+        if self.synopsis:
+            s += " " + self.synopsis
+        return s
+
+
+ROOT = Command("appctl", "Manage applications from the command line.")
+
+# Global runtime configuration parameters.
+GLOBAL_FLAGS = {"color", "debug", "quiet"}
+GLOBAL_NEGATABLE = {"color"}
+GLOBAL_ASSOC = {"path", "user"}
+GLOBAL_VALUED = {"color", "debug"}
+
+# Curated synonym suggestions: input -> suggested command name.
+SYNONYMS = {
+    "add": "create",
+    "new": "create",
+    "make": "create",
+    "remove": "delete",
+    "rm": "delete",
+    "del": "delete",
+    "show": "list",
+    "sites": "site",
+    "ver": "version",
+}
+
+
+def register(path, shortdesc="", synopsis="", handler=None, alias=None,
+             defaults=None, longdesc=""):
+    parts = path.split()
+    node = ROOT
+    for part in parts[:-1]:
+        if part not in node.children:
+            node.add(Command(part))
+        node = node.children[part]
+    name = parts[-1]
+    existing = node.children.get(name)
+    cmd = Command(name, shortdesc, synopsis, handler, alias, defaults, longdesc)
+    if existing is not None:
+        cmd.children = existing.children
+        for c in cmd.children.values():
+            c.parent = cmd
+    node.add(cmd)
+    return cmd
+
+
+# --------------------------------------------------------------------------
+# Output helpers
+# --------------------------------------------------------------------------
+
+START_TIME = time.monotonic()
+
+COLORS = {
+    "Error": "\x1b[31;1m",
+    "Warning": "\x1b[33;1m",
+    "Success": "\x1b[32;1m",
+    "Debug": "\x1b[34;1m",
+}
+RESET = "\x1b[0m"
+ERROR_BOX = "\x1b[41;37;1m"
+
+
+class OutputState:
+    color = None        # None = not resolved yet (auto)
+    quiet = False
+    debug = False       # False, True (all groups) or group name
+    log_enabled = True
+    log_started = False
+
+
+STATE = OutputState()
+
+
+def color_enabled():
+    if STATE.color is None:
+        return auto_color()
+    return STATE.color
+
+
+def auto_color():
+    try:
+        tty = sys.stdout.isatty()
+    except (AttributeError, ValueError):
+        tty = False
+    return tty and os.name != "nt" and not sys.platform.startswith("win")
+
+
+def resolve_color(value):
+    if isinstance(value, bool):
+        return value
+    v = str(value).strip().lower() if value is not None else "auto"
+    if v in ("1", "true", "yes", "on", "always", "force"):
+        return True
+    if v in ("0", "false", "no", "off", "never", "none"):
+        return False
+    return auto_color()
+
+
+def colorize_prefix(prefix):
+    """prefix is e.g. 'Error:' or 'Debug (group):'."""
+    if not color_enabled():
+        return prefix
+    word = prefix.split()[0].rstrip(":")
+    code = COLORS.get(word)
+    if not code:
+        return prefix
+    return code + prefix + RESET
+
+
+def utc_timestamp():
+    return datetime.datetime.now(datetime.timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%SZ")
+
+
+def log_path():
+    return os.path.join(root_dir(), "logs", "appctl.log")
+
+
+def _log_write(text):
+    if not STATE.log_enabled:
+        return
+    try:
+        path = log_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a") as fh:
+            fh.write(text)
+    except OSError:
+        pass
+
+
+def log_start(args):
+    """Write the per-invocation delimiter line."""
+    if STATE.log_started:
+        return
+    STATE.log_started = True
+    _log_write("%s %s appctl %s\n" % ("-" * 40, utc_timestamp(),
+                                      " ".join(redact_args(args))))
+
+
+SENSITIVE_WORDS = ("password", "passwd", "pass", "pwd", "secret", "token",
+                   "key", "apikey", "credential", "credentials", "auth")
+
+
+def _is_sensitive_key(key):
+    parts = re.split(r"[-_]", key.lower())
+    return any(p in SENSITIVE_WORDS for p in parts) or "password" in key.lower()
+
+
+def redact_args(args):
+    """Mask values of sensitive --key=value arguments before persisting."""
+    result = []
+    for a in args:
+        if a.startswith("--") and "=" in a:
+            k = a[2:].split("=", 1)[0]
+            if _is_sensitive_key(k):
+                result.append("--%s=[REDACTED]" % k)
+                continue
+        result.append(a)
+    return result
+
+
+def log_entry(level, msg):
+    ts = utc_timestamp()
+    lines = str(msg).splitlines() or [""]
+    text = "[%s] %s: %s\n" % (ts, level, lines[0])
+    for line in lines[1:]:
+        text += "[%s] %s: %s\n" % (ts, level, line)
+    _log_write(text)
+
+
+def out(msg=""):
+    sys.stdout.write(msg + "\n")
+
+
+def err(msg):
+    sys.stderr.write(msg + "\n")
+
+
+def error(msg, sensitive=False):
+    """Print an error message to STDERR (without exiting)."""
+    msg = str(msg)
+    lines = msg.splitlines() or [""]
+    prefix = colorize_prefix("Error:")
+    if len(lines) > 1 and color_enabled():
+        body = ["Error: " + lines[0]] + lines[1:]
+        width = max(len(l) for l in body) + 2
+        sys.stderr.write(ERROR_BOX + " " * width + RESET + "\n")
+        for l in body:
+            sys.stderr.write(ERROR_BOX + " " + l.ljust(width - 1) + RESET + "\n")
+        sys.stderr.write(ERROR_BOX + " " * width + RESET + "\n")
+    else:
+        sys.stderr.write(prefix + " " + msg + "\n")
+    if sensitive:
+        log_entry("Error", "[sensitive error message redacted]")
+    else:
+        log_entry("Error", msg)
+
+
+def error_exit(msg, code=1, sensitive=False):
+    sys.stdout.flush()
+    error(msg, sensitive=sensitive)
+    sys.exit(code)
+
+
+def warning(msg):
+    if STATE.quiet:
+        log_entry("Warning", msg)
+        return
+    sys.stderr.write(colorize_prefix("Warning:") + " " + str(msg) + "\n")
+    log_entry("Warning", msg)
+
+
+def success(msg):
+    if STATE.quiet:
+        return
+    out(colorize_prefix("Success:") + " " + str(msg))
+
+
+def info(msg, sensitive=False):
+    if STATE.quiet:
+        return
+    out(str(msg))
+    log_entry("Info", "[sensitive output redacted]" if sensitive else msg)
+
+
+def debug(msg, group=None):
+    active = STATE.debug
+    if not active:
+        return
+    if active is not True and group != active:
+        return
+    elapsed = "(%.3fs)" % (time.monotonic() - START_TIME)
+    if active is True:
+        label = "Debug:"
+    else:
+        label = "Debug (%s):" % active
+    sys.stderr.write("%s %s %s\n" % (colorize_prefix(label), msg, elapsed))
+    log_entry(label[:-1], "%s %s" % (msg, elapsed))
+
+
+def prompt(question):
+    sys.stdout.write(question)
+    sys.stdout.flush()
+    try:
+        line = sys.stdin.readline() if sys.stdin is not None else ""
+    except (OSError, ValueError):
+        line = ""
+    return line.strip().lower()
+
+
+def confirm(question, assoc=None):
+    if assoc and assoc.get("yes"):
+        return True
+    answer = prompt(question + " [y/n] ")
+    if answer != "y":
+        sys.stdout.write("\n")
+        sys.stdout.flush()
+        warning("Operation cancelled.")
+        return False
+    return True
+
+
+def levenshtein(a, b):
+    if a == b:
+        return 0
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1,
+                           prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+def suggest(word, candidates, threshold=2):
+    best = None
+    best_d = None
+    for cand in sorted(set(candidates)):
+        d = levenshtein(word.lower(), cand.lower())
+        if d <= threshold and (best_d is None or d < best_d):
+            best, best_d = cand, d
+    return best
+
+
+def command_suggestion(word, node):
+    names = list(node.children.keys())
+    syn = SYNONYMS.get(word.lower())
+    if syn and syn != word and syn in node.children:
+        return syn
+    aliases = [c.alias for c in node.children.values() if c.alias]
+    s = suggest(word, names + aliases)
+    return s
+
+
+def format_columns(rows, indent="  "):
+    if not rows:
+        return []
+    width = max(len(n) for n, _ in rows)
+    return ["%s%s  %s" % (indent, n.ljust(width), d) for n, d in rows]
+
+
+# --------------------------------------------------------------------------
+# Help
+# --------------------------------------------------------------------------
+
+def print_root_help():
+    out("NAME")
+    out()
+    out("  appctl")
+    out()
+    out("DESCRIPTION")
+    out()
+    out("  " + ROOT.shortdesc)
+    out()
+    out("SYNOPSIS")
+    out()
+    out("  appctl <command>")
+    out()
+    out("SUBCOMMANDS")
+    out()
+    for line in format_columns([(c.name, c.shortdesc) for c in ROOT.sorted_children()]):
+        out(line)
+    out()
+    out("GLOBAL PARAMETERS")
+    out()
+    for line in format_columns([
+        ("--path=<path>", "Path to the application."),
+        ("--user=<id>", "Set the user."),
+        ("--[no-]color", "Whether to colorize the output."),
+        ("--debug", "Show all errors and debug output."),
+        ("--quiet", "Suppress informational messages."),
+    ]):
+        out(line)
+
+
+def print_command_help(cmd):
+    out("NAME")
+    out()
+    out("  appctl " + cmd.path)
+    out()
+    out("DESCRIPTION")
+    out()
+    out("  " + (cmd.shortdesc or ""))
+    out()
+    out("SYNOPSIS")
+    out()
+    if cmd.children and not cmd.handler:
+        out("  appctl %s <command>" % cmd.path)
+    else:
+        out("  " + cmd.usage_line())
+    if cmd.alias:
+        out()
+        out("ALIAS")
+        out()
+        out("  " + cmd.alias)
+    if cmd.longdesc:
+        out()
+        for line in cmd.longdesc.splitlines():
+            out("  " + line if line else "")
+    if cmd.children:
+        out()
+        out("SUBCOMMANDS")
+        out()
+        for line in format_columns([(c.name, c.shortdesc) for c in cmd.sorted_children()]):
+            out(line)
+
+
+def print_parent_usage(cmd):
+    lines = []
+    for child in cmd.sorted_children():
+        lines.append(child.usage_line())
+    for i, line in enumerate(lines):
+        prefix = "usage: " if i == 0 else "   or: "
+        out(prefix + line)
+    out()
+    out("See 'appctl help %s <command>' for more information on a specific command."
+        % cmd.path)
+
+
+# --------------------------------------------------------------------------
+# Argument handling
+# --------------------------------------------------------------------------
+
+def split_args(args):
+    """Split raw argv tokens into positional args and assoc args (ordered)."""
+    positional = []
+    assoc = []
+    end_of_opts = False
+    for a in args:
+        if not end_of_opts and a == "--":
+            end_of_opts = True
+            continue
+        if not end_of_opts and a.startswith("--") and len(a) > 2:
+            body = a[2:]
+            if "=" in body:
+                k, v = body.split("=", 1)
+                assoc.append((k, v))
+            else:
+                assoc.append((body, True))
+        else:
+            positional.append(a)
+    return positional, assoc
+
+
+def extract_globals(args, strict):
+    """Remove global runtime flags; return (remaining_args, globals)."""
+    remaining = []
+    globs = {}
+    seen_positional = False
+    for a in args:
+        if not a.startswith("--") or a == "--":
+            seen_positional = True
+            remaining.append(a)
+            continue
+        if strict and seen_positional:
+            remaining.append(a)
+            continue
+        body = a[2:]
+        key, _, val = body.partition("=")
+        if "=" not in body:
+            if key in GLOBAL_FLAGS:
+                globs[key] = True
+                continue
+            if key.startswith("no-") and key[3:] in GLOBAL_NEGATABLE:
+                globs[key[3:]] = False
+                continue
+        elif key in GLOBAL_ASSOC or key in GLOBAL_VALUED:
+            globs[key] = val
+            continue
+        remaining.append(a)
+    return remaining, globs
+
+
+def read_stdin_value(assoc_list):
+    """Try to read a missing positional value from STDIN."""
+    stdin = sys.stdin
+    if stdin is None:
+        return None
+    try:
+        if stdin.isatty():
+            return None
+        raw = stdin.read()
+    except (OSError, ValueError):
+        return None
+    fmt = None
+    for k, v in assoc_list:
+        if k == "format":
+            fmt = v
+    if fmt == "json":
+        if not raw.strip():
+            return None
+        try:
+            value = json.loads(raw)
+        except ValueError:
+            error_exit("Invalid JSON: %s" % raw.rstrip("\r\n"))
+        if isinstance(value, str):
+            return value
+        return json.dumps(value)
+    value = raw.strip()
+    return value or None
+
+
+def validate(cmd, positional, assoc_list):
+    specs = cmd.specs
+    pos_specs = [s for s in specs if s["type"] == "positional"]
+    required_pos = [s for s in pos_specs if not s["optional"]]
+    repeating = any(s["repeating"] for s in pos_specs)
+
+    if len(positional) < len(required_pos):
+        value = read_stdin_value(assoc_list)
+        if value is not None:
+            positional = list(positional) + [value]
+    if len(positional) < len(required_pos):
+        out("usage: " + cmd.usage_line())
+        sys.exit(1)
+
+    if not repeating and len(positional) > len(pos_specs):
+        extra = positional[len(pos_specs):]
+        error_exit("Too many positional arguments: " + " ".join(extra))
+
+    assoc_specs = {s["name"]: s for s in specs if s["type"] == "assoc"}
+    flag_specs = {s["name"]: s for s in specs if s["type"] == "flag"}
+    generic = any(s["type"] == "generic" for s in specs)
+    known = sorted(set(assoc_specs) | set(flag_specs))
+
+    errors = []
+    assoc = {}
+    for key, val in assoc_list:
+        if key in assoc_specs:
+            assoc[key] = val
+            continue
+        if key in flag_specs:
+            assoc[key] = True if val is True else val
+            continue
+        if key.startswith("no-") and key[3:] in flag_specs and val is True:
+            assoc[key[3:]] = False
+            continue
+        if generic:
+            assoc[key] = val
+            continue
+        msg = "unknown --%s parameter" % key
+        s = suggest(key, known)
+        if s:
+            msg += "\nDid you mean '--%s'?" % s
+        errors.append(msg)
+
+    for name, s in assoc_specs.items():
+        if s["optional"]:
+            continue
+        v = assoc.get(name)
+        if v is None or v is True or v == "":
+            errors.append("missing --%s parameter" % name)
+
+    if errors:
+        err(colorize_prefix("Error:") + " Parameter errors:")
+        log_entry("Error", "Parameter errors:\n" + "\n".join(errors))
+        for e in errors:
+            err(" " + e.replace("\n", "\n "))
+        sys.exit(1)
+
+    # Apply defaults.
+    pos_values = {}
+    for i, s in enumerate(pos_specs):
+        if s["repeating"]:
+            pos_values[s["name"]] = positional[i:]
+        elif i < len(positional):
+            pos_values[s["name"]] = positional[i]
+        elif s["name"] in cmd.defaults:
+            pos_values[s["name"]] = cmd.defaults[s["name"]]
+    for name, default in cmd.defaults.items():
+        if name in assoc_specs or name in flag_specs:
+            assoc.setdefault(name, default)
+    return positional, pos_values, assoc
+
+
+# --------------------------------------------------------------------------
+# Command handlers
+# --------------------------------------------------------------------------
+
+def resolve_path(tokens, report=True):
+    """Resolve tokens to deepest command. Returns (cmd, remaining)."""
+    node = ROOT
+    i = 0
+    while i < len(tokens):
+        child = node.find_child(tokens[i])
+        if child is None:
+            if node.children and node is not ROOT and not node.handler:
+                pass
+            break
+        node = child
+        i += 1
+    return node, tokens[i:]
+
+
+def unknown_command(node, name):
+    if node is ROOT:
+        msg = ("'%s' is not a registered appctl command. "
+               "See 'appctl help' for available commands." % name)
+    else:
+        msg = ("'%s' is not a registered subcommand of '%s'. "
+               "See 'appctl help %s' for available subcommands."
+               % (name, node.path, node.path))
+    s = command_suggestion(name, node)
+    if s:
+        msg += "\nDid you mean '%s'?" % s
+    error_exit(msg)
+
+
+def cmd_help(ctx, positional, pos_values, assoc):
+    if not positional:
+        print_root_help()
+        return 0
+    node = ROOT
+    for tok in positional:
+        child = node.find_child(tok)
+        if child is None:
+            unknown_command(node, tok)
+        node = child
+    print_command_help(node)
+    return 0
+
+
+def cmd_cli_version(ctx, positional, pos_values, assoc):
+    out("appctl " + VERSION)
+    return 0
+
+
+def cmd_cli_info(ctx, positional, pos_values, assoc):
+    fmt = assoc.get("format", "list")
+    info = [
+        ("Python version", sys.version.split()[0]),
+        ("appctl version", VERSION),
+        ("Strict args mode", "on" if os.environ.get("APPCTL_STRICT_ARGS_MODE") else "off"),
+    ]
+    if fmt == "json":
+        import json
+        out(json.dumps({k: v for k, v in info}))
+    else:
+        for line in format_columns(info, indent=""):
+            out(line)
+    return 0
+
+
+def cmd_site_create(ctx, positional, pos_values, assoc):
+    name = pos_values["site-name"]
+    t = assoc.get("type")
+    title = assoc.get("title") or name
+    public = "public" if assoc.get("public") else "private"
+    success("Created %s site '%s' (%s, title: %s)." % (t, name, public, title))
+    return 0
+
+
+def cmd_site_delete(ctx, positional, pos_values, assoc):
+    names = pos_values["site-name"]
+    if isinstance(names, str):
+        names = [names]
+    if not confirm("Are you sure you want to delete %s?"
+                   % ", ".join("'%s'" % n for n in names), assoc):
+        return 1
+    for name in names:
+        success("Deleted site '%s'." % name)
+    return 0
+
+
+# --------------------------------------------------------------------------
+# Result formatting
+# --------------------------------------------------------------------------
+
+FORMATS = ("table", "csv", "json", "yaml", "count", "ids")
+
+
+def _cell(value):
+    if isinstance(value, (list, dict)):
+        return json.dumps(value)
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
+def resolve_field(name, fields, prefix=None):
+    lname = name.strip().lower()
+    for f in fields:
+        if f.lower() == lname:
+            return f
+    if prefix:
+        for f in fields:
+            if f.lower() == (prefix + lname).lower():
+                return f
+    error_exit("Invalid field: %s." % name.strip())
+
+
+def _ascii_table(headers, rows):
+    widths = [len(h) for h in headers]
+    for row in rows:
+        for i, c in enumerate(row):
+            widths[i] = max(widths[i], len(c))
+    border = "+" + "+".join("-" * (w + 2) for w in widths) + "+"
+
+    def line(cells):
+        return "|" + "|".join(" %s " % c.ljust(w)
+                              for c, w in zip(cells, widths)) + "|"
+    lines = [border, line(headers), border]
+    lines += [line(r) for r in rows]
+    lines.append(border)
+    return lines
+
+
+def format_items(items, fields, assoc, id_field=None, prefix=None):
+    """Render a list of dict items according to --format/--fields/--field."""
+    fmt = assoc.get("format") or "table"
+    if fmt is True or fmt not in FORMATS:
+        error_exit("Invalid format: %s." % fmt)
+    field = assoc.get("field")
+    if field is not None and field is not True:
+        name = resolve_field(field, fields, prefix)
+        for item in items:
+            v = item.get(name)
+            if fmt == "json":
+                out(json.dumps(v))
+            else:
+                out(_cell(v))
+        return
+    sel = assoc.get("fields")
+    if sel is not None and sel is not True:
+        names = [n for n in str(sel).split(",") if n.strip()]
+        fields = [resolve_field(n, fields, prefix) for n in names]
+    rows = [{f: item.get(f) for f in fields} for item in items]
+    if fmt == "count":
+        out(str(len(items)))
+    elif fmt == "ids":
+        key = id_field or fields[0]
+        out(" ".join(_cell(item.get(key)) for item in items))
+    elif fmt == "json":
+        out(json.dumps(rows, indent=4))
+    elif fmt == "yaml":
+        sys.stdout.write(_yaml().safe_dump(rows, default_flow_style=False,
+                                           sort_keys=False))
+    elif fmt == "csv":
+        import csv
+        import io
+        buf = io.StringIO()
+        w = csv.writer(buf, lineterminator="\n")
+        w.writerow(fields)
+        for r in rows:
+            w.writerow([_cell(r[f]) for f in fields])
+        sys.stdout.write(buf.getvalue())
+    else:
+        if len(rows) == 1:
+            table = _ascii_table(["Field", "Value"],
+                                 [[f, _cell(rows[0][f])] for f in fields])
+        else:
+            table = _ascii_table(list(fields),
+                                 [[_cell(r[f]) for f in fields] for r in rows])
+        for l in table:
+            out(l)
+
+
+ALIAS_FIELDS = ["alias", "ssh", "user", "path", "members"]
+
+
+def _alias_item(name, value):
+    item = {"alias": name, "ssh": "", "user": "", "path": "", "members": []}
+    if isinstance(value, list):
+        item["members"] = [str(m) for m in value]
+    elif isinstance(value, dict):
+        for k in ("ssh", "user", "path"):
+            if value.get(k) is not None:
+                item[k] = str(value[k])
+    return item
+
+
+def cmd_cli_alias_list(ctx, positional, pos_values, assoc):
+    aliases = ctx["aliases"]
+    names = sorted((n for n in aliases if n in ctx["explicit_aliases"]),
+                   key=lambda s: (s.lower(), s))
+    items = [_alias_item(n, aliases[n]) for n in names]
+    format_items(items, ALIAS_FIELDS, assoc, id_field="alias")
+    return 0
+
+
+def cmd_cli_alias_get(ctx, positional, pos_values, assoc):
+    name = pos_values["key"]
+    aliases = ctx["aliases"]
+    if name not in aliases:
+        error_exit("Alias '%s' not found." % name)
+    value = aliases[name]
+    fmt = assoc.get("format") or "yaml"
+    if fmt == "json":
+        out(json.dumps(value, indent=4))
+    elif fmt == "yaml":
+        sys.stdout.write(_yaml().safe_dump(value, default_flow_style=False,
+                                           sort_keys=False))
+    else:
+        error_exit("Invalid format: %s." % fmt)
+    return 0
+
+
+SITE_FIELDS = ["name", "type", "status", "public", "tags", "meta"]
+
+SITES = [
+    {"name": "example.test", "type": "wordpress", "status": "running",
+     "public": True, "tags": ["prod", "blue"],
+     "meta": {"php": "8.2", "plugins": ["seo", "cache"]}},
+    {"name": "shop.test", "type": "php", "status": "stopped",
+     "public": False, "tags": {"env": "staging", "team": "commerce"},
+     "meta": {"php": "8.1", "db": {"engine": "mysql", "version": "8.0"}}},
+    {"name": "static.test", "type": "html", "status": "running",
+     "public": True, "tags": [],
+     "meta": ["cdn", "gzip"]},
+]
+
+SITE_LIST_RESERVED = ("format", "field", "fields")
+
+
+def cmd_site_list(ctx, positional, pos_values, assoc):
+    fmt = assoc.get("format") or "table"
+    filters = {k: v for k, v in assoc.items() if k not in SITE_LIST_RESERVED}
+    selecting = any(assoc.get(k) not in (None, True)
+                    for k in ("field", "fields"))
+    if fmt == "table" and not selecting:
+        # Human-readable header describing the request, then the table.
+        out("Format: %s" % fmt)
+        for k in sorted(filters):
+            out("Filter: %s=%s" % (k, filters[k]))
+    items = []
+    for site in SITES:
+        keep = True
+        for k, v in filters.items():
+            f = next((f for f in SITE_FIELDS if f.lower() == k.lower()), None)
+            if f is not None and _cell(site[f]) != _cell(v):
+                keep = False
+        if keep:
+            items.append(dict(site))
+    format_items(items, SITE_FIELDS, assoc, id_field="name")
+    return 0
+
+
+register("help", "Get help on appctl, or on a specific command.",
+         "[<command>...]", cmd_help)
+register("cli", "Review current appctl info and check for updates.")
+register("cli version", "Print appctl version.", "", cmd_cli_version)
+register("cli info", "Print various details about the appctl environment.",
+         "[--format=<format>]", cmd_cli_info, defaults={"format": "list"})
+register("cli alias", "Retrieve, list, and inspect aliases.")
+register("cli alias list", "List aliases.",
+         "[--format=<format>] [--fields=<fields>] [--field=<field>]",
+         cmd_cli_alias_list, defaults={"format": "table"})
+register("cli alias get", "Get the value of an alias.",
+         "<key> [--format=<format>]", cmd_cli_alias_get,
+         defaults={"format": "yaml"})
+register("site", "Create, delete, and list sites.")
+register("site create", "Create a site.",
+         "<site-name> --type=<type> [--title=<title>] [--[no-]public] [--force] "
+         "[--format=<format>]",
+         cmd_site_create, alias="new",
+         defaults={"public": True, "force": False})
+register("site delete", "Delete one or more sites.",
+         "<site-name>... [--yes] [--format=<format>]", cmd_site_delete, alias="rm",
+         defaults={"yes": False})
+register("site list", "List sites.",
+         "[--format=<format>] [--fields=<fields>] [--field=<field>] "
+         "[--<field>=<value>]", cmd_site_list, alias="ls",
+         defaults={"format": "table"})
+
+
+# --------------------------------------------------------------------------
+# Main
+# --------------------------------------------------------------------------
+
+# --------------------------------------------------------------------------
+# Configuration
+# --------------------------------------------------------------------------
+
+# name -> (runtime, file, default, deprecated, hidden)
+GLOBAL_PARAMS = {
+    "disabled_commands": (False, True, [], False, False),
+    "projects_path": (False, True, None, False, False),
+    "locale": (False, True, "en_US", False, False),
+    "cert-email": (False, True, None, False, False),
+    "env": (False, True, None, False, False),
+    "admin-email": (False, True, None, False, False),
+    "sysctl": (False, True, None, False, False),
+    "skip-tty": (False, True, False, False, False),
+    "custom-compose": (False, True, None, False, False),
+    "installer_version": (False, True, "stable", False, False),
+    "color": (True, True, "auto", False, False),
+    "debug": (True, False, False, False, False),
+    "quiet": (True, False, False, False, False),
+}
+DEPRECATED_PARAMS = {n for n, p in GLOBAL_PARAMS.items() if p[3]}
+
+EXPLICIT_ALIASES = set()
+
+ALIAS_RE = re.compile(r"^@[A-Za-z0-9_.\-]+$")
+
+
+class ConfigError(Exception):
+    pass
+
+
+def root_dir():
+    d = os.environ.get("APPCTL_ROOT_DIR")
+    if d:
+        return d
+    return os.path.join(os.path.expanduser("~"), ".appctl")
+
+
+def packages_dir():
+    d = os.environ.get("APPCTL_PACKAGES_DIR")
+    if d:
+        return d
+    return os.path.join(root_dir(), "packages")
+
+
+def global_config_path():
+    p = os.environ.get("APPCTL_CONFIG_PATH")
+    if p:
+        return p
+    return os.path.join(root_dir(), "config", "config.yml")
+
+
+def _yaml():
+    import yaml
+    return yaml
+
+
+def _read_yaml(path):
+    try:
+        with open(path) as fh:
+            data = _yaml().safe_load(fh)
+    except OSError as e:
+        raise ConfigError("Cannot read config file '%s': %s" % (path, e))
+    except Exception as e:
+        raise ConfigError("Invalid YAML in config file '%s': %s" % (path, e))
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise ConfigError("Config file '%s' must contain a mapping." % path)
+    return data
+
+
+def _merge(base, over, append):
+    result = dict(base)
+    for k, v in over.items():
+        if k in result:
+            b = result[k]
+            if isinstance(b, dict) and isinstance(v, dict):
+                result[k] = _merge(b, v, append)
+                continue
+            if append and isinstance(b, list) and isinstance(v, list):
+                result[k] = b + v
+                continue
+        result[k] = v
+    return result
+
+
+def _absolutize_aliases(data, directory):
+    for k, v in data.items():
+        if isinstance(k, str) and k.startswith("@") and isinstance(v, dict):
+            if "path" in v and "ssh" not in v and isinstance(v["path"], str):
+                p = os.path.expanduser(v["path"])
+                if not os.path.isabs(p):
+                    p = os.path.join(directory, p)
+                v["path"] = os.path.normpath(p)
+    return data
+
+
+def load_config_file(path, _seen=None):
+    path = os.path.abspath(path)
+    seen = set(_seen or ())
+    if path in seen:
+        raise ConfigError("Circular inheritance in config file '%s'." % path)
+    seen.add(path)
+    data = _read_yaml(path)
+    directory = os.path.dirname(path)
+    meta = data.pop("_", None) or {}
+    if not isinstance(meta, dict):
+        meta = {}
+    data = _absolutize_aliases(data, directory)
+    inherit = meta.get("inherit")
+    if inherit:
+        ipath = os.path.expanduser(str(inherit))
+        if not os.path.isabs(ipath):
+            ipath = os.path.join(directory, ipath)
+        base = load_config_file(ipath, seen)
+        data = _merge(base, data, bool(meta.get("merge")))
+    return data
+
+
+def find_project_config(start):
+    d = os.path.abspath(start)
+    while True:
+        for name in ("appctl.local.yml", "appctl.yml"):
+            p = os.path.join(d, name)
+            if os.path.isfile(p):
+                return p
+        parent = os.path.dirname(d)
+        if parent == d:
+            return None
+        d = parent
+
+
+def ensure_global_config(path):
+    explicit = bool(os.environ.get("APPCTL_CONFIG_PATH")
+                    or os.environ.get("APPCTL_ROOT_DIR"))
+    data = {}
+    if os.path.exists(path):
+        data = _read_yaml(path)
+    if "locale" in data and "installer_version" in data:
+        return
+    data.setdefault("locale", "en_US")
+    data.setdefault("installer_version", "stable")
+    try:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path, "w") as fh:
+            _yaml().safe_dump(data, fh, default_flow_style=False, sort_keys=False)
+    except OSError as e:
+        if explicit:
+            raise ConfigError("Cannot write config file '%s': %s" % (path, e))
+
+
+def load_config(runtime):
+    """Return (params, aliases)."""
+    gpath = global_config_path()
+    ensure_global_config(gpath)
+    sources = []
+    if os.path.exists(gpath):
+        sources.append(load_config_file(gpath))
+    ppath = find_project_config(os.getcwd())
+    if ppath:
+        sources.append(load_config_file(ppath))
+
+    params = {n: (list(p[2]) if isinstance(p[2], list) else p[2])
+              for n, p in GLOBAL_PARAMS.items()}
+    aliases = {}
+    for src in sources:
+        for k, v in src.items():
+            if not isinstance(k, str):
+                continue
+            if k.startswith("@"):
+                aliases[k] = v
+            elif k in GLOBAL_PARAMS and GLOBAL_PARAMS[k][1]:
+                params[k] = v
+    for k, v in runtime.items():
+        if k in GLOBAL_PARAMS and GLOBAL_PARAMS[k][0]:
+            params[k] = v
+
+    rt = os.environ.get("APPCTL_RUNTIME_ALIAS")
+    if rt:
+        import json
+        try:
+            rtdata = json.loads(rt)
+        except ValueError as e:
+            raise ConfigError("Invalid APPCTL_RUNTIME_ALIAS: %s" % e)
+        if isinstance(rtdata, dict):
+            rtdata = _absolutize_aliases(rtdata, os.getcwd())
+            for k, v in rtdata.items():
+                if isinstance(k, str) and k.startswith("@"):
+                    aliases[k] = v
+
+    aliases = {k: v for k, v in aliases.items() if ALIAS_RE.match(k)}
+    EXPLICIT_ALIASES.clear()
+    EXPLICIT_ALIASES.update(aliases)
+    if aliases and "@all" not in aliases:
+        members = sorted((k for k, v in aliases.items() if not isinstance(v, list)),
+                         key=lambda s: (s.lower(), s))
+        aliases["@all"] = members
+    return params, aliases
+
+
+# --------------------------------------------------------------------------
+# Alias execution
+# --------------------------------------------------------------------------
+
+def resolve_alias(name, aliases):
+    """Return ordered list of (alias_name, definition) targets."""
+    if name == "@all" and not aliases:
+        error_exit("Cannot use '@all' when no aliases are registered.")
+    if name not in aliases:
+        msg = "Alias '%s' not found." % name
+        s = suggest(name, [a for a in aliases if a != "@all"])
+        if s:
+            msg += "\nDid you mean '%s'?" % s
+        error_exit(msg)
+    value = aliases[name]
+    if not isinstance(value, list):
+        return [(name, value or {})]
+    invalid = []
+    targets = []
+    seen = set()
+    for member in value:
+        m = str(member)
+        if m in seen:
+            continue
+        seen.add(m)
+        if m not in aliases or isinstance(aliases[m], list):
+            invalid.append(m)
+            continue
+        targets.append((m, aliases[m] or {}))
+    if invalid:
+        error_exit("Group '%s' contains one or more invalid aliases: %s."
+                   % (name, ", ".join(invalid)))
+    return targets
+
+
+def parse_ssh(value):
+    s = str(value)
+    if s.startswith("ssh://"):
+        s = s[len("ssh://"):]
+    path = None
+    if "/" in s:
+        s, path = s.split("/", 1)
+        path = "/" + path
+    port = None
+    hostpart = s
+    if ":" in hostpart:
+        hostpart, port = hostpart.rsplit(":", 1)
+    return hostpart, port, path
+
+
+def run_remote(definition, args):
+    import shlex
+    import subprocess
+    host, port, path = parse_ssh(definition["ssh"])
+    if definition.get("path"):
+        path = definition["path"]
+    remote = ["appctl"]
+    if path:
+        remote.append("--path=%s" % path)
+    if definition.get("user"):
+        remote.append("--user=%s" % definition["user"])
+    remote += args
+    cmd = " ".join(shlex.quote(a) for a in remote)
+    pre = os.environ.get("APPCTL_SSH_PRE_CMD")
+    if pre:
+        cmd = "%s && %s" % (pre, cmd)
+    ssh = ["ssh", "-T", "-q"]
+    if port:
+        ssh += ["-p", port]
+    ssh += [host, cmd]
+    try:
+        rc = subprocess.call(ssh, stdin=subprocess.DEVNULL)
+    except OSError:
+        rc = 255
+    if rc == 255:
+        error("Cannot connect over SSH using provided configuration.")
+    return rc
+
+
+def run_local(definition, args):
+    import subprocess
+    prefix = []
+    if definition.get("path"):
+        prefix.append("--path=%s" % definition["path"])
+    if definition.get("user"):
+        prefix.append("--user=%s" % definition["user"])
+    sys.stdout.flush()
+    return subprocess.call([sys.executable, os.path.abspath(__file__)]
+                           + prefix + args)
+
+
+def run_aliases(name, aliases, args):
+    targets = resolve_alias(name, aliases)
+    rc = 0
+    for _, definition in targets:
+        if not isinstance(definition, dict):
+            definition = {}
+        if definition.get("ssh"):
+            r = run_remote(definition, args)
+        else:
+            r = run_local(definition, args)
+        if r and not rc:
+            rc = r
+    return rc
+
+
+def rewrite(args):
+    if args and args[0] == "--version":
+        return ["cli", "version"] + args[1:]
+    if "--help" in args:
+        rest = [a for a in args if a != "--help"]
+        return ["help"] + rest
+    return args
+
+
+def main(argv=None):
+    args = list(sys.argv[1:] if argv is None else argv)
+    strict = bool(os.environ.get("APPCTL_STRICT_ARGS_MODE"))
+
+    # Alias token: first non-option token starting with '@'.
+    alias_name = None
+    for i, a in enumerate(args):
+        if a.startswith("--"):
+            continue
+        if a.startswith("@"):
+            alias_name = a
+            args = args[:i] + args[i + 1:]
+        break
+
+    args = rewrite(args)
+    args, globs = extract_globals(args, strict)
+    args = rewrite(args)
+
+    raw_args = list(sys.argv[1:] if argv is None else argv)
+    if (os.environ.get("APPCTL_COMPLETION") or os.environ.get("COMP_LINE")
+            or args[:2] == ["cli", "completions"]):
+        STATE.log_enabled = False
+    if "color" in globs:
+        STATE.color = resolve_color(globs["color"])
+    if globs.get("quiet"):
+        STATE.quiet = True
+    log_start(raw_args)
+
+    for name in sorted(globs):
+        if name in DEPRECATED_PARAMS:
+            warning("The --%s global parameter is deprecated." % name)
+
+    try:
+        params, aliases = load_config(globs)
+    except ConfigError as e:
+        error_exit(str(e))
+
+    STATE.color = resolve_color(params.get("color", "auto"))
+    STATE.quiet = bool(params.get("quiet"))
+    dbg = params.get("debug")
+    if dbg is True or dbg == "" or (isinstance(dbg, str)
+                                     and dbg.lower() in ("true", "1", "all")):
+        STATE.debug = True
+    elif dbg:
+        STATE.debug = str(dbg)
+    else:
+        STATE.debug = False
+
+    debug("Global config path: %s" % global_config_path(), "bootstrap")
+    debug("Project config: %s" % (find_project_config(os.getcwd()) or "none"),
+          "bootstrap")
+    debug("Arguments: %s" % " ".join(args), "bootstrap")
+
+    if alias_name is not None:
+        raw = list(sys.argv[1:] if argv is None else argv)
+        raw.remove(alias_name)
+        return run_aliases(alias_name, aliases, raw)
+
+    disabled = params.get("disabled_commands") or []
+    if not isinstance(disabled, list):
+        disabled = [disabled]
+    disabled = {" ".join(str(d).split()) for d in disabled}
+
+    positional, assoc_list = split_args(args)
+    if not positional:
+        if assoc_list:
+            # Flags without a command: validate against help's synopsis.
+            validate(ROOT.children["help"], [], assoc_list)
+        print_root_help()
+        return 0
+
+    node = ROOT
+    i = 0
+    while i < len(positional):
+        child = node.find_child(positional[i])
+        if child is None:
+            break
+        node = child
+        i += 1
+    remaining = positional[i:]
+
+    if node is ROOT:
+        unknown_command(ROOT, positional[0])
+
+    walk = node
+    while walk is not None and walk is not ROOT:
+        if walk.path in disabled:
+            error_exit("The '%s' command has been disabled." % walk.path)
+        walk = walk.parent
+
+    if node.handler is None:
+        if remaining:
+            unknown_command(node, remaining[0])
+        print_parent_usage(node)
+        return 0
+
+    if node.children and remaining and not any(
+            s["type"] == "positional" for s in node.specs):
+        unknown_command(node, remaining[0])
+
+    pos, pos_values, assoc = validate(node, remaining, assoc_list)
+    ctx = {"globals": globs, "strict": strict, "aliases": aliases,
+           "explicit_aliases": set(EXPLICIT_ALIASES), "params": params}
+    debug("Running command: %s" % node.path, "commands")
+    return node.handler(ctx, pos, pos_values, assoc) or 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except BrokenPipeError:
+        sys.exit(1)

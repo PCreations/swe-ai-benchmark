@@ -1,0 +1,181 @@
+...............F........................................................ [ 70%]
+........................FFFFFF                                           [100%]
+=================================== FAILURES ===================================
+________________ test_transform_target_column_not_exists_fails _________________
+
+ws = <conftest.Workspace object at 0x10a9ebf20>
+
+    def test_transform_target_column_not_exists_fails(ws):
+        # QA round 1: a transform_data target column that does not exist is an
+        # error (the column must be added first with add_column); it is not
+        # implicitly created.
+        seed(ws)
+        before = snapshot(ws)
+        res = ws.migrate(
+            mig(2, {"type": "transform_data", "table": "users", "transformations": [
+                {"column": "initials", "expression": "substr(first_name, 1, 1) || substr(last_name, 1, 1)"},
+            ]})
+        )
+>       assert_error(res, "initials")
+
+tests/acceptance/test_data_migrations.py:306: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+res = <conftest.Result object at 0x10afabd10>, fragments = ('initials',)
+@py_assert1 = 0, @py_assert4 = 1, @py_assert3 = False
+
+    def assert_error(res, *fragments):
+>       assert res.returncode == 1, f"stdout={res.stdout!r} stderr={res.stderr!r}"
+E       AssertionError: stdout='{"event": "operation_applied", "type": "transform_data", "table": "users", "version": 2}\n{"event": "migration_complete", "version": 2, "operations_count": 1}\n' stderr=''
+E       assert 0 == 1
+E        +  where 0 = <conftest.Result object at 0x10afabd10>.returncode
+
+tests/acceptance/test_data_migrations.py:11: AssertionError
+______________________ test_qa_migrate_column_data_event _______________________
+
+ws = <conftest.Workspace object at 0x10a9b5070>
+
+    def test_qa_migrate_column_data_event(ws):
+        seed(ws)
+        res = ws.migrate(
+            mig(2,
+                add_col("new_email"),
+                {"type": "migrate_column_data", "table": "users",
+                 "from_column": "email", "to_column": "new_email"})
+        )
+        assert_ok(res)
+>       assert ops_events(res) == [add_event(2, "new_email"), mcd_event(2, "email", "new_email")]
+E       AssertionError: assert [{'column': '...n_data', ...}] == [{'column': '..._email', ...}]
+E         
+E         At index 1 diff: {'event': 'operation_applied', 'type': 'migrate_column_data', 'table': 'users', 'column': 'new_email', 'version': 2} != {'event': 'operation_applied', 'type': 'migrate_column_data', 'table': 'users', 'from_column': 'email', 'to_column': 'new_email', 'version': 2}
+E         Use -v to get more diff
+
+tests/acceptance/test_qa_round1.py:36: AssertionError
+___________________ test_qa_complete_column_migration_events ___________________
+
+ws = <conftest.Workspace object at 0x10a9b5520>
+
+    def test_qa_complete_column_migration_events(ws):
+        seed(ws)
+        res = ws.migrate(
+            mig(5,
+                add_col("email_address"),
+                {"type": "migrate_column_data", "table": "users",
+                 "from_column": "email", "to_column": "email_address"},
+                {"type": "drop_column", "table": "users", "column": "email"},
+                description="Migrate email to email_address")
+        )
+        assert_ok(res)
+>       assert ops_events(res) == [
+            add_event(5, "email_address"),
+            mcd_event(5, "email", "email_address"),
+            {"event": "operation_applied", "type": "drop_column", "table": "users",
+             "column": "email", "version": 5},
+        ]
+E       AssertionError: assert [{'column': '...column', ...}] == [{'column': '...column', ...}]
+E         
+E         At index 1 diff: {'event': 'operation_applied', 'type': 'migrate_column_data', 'table': 'users', 'column': 'email_address', 'version': 5} != {'event': 'operation_applied', 'type': 'migrate_column_data', 'table': 'users', 'from_column': 'email', 'to_column': 'email_address', 'version': 5}
+E         Use -v to get more diff
+
+tests/acceptance/test_qa_round1.py:54: AssertionError
+___________ test_qa_migrate_column_data_default_value_for_null_event ___________
+
+ws = <conftest.Workspace object at 0x10a9b5a60>
+
+    def test_qa_migrate_column_data_default_value_for_null_event(ws):
+        seed(ws)
+        res = ws.migrate(
+            mig(2,
+                add_col("new_email"),
+                {"type": "migrate_column_data", "table": "users",
+                 "from_column": "email", "to_column": "new_email",
+                 "default_value": "unknown@x.org"})
+        )
+        assert_ok(res)
+>       assert ops_events(res) == [add_event(2, "new_email"), mcd_event(2, "email", "new_email")]
+E       AssertionError: assert [{'column': '...n_data', ...}] == [{'column': '..._email', ...}]
+E         
+E         At index 1 diff: {'event': 'operation_applied', 'type': 'migrate_column_data', 'table': 'users', 'column': 'new_email', 'version': 2} != {'event': 'operation_applied', 'type': 'migrate_column_data', 'table': 'users', 'from_column': 'email', 'to_column': 'new_email', 'version': 2}
+E         Use -v to get more diff
+
+tests/acceptance/test_qa_round1.py:76: AssertionError
+____________ test_qa_migrate_column_data_null_without_default_event ____________
+
+ws = <conftest.Workspace object at 0x10a9b7740>
+
+    def test_qa_migrate_column_data_null_without_default_event(ws):
+        seed(ws)
+        con = ws.connect()
+        try:
+            con.execute("ALTER TABLE users ADD COLUMN new_email TEXT")
+            con.execute("UPDATE users SET new_email = 'old'")
+            con.commit()
+        finally:
+            con.close()
+        res = ws.migrate(
+            mig(2, {"type": "migrate_column_data", "table": "users",
+                    "from_column": "email", "to_column": "new_email"})
+        )
+        assert_ok(res)
+>       assert ops_events(res) == [mcd_event(2, "email", "new_email")]
+E       AssertionError: assert [{'column': '...n_data', ...}] == [{'event': 'o..._email', ...}]
+E         
+E         At index 0 diff: {'event': 'operation_applied', 'type': 'migrate_column_data', 'table': 'users', 'column': 'new_email', 'version': 2} != {'event': 'operation_applied', 'type': 'migrate_column_data', 'table': 'users', 'from_column': 'email', 'to_column': 'new_email', 'version': 2}
+E         Use -v to get more diff
+
+tests/acceptance/test_qa_round1.py:96: AssertionError
+_________ test_qa_migrate_column_data_overwrites_existing_values_event _________
+
+ws = <conftest.Workspace object at 0x10a98b3b0>
+
+    def test_qa_migrate_column_data_overwrites_existing_values_event(ws):
+        seed(ws)
+        res = ws.migrate(
+            mig(2, {"type": "migrate_column_data", "table": "users",
+                    "from_column": "first_name", "to_column": "email"})
+        )
+        assert_ok(res)
+>       assert ops_events(res) == [mcd_event(2, "first_name", "email")]
+E       AssertionError: assert [{'column': '...n_data', ...}] == [{'event': 'o...'email', ...}]
+E         
+E         At index 0 diff: {'event': 'operation_applied', 'type': 'migrate_column_data', 'table': 'users', 'column': 'email', 'version': 2} != {'event': 'operation_applied', 'type': 'migrate_column_data', 'table': 'users', 'from_column': 'first_name', 'to_column': 'email', 'version': 2}
+E         Use -v to get more diff
+
+tests/acceptance/test_qa_round1.py:110: AssertionError
+__________________ test_qa_transform_target_column_not_exists __________________
+
+ws = <conftest.Workspace object at 0x10a9884d0>
+
+    def test_qa_transform_target_column_not_exists(ws):
+        seed(ws)
+        before = snapshot(ws)
+        res = ws.migrate(
+            mig(2, {"type": "transform_data", "table": "users", "transformations": [
+                {"column": "full_name", "expression": "first_name || ' ' || last_name"},
+            ]})
+        )
+>       assert_error(res, "full_name")
+
+tests/acceptance/test_qa_round1.py:125: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+res = <conftest.Result object at 0x10a98b980>, fragments = ('full_name',)
+@py_assert1 = 0, @py_assert4 = 1, @py_assert3 = False
+
+    def assert_error(res, *fragments):
+>       assert res.returncode == 1, f"stdout={res.stdout!r} stderr={res.stderr!r}"
+E       AssertionError: stdout='{"event": "operation_applied", "type": "transform_data", "table": "users", "version": 2}\n{"event": "migration_complete", "version": 2, "operations_count": 1}\n' stderr=''
+E       assert 0 == 1
+E        +  where 0 = <conftest.Result object at 0x10a98b980>.returncode
+
+tests/acceptance/test_data_migrations.py:11: AssertionError
+- generated xml file: /var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-ve8pf0yo/junit.xml -
+=========================== short test summary info ============================
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-ve8pf0yo/ws/test_data_migrations.py::test_transform_target_column_not_exists_fails
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-ve8pf0yo/ws/test_qa_round1.py::test_qa_migrate_column_data_event
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-ve8pf0yo/ws/test_qa_round1.py::test_qa_complete_column_migration_events
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-ve8pf0yo/ws/test_qa_round1.py::test_qa_migrate_column_data_default_value_for_null_event
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-ve8pf0yo/ws/test_qa_round1.py::test_qa_migrate_column_data_null_without_default_event
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-ve8pf0yo/ws/test_qa_round1.py::test_qa_migrate_column_data_overwrites_existing_values_event
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-ve8pf0yo/ws/test_qa_round1.py::test_qa_transform_target_column_not_exists
+7 failed, 95 passed in 5.73s

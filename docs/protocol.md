@@ -187,6 +187,14 @@ SlopCodeBench limits each hidden test (pytest-timeout, the problem's or checkpoi
 - On timeout the evaluator's whole process group gets SIGTERM (forwarded by `docker run` to the container), then SIGKILL, so no container keeps running.
 - A delivery whose official evaluation fails more than `design.max_attempts_per_checkpoint` times is censored (`INVALID_RUN`, `censored_evaluation`) instead of being retried forever.
 
+## QA reports with expected/obtained lines (protocol 0.6.0, decided 2026-11-23)
+
+In the QA study, each failing scenario's message was cut after `qa.message_chars` (200) characters. For a long `assert obtained == expected`, that kept only the start of the agent's own output and never the expected value: on eve_jump_planner the agent never saw which docking station QA expected, and neither arm converged in 3 rounds.
+
+- `qa.report_diffs: true`: when pytest shows a diff, the report gives the differing lines as `expected: …` / `obtained: …` (pytest's `-` is the right-hand, expected side; hidden tests write `assert result == expected`). Otherwise, a long message keeps its start and its "expected" part. `qa.message_chars` is raised to 600. Same report for both arms; still no test code, paths or line numbers.
+- Only fix rounds change: a first delivery never sees QA.
+- Mini study `scb-atdd-qa-mini-01` (`configs/qa-mini.yaml`): file_query_tool, env_manager and datagate (largest first-delivery acceptance gap against B in the QA study) and etl_pipeline (control: accepted in both arms), 3 repetitions, otherwise protocol 0.5.0. Exploratory primary outcome, fixed before any call: mean QA rounds per checkpoint.
+
 ## Still open
 
 - Optional "A-upstream" sanity control (`just-solve.jinja` verbatim), outside the primary analysis, only if quota allows.

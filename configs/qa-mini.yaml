@@ -1,0 +1,113 @@
+# scb-atdd QA MINI STUDY (protocol 0.6.0): QA study + bug reports that show expected vs obtained lines.
+# 3 problems where B did worst on first delivery in scb-atdd-qa-01, + etl_pipeline as a control.
+# Same 35 problems, model, CLI and budgets as scb-atdd-main-01.
+# Freeze before the first call; any change afterwards needs a new study_id.
+# Relative paths resolve against the repository root (parent of configs/).
+
+study_id: scb-atdd-qa-mini-01
+protocol_version: "0.6.0"   # 0.5.0 + QA report with expected/obtained diff lines (qa.report_diffs)
+
+design:
+  # Every problem except test_translator: excluded on 2026-11-11, before any model call, because its
+  # reference solution is non-deterministic at checkpoint 8 in a sequential calibration (it also
+  # fails 25-459 hidden tests per checkpoint in this environment). Rule: non-deterministic only.
+  # Chosen 2026-11-23 from scb-atdd-qa-01: largest first-delivery acceptance gap against B
+  # (file_query_tool, env_manager, datagate) + a control that worked in both arms (etl_pipeline).
+  problems:
+    - file_query_tool
+    - env_manager
+    - datagate
+    - etl_pipeline
+  arms: [baseline, atdd]
+  repetitions: 3                # 3 reps: only 4 problems, so more repetitions per problem
+  run_order_seed: 20261102      # orders runs; the model exposes no seed
+  checkpoints_limit: null       # e.g. 2 for the smoke test only
+  max_attempts_per_checkpoint: 2
+  # Refuse to run unless every scheduled checkpoint was calibrated and is deterministic.
+  require_deterministic_problems: true
+  # Fixed 2026-11-23, before any call: the 0.6.0 report only changes the FIX rounds (a first delivery
+  # never sees QA), so the outcome it can move is how many QA rounds a checkpoint needs. Exploratory:
+  # 4 problems give no reliable interval; the first-delivery gap is re-measured as a secondary outcome.
+  primary_outcome: mean_qa_rounds
+
+atdd:
+  # Share of the per-checkpoint turn and wall-clock budget available to the TEST
+  # phase; IMPLEMENT gets the total minus what TEST actually used (carry-over).
+  # A and B therefore have the same total budget per checkpoint.
+  test_phase_share: 0.3333333333333333
+  acceptance_dir: tests/acceptance
+  # Agent-written tests are untrusted: the harness runs them in an OS sandbox.
+  isolation: auto               # bwrap (Linux) | sandbox-exec (macOS) | none (dev only)
+  python_version: "3.12"        # same interpreter line as the official Docker env
+  pytest_requirement: pytest==8.3.5
+  test_run_timeout_seconds: 600   # whole suite
+  per_test_timeout_seconds: 60    # any single test (max legitimate test seen in the pilots: 30 s)
+  # Deterministic GREEN gate: exit code 0 in `gate_runs` identical runs. While RED and
+  # budget remains, IMPLEMENT continues with the failure report.
+  gate_runs: 2
+  max_repair_rounds: 5
+  # Protocol 0.5.0: TEST, IMPLEMENT and gate repairs of one delivery run in ONE session, which the
+  # harness resumes by its exact id after its own checks (revert, RED). Each QA round is a new delivery.
+  same_session: true
+  min_repair_seconds: 60
+
+qa:
+  enabled: true
+  max_rounds: 3                 # fix rounds after the first delivery; same full budget per round, both arms
+  max_reported_failures: 20     # failing scenarios listed in a bug report
+  message_chars: 600            # per scenario: room for the expected and obtained lines
+  report_diffs: true            # protocol 0.6.0: expected/obtained lines instead of the message's first characters
+
+evaluation:
+  # Official SCBench environment. Docker is the default; local-py.yaml runs the
+  # submitted code on the host (documented deviation, doctor warns).
+  environment: upstream/slop-code-bench/configs/environments/docker-python3.12-uv.yaml
+  timeout_seconds: 1800
+  calibration_repeats: 2        # reference solutions evaluated this many times
+
+claude:
+  binary: claude
+  # REQUIRED before any model call. Run `claude --version` in your own terminal
+  # and pin the exact value; doctor fails on any mismatch (e.g. auto-update).
+  cli_version: "2.1.317"
+  # REQUIRED. A full model id available on your subscription (no alias such as
+  # "sonnet"). Identical for both arms; never switched automatically.
+  model: claude-opus-5-5
+  effort: medium
+  # `claude auth status` authMethod values accepted as a subscription session.
+  # "claude.ai" = interactive `claude auth login`. Do NOT add "oauth_token"
+  # unless you verified it comes from your own subscription (see docs/security.md).
+  accepted_auth_methods: ["claude.ai"]
+  # The bench's OWN Claude login, separate from your everyday account in ~/.claude. Log it in once:
+  #   CLAUDE_CONFIG_DIR=~/.claude-scb claude auth login
+  # It is forced for every claude process of the harness and hidden from the agents.
+  config_dir: ~/.claude-scb
+  output_format: stream-json
+  prompt_via: stdin
+  restricted: true
+  safe_mode: true
+  permission_mode: dontAsk
+  tools: [Bash, Read, Edit, Write, Glob, Grep, TodoWrite]
+  disallowed_tools: [WebFetch, WebSearch]
+  extra_args: []
+
+limits:
+  invocation_timeout_seconds: 3600
+  kill_grace_seconds: 10
+  max_turns: 60          # calibrate after the smoke test, then freeze
+
+safeguards:
+  max_total_calls: 0     # 0 = no model call allowed; raise only on explicit approval
+  max_total_estimated_api_equivalent_usd: null
+  daily_call_limit: null
+
+sandbox:
+  enabled: true
+  network_allowed_domains: [pypi.org, files.pythonhosted.org]
+  extra_deny_read: []
+
+paths:
+  upstream_dir: upstream
+  runs_dir: runs
+  workspaces_dir: ~/scb-atdd-work
+  upstream_lock: configs/upstream.lock.yaml

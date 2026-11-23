@@ -345,7 +345,7 @@ class TrajectoryRunner:
             self.state.save()
             return False
         report = qa_mod.report(rdir / "official-eval", v, name, max_failures=q.max_reported_failures,
-                               message_chars=q.message_chars)
+                               message_chars=q.message_chars, diffs=q.report_diffs)
         atomic_write_text(rdir / "qa-report.txt", report + "\n")
         entry["qa_round"] = r + 1
         self.state.transition(name, QA_PENDING, qa_round=r + 1, qa_passed=v["passed"], qa_required=v["required"])

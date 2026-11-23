@@ -145,6 +145,10 @@ class Qa:
     max_rounds: int = 3
     max_reported_failures: int = 20
     message_chars: int = 200
+    # Protocol 0.6.0: report the lines that differ (pytest's "- expected / + obtained" diff) and keep the
+    # "expected" part of long messages, instead of cutting each message after its first characters
+    # (which could hide the expected value entirely). False = the 0.4.0/0.5.0 report.
+    report_diffs: bool = False
 
 
 # Parent-environment variables that may be TOLERATED under an explicit waiver.

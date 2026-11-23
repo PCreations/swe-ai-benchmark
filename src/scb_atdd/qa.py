@@ -72,6 +72,32 @@ def _messages(report_json: Path) -> dict[tuple[str, str], str]:
     return out
 
 
+_DIFF_LINE = re.compile(r"^  ([-+]) (.*)$")
+_EXPECTED = re.compile(r"(?i)\bexpected\b")
+
+
+def failure_summary(message: str, limit: int) -> str:
+    """What a QA engineer would report: the expected and obtained lines when pytest shows a diff
+    (``-`` is the expected side: hidden tests write ``assert result == expected``), otherwise the
+    message with its "expected" part kept when the start alone would hide it."""
+    lines = (message or "").splitlines()
+    diff = [(m.group(1), m.group(2)) for line in lines[1:] if (m := _DIFF_LINE.match(line))]
+    if diff:
+        head = lines[0].strip() if lines else ""
+        if head.startswith(("assert '", 'assert "', "AssertionError: assert '", 'AssertionError: assert "')):
+            head = ""  # the two full values, already summed up by the diff
+        parts = [f"{'expected' if sign == '-' else 'obtained'}: {clean_message(text, limit // 2)}"
+                 for sign, text in diff[:8]]
+        text = (clean_message(head, limit // 4) + " | " if head else "") + "differing lines: " + " / ".join(parts)
+        return clean_message(text, limit)
+    text = clean_message(message, 10 ** 6)
+    m = _EXPECTED.search(text)
+    if len(text) > limit and m and m.start() > limit // 2:
+        half = (limit - 3) // 2
+        return clean_message(text[:half], half) + " … " + clean_message(text[m.start():], half)
+    return clean_message(text, limit)
+
+
 def clean_message(message: str, limit: int) -> str:
     text = _PATHS.sub("", message or "")
     text = " ".join(text.split())
@@ -84,7 +110,8 @@ def readable(name: str) -> str:
     return base.replace("_", " ") + (f" [{rest}" if bracket else "")
 
 
-def report(evaluation_dir: Path, v: dict, checkpoint: str, *, max_failures: int, message_chars: int) -> str:
+def report(evaluation_dir: Path, v: dict, checkpoint: str, *, max_failures: int, message_chars: int,
+           diffs: bool = False) -> str:
     """Bug report handed to the agent. Hidden-test material is limited to names and short messages."""
     msgs = _messages(evaluation_dir / "evaluation" / "report.json")
     n_fail = len(v["failing"])
@@ -102,6 +129,7 @@ def report(evaluation_dir: Path, v: dict, checkpoint: str, *, max_failures: int,
         group, _, name = key.partition(":")
         origin, _, kind = group.partition("-")
         where = "this checkpoint" if origin == checkpoint else origin.replace("_", " ")
-        msg = clean_message(msgs.get((origin, name), ""), message_chars)
+        raw = msgs.get((origin, name), "")
+        msg = failure_summary(raw, message_chars) if diffs else clean_message(raw, message_chars)
         lines.append(f"- [{where}, {kind.lower() or 'scenario'}] {readable(name)}" + (f": {msg}" if msg else ""))
     return "\n".join(lines)

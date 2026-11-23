@@ -249,3 +249,35 @@ def test_qa_rounds_are_frozen_in_the_study_invariants(study):
 
 def test_unused_imports_guard():
     assert cp.SUCCESS and Path
+
+
+# ======================================================================= protocol 0.6.0: diff-aware report
+
+PYTEST_DIFF = ("AssertionError: assert 'START: A\\nDOCK: X - Roden\\nEND' == 'START: A\\nDOCK: X - FedMart\\nEND'\n"
+               "  \n    START: A\n  - DOCK: X - FedMart\n  + DOCK: X - Roden\n    END")
+
+
+def test_failure_summary_reports_expected_and_obtained_lines():
+    text = qa.failure_summary(PYTEST_DIFF, 600)
+    assert text == "differing lines: expected: DOCK: X - FedMart / obtained: DOCK: X - Roden"
+
+
+def test_failure_summary_keeps_the_expected_part_of_a_long_message():
+    msg = "AssertionError: Output mismatch: Actual: [" + "x, " * 200 + "] Expected: [1, 2, 3]"
+    text = qa.failure_summary(msg, 200)
+    assert "Expected: [1, 2, 3]" in text and len(text) <= 200
+    assert qa.failure_summary("KeyError: 'k'", 200) == "KeyError: 'k'"
+
+
+def test_old_truncation_hid_the_expected_value_and_the_new_report_shows_it(tmp_path):
+    ev = tmp_path / "official-eval"
+    (ev / "evaluation").mkdir(parents=True)
+    (ev / "evaluation.json").write_text(json.dumps({"tests": {"checkpoint_1-Core": {"failed": ["test_route[default]"]}}}))
+    long_diff = PYTEST_DIFF.replace("START: A", "START: " + "A" * 300)
+    (ev / "evaluation" / "report.json").write_text(json.dumps({"tests": [
+        {"nodeid": ".evaluation_tests/test_checkpoint_1.py::test_route[default]", "call": {"crash": {"message": long_diff}}}]}))
+    v = qa.verdict(ev / "evaluation.json", set())
+    old = qa.report(ev, v, "checkpoint_1", max_failures=5, message_chars=200)
+    new = qa.report(ev, v, "checkpoint_1", max_failures=5, message_chars=200, diffs=True)
+    assert "FedMart" not in old
+    assert "expected: DOCK: X - FedMart" in new and "obtained: DOCK: X - Roden" in new

@@ -491,3 +491,51 @@ pour à terme réduire potentiellement le périmètre de l'expérience »).
   à 22:24:47 UTC sous la CLI épinglée et sous le nom `bench-conduct`. Sa
   première session est A rep1 P1 (Sonnet 5.5, prompt de T suivi de la
   consigne de carte). Relance volontaire, non comptée comme reprise.
+- 24/11/2026, 00:38 UTC, redémarrage du conteneur : la conduite s'est
+  arrêtée pendant la correction de A rep3 P20 (45 clauses rouges à
+  l'entrée). Reprise par `recover-exp.sh` à 00:40 UTC (onzième reprise),
+  CLI épinglée vérifiée en tête du PATH ; la porte de QA a repris au
+  dernier tour persisté (1 clause rouge restante au contrôle suivant). Les
+  redémarrages du seul processus de session de l'orchestrateur (23/11
+  19:27, 24/11 13:35) n'ont pas touché la conduite et ne sont pas comptés.
+- 24/11/2026, courbe normalisée ajoutée au tableau de bord (descriptive,
+  hors de tout test) : prix de chaque période divisé par la taille du
+  ticket (règles ajoutées, modifiées ou retirées dans `docs/spec.md` à
+  cette période, de 2 à 9), en fonction du nombre de règles en vigueur (8 à
+  80), avec l'exposant b de l'ajustement prix ∝ (règles en vigueur)^b ; et
+  rapport du prix de chaque période à celui de T de la même répétition.
+
+## Réduction du périmètre : répétitions 5 à 10 sur T et H seulement
+
+- **Décision du mandant, 24/11/2026 vers 14:00 UTC** : « focus toi pour les
+  prochains run sur H et T ». Consignée ici avant d'être appliquée.
+- **Données au moment de la décision** (16 trajectoires terminées, H rep4 en
+  cours à P19), prix au tarif catalogue : T 8,68 / 10,18 / 10,48 / 9,98 $ ;
+  M 12,13 / 13,49 / 11,14 / 11,78 $ ; H 14,20 / 14,06 / 15,37 $ ; A 10,02 /
+  10,87 / 10,62 $ ; O 31,50 / 29,77 $. Courbe normalisée : b = 0,62 (T),
+  0,58 (M), 0,45 (H), 0,64 (A), 0,63 (O) ; rapport H/T par tiers de
+  trajectoire ×1,72, ×1,62, ×1,37. La décision est donc prise au vu des
+  données : tout ce qui suit sur H contre T est exploratoire.
+- **Ce qui est joué.** H rep4 va à son terme. Ensuite, seulement T et H pour
+  les répétitions 5 à 10, dans cet ordre : T5, H5, T6, H6, … T10, H10
+  (12 trajectoires). M s'arrête à 4 répétitions, A à 3 : `cfg-net-m` et
+  `cfg-net-a` sortent du manifeste (sauvegarde `.avant-HT`). Aucune donnée
+  déjà recueillie n'est supprimée ; les trajectoires M et A non jouées
+  restent dans la table des trajectoires et ne sont pas notées.
+- **Effet sur les critères.** H1 (E₁ = ln M/T) est rendu sur les 4 paires
+  avec M, H2 (E₂ = ln H/M) sur les 4 paires avec M et H, H4 (E₄ = ln A/T)
+  sur les 3 paires avec A, en brut et en prix, avec les mêmes tests et les
+  mêmes familles de Holm qu'annoncés ; n n'atteint pas 10 et aucune
+  puissance n'est revendiquée.
+- **Comparaison H contre T (nouvelle, exploratoire).** E₅ = ln(prix H /
+  prix T), apparié par répétition, sur toutes les paires (H, T) jouées
+  (jusqu'à 10), test t apparié bilatéral rendu à titre indicatif, sans
+  famille de Holm et sans valeur confirmatoire puisque déclaré après avoir
+  vu 3 paires. Même chose pour l'exposant b et le rapport au T par tiers,
+  et pour la pente du prix par feature (différence appariée H − T).
+- **Mise en œuvre.** Aucun code du banc ne change. Le manifeste est modifié
+  tout de suite (la conduite en cours l'a déjà chargé, une reprise
+  éventuelle partirait du nouveau) ; dès H rep4 notée, la conduite est
+  arrêtée (la session de la trajectoire suivante, A rep4 P1, est
+  interrompue sans rien persister) puis relancée sous la CLI épinglée.
+  Relance volontaire, non comptée comme reprise.

@@ -86,6 +86,9 @@ def trajectory_outcomes(rows: Sequence[Mapping], planned: Mapping[tuple, int],
                                        if n_planned and rs and any(r.get("qa_enabled") for r in rs) else None),
             "mean_qa_rounds": (_mean(r.get("qa_rounds") for r in rs)
                                if rs and any(r.get("qa_enabled") for r in rs) else None),
+            # Protocol 0.7.0: the QA engineer's cost, never part of the developer cost above.
+            "qa_agent_cost_usd": (_sum(r.get("qa_agent_cost_usd") or 0 for r in rs)
+                                  if rs and any(r.get("qa_agent_calls") for r in rs) else None),
             "first_pass_strict_rate_itt": (sum(1 for r in rs if r.get("first_pass_strict")) / n_planned
                                            if n_planned and rs and any(r.get("qa_enabled") for r in rs) else None),
             "mean_erosion": _mean(r.get("erosion") for r in rs),
@@ -145,7 +148,7 @@ def paired_comparison(trajs: Sequence[Mapping], metric: str, **kw) -> dict:
 
 PRIMARY = "strict_rate_itt"
 QA_METRICS = ("qa_acceptance_rate_itt", "mean_qa_rounds", "first_pass_strict_rate_itt", "mean_cost_per_checkpoint",
-              "turns_slope_per_checkpoint")
+              "turns_slope_per_checkpoint", "qa_agent_cost_usd")
 SECONDARY = ("strict_vs_reference_itt", "strict_rate_evaluated", "isolated_rate_itt", "core_rate_itt", "regression_failures",
              "regression_breakages",
              "estimated_api_equivalent_usd", "output_tokens", "total_turns", "wall_seconds",

@@ -195,6 +195,16 @@ In the QA study, each failing scenario's message was cut after `qa.message_chars
 - Only fix rounds change: a first delivery never sees QA.
 - Mini study `scb-atdd-qa-mini-01` (`configs/qa-mini.yaml`): file_query_tool, env_manager and datagate (largest first-delivery acceptance gap against B in the QA study) and etl_pipeline (control: accepted in both arms), 3 repetitions, otherwise protocol 0.5.0. Exploratory primary outcome, fixed before any call: mean QA rounds per checkpoint.
 
+## LLM QA engineer (protocol 0.7.0, decided 2026-11-24)
+
+Closer to a human QA team: when the hidden tests reject a delivery, a QA engineer (a separate `claude -p` call, same model) writes the bug report. The verdict is unchanged: the deterministic hidden tests alone decide acceptance.
+
+- The QA engineer's workspace (`<workspaces_dir>/<study>/qa-slot-K/workspace`, never a developer's) holds the specifications up to this checkpoint, a copy of the delivery, the hidden tests and data up to this checkpoint (nothing later), and the failing scenarios with cleaned messages. It may run the delivered program to reproduce a problem (same sandbox and network rules as a developer). The workspace is deleted after the call.
+- Its report (`qa_report.json`): issues with steps to reproduce, expected behaviour as a requirement (concrete values allowed; where the specification is silent or ambiguous, the behaviour the scenarios require, stated as the team's decision), observed behaviour and the specification passage.
+- The harness validates every issue before the developer sees it: size bound, no test-code vocabulary (`def test_`, `assert`, `pytest`, scenario file names...), no passage of 60+ characters copied from the scenarios unless the specification contains it. Rejected issues are recorded (`qa-agent-report.json`); with no valid issue, or a failed call, the deterministic 0.6.0 report is used. A quota or auth stop during the QA call stops the run; the resume asks QA again.
+- Same QA engineer, prompt and rules for both arms. Its calls count toward the study's call cap (subscription usage) but **not** toward any developer cost: they are recorded as `qa_agent_calls` / `qa_agent_cost_usd` and kept out of the token breakdown's developer activities.
+- Mini study `scb-atdd-qa-agent-01` (`configs/qa-agent-mini.yaml`): the 0.6.0 mini study's 4 problems + eve_jump_planner, 3 repetitions; exploratory primary outcome, fixed before any call: mean QA rounds per checkpoint.
+
 ## Still open
 
 - Optional "A-upstream" sanity control (`just-solve.jinja` verbatim), outside the primary analysis, only if quota allows.

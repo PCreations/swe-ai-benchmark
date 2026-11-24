@@ -79,6 +79,10 @@ On Linux the official evaluator also copied hidden tests into `/tmp` during eval
 
 `--resume`, `--continue` and `--fork-session` stay forbidden in configured flags. The harness itself adds `--resume <id>` only to continue the session of the previous call of the SAME delivery (B's TEST → IMPLEMENT → repairs), with the exact id that call reported (validated as an id). Calls whose session may be continued run without `--no-session-persistence`; the transcript is stored in the bench's Claude config directory, which agents cannot read. No session crosses checkpoints, QA rounds, arms or trajectories.
 
+## QA engineer with hidden-test access (protocol 0.7.0)
+
+The QA engineer is the only agent that reads hidden tests. It runs in its own workspace under `qa-slot-K/`, whose persistent parent exists before any developer starts, so it is a protected path for every developer sandbox and every agent-test run. The workspace receives copies of the hidden tests for checkpoints up to the current one only, and is deleted after each call; its transcripts stay under `runs/`. Nothing from it reaches a developer except the validated report text (copy check against the scenarios, test-code vocabulary refused, size bounds).
+
 ## Account pin (added 2026-11-09)
 
 Before every `claude -p` call the harness already checks that the session is a subscription login (`claude auth status --json`: `authMethod` accepted, first-party provider, no API-key source). It now also checks **which** account:

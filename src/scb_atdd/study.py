@@ -100,6 +100,8 @@ def plan(cfg: StudyConfig) -> dict:
         # checkpoint can be delivered again up to qa.max_rounds times.
         deliveries = 1 + (cfg.qa.max_rounds if cfg.qa.enabled else 0)
         with_repairs += deliveries * (calls + (n_cp * cfg.atdd.max_repair_rounds if key.arm == "atdd" else 0))
+        if cfg.qa.enabled and cfg.qa.agent:  # one QA engineer call per rejected delivery that gets a fix round
+            with_repairs += n_cp * cfg.qa.max_rounds
         rows.append({"order": i + 1, **key.as_dict(), "checkpoints": n_cp, "planned_calls": calls,
                      "status": trajectory_status(cfg, key, n_cp)})
     ledger_path = study_dir(cfg) / "ledger.json"
@@ -225,6 +227,12 @@ def study_lock(cfg: StudyConfig):
         path.unlink(missing_ok=True)
 
 
+def qa_workspace(cfg: StudyConfig, slot: int) -> Path:
+    """The QA engineer's workspace for a worker slot. It holds hidden tests during a QA call, so it is
+    never under a developer slot, and its persistent parent is a protected path for every developer."""
+    return cfg.workspaces_dir / cfg.study_id / f"qa-slot-{slot}" / "workspace"
+
+
 def account_pin_path(cfg: StudyConfig) -> Path:
     """Fingerprint of the Claude account, frozen at the study's first call (see check_account_pin)."""
     return study_dir(cfg) / "account.json"
@@ -320,7 +328,8 @@ def upstream_evaluation_bound(cfg: StudyConfig, problem: str, checkpoint: str) -
 
 def run_study(cfg: StudyConfig, *, agent_factory: AgentFactory | None = None,
               evaluator: OfficialEvaluator | None = None, parent_env: Mapping[str, str] | None = None,
-              acceptance_factory: AcceptanceFactory | None = None, workers: int = 1) -> dict:
+              acceptance_factory: AcceptanceFactory | None = None, workers: int = 1,
+              qa_agent_factory: AgentFactory | None = None) -> dict:
     """Run (or resume) every scheduled trajectory. Idempotent.
 
     ``workers`` > 1 runs that many trajectories at once, started in schedule order, each in
@@ -372,12 +381,22 @@ def run_study(cfg: StudyConfig, *, agent_factory: AgentFactory | None = None,
                                 entry=prompts.entry_point(cfg.eval_environment, problem.entry_file),
                                 parent_env=parent_env, acceptance=runner, harness_git_sha=harness_sha,
                                 workspace=workspace, parallel_workers=workers, should_stop=stop.is_set)
+        if cfg.qa.enabled and cfg.qa.agent:  # protocol 0.7.0: the QA engineer, sandboxed in its own slot
+            qa_ws = qa_workspace(cfg, slot)
+            qa_protected = (*default_protected_paths(cfg.project_root, home, cfg.deny_read_extra, env=parent_env),
+                            *other_workspace_paths(cfg, qa_ws))
+            ctx.qa_workspace = qa_ws
+            ctx.qa_agent = (qa_agent_factory(ledger, qa_protected) if qa_agent_factory else
+                            ClaudePrintSubscriptionAgent(cfg, ledger, protected_paths=qa_protected, parent_env=parent_env,
+                                                         account_pin=account_pin_path(cfg)))
         return TrajectoryRunner(ctx).run()
 
     with study_lock(cfg):
         atomic_manifest(cfg)
         for slot in range(1, workers + 1):
             slot_dir(cfg, slot).mkdir(parents=True, exist_ok=True)
+            if cfg.qa.enabled and cfg.qa.agent:  # exists before any agent starts: protected from developers
+                qa_workspace(cfg, slot).parent.mkdir(parents=True, exist_ok=True)
         try:
             if workers == 1:
                 for key in schedule(cfg):

@@ -322,7 +322,7 @@ def collect(study_root: Path, entry_files: dict[str, str] | None = None, force: 
             continue
         inv = json.loads(inv_path.read_text())
         phase, qa_round = phase_of(inv_path)
-        meta = {"problem_id": problem, "arm": arm, "repetition_id": int(rep.split("-")[1]),
+        meta = {"role": "qa" if phase == "qa-agent" else "developer", "problem_id": problem, "arm": arm, "repetition_id": int(rep.split("-")[1]),
                 "checkpoint_index": int(cp_dir.split("-")[1]), "attempt": attempt, "phase": phase,
                 "qa_round": qa_round, "status": inv.get("status"), "invocation": "/".join(rel[:-1]),
                 "invocation_cost_usd": data["exact_totals"].get("cost_usd"),
@@ -370,7 +370,10 @@ def _group(rows, keys, fields=("cost_usd", "output_tokens", "new_input_tokens", 
 
 
 def summary(rows: list[dict], prices) -> dict:
-    """Aggregates for the report: per arm and activity, per arm/phase/activity, per checkpoint index."""
+    """Aggregates for the report: per arm and activity, per arm/phase/activity, per checkpoint index.
+    Developer calls only; the QA engineer's calls (protocol 0.7.0) are totalled apart."""
+    qa_rows = [r for r in rows if r.get("role") == "qa"]
+    rows = [r for r in rows if r.get("role") != "qa"]
     checkpoints = {(r["problem_id"], r["arm"], r["repetition_id"], r["checkpoint_index"]) for r in rows}
     n_cp = defaultdict(int)
     for _p, arm, _r, idx in checkpoints:
@@ -390,6 +393,7 @@ def summary(rows: list[dict], prices) -> dict:
                                 for (a, i, act), v in sorted(by_cp.items())},
         "checkpoints_per_index": {f"{a}|{i}": n for (a, i), n in sorted(n_cp.items())},
         "estimated": "per-activity splits are estimates; per-invocation totals are exact",
+        "qa_agent_by_arm": {a: {f: round(v, 4) for f, v in d.items()} for (a,), d in _group(qa_rows, ("arm",)).items()},
     }
 
 

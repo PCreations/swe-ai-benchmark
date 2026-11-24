@@ -48,7 +48,7 @@ Then pin the CLI version and model in `configs/pilot.yaml` (`claude.cli_version`
 | `uv run scb-atdd eval` | No. Official evaluation of submitted-but-unevaluated snapshots. |
 | `uv run scb-atdd report` | No. Production-only scb-check, problem-paired statistics, `report.md`/CSV/SVG in `runs/<study>/report/`. |
 | `uv run scb-atdd tokens` | No. Where tokens, cost and time go, per activity (Read, Write, Edit, thinking, Bash split into test/run/edit/explore/install...), per phase and per checkpoint: `token_breakdown.csv`, `token_summary.json`, `tokens.md` in `runs/<study>/report/` (also produced by `report`). Per-call totals are exact; the split is an estimate. |
-| `uv run pytest` | No. 345 model-free tests (fake `claude`; integration tests use the **real** official evaluator). |
+| `uv run pytest` | No. 352 model-free tests (fake `claude`; integration tests use the **real** official evaluator). |
 
 The probes run only if every offline check passes. They use a separate ledger (`runs/_probes/ledger.json`, max 5 per day).
 
@@ -59,6 +59,7 @@ configs/pilot.yaml            pilot config (max_total_calls: 0 by default)
 configs/main.yaml             main study: 35 problems, protocol 0.3.0 (max_total_calls: 0 by default)
 configs/qa.yaml               QA study: protocol 0.4.0, hidden tests as QA with fix rounds
 configs/qa-mini.yaml          QA mini study: protocol 0.6.0 (expected/obtained lines in bug reports), 4 problems
+configs/qa-agent-mini.yaml    QA agent mini study: protocol 0.7.0 (LLM QA engineer writes the bug reports), 5 problems
 configs/upstream.lock.yaml    pinned runner/problems commits
 configs/prompts/              preregistered templates + prompts.lock.json
 src/scb_atdd/prompts.py       upstream-faithful spec preparation, rendering, hash lock
@@ -74,6 +75,7 @@ src/scb_atdd/experiments.py   counterbalanced, seeded schedule
 src/scb_atdd/trajectory.py    checkpoint state machine, resume policy, records
 src/scb_atdd/study.py         plan/dry-run, preflight, run/resume (parallel workers), evaluation-only pass
 src/scb_atdd/tokens.py        per-activity token/cost/time breakdown from the stream-json logs
+src/scb_atdd/qa_agent.py      protocol 0.7.0: QA engineer workspace, report validation and rendering
 src/scb_atdd/qa.py            QA verdict and bug report from the official evaluation (protocol 0.4.0)
 src/scb_atdd/cancel.py        cooperative cancellation of running calls across workers
 src/scb_atdd/acceptance.py    ATDD: sandboxed agent-test runs, RED/GREEN verdicts, allowlist revert, anti-weakening

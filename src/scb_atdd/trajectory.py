@@ -232,6 +232,8 @@ class TrajectoryContext:
     workspace: Path | None = None  # default: slot 1
     parallel_workers: int = 1  # recorded per checkpoint
     should_stop: Callable[[], bool] | None = None  # another worker stopped the run
+    qa_agent: AgentBackend | None = None  # protocol 0.7.0: the QA engineer (its own sandbox and workspace)
+    qa_workspace: Path | None = None
 
 
 class TrajectoryRunner:
@@ -344,12 +346,70 @@ class TrajectoryRunner:
             entry["final_qa_round"] = r
             self.state.save()
             return False
-        report = qa_mod.report(rdir / "official-eval", v, name, max_failures=q.max_reported_failures,
-                               message_chars=q.message_chars, diffs=q.report_diffs)
-        atomic_write_text(rdir / "qa-report.txt", report + "\n")
+        if (rdir / "qa-report.txt").exists():  # decided before an interruption: never call QA twice
+            report = (rdir / "qa-report.txt").read_text().rstrip("\n")
+        else:
+            report = self._qa_agent_report(index, name, rdir, v) if q.agent else None
+            if report is None:
+                report = qa_mod.report(rdir / "official-eval", v, name, max_failures=q.max_reported_failures,
+                                       message_chars=q.message_chars, diffs=q.report_diffs)
+            atomic_write_text(rdir / "qa-report.txt", report + "\n")
         entry["qa_round"] = r + 1
         self.state.transition(name, QA_PENDING, qa_round=r + 1, qa_passed=v["passed"], qa_required=v["required"])
         return True
+
+    def _qa_agent_report(self, index: int, name: str, rdir: Path, v: dict) -> str | None:
+        """Protocol 0.7.0: the QA engineer's bug report, validated; None = use the deterministic one.
+
+        A fatal call (quota, auth...) stops the run with the checkpoint still METRICS_RECORDED, so the
+        resume asks QA again. Its invocation lives in ``qa-agent/``, outside every developer cost."""
+        from scb_atdd import qa_agent
+        q = self.cfg.qa
+        info: dict = {"used": "deterministic"}
+        agent, ws = self.ctx.qa_agent, self.ctx.qa_workspace
+        if agent is None or ws is None:
+            info["reason"] = "no QA agent configured"
+            atomic_write_text(rdir / "qa-agent-report.json", json.dumps(info, indent=2, sort_keys=True))
+            return None
+        specs = {}
+        for cp_name in self.checkpoints[: index + 1]:
+            raw = (self.ctx.problem.path / f"{cp_name}.md").read_text()
+            specs[cp_name] = prompts.prepare_spec(raw, self.ctx.entry.entry_file, self.ctx.entry.entry_command)
+        try:
+            scenarios = qa_agent.prepare_workspace(ws, problem_dir=self.ctx.problem.path, checkpoint=name, specs=specs,
+                                                   snapshot=rdir / "snapshot", evaluation_dir=rdir / "official-eval",
+                                                   verdict=v)
+            rendered = prompts.render_qa_agent(
+                self.cfg.prompts_dir, checkpoint=name, passed=v["passed"], required=v["required"],
+                entry_command=self.ctx.entry.entry_command, report_file=qa_agent.REPORT_FILE,
+                max_issues=q.agent_max_issues, issue_chars=q.agent_issue_chars, max_turns=q.agent_max_turns)
+            identity = {**{k: str(x) for k, x in self.ctx.key.as_dict().items()}, "study": self.cfg.study_id,
+                        "checkpoint": name, "qa_round": str(self.state.cp(name).get("qa_round", 0)), "phase": "qa-agent"}
+            try:
+                result = agent.run(rendered.text, ws, rdir / "qa-agent", identity, max_turns=q.agent_max_turns,
+                                   timeout_seconds=q.agent_timeout_seconds)
+            except cp.StopStudy as exc:
+                raise StopRun(f"{self.ctx.key} {name}: QA agent stopped: {exc.result.status}") from exc
+            except BudgetExceeded as exc:
+                raise StopRun(str(exc)) from exc
+            except (AuthError, cp.CliVersionMismatch, ConfigError, IsolationError, FileNotFoundError) as exc:
+                raise StopRun(f"preflight refused (QA agent): {exc}") from exc
+            info.update(status=result.status, prompt_sha256=rendered.prompt_sha256)
+            report_path = ws / qa_agent.REPORT_FILE
+            spec_text = "\n".join(specs.values())
+            issues, dropped = qa_agent.validate(report_path.read_text() if report_path.exists() else "",
+                                                scenarios_text=scenarios, spec_text=spec_text,
+                                                max_issues=q.agent_max_issues, issue_chars=q.agent_issue_chars)
+            info.update(issues=issues, dropped=dropped)
+            if issues:
+                info["used"] = "qa_agent"
+                return qa_agent.render(v, issues)
+            info["reason"] = "no valid issue in the QA agent's report"
+            return None
+        finally:
+            atomic_write_text(rdir / "qa-agent-report.json", json.dumps(info, indent=2, sort_keys=True))
+            if ws.exists():
+                shutil.rmtree(ws, ignore_errors=True)  # hidden material never outlives the call
 
     def _qa_phase(self, index: int, name: str) -> bool:
         """One QA fix round: the agent gets the bug report and the same per-round budget in both arms."""
@@ -712,6 +772,18 @@ class TrajectoryRunner:
                 json.loads((rdir / "implementation" / "invocation.json").read_text()),
                 *(json.loads(p.read_text()) for p in repairs)]
 
+    @staticmethod
+    def _qa_agent_fields(rounds: list[Path]) -> dict:
+        invs = [json.loads((r / "qa-agent" / "invocation.json").read_text()) for r in rounds
+                if (r / "qa-agent" / "invocation.json").exists()]
+        reports = [json.loads((r / "qa-agent-report.json").read_text()) for r in rounds
+                   if (r / "qa-agent-report.json").exists()]
+        cost = [i.get("estimated_api_equivalent_usd") for i in invs]
+        return {"qa_agent_calls": len(invs),
+                "qa_agent_cost_usd": None if any(c is None for c in cost) else round(sum(cost), 6),
+                "qa_agent_reports_used": sum(1 for r in reports if r.get("used") == "qa_agent"),
+                "qa_agent_issues_dropped": sum(len(r.get("dropped") or []) for r in reports)}
+
     def _record(self, index: int, name: str) -> None:
         entry = self.state.cp(name)
         cdir = self.cp_dir(index)
@@ -745,6 +817,8 @@ class TrajectoryRunner:
             "cost_by_round_usd": [sum_of(g, "estimated_api_equivalent_usd") for g in per_round],
             "turns_by_round": [sum_of(g, "num_turns") for g in per_round],
             "final_artifacts_dir": rounds[-1].relative_to(cdir).as_posix(),
+            # Protocol 0.7.0: the QA engineer's calls, never part of the developer's cost fields above.
+            **self._qa_agent_fields(rounds),
         }
         inv_first = per_round[0]
         atdd_fields = {"red_status": None, "green_status": None, "atdd_protocol_violation": None}

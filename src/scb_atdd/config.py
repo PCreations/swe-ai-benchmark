@@ -149,6 +149,13 @@ class Qa:
     # "expected" part of long messages, instead of cutting each message after its first characters
     # (which could hide the expected value entirely). False = the 0.4.0/0.5.0 report.
     report_diffs: bool = False
+    # Protocol 0.7.0: an LLM QA engineer (separate claude -p call, own workspace, reads the hidden tests)
+    # writes the bug report; the verdict stays the deterministic tests'. Its tokens are not a developer cost.
+    agent: bool = False
+    agent_max_turns: int = 30
+    agent_timeout_seconds: float = 1200.0
+    agent_max_issues: int = 8
+    agent_issue_chars: int = 1200
 
 
 # Parent-environment variables that may be TOLERATED under an explicit waiver.
@@ -350,6 +357,9 @@ def validate(cfg: StudyConfig) -> None:
     if not 0 < a.per_test_timeout_seconds < a.test_run_timeout_seconds:
         raise ConfigError("atdd.per_test_timeout_seconds must be > 0 and below atdd.test_run_timeout_seconds")
     q = cfg.qa
+    if q.agent and not (0 < q.agent_max_turns <= cfg.limits.max_turns
+                        and 0 < q.agent_timeout_seconds <= cfg.limits.invocation_timeout_seconds):
+        raise ConfigError("qa.agent_max_turns / agent_timeout_seconds must be > 0 and within limits.*")
     if q.max_rounds < 0 or q.max_reported_failures < 1 or q.message_chars < 40:
         raise ConfigError("qa.max_rounds must be >= 0, qa.max_reported_failures >= 1, qa.message_chars >= 40")
     from scb_atdd.statistics import PRIMARY_CHOICES

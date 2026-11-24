@@ -39,6 +39,7 @@ TEMPLATE_FILES = (
     "qa-fix.md",
     "atdd-qa-test.md",
     "atdd-qa-implement.md",
+    "qa-agent.md",
 )
 LOCK_FILE = "prompts.lock.json"
 
@@ -144,6 +145,15 @@ class CheckpointContext:
 
 def _load(prompts_dir: Path, name: str) -> Template:
     return Template((prompts_dir / name).read_text())
+
+
+def render_qa_agent(prompts_dir: Path, **values) -> RenderedPrompt:
+    """Protocol 0.7.0: the QA engineer's prompt (no developer context; locked like the others)."""
+    problems = verify_lock(prompts_dir)
+    if problems:
+        raise PromptError("prompt templates do not match lock: " + "; ".join(problems))
+    text = _load(prompts_dir, "qa-agent.md").substitute(values)
+    return RenderedPrompt("qa-agent", text, "", _sha(text), _sha(""), protocol_prompt_hash(template_hashes(prompts_dir)))
 
 
 def render_shared(prompts_dir: Path, ctx: CheckpointContext) -> str:

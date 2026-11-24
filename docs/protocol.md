@@ -201,9 +201,19 @@ Closer to a human QA team: when the hidden tests reject a delivery, a QA enginee
 
 - The QA engineer's workspace (`<workspaces_dir>/<study>/qa-slot-K/workspace`, never a developer's) holds the specifications up to this checkpoint, a copy of the delivery, the hidden tests and data up to this checkpoint (nothing later), and the failing scenarios with cleaned messages. It may run the delivered program to reproduce a problem (same sandbox and network rules as a developer). The workspace is deleted after the call.
 - Its report (`qa_report.json`): issues with steps to reproduce, expected behaviour as a requirement (concrete values allowed; where the specification is silent or ambiguous, the behaviour the scenarios require, stated as the team's decision), observed behaviour and the specification passage.
-- The harness validates every issue before the developer sees it: size bound, no test-code vocabulary (`def test_`, `assert`, `pytest`, scenario file names...), no passage of 60+ characters copied from the scenarios unless the specification contains it. Rejected issues are recorded (`qa-agent-report.json`); with no valid issue, or a failed call, the deterministic 0.6.0 report is used. A quota or auth stop during the QA call stops the run; the resume asks QA again.
+- The harness checks every issue before the developer sees it (0.7.0, `qa.agent_filter: reject`; see 0.7.1 for the audit mode): size bound, no test-code vocabulary (`def test_`, `assert`, `pytest`, scenario file names...), no passage of 60+ characters copied from the scenarios unless the specification contains it. Rejected issues are recorded (`qa-agent-report.json`); with no valid issue, or a failed call, the deterministic 0.6.0 report is used. A quota or auth stop during the QA call stops the run; the resume asks QA again.
 - Same QA engineer, prompt and rules for both arms. Its calls count toward the study's call cap (subscription usage) but **not** toward any developer cost: they are recorded as `qa_agent_calls` / `qa_agent_cost_usd` and kept out of the token breakdown's developer activities.
 - Mini study `scb-atdd-qa-agent-01` (`configs/qa-agent-mini.yaml`): the 0.6.0 mini study's 4 problems + eve_jump_planner, 3 repetitions; exploratory primary outcome, fixed before any call: mean QA rounds per checkpoint.
+
+## QA engineer reports in audit mode (protocol 0.7.1, decided 2026-11-24)
+
+In the first trajectories of `scb-atdd-qa-agent-01`, a correct issue was dropped as "copied from the scenarios": to say how to reproduce it, the QA engineer quoted the request payload (JSON data) that the scenario sends. A human QA engineer does exactly that. The check could not tell such a quote from copied test code, and dropping a correct issue makes the report worse, not safer.
+
+- `qa.agent_filter: audit`: no issue is dropped for what it says. The checks of 0.7.0 still run (test-code vocabulary, 60+ characters copied from the scenarios and absent from the specification, size), but a failed check only adds a **flag** to `qa-agent-report.json` (`flagged`: issue number, title, reason, matched term or copied excerpt). An issue longer than `qa.agent_issue_chars` is truncated (fields in order, title first) and flagged instead of dropped.
+- Still dropped: a report that is not JSON or has no `issues` list, an issue without a title, and issues beyond `qa.agent_max_issues`. With no issue left, the deterministic 0.6.0 report is used, as before.
+- Per checkpoint the record adds `qa_agent_issues_flagged`. The flags serve the analysis: how often the QA engineer's wording comes close to the scenarios, and whether flagged reports converge differently. The QA engineer's prompt is unchanged (it never mentioned the filter); it still asks for behaviour, never code.
+- `qa.agent_filter: reject` keeps the 0.7.0 behaviour (the default, so `scb-atdd-qa-agent-01` is reproducible).
+- Study `scb-atdd-qa-agent-02` (`configs/qa-agent-mini.yaml`): same problems, repetitions and primary outcome as `scb-atdd-qa-agent-01`, with `agent_filter: audit`. `scb-atdd-qa-agent-01` was stopped after its first trajectories and is not analysed with it.
 
 ## Still open
 

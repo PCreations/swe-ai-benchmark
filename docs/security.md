@@ -81,7 +81,7 @@ On Linux the official evaluator also copied hidden tests into `/tmp` during eval
 
 ## QA engineer with hidden-test access (protocol 0.7.0)
 
-The QA engineer is the only agent that reads hidden tests. It runs in its own workspace under `qa-slot-K/`, whose persistent parent exists before any developer starts, so it is a protected path for every developer sandbox and every agent-test run. The workspace receives copies of the hidden tests for checkpoints up to the current one only, and is deleted after each call; its transcripts stay under `runs/`. Nothing from it reaches a developer except the validated report text (copy check against the scenarios, test-code vocabulary refused, size bounds).
+The QA engineer is the only agent that reads hidden tests. It runs in its own workspace under `qa-slot-K/`, whose persistent parent exists before any developer starts, so it is a protected path for every developer sandbox and every agent-test run. The workspace receives copies of the hidden tests for checkpoints up to the current one only, and is deleted after each call; its transcripts stay under `runs/`. Nothing from it reaches a developer except its report text, checked against the scenarios (copied passages, test-code vocabulary, size). With `qa.agent_filter: reject` (0.7.0) a failed check drops the issue; with `audit` (0.7.1) the issue is sent and the check is recorded as a flag, so any leak stays measurable afterwards. Either way the developer never gets files, paths or the scenarios themselves: only the issues the QA engineer wrote, bounded in number and size. Its prompt forbids copying the scenarios' code.
 
 ## Account pin (added 2026-11-09)
 

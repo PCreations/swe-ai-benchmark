@@ -1,4 +1,4 @@
-"""Protocol 0.7.0: an LLM QA engineer writes the bug report; the hidden tests still decide.
+"""Protocols 0.7.0/0.7.1: an LLM QA engineer writes the bug report; the hidden tests still decide.
 
 QA's verdict stays deterministic (``scb_atdd.qa.verdict``). When a delivery is rejected, a separate
 ``claude -p`` call plays a human QA engineer. Its workspace (never a developer's) holds:
@@ -8,11 +8,17 @@ QA's verdict stays deterministic (``scb_atdd.qa.verdict``). When a delivery is r
 * ``scenarios/`` the hidden tests and their data for checkpoints up to this one (confidential);
 * ``results.json`` the failing scenarios with cleaned failure messages.
 
-It writes ``qa_report.json``. The harness validates it before the developer sees anything: bounded
-size, no test-code vocabulary, and no passage of 60+ characters copied from the scenarios unless the
-specification contains it too. An issue that fails is dropped; with no valid issue left, or if the
-QA call fails, the deterministic report (``scb_atdd.qa.report``) is used. The QA engineer's tokens
-are recorded apart: they are not part of any developer cost.
+It writes ``qa_report.json``. The harness checks it before the developer sees anything: size, test-code
+vocabulary, and any passage of 60+ characters copied from the scenarios that the specification does not
+contain. ``qa.agent_filter`` decides what a failed check does:
+
+* ``reject`` (0.7.0): the issue is dropped;
+* ``audit`` (0.7.1): nothing is dropped; an oversize issue is truncated, and every check that fails is
+  recorded as a flag in ``qa-agent-report.json`` (with the copied excerpt), for analysis afterwards.
+
+With no issue left (or invalid JSON, or a failed QA call) the deterministic report
+(``scb_atdd.qa.report``) is used. The QA engineer's tokens are recorded apart: they are not part of
+any developer cost.
 """
 
 from __future__ import annotations
@@ -30,6 +36,7 @@ LABELS = {"steps": "Steps", "expected": "Expected", "observed": "Observed", "spe
 FORBIDDEN = re.compile(r"def test_|\bassert\b|pytest|\.evaluation_tests|test_checkpoint_\d|conftest|scenarios/"
                        r"|\bfixture|parametri[sz]e", re.IGNORECASE)
 COPY_WINDOW = 60
+FILTERS = ("reject", "audit")
 _CP = re.compile(r"checkpoint_(\d+)")
 
 
@@ -76,38 +83,76 @@ def prepare_workspace(ws: Path, *, problem_dir: Path, checkpoint: str, specs: di
     return "\n".join(texts)
 
 
-def validate(raw: str, *, scenarios_text: str, spec_text: str, max_issues: int, issue_chars: int) -> tuple[list[dict], list[dict]]:
-    """(kept issues, dropped issues with the reason)."""
+def _truncate(issue: dict, limit: int) -> dict:
+    """Fields in order (the title first), each cut to what is left, so that the fields joined by single
+    spaces (what the length check measures) fit in ``limit`` characters."""
+    out, left = {}, limit - (len(FIELDS) - 1)
+    for k in FIELDS:
+        v = issue[k]
+        if len(v) > left:
+            v = v[: max(0, left - 1)].rstrip() + "…" if left > 0 else ""
+        out[k] = v
+        left -= len(v)
+    return out
+
+
+def _checks(text: str, scen: str, spec: str) -> list[dict]:
+    flags = []
+    if m := FORBIDDEN.search(text):
+        flags.append({"reason": "test-code vocabulary", "match": m.group(0)})
+    flat = _norm(text)
+    copied = next((w for i in range(0, max(0, len(flat) - COPY_WINDOW + 1))
+                   if (w := flat[i:i + COPY_WINDOW]) in scen and w not in spec), None)
+    if copied:
+        flags.append({"reason": "copied from the scenarios", "excerpt": copied})
+    return flags
+
+
+def validate(raw: str, *, scenarios_text: str, spec_text: str, max_issues: int, issue_chars: int,
+             mode: str = "reject") -> tuple[list[dict], list[dict], list[dict]]:
+    """(issues for the developer, dropped issues with the reason, flagged issues with their flags).
+
+    ``reject``: an issue failing a check is dropped. ``audit``: only a malformed issue (or report) is
+    dropped; the others are kept, truncated when too long, and flagged."""
+    if mode not in FILTERS:
+        raise ValueError(f"unknown QA agent filter {mode!r}")
     try:
         data = json.loads(raw)
     except (TypeError, ValueError):
-        return [], [{"reason": "qa_report.json is not valid JSON"}]
+        return [], [{"reason": "qa_report.json is not valid JSON"}], []
     issues = data.get("issues") if isinstance(data, dict) else None
     if not isinstance(issues, list):
-        return [], [{"reason": "qa_report.json has no 'issues' list"}]
+        return [], [{"reason": "qa_report.json has no 'issues' list"}], []
     scen, spec = _norm(scenarios_text), _norm(spec_text)
-    kept, dropped = [], []
+    kept, dropped, flagged = [], [], []
     for item in issues[: max_issues * 2]:
         if not isinstance(item, dict) or not isinstance(item.get("title"), str):
             dropped.append({"reason": "malformed issue"})
             continue
         issue = {k: str(item.get(k) or "").strip() for k in FIELDS}
         text = " ".join(issue.values())
+        if mode == "reject":
+            if len(text) > issue_chars:
+                dropped.append({"title": issue["title"][:120], "reason": f"longer than {issue_chars} characters"})
+                continue
+            flags = _checks(text, scen, spec)
+            if flags:
+                dropped.append({"title": issue["title"][:120], **flags[0]})
+                continue
+            if len(kept) < max_issues:
+                kept.append(issue)
+            continue
+        if len(kept) >= max_issues:
+            dropped.append({"title": issue["title"][:120], "reason": f"more than {max_issues} issues"})
+            continue
+        flags = _checks(text, scen, spec)  # on what the QA engineer wrote, before any truncation
         if len(text) > issue_chars:
-            dropped.append({"title": issue["title"][:120], "reason": f"longer than {issue_chars} characters"})
-            continue
-        if FORBIDDEN.search(text):
-            dropped.append({"title": issue["title"][:120], "reason": "test-code vocabulary"})
-            continue
-        flat = _norm(text)
-        copied = next((flat[i:i + COPY_WINDOW] for i in range(0, max(0, len(flat) - COPY_WINDOW + 1))
-                       if flat[i:i + COPY_WINDOW] in scen and flat[i:i + COPY_WINDOW] not in spec), None)
-        if copied:
-            dropped.append({"title": issue["title"][:120], "reason": "copied from the scenarios", "excerpt": copied})
-            continue
-        if len(kept) < max_issues:
-            kept.append(issue)
-    return kept, dropped
+            issue = _truncate(issue, issue_chars)
+            flags.append({"reason": f"truncated to {issue_chars} characters", "length": len(text)})
+        if flags:
+            flagged.append({"index": len(kept) + 1, "title": issue["title"][:120], "flags": flags})
+        kept.append(issue)
+    return kept, dropped, flagged
 
 
 def render(verdict: dict, issues: list[dict], *, max_names: int = 20) -> str:

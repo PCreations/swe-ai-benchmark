@@ -359,7 +359,7 @@ class TrajectoryRunner:
         return True
 
     def _qa_agent_report(self, index: int, name: str, rdir: Path, v: dict) -> str | None:
-        """Protocol 0.7.0: the QA engineer's bug report, validated; None = use the deterministic one.
+        """Protocol 0.7.0/0.7.1: the QA engineer's bug report, checked (qa.agent_filter); None = use the deterministic one.
 
         A fatal call (quota, auth...) stops the run with the checkpoint still METRICS_RECORDED, so the
         resume asks QA again. Its invocation lives in ``qa-agent/``, outside every developer cost."""
@@ -397,10 +397,11 @@ class TrajectoryRunner:
             info.update(status=result.status, prompt_sha256=rendered.prompt_sha256)
             report_path = ws / qa_agent.REPORT_FILE
             spec_text = "\n".join(specs.values())
-            issues, dropped = qa_agent.validate(report_path.read_text() if report_path.exists() else "",
-                                                scenarios_text=scenarios, spec_text=spec_text,
-                                                max_issues=q.agent_max_issues, issue_chars=q.agent_issue_chars)
-            info.update(issues=issues, dropped=dropped)
+            issues, dropped, flagged = qa_agent.validate(
+                report_path.read_text() if report_path.exists() else "", scenarios_text=scenarios,
+                spec_text=spec_text, max_issues=q.agent_max_issues, issue_chars=q.agent_issue_chars,
+                mode=q.agent_filter)
+            info.update(issues=issues, dropped=dropped, flagged=flagged, filter=q.agent_filter)
             if issues:
                 info["used"] = "qa_agent"
                 return qa_agent.render(v, issues)
@@ -782,7 +783,8 @@ class TrajectoryRunner:
         return {"qa_agent_calls": len(invs),
                 "qa_agent_cost_usd": None if any(c is None for c in cost) else round(sum(cost), 6),
                 "qa_agent_reports_used": sum(1 for r in reports if r.get("used") == "qa_agent"),
-                "qa_agent_issues_dropped": sum(len(r.get("dropped") or []) for r in reports)}
+                "qa_agent_issues_dropped": sum(len(r.get("dropped") or []) for r in reports),
+                "qa_agent_issues_flagged": sum(len(r.get("flagged") or []) for r in reports)}
 
     def _record(self, index: int, name: str) -> None:
         entry = self.state.cp(name)

@@ -156,6 +156,10 @@ class Qa:
     agent_timeout_seconds: float = 1200.0
     agent_max_issues: int = 8
     agent_issue_chars: int = 1200
+    # What the harness does with an issue that fails a leak check (test-code vocabulary, a passage copied
+    # from the scenarios): "reject" drops it (0.7.0); "audit" keeps it and records a flag (0.7.1), and
+    # truncates an oversize issue instead of dropping it.
+    agent_filter: str = "reject"
 
 
 # Parent-environment variables that may be TOLERATED under an explicit waiver.
@@ -360,6 +364,8 @@ def validate(cfg: StudyConfig) -> None:
     if q.agent and not (0 < q.agent_max_turns <= cfg.limits.max_turns
                         and 0 < q.agent_timeout_seconds <= cfg.limits.invocation_timeout_seconds):
         raise ConfigError("qa.agent_max_turns / agent_timeout_seconds must be > 0 and within limits.*")
+    if q.agent_filter not in ("reject", "audit"):
+        raise ConfigError("qa.agent_filter must be 'reject' or 'audit'")
     if q.max_rounds < 0 or q.max_reported_failures < 1 or q.message_chars < 40:
         raise ConfigError("qa.max_rounds must be >= 0, qa.max_reported_failures >= 1, qa.message_chars >= 40")
     from scb_atdd.statistics import PRIMARY_CHOICES

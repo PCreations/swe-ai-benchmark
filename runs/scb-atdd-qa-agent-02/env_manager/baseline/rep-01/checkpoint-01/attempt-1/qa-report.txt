@@ -1,0 +1,25 @@
+QA ran its acceptance scenarios for this checkpoint and those of the earlier checkpoints: 60 of 66 pass, 6 fail.
+
+QA's report:
+1. Absolute non-wildcard action source: error message does not say 'module-relative' (validate and plan)
+   Steps: Create <dir>/core/module.yaml with version "1", schema "module", actions: [{type: copy, source: /etc/passwd, destination: /tmp/passwd}] (the same happens with type run and no destination). Run `python rig.py validate <dir>` and `python rig.py plan <dir>`.
+   Expected: The file is invalid (validate exits 1; plan exits 1 with validation_failed on STDERR, with the validate envelope as details and nothing on STDOUT). The error for that file must name the field and use the spec's wording 'module-relative', e.g. "actions[0].source: must be module-relative (must not start with '/')".
+   Observed: The file is rejected, but the message reads "actions[0].source: must be relative to the module directory". It never contains the word 'module-relative', so the error does not meet the required wording. This happens with both validate and plan.
+   Specification: non-wildcard `source` must be module-relative and not start with `/`.
+2. Non-wildcard destination ending in '/' gets the source filename appended
+   Steps: Create <dir>/shell/config.yaml (version "1", schema "module") with actions: [{type: copy, source: bashrc, destination: "~/cfg/"}] and the file <dir>/shell/bashrc. Run `HOME=<home> python rig.py plan <dir>`.
+   Expected: For a non-wildcard source, the destination is the literal resolved path. Only wildcard actions append the filename. The emitted destination must be "<home>/cfg": '~' is expanded, the path is absolute and the trailing slash is dropped. Nothing is appended.
+   Observed: The emitted destination is "<home>/cfg/bashrc". The source filename is appended as if this were a wildcard expansion.
+   Specification: Each destination becomes `<destination><filename>` (Wildcard source section only); "all emitted paths are absolute"
+3. Unsupported os.name / os.package_manager errors do not list the allowed values
+   Steps: Run `python rig.py validate <dir>` on <dir>/git/config.yaml containing {version: "1", schema: module, os: {name: windows}}. Then repeat with os: {name: linux, package_manager: pacman}.
+   Expected: validate exits 1, and git/config.yaml is invalid with an error that names the field and lists the accepted values. Examples: "os.name: unsupported os 'windows' (expected 'macos' or 'linux')" and "os.package_manager: unsupported package manager 'pacman' (expected 'brew', 'apt' or 'yum')". The team requires all allowed values to appear in the message.
+   Observed: The messages are "os.name: unsupported os 'windows'" and "os.package_manager: unsupported package manager 'pacman'". Neither lists the allowed values.
+   Specification: `os.name` required and must be `"macos"` or `"linux"`; `os.package_manager` required and must be `"brew"`, `"apt"`, or `"yum"`.
+4. Empty action source: error message does not say 'non-empty'
+   Steps: Run `python rig.py validate <dir>` on <dir>/git/config.yaml containing {version: "1", schema: module, actions: [{type: run, source: ""}]}.
+   Expected: validate exits 1 with the error "actions[0].source: must be a non-empty string". This matches the wording already used for empty os.packages/os.applications items, and the message must contain 'non-empty'.
+   Observed: The error reads "actions[0].source: must not be empty".
+   Specification: each action requires `type` (`"link"`, `"copy"`, `"run"`) and non-empty string `source`.
+
+Failing scenarios (6): plan non wildcard trailing slash preserves destination literal; plan rejects absolute action source; validate rejects invalid fields [action-source-empty]; validate rejects invalid fields [action-source-relative]; validate rejects invalid fields [os-name-invalid]; validate rejects invalid fields [package-manager-invalid]

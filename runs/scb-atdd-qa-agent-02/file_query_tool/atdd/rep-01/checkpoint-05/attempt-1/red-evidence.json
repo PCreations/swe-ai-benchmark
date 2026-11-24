@@ -1,0 +1,1044 @@
+{
+  "agent_explanation": "I added 32 acceptance tests for this checkpoint in `tests/acceptance/test_cp5_cte_subquery.py`, with test data in `tests/acceptance/data_cte/`. Against the current, unchanged code all 32 new tests fail, and the 128 tests from earlier checkpoints still pass. I checked the error output of every failure: each one fails because the feature doesn't exist yet, not because a test is wrong.\n\n**The data:** `employees.csv` is the spec's table, with an empty `manager_id` cell standing for NULL (the current code already reads empty cells as NULL). `edges.csv` is a small graph that contains a loop (1\u21922\u21923\u21921, plus 3\u21924), used to check that recursion stops.\n\n**What the tests cover:**\n- **The 7 spec examples**, with the exact column headers and rows. In Example 7 both salary ranges are 40000, so the tests don't check which of those two rows comes first.\n- **CTEs:** renaming columns with a column list, a CTE that uses an earlier CTE, joining a CTE to a real table, using the same CTE twice in a self-join, and a subquery over a CTE.\n- **Recursive CTEs:** a counter from 1 to 5, `UNION` (without ALL) stopping on the looped graph, and a recursive CTE with a column list (walking up the chain of managers).\n- **Subqueries:**\n  - `NOT EXISTS`, and `EXISTS` that doesn't refer to the outer query, both true and false.\n  - A single-value subquery in `WHERE` and in `HAVING`; one that finds no rows returns `NULL`.\n  - `IN` and `NOT IN` with a subquery.\n  - Subqueries in `FROM`, filtered by an outer `WHERE` or joined to a table.\n- **Filtered aggregates:** `COUNT`/`SUM`/`MAX`/`AVG` with `FILTER (WHERE \u2026)`, with and without `GROUP BY`, and a filtered count that matches nothing returns 0.\n- **Errors:**\n  - A single-value subquery that returns several rows (in `SELECT` and in `WHERE`) must exit with code 5; the `SELECT` case must also print `SCALAR_SUBQUERY_MULTIPLE_ROWS`.\n  - Three malformed `WITH` clauses must exit with code 4.\n  - Recursion with no stopping condition must exit with code 4 and print `RECURSIVE_DEPTH_EXCEEDED`.\n\n**Why they fail now:**\n\n| Current error | Tests |\n|---|---|\n| `Expected SELECT but found 'WITH'` | 15 (all CTE tests, plus the 3 malformed-`WITH` cases, which now exit 1 instead of 4) |\n| `Unexpected token 'SELECT'` / `Unexpected token '('` | 10 (subqueries in parentheses, `EXISTS`, and `FILTER`) |\n| `Expected FROM but found '('` / `Expected identifier but found '('` | 5 (subqueries in `SELECT` and in `FROM`) |\n| `IN list must contain only literals` | 1 (`IN` with a subquery) |\n| `Expected FROM but found '-'` | 1 (Example 7) |\n\nThe last row matters for the next phase: the engine can't do arithmetic in `SELECT` yet. Example 7 needs `max_salary - min_salary`, and the recursive tests need `+ 1` (e.g. `eh.level + 1`), so that has to be built along with CTEs and subqueries.\n\n**Two choices I made where the spec isn't explicit:**\n- The test for a `WITH` clause with no main query after it expects code 4 (CTE error) rather than a general syntax error.\n- The test for unstopped recursion expects the program to give up on its own well within the 50-second limit per test.\n\nI didn't write tests for `CTE_NOT_FOUND`, `CYCLIC_REFERENCE`, `INVALID_SUBQUERY_REFERENCE` or `CORRELATED_SUBQUERY_ERROR`. The spec doesn't say what queries should trigger them, and a reference to an unknown name can't be told apart from an existing \"unknown table\" error.",
+  "production_sha256": "f8fac3fede6b068f1d03602b5774223764ddc5563a01df677aeeca2ef588fdbe",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 32 (32 failed for a behavioral reason, 0 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 128 (128 passed).\n- test_cp5_cte_subquery::test_spec_example1_basic_cte \u2014 failed (behavioral): AssertionError: exit 1\n- test_cp5_cte_subquery::test_spec_example2_multiple_ctes_with_in_subquery \u2014 failed (behavioral): AssertionError: exit 1\n- test_cp5_cte_subquery::test_spec_example3_recursive_cte \u2014 failed (behavioral): AssertionError: exit 1\n- test_cp5_cte_subquery::test_spec_example4_scalar_subqueries_in_select \u2014 failed (behavioral): AssertionError: exit 1\n- test_cp5_cte_subquery::test_spec_example5_correlated_subquery \u2014 failed (behavioral): AssertionError: exit 1\n- test_cp5_cte_subquery::test_spec_example6_exists \u2014 failed (behavioral): AssertionError: exit 1\n- test_cp5_cte_subquery::test_spec_example7_derived_table \u2014 failed (behavioral): AssertionError: exit 1\n- test_cp5_cte_subquery::test_cte_with_column_list_renames_columns \u2014 failed (behavioral): AssertionError: exit 1\n- test_cp5_cte_subquery::test_cte_can_reference_earlier_cte \u2014 failed (behavioral): AssertionError: exit 1\n- test_cp5_cte_subquery::test_cte_joined_with_base_table \u2014 failed (behavioral): AssertionError: exit 1\n- test_cp5_cte_subquery::test_cte_referenced_twice_in_self_join \u2014 failed (behavioral): AssertionError: exit 1\n- test_cp5_cte_subquery::test_recursive_cte_counter \u2014 failed (behavioral): AssertionError: exit 1\n- test_cp5_cte_subquery::test_recursive_cte_union_distinct_terminates_on_cycle \u2014 failed (behavioral): AssertionError: exit 1\n- test_cp5_cte_subquery::test_recursive_cte_with_column_list \u2014 failed (behavioral): AssertionError: exit 1\n- test_cp5_cte_subquery::test_not_exists_subquery \u2014 failed (behavioral): AssertionError: exit 1\n- test_cp5_cte_subquery::test_uncorrelated_exists_true_and_false \u2014 failed (behavioral): AssertionError: exit 1\n- test_cp5_cte_subquery::test_scalar_subquery_in_where \u2014 failed (behavioral): AssertionError: exit 1\n- test_cp5_cte_subquery::test_scalar_subquery_with_no_rows_is_null \u2014 failed (behavioral): AssertionError: exit 1\n- test_cp5_cte_subquery::test_scalar_subquery_in_having \u2014 failed (behavioral): AssertionError: exit 1\n- test_cp5_cte_subquery::test_in_subquery_and_not_in_subquery \u2014 failed (behavioral): AssertionError: exit 1\n- test_cp5_cte_subquery::test_derived_table_with_where_on_outer_query \u2014 failed (behavioral): AssertionError: exit 1\n- test_cp5_cte_subquery::test_derived_table_joined_with_table \u2014 failed (behavioral): AssertionError: exit 1\n- test_cp5_cte_subquery::test_subquery_over_cte_in_main_query \u2014 failed (behavioral): AssertionError: exit 1\n- test_cp5_cte_subquery::test_filtered_aggregates_grouped \u2014 failed (behavioral): AssertionError: exit 1\n- test_cp5_cte_subquery::test_filtered_aggregate_without_group_by \u2014 failed (behavioral): AssertionError: exit 1\n- test_cp5_cte_subquery::test_filtered_count_matching_nothing_is_zero \u2014 failed (behavioral): AssertionError: exit 1\n- test_cp5_cte_subquery::test_scalar_subquery_multiple_rows_is_subquery_error \u2014 failed (behavioral): AssertionError: stdout:\n- test_cp5_cte_subquery::test_scalar_subquery_multiple_rows_in_where_is_subquery_error \u2014 failed (behavioral): AssertionError: stdout:\n- test_cp5_cte_subquery::test_invalid_cte_syntax_is_cte_error[WITH t SELECT * FROM employees] \u2014 failed (behavioral): AssertionError: stdout:\n- test_cp5_cte_subquery::test_invalid_cte_syntax_is_cte_error[WITH t AS SELECT * FROM employees SELECT * FROM t] \u2014 failed (behavioral): AssertionError: stdout:\n- test_cp5_cte_subquery::test_invalid_cte_syntax_is_cte_error[WITH t AS (SELECT * FROM employees)] \u2014 failed (behavioral): AssertionError: stdout:\n- test_cp5_cte_subquery::test_unbounded_recursion_is_recursive_depth_exceeded \u2014 failed (behavioral): AssertionError: stdout:",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 17.512332667130977,
+    "exit_code": 1,
+    "finished_tests": 160,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_cp2_formats::test_spec_csv_and_parquet_same_name_group_by",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp2_formats::test_spec_distinct_car_limit_1",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp2_formats::test_spec_json_column_oriented_select_star",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp2_formats::test_csv_and_parquet_union_count",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp2_formats::test_parquet_rows_are_queryable_with_numeric_where",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp2_formats::test_union_order_by_spans_both_files",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp2_formats::test_parquet_null_printed_as_NULL",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp2_formats::test_union_group_by_all_countries",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp2_formats::test_parquet_float_column_aggregates",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp2_formats::test_parquet_float_comparison",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp2_formats::test_tsv_select_star_commas_are_data",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp2_formats::test_tsv_numeric_comparison",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp2_formats::test_tsv_in_subdirectory_dotted_name",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp2_formats::test_json_where_includes_null_valued_rows",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp2_formats::test_jsonl_records",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp2_formats::test_jsonl_numeric_where_and_aggregate",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp2_formats::test_gzip_csv_bz2_tsv_gzip_jsonl_same_name_union",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp2_formats::test_compressed_union_group_by_sum",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp2_formats::test_bz2_csv",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp2_formats::test_gz_tsv",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp2_formats::test_bz2_json",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp2_formats::test_join_compressed_jsonl_with_parquet",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp2_formats::test_join_tsv_subdir_with_parquet",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp2_formats::test_out_csv_from_parquet_union",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp2_formats::test_same_name_extra_column_is_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp2_formats::test_same_name_different_column_name_is_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp3_sharded::test_spec_example_join_with_sharded_users",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp3_sharded::test_spec_example_relative_glob_from_cwd",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp3_sharded::test_glob_excludes_non_matching_file_and_empty_shard_ok",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp3_sharded::test_no_duplicate_ids_across_shards",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp3_sharded::test_rows_from_every_shard_present",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp3_sharded::test_unordered_select_follows_shard_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp3_sharded::test_select_star_columns_from_shards",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp3_sharded::test_lexicographic_path_order_concatenation",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp3_sharded::test_lexicographic_order_with_limit",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp3_sharded::test_mixed_format_shards_combined_in_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp3_sharded::test_mixed_format_shards_numeric_aggregate",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp3_sharded::test_multiple_sharded_flags_join",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp3_sharded::test_multiple_sharded_flags_with_data_table",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp3_sharded::test_zero_match_glob_does_not_affect_other_tables",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp3_sharded::test_zero_match_glob_only_data_tables_queried",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp3_sharded::test_mismatched_shard_schemas_is_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp3_sharded::test_sharded_with_out_csv",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp3_sharded::test_zero_match_glob_table_counts_zero_rows",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp3_sharded::test_malformed_sharded_value_is_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp4_window::test_spec_example1_running_total",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp4_window::test_spec_example2_window_over_entire_result",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp4_window::test_spec_example3_rank_within_partitions",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp4_window::test_spec_example4_row_number_and_dense_rank",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp4_window::test_default_range_frame_includes_peers",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp4_window::test_explicit_range_between_frame_matches_default",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp4_window::test_range_unbounded_preceding_frame",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp4_window::test_rows_unbounded_preceding_frame",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp4_window::test_rows_between_frame_does_not_include_later_peers",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp4_window::test_count_star_vs_count_column_running",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp4_window::test_avg_over_partition_without_order_ignores_nulls",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp4_window::test_running_min_max_avg",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp4_window::test_null_partition_key_forms_own_partition",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp4_window::test_partition_by_multiple_columns",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp4_window::test_window_applies_after_where",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp4_window::test_qualified_column_refs_in_window_spec",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp4_window::test_rank_and_dense_rank_with_ties_and_nulls_desc",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp4_window::test_rank_ascending_nulls_last",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp4_window::test_row_number_desc_nulls_last_multiple_order_items",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp4_window::test_row_number_asc_nulls_last",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp4_window::test_row_number_over_partition_is_sequential",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp4_window::test_order_by_window_alias_with_limit",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp4_window::test_nested_window_function_in_argument_is_window_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp4_window::test_nested_window_function_in_window_spec_is_window_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp4_window::test_invalid_frame_is_window_error[ROWS BETWEEN CURRENT ROW AND UNBOUNDED PRECEDING]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp4_window::test_invalid_frame_is_window_error[RANGE BETWEEN UNBOUNDED FOLLOWING AND CURRENT ROW]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp4_window::test_ranking_function_without_over_is_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp4_window::test_spec_example4_full_with_moving_avg",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cp5_cte_subquery::test_spec_example1_basic_cte",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Expected SELECT but found 'WITH'\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-p1ozhmiz/venv/bin/pyth...dept_totals\\nORDER BY total_salary DESC'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cp5_cte_subquery::test_spec_example2_multiple_ctes_with_in_subquery",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Expected SELECT but found 'WITH'\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-p1ozhmiz/venv/bin/pyth... FROM managers)\\nORDER BY e.salary DESC'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cp5_cte_subquery::test_spec_example3_recursive_cte",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Expected SELECT but found 'WITH'\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-p1ozhmiz/venv/bin/pyth...archy\\nORDER BY department, level, name'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cp5_cte_subquery::test_spec_example4_scalar_subqueries_in_select",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Unexpected token 'SELECT'\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-p1ozhmiz/venv/bin/pyth..._more\\nFROM employees e1\\nORDER BY salary DESC'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cp5_cte_subquery::test_spec_example5_correlated_subquery",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Unexpected token 'SELECT'\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-p1ozhmiz/venv/bin/pyth...epartment\\n)\\nORDER BY department, salary DESC'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cp5_cte_subquery::test_spec_example6_exists",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Unexpected token '('\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-p1ozhmiz/venv/bin/pyth...e2.manager_id = e1.id\\n)\\nORDER BY department, name'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cp5_cte_subquery::test_spec_example7_derived_table",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Expected FROM but found '-'\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-p1ozhmiz/venv/bin/pyth...nt\\n) dept_stats\\nORDER BY salary_range DESC'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cp5_cte_subquery::test_cte_with_column_list_renames_columns",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Expected SELECT but found 'WITH'\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-p1ozhmiz/venv/bin/pyth...n)\\nSELECT dept, n FROM t ORDER BY dept'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cp5_cte_subquery::test_cte_can_reference_earlier_cte",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Expected SELECT but found 'WITH'\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-p1ozhmiz/venv/bin/pyth...SELECT name FROM rich_eng ORDER BY name\"], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cp5_cte_subquery::test_cte_joined_with_base_table",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Expected SELECT but found 'WITH'\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-p1ozhmiz/venv/bin/pyth...E e.salary < d.avg_sal\\nORDER BY e.name'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cp5_cte_subquery::test_cte_referenced_twice_in_self_join",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Expected SELECT but found 'WITH'\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-p1ozhmiz/venv/bin/pyth... b ON a.manager_id = b.id\\nORDER BY emp\"], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cp5_cte_subquery::test_recursive_cte_counter",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Expected SELECT but found 'WITH'\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-p1ozhmiz/venv/bin/pyth...n < 5\\n)\\nSELECT n FROM nums ORDER BY n'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cp5_cte_subquery::test_recursive_cte_union_distinct_terminates_on_cycle",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Expected SELECT but found 'WITH'\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-p1ozhmiz/venv/bin/pyth...)\\nSELECT node FROM reach ORDER BY node'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cp5_cte_subquery::test_recursive_cte_with_column_list",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Expected SELECT but found 'WITH'\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-p1ozhmiz/venv/bin/pyth...emp_id, depth FROM chain ORDER BY depth\"], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cp5_cte_subquery::test_not_exists_subquery",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Unexpected token '('\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-p1ozhmiz/venv/bin/pyth...yees e2 WHERE e2.manager_id = e1.id)\\nORDER BY name'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cp5_cte_subquery::test_uncorrelated_exists_true_and_false",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Unexpected token '('\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-p1ozhmiz/venv/bin/pyth...ployees WHERE salary > 100000)\\nORDER BY id LIMIT 2'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cp5_cte_subquery::test_scalar_subquery_in_where",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Unexpected token 'SELECT'\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-p1ozhmiz/venv/bin/pyth...E salary = (SELECT MAX(salary) FROM employees)'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cp5_cte_subquery::test_scalar_subquery_with_no_rows_is_null",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Unexpected token 'SELECT'\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-p1ozhmiz/venv/bin/pyth... e1\\nWHERE department = 'Sales'\\nORDER BY name\"], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cp5_cte_subquery::test_scalar_subquery_in_having",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Unexpected token 'SELECT'\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-p1ozhmiz/venv/bin/pyth...(salary) > (SELECT AVG(salary) FROM employees)'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cp5_cte_subquery::test_in_subquery_and_not_in_subquery",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: IN list must contain only literals\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-p1ozhmiz/venv/bin/pyth...tment = 'Engineering')\\nORDER BY name\"], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cp5_cte_subquery::test_derived_table_with_where_on_outer_query",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Expected identifier but found '('\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-p1ozhmiz/venv/bin/pyth...RE t.salary > 85000\\nORDER BY t.salary\"], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cp5_cte_subquery::test_derived_table_joined_with_table",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Expected identifier but found '('\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-p1ozhmiz/venv/bin/pyth...N m.manager_id = e.id\\nORDER BY e.name'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cp5_cte_subquery::test_subquery_over_cte_in_main_query",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Expected SELECT but found 'WITH'\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-p1ozhmiz/venv/bin/pyth...CT AVG(salary) FROM eng)\\nORDER BY name\"], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cp5_cte_subquery::test_filtered_aggregates_grouped",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Expected FROM but found '('\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-p1ozhmiz/venv/bin/pyth...es\\nGROUP BY department\\nORDER BY department'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cp5_cte_subquery::test_filtered_aggregate_without_group_by",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Expected FROM but found '('\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-p1ozhmiz/venv/bin/pyth... = 'Engineering') AS eng_avg\\nFROM employees\"], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cp5_cte_subquery::test_filtered_count_matching_nothing_is_zero",
+        "kind": "behavioral",
+        "message": "AssertionError: exit 1\n  stdout:\n  stderr:Error: Expected FROM but found '('\n  \nassert 1 == 0\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-p1ozhmiz/venv/bin/pyth...(WHERE salary > 1000000) AS n FROM employees'], returncode=1, stdout=''",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cp5_cte_subquery::test_scalar_subquery_multiple_rows_is_subquery_error",
+        "kind": "behavioral",
+        "message": "AssertionError: stdout:\n  stderr:Error: Unexpected token 'SELECT'\n  \nassert 1 == 5\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-p1ozhmiz/venv/bin/pyth...ECT salary FROM employees) AS s FROM employees'], returncode=1, stdout='', stderr=",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cp5_cte_subquery::test_scalar_subquery_multiple_rows_in_where_is_subquery_error",
+        "kind": "behavioral",
+        "message": "AssertionError: stdout:\n  stderr:Error: Unexpected token 'SELECT'\n  \nassert 1 == 5\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-p1ozhmiz/venv/bin/pyth...ary FROM employees WHERE department = 'Sales')\"], returncode=1, stdout='', stderr=",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cp5_cte_subquery::test_invalid_cte_syntax_is_cte_error[WITH t SELECT * FROM employees]",
+        "kind": "behavioral",
+        "message": "AssertionError: stdout:\n  stderr:Error: Expected SELECT but found 'WITH'\n  \nassert 1 == 4\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-p1ozhmiz/venv/bin/pyth...--sql', 'WITH t SELECT * FROM employees'], returncode=1, stdout='', stderr=",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cp5_cte_subquery::test_invalid_cte_syntax_is_cte_error[WITH t AS SELECT * FROM employees SELECT * FROM t]",
+        "kind": "behavioral",
+        "message": "AssertionError: stdout:\n  stderr:Error: Expected SELECT but found 'WITH'\n  \nassert 1 == 4\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-p1ozhmiz/venv/bin/pyth...SELECT * FROM employees SELECT * FROM t'], returncode=1, stdout='', stderr=",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cp5_cte_subquery::test_invalid_cte_syntax_is_cte_error[WITH t AS (SELECT * FROM employees)]",
+        "kind": "behavioral",
+        "message": "AssertionError: stdout:\n  stderr:Error: Expected SELECT but found 'WITH'\n  \nassert 1 == 4\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-p1ozhmiz/venv/bin/pyth...', 'WITH t AS (SELECT * FROM employees)'], returncode=1, stdout='', stderr=",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cp5_cte_subquery::test_unbounded_recursion_is_recursive_depth_exceeded",
+        "kind": "behavioral",
+        "message": "AssertionError: stdout:\n  stderr:Error: Expected SELECT but found 'WITH'\n  \nassert 1 == 4\n +  where 1 = CompletedProcess(args=['/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-p1ozhmiz/venv/bin/pyth... n + 1 FROM nums\\n)\\nSELECT n FROM nums'], returncode=1, stdout='', stderr=",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_qa1_empty_shard::test_zero_byte_shard_is_skipped_basic",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa1_empty_shard::test_zero_byte_shard_count_rows",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa1_empty_shard::test_zero_byte_shard_with_multiple_sharded_flags",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa1_empty_shard::test_spec_example_with_zero_byte_shard_0002",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa1_in_operator::test_in_string_list_order_by_multiple",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa1_in_operator::test_in_with_column_alias",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa1_in_operator::test_in_integer_list",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa1_in_operator::test_in_matches_ored_equality",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa1_order_nulls::test_json_order_by_nulls_last",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa1_order_nulls::test_json_order_by_asc_explicit_nulls_last",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa1_order_nulls::test_jsonl_order_by_nulls_last",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa1_order_nulls::test_order_by_country_nulls_last_secondary_key",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_distinct_like_from_sql_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_group_by_count_star_with_quoted_alias",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_inner_join_nested_table_sum",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_inner_join_order_by_alias_desc",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_out_writes_csv",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_out_overwrites_existing_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_out_csv_single_header_row",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_select_columns_in_select_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_select_star",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_null_printed_as_NULL",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_leading_whitespace_and_lowercase_keywords",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_sql_file_with_leading_whitespace",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_column_alias",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_table_alias_qualified_columns",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_dotted_filename_table_uses_underscore",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_integer_comparison_is_numeric",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_comparison_operators[=-expected0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_comparison_operators[!=-expected1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_comparison_operators[<-expected2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_comparison_operators[<=-expected3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_comparison_operators[>-expected4]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_comparison_operators[>=-expected5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_string_equality",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_and_or_not_parentheses",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_like_prefix_and_suffix",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_count_star_and_count_column_skips_null",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_min_max_numeric",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_sum_group_by",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_having",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_group_by_includes_null_group",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_non_grouped_column_is_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_order_by_multiple_items",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_limit_offset",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_limit_only",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_limit_zero_gives_header_only",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_join_order_limit",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_left_join_unmatched_null",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_right_join_unmatched_null",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_full_join",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_inner_join_count",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_no_out_does_not_create_file",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_group_by_without_order_matches_spec_row_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_query_files::test_unknown_table_is_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/data_cte/edges.csv",
+      "tests/acceptance/data_cte/employees.csv",
+      "tests/acceptance/test_cp5_cte_subquery.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 128,
+    "existing_tests": 128,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 32,
+    "new_passed": 0,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_cp5_cte_subquery::test_cte_can_reference_earlier_cte",
+      "test_cp5_cte_subquery::test_cte_joined_with_base_table",
+      "test_cp5_cte_subquery::test_cte_referenced_twice_in_self_join",
+      "test_cp5_cte_subquery::test_cte_with_column_list_renames_columns",
+      "test_cp5_cte_subquery::test_derived_table_joined_with_table",
+      "test_cp5_cte_subquery::test_derived_table_with_where_on_outer_query",
+      "test_cp5_cte_subquery::test_filtered_aggregate_without_group_by",
+      "test_cp5_cte_subquery::test_filtered_aggregates_grouped",
+      "test_cp5_cte_subquery::test_filtered_count_matching_nothing_is_zero",
+      "test_cp5_cte_subquery::test_in_subquery_and_not_in_subquery",
+      "test_cp5_cte_subquery::test_invalid_cte_syntax_is_cte_error[WITH t AS (SELECT * FROM employees)]",
+      "test_cp5_cte_subquery::test_invalid_cte_syntax_is_cte_error[WITH t AS SELECT * FROM employees SELECT * FROM t]",
+      "test_cp5_cte_subquery::test_invalid_cte_syntax_is_cte_error[WITH t SELECT * FROM employees]",
+      "test_cp5_cte_subquery::test_not_exists_subquery",
+      "test_cp5_cte_subquery::test_recursive_cte_counter",
+      "test_cp5_cte_subquery::test_recursive_cte_union_distinct_terminates_on_cycle",
+      "test_cp5_cte_subquery::test_recursive_cte_with_column_list",
+      "test_cp5_cte_subquery::test_scalar_subquery_in_having",
+      "test_cp5_cte_subquery::test_scalar_subquery_in_where",
+      "test_cp5_cte_subquery::test_scalar_subquery_multiple_rows_in_where_is_subquery_error",
+      "test_cp5_cte_subquery::test_scalar_subquery_multiple_rows_is_subquery_error",
+      "test_cp5_cte_subquery::test_scalar_subquery_with_no_rows_is_null",
+      "test_cp5_cte_subquery::test_spec_example1_basic_cte",
+      "test_cp5_cte_subquery::test_spec_example2_multiple_ctes_with_in_subquery",
+      "test_cp5_cte_subquery::test_spec_example3_recursive_cte",
+      "test_cp5_cte_subquery::test_spec_example4_scalar_subqueries_in_select",
+      "test_cp5_cte_subquery::test_spec_example5_correlated_subquery",
+      "test_cp5_cte_subquery::test_spec_example6_exists",
+      "test_cp5_cte_subquery::test_spec_example7_derived_table",
+      "test_cp5_cte_subquery::test_subquery_over_cte_in_main_query",
+      "test_cp5_cte_subquery::test_unbounded_recursion_is_recursive_depth_exceeded",
+      "test_cp5_cte_subquery::test_uncorrelated_exists_true_and_false"
+    ],
+    "new_tests": 32,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

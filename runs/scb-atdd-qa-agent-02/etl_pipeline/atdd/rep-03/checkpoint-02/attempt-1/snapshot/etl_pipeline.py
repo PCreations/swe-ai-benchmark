@@ -1,0 +1,636 @@
+#!/usr/bin/env python3
+"""ETL pipeline tool.
+
+Reads a request from STDIN, validates and normalizes the pipeline and, with
+``--execute``, runs it over the in-memory dataset.
+"""
+import json
+import math
+import re
+import sys
+
+SUPPORTED_OPS = ("select", "filter", "map", "rename", "limit")
+
+
+class ETLError(Exception):
+    def __init__(self, code, message, path):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.path = path
+
+
+def schema_error(message, path):
+    return ETLError("SCHEMA_VALIDATION_FAILED", message, path)
+
+
+# ---------------------------------------------------------------- expressions
+
+_TOKEN_RE = re.compile(
+    r"""
+    (?P<ws>\s+)
+  | (?P<num>\d+(?:\.\d*)?(?:[eE][+-]?\d+)?|\.\d+(?:[eE][+-]?\d+)?)
+  | (?P<str>"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')
+  | (?P<ident>[A-Za-z_][A-Za-z0-9_]*)
+  | (?P<op>[*/+\-=!<>&|^%~?:@$#]+)
+  | (?P<lparen>\()
+  | (?P<rparen>\))
+    """,
+    re.VERBOSE,
+)
+
+_BINARY_OPS = {"*", "/", "+", "-", "==", "!=", "<", "<=", ">", ">=", "&&", "||"}
+_UNARY_OPS = {"-", "+", "!"}
+_KNOWN_OPS = _BINARY_OPS | _UNARY_OPS
+_WORD_OPS = {"and": "&&", "or": "||", "not": "not"}
+_LITERALS = {"true": True, "false": False, "null": None}
+_COMPARISON = {">", ">=", "<", "<=", "==", "!="}
+
+
+class _ExprSyntaxError(Exception):
+    pass
+
+
+class _UnsupportedOperator(Exception):
+    def __init__(self, op):
+        super().__init__(op)
+        self.op = op
+
+
+def _split_op_run(run):
+    """Split a run of operator characters into known operators.
+
+    A run is accepted if it is a single known operator, or a known operator
+    followed only by unary operators (e.g. ``>=-`` or ``!!``)."""
+    if run in _KNOWN_OPS:
+        return [run]
+    for size in (2, 1):
+        head, rest = run[:size], run[size:]
+        if head in _KNOWN_OPS and rest and all(c in _UNARY_OPS for c in rest):
+            return [head] + list(rest)
+    raise _UnsupportedOperator(run)
+
+
+def _unescape(body):
+    out = []
+    i = 0
+    escapes = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", '"': '"', "'": "'", "/": "/"}
+    while i < len(body):
+        c = body[i]
+        if c == "\\" and i + 1 < len(body):
+            out.append(escapes.get(body[i + 1], body[i + 1]))
+            i += 2
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def _tokenize(text):
+    tokens = []
+    pos = 0
+    while pos < len(text):
+        m = _TOKEN_RE.match(text, pos)
+        if not m:
+            raise _ExprSyntaxError(f"unexpected character {text[pos]!r} at position {pos}")
+        kind = m.lastgroup
+        value = m.group()
+        pos = m.end()
+        if kind == "ws":
+            continue
+        if kind == "op":
+            for op in _split_op_run(value):
+                tokens.append(("op", op))
+            continue
+        if kind == "ident":
+            if value in _WORD_OPS:
+                tokens.append(("op", _WORD_OPS[value]))
+                continue
+            if value in _LITERALS:
+                tokens.append(("lit", _LITERALS[value]))
+                continue
+        if kind == "num":
+            num = float(value) if any(c in value for c in ".eE") else int(value)
+            tokens.append(("lit", num))
+            continue
+        if kind == "str":
+            tokens.append(("lit", _unescape(value[1:-1])))
+            continue
+        tokens.append((kind, value))
+    return tokens
+
+
+# AST nodes are tuples:
+#   ("lit", value) | ("var", name) | ("unary", op, node)
+#   | ("bin", op, left, right)
+
+class _Parser:
+    def __init__(self, tokens):
+        self.tokens = tokens
+        self.i = 0
+
+    def peek(self):
+        return self.tokens[self.i] if self.i < len(self.tokens) else (None, None)
+
+    def accept(self, kind, values=None):
+        k, v = self.peek()
+        if k == kind and (values is None or v in values):
+            self.i += 1
+            return v
+        return None
+
+    def parse(self):
+        if not self.tokens:
+            raise _ExprSyntaxError("empty expression")
+        node = self.or_expr()
+        if self.i != len(self.tokens):
+            raise _ExprSyntaxError(f"unexpected token {self.peek()[1]!r}")
+        return node
+
+    def _binary_level(self, ops, sub):
+        node = sub()
+        while True:
+            op = self.accept("op", ops)
+            if op is None:
+                return node
+            node = ("bin", op, node, sub())
+
+    def or_expr(self):
+        return self._binary_level({"||"}, self.and_expr)
+
+    def and_expr(self):
+        return self._binary_level({"&&"}, self.not_expr)
+
+    def not_expr(self):
+        # The `not` keyword (checkpoint 1 syntax) has low precedence, unlike
+        # the `!` operator which binds tightest.
+        if self.accept("op", {"not"}):
+            return ("unary", "!", self.not_expr())
+        return self.equality()
+
+    def equality(self):
+        return self._binary_level({"==", "!="}, self.relational)
+
+    def relational(self):
+        return self._binary_level({"<", "<=", ">", ">="}, self.additive)
+
+    def additive(self):
+        return self._binary_level({"+", "-"}, self.multiplicative)
+
+    def multiplicative(self):
+        return self._binary_level({"*", "/"}, self.unary)
+
+    def unary(self):
+        op = self.accept("op", _UNARY_OPS)
+        if op is not None:
+            return ("unary", op, self.unary())
+        return self.primary()
+
+    def primary(self):
+        k, v = self.peek()
+        if k == "lit":
+            self.i += 1
+            return ("lit", v)
+        if k == "ident":
+            self.i += 1
+            return ("var", v)
+        if k == "lparen":
+            self.i += 1
+            node = self.or_expr()
+            if not self.accept("rparen"):
+                raise _ExprSyntaxError("missing closing parenthesis")
+            return node
+        if k is None:
+            raise _ExprSyntaxError("unexpected end of expression")
+        raise _ExprSyntaxError(f"unexpected token {v!r}")
+
+
+def compile_expression(text, path):
+    try:
+        return _Parser(_tokenize(text)).parse()
+    except _UnsupportedOperator as exc:
+        raise ETLError("BAD_EXPR", f"unsupported operator '{exc.op}'", path)
+    except _ExprSyntaxError as exc:
+        raise ETLError("BAD_EXPR", f"invalid expression {text!r}: {exc}", path)
+
+
+validate_expression = compile_expression
+
+
+class _EvalError(Exception):
+    pass
+
+
+def _is_number(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _type_class(v):
+    if v is None:
+        return "null"
+    if isinstance(v, bool):
+        return "bool"
+    if _is_number(v):
+        return "number"
+    if isinstance(v, str):
+        return "string"
+    if isinstance(v, list):
+        return "array"
+    return "object"
+
+
+def truthy(v):
+    if v is None:
+        return False
+    if isinstance(v, bool):
+        return v
+    if _is_number(v):
+        return v != 0
+    if isinstance(v, (str, list, dict)):
+        return len(v) > 0
+    return True
+
+
+def _tidy_number(v):
+    if isinstance(v, float):
+        if not math.isfinite(v):
+            return None
+        if v.is_integer() and abs(v) < 2 ** 53:
+            return int(v)
+    return v
+
+
+def _arith(op, a, b):
+    if a is None or b is None:
+        return None
+    if not (_is_number(a) and _is_number(b)):
+        raise _EvalError(
+            f"operator '{op}' requires numbers, got {_type_class(a)} and {_type_class(b)}")
+    if op == "+":
+        r = a + b
+    elif op == "-":
+        r = a - b
+    elif op == "*":
+        r = a * b
+    else:
+        if b == 0:
+            return None
+        r = a / b
+    return _tidy_number(r)
+
+
+def _compare(op, a, b):
+    if a is None or b is None:
+        return False
+    ta, tb = _type_class(a), _type_class(b)
+    if ta != tb:
+        return False
+    if op == "==":
+        return a == b
+    if op == "!=":
+        return a != b
+    if ta not in ("number", "string"):
+        return False
+    if op == "<":
+        return a < b
+    if op == "<=":
+        return a <= b
+    if op == ">":
+        return a > b
+    return a >= b
+
+
+def evaluate(node, row):
+    kind = node[0]
+    if kind == "lit":
+        return node[1]
+    if kind == "var":
+        return row.get(node[1])
+    if kind == "unary":
+        op, sub = node[1], node[2]
+        v = evaluate(sub, row)
+        if op == "!":
+            return not truthy(v)
+        if v is None:
+            return None
+        if not _is_number(v):
+            raise _EvalError(f"unary '{op}' requires a number, got {_type_class(v)}")
+        return -v if op == "-" else v
+    op = node[1]
+    if op == "&&":
+        return truthy(evaluate(node[2], row)) and truthy(evaluate(node[3], row))
+    if op == "||":
+        return truthy(evaluate(node[2], row)) or truthy(evaluate(node[3], row))
+    a = evaluate(node[2], row)
+    b = evaluate(node[3], row)
+    if op in _COMPARISON:
+        return _compare(op, a, b)
+    return _arith(op, a, b)
+
+
+# ---------------------------------------------------------------- steps
+
+def _require(step, field, path):
+    if field not in step:
+        raise schema_error(f"missing required field '{field}'", f"{path}.{field}")
+    return step[field]
+
+
+def _trimmed_string(step, field, path):
+    value = _require(step, field, path)
+    fpath = f"{path}.{field}"
+    if not isinstance(value, str):
+        raise schema_error(f"field '{field}' must be a string", fpath)
+    value = value.strip()
+    if not value:
+        raise schema_error(f"field '{field}' must not be empty", fpath)
+    return value
+
+
+def _norm_select(step, path):
+    cols = _require(step, "columns", path)
+    cpath = f"{path}.columns"
+    if not isinstance(cols, list):
+        raise schema_error("field 'columns' must be an array of strings", cpath)
+    for j, c in enumerate(cols):
+        if not isinstance(c, str):
+            raise schema_error("column names must be strings", f"{cpath}[{j}]")
+        if not c.strip():
+            raise schema_error("column names must not be empty", f"{cpath}[{j}]")
+    return {"columns": list(cols)}
+
+
+def _norm_filter(step, path):
+    where = _trimmed_string(step, "where", path)
+    compile_expression(where, f"{path}.where")
+    return {"where": where}
+
+
+def _norm_map(step, path):
+    as_ = _trimmed_string(step, "as", path)
+    expr = _trimmed_string(step, "expr", path)
+    compile_expression(expr, f"{path}.expr")
+    return {"as": as_, "expr": expr}
+
+
+def _norm_rename(step, path):
+    if "mapping" in step:
+        mapping = step["mapping"]
+        mpath = f"{path}.mapping"
+        if not isinstance(mapping, dict):
+            raise schema_error("field 'mapping' must be an object", mpath)
+        for k, v in mapping.items():
+            if not isinstance(v, str):
+                raise schema_error("mapping values must be strings", f"{mpath}.{k}")
+        return {"mapping": dict(mapping)}
+    if "from" not in step and "to" not in step:
+        raise schema_error("rename requires 'mapping' or 'from'/'to'", f"{path}.mapping")
+    src = _trimmed_string(step, "from", path)
+    dst = _trimmed_string(step, "to", path)
+    return {"mapping": {src: dst}}
+
+
+def _norm_limit(step, path):
+    n = _require(step, "n", path)
+    if isinstance(n, bool) or not isinstance(n, int) or n < 0:
+        raise schema_error("field 'n' must be an integer >= 0", f"{path}.n")
+    return {"n": n}
+
+
+_NORMALIZERS = {
+    "select": _norm_select,
+    "filter": _norm_filter,
+    "map": _norm_map,
+    "rename": _norm_rename,
+    "limit": _norm_limit,
+}
+
+
+def normalize_step(step, path):
+    if not isinstance(step, dict):
+        raise schema_error("step must be an object", path)
+    if "op" not in step:
+        raise schema_error("missing required field 'op'", f"{path}.op")
+    op = step["op"]
+    if not isinstance(op, str):
+        raise schema_error("field 'op' must be a string", f"{path}.op")
+    op = op.strip().lower()
+    if not op:
+        raise schema_error("field 'op' must not be empty", f"{path}.op")
+    if op not in _NORMALIZERS:
+        raise ETLError("UNKNOWN_OP", f"unsupported op '{op}'", f"{path}.op")
+    fields = _NORMALIZERS[op](step, path)
+    out = {"op": op}
+    for key in sorted(fields):
+        out[key] = fields[key]
+    return out
+
+
+def _track_columns(step, columns, path):
+    """Check column references against known columns and return the
+    column set after the step (None means unknown / unchecked)."""
+    if columns is None:
+        return None
+    op = step["op"]
+    if op == "rename":
+        mapping = step["mapping"]
+        for src in mapping:
+            if src not in columns:
+                raise ETLError("MISSING_COLUMN",
+                               f"rename source column '{src}' not found in dataset",
+                               f"{path}.mapping.{src}")
+        out = set(columns)
+        for src in mapping:
+            out.discard(src)
+        out.update(mapping.values())
+        return out
+    if op == "select":
+        return set(step["columns"])
+    if op == "map":
+        return columns | {step["as"]}
+    return columns
+
+
+# ---------------------------------------------------------------- execution
+
+def _exec_select(step, rows, path):
+    cols = step["columns"]
+    out = []
+    for row in rows:
+        new = {}
+        for j, c in enumerate(cols):
+            if c not in row:
+                raise ETLError("MISSING_COLUMN", f"column '{c}' not found in row",
+                               f"{path}.columns[{j}]")
+            new[c] = row[c]
+        out.append(new)
+    return out
+
+
+def _eval_or_fail(node, row, path):
+    try:
+        return evaluate(node, row)
+    except _EvalError as exc:
+        raise ETLError("EXECUTION_FAILED", str(exc), path)
+    except (OverflowError, RecursionError) as exc:
+        raise ETLError("EXECUTION_FAILED", f"evaluation failed: {exc}", path)
+
+
+def _exec_filter(step, rows, path):
+    epath = f"{path}.where"
+    node = compile_expression(step["where"], epath)
+    return [row for row in rows if truthy(_eval_or_fail(node, row, epath))]
+
+
+def _exec_map(step, rows, path):
+    epath = f"{path}.expr"
+    node = compile_expression(step["expr"], epath)
+    target = step["as"]
+    out = []
+    for row in rows:
+        value = _eval_or_fail(node, row, epath)
+        new = dict(row)
+        new[target] = value
+        out.append(new)
+    return out
+
+
+def _exec_rename(step, rows, path):
+    mapping = step["mapping"]
+    out = []
+    for row in rows:
+        cur = row
+        for src, dst in mapping.items():
+            if src not in cur:
+                raise ETLError("MISSING_COLUMN",
+                               f"rename source column '{src}' not found in row",
+                               f"{path}.mapping.{src}")
+            if src == dst:
+                continue
+            new = {}
+            for k, v in cur.items():
+                if k == src:
+                    new[dst] = v
+                elif k != dst:
+                    new[k] = v
+            cur = new
+        out.append(cur)
+    return out
+
+
+def _exec_limit(step, rows, path):
+    return rows[: step["n"]]
+
+
+_EXECUTORS = {
+    "select": _exec_select,
+    "filter": _exec_filter,
+    "map": _exec_map,
+    "rename": _exec_rename,
+    "limit": _exec_limit,
+}
+
+
+def execute(steps, dataset):
+    rows = [dict(r) for r in dataset]
+    for i, step in enumerate(steps):
+        rows = _EXECUTORS[step["op"]](step, rows, f"pipeline.steps[{i}]")
+    return rows
+
+
+# ---------------------------------------------------------------- request
+
+def _parse_request(request):
+    if not isinstance(request, dict):
+        raise schema_error("request must be a JSON object", "")
+    if "pipeline" not in request:
+        raise schema_error("missing required field 'pipeline'", "pipeline")
+    pipeline = request["pipeline"]
+    if not isinstance(pipeline, dict):
+        raise schema_error("'pipeline' must be an object", "pipeline")
+    if "steps" not in pipeline:
+        raise schema_error("missing required field 'steps'", "pipeline.steps")
+    steps = pipeline["steps"]
+    if not isinstance(steps, list):
+        raise schema_error("'steps' must be an array", "pipeline.steps")
+    if "dataset" not in request:
+        raise schema_error("missing required field 'dataset'", "dataset")
+    dataset = request["dataset"]
+    if not isinstance(dataset, list):
+        raise schema_error("'dataset' must be an array", "dataset")
+    for i, row in enumerate(dataset):
+        if not isinstance(row, dict):
+            raise schema_error("dataset rows must be objects", f"dataset[{i}]")
+    return steps, dataset
+
+
+def process(request, execute_pipeline=False):
+    steps, dataset = _parse_request(request)
+    if execute_pipeline:
+        normalized = [normalize_step(s, f"pipeline.steps[{i}]") for i, s in enumerate(steps)]
+        data = execute(normalized, dataset)
+        return {
+            "status": "ok",
+            "data": data,
+            "metrics": {"rows_in": len(dataset), "rows_out": len(data)},
+        }
+    # Columns known from the dataset (union of row keys). With an empty
+    # dataset there is nothing to check columns against.
+    columns = None
+    if dataset:
+        columns = set()
+        for row in dataset:
+            columns.update(row.keys())
+    normalized = []
+    for i, s in enumerate(steps):
+        path = f"pipeline.steps[{i}]"
+        step = normalize_step(s, path)
+        columns = _track_columns(step, columns, path)
+        normalized.append(step)
+    return {"status": "ok", "normalized": {"steps": normalized}}
+
+
+_TRUE = {"true", "1", "yes", "on"}
+_FALSE = {"false", "0", "no", "off"}
+
+
+def parse_args(argv):
+    execute_flag = False
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--execute":
+            execute_flag = True
+            if i + 1 < len(argv) and argv[i + 1].lower() in _TRUE | _FALSE:
+                execute_flag = argv[i + 1].lower() in _TRUE
+                i += 1
+        elif arg.startswith("--execute="):
+            execute_flag = arg.split("=", 1)[1].strip().lower() in _TRUE
+        i += 1
+    return execute_flag
+
+
+def main(argv=None):
+    execute_flag = parse_args(sys.argv[1:] if argv is None else argv)
+    try:
+        raw = sys.stdin.read()
+        try:
+            request = json.loads(raw)
+        except ValueError as exc:
+            raise schema_error(f"invalid JSON input: {exc}", "")
+        result = process(request, execute_flag)
+    except ETLError as err:
+        out = {
+            "status": "error",
+            "error_code": err.code,
+            "message": f"ETL_ERROR: {err.message}",
+            "path": err.path,
+        }
+        sys.stdout.write(json.dumps(out) + "\n")
+        return 1
+    sys.stdout.write(json.dumps(result) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

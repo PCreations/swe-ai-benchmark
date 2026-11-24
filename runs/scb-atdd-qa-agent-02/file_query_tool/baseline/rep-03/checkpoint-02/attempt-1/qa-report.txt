@@ -1,0 +1,20 @@
+QA ran its acceptance scenarios for this checkpoint and those of the earlier checkpoints: 45 of 50 pass, 5 fail.
+
+QA's report:
+1. Any query on a Parquet file aborts the process
+   Steps: With pyarrow 21.0.0 installed (as in requirements.txt): 1) Create data/users.parquet and data/payments/pampas.parquet holding the same rows as the checkpoint 1 users.csv / payments/pampas.csv. 2) Run: python query_files.py --data data --sql "SELECT p.id, sum(p.price) as spent, u.first_name FROM payments.pampas as p INNER JOIN users as u on p.id = u.id GROUP BY p.id, u.first_name ORDER BY spent desc". Also: put data/inventory/warehouse/products.parquet with rows (Widget, 19.99, 100), (Gadget, 29.99, 50) and run SELECT product, price FROM inventory.warehouse.products ORDER BY price.
+   Expected: Parquet files load like CSV files, including in nested folders (dotted names). Join query: same result as the CSV version, first rows id 4 / 335.93 / Teodor, 33 / 108.96 / Osmond, 3 / 74.46 / Sheilah ... last 1 / 5.49 / Rori. Products query: Widget 19.99, then Gadget 29.99. Exit code 0.
+   Observed: The process aborts with only 'terminate called without an active exception' on stderr. No table is printed. Happens on every Parquet input, flat or nested.
+   Specification: "The formats you need to support are: * Parquet(`.parquet`)"
+2. A table made of a CSV file and a Parquet file with the same name cannot be queried (CSV rows must come first)
+   Steps: 1) Create data/u1.csv with the first 7 rows of the spec's users.csv (Rori/Chevy first). 2) Create data/u1.parquet with the 9 rows of the spec's users.parquet example (Osmond/Ford first). id is an integer column there. 3) Run: python query_files.py --data data --sql "SELECT car FROM u1 LIMIT 1". 4) Swap the contents: u1.csv gets the Osmond..Olivia rows and u1.parquet gets the Rori..Gaylene rows. Run the query again.
+   Expected: Both files make up one table u1. Rows come from the .csv file first, then the .parquet file. The integer ids in Parquet must match the text ids from CSV. Step 3 prints a single-row table whose car column holds Chevy. Step 4 prints Ford.
+   Observed: The process aborts with 'terminate called without an active exception' (same crash as the Parquet issue). Nothing is printed. Recheck the file order once Parquet loads.
+   Specification: "If two files have the same name but different suffixes/compressions, your code must check that they have the _exact_ same columns." / example "SELECT DISTINCT car FROM users LIMIT 1" -> Chevy
+3. Columns named like soft keywords (first, last) are rejected by the parser
+   Steps: 1) data/users.csv with columns user_id,first,last,region. data/traffic/sessions.jsonl with objects {user_id, browser, minutes}, two Chrome sessions: Ana 15 minutes, Erin 9 minutes. 2) Run: python query_files.py --data data --sql "SELECT u.first, COUNT(*) AS sessions, SUM(s.minutes) AS total_minutes FROM traffic.sessions AS s INNER JOIN users AS u ON s.user_id = u.user_id WHERE s.browser LIKE '%Chrome%' GROUP BY u.first ORDER BY total_minutes DESC". Also try SELECT first FROM users, or SELECT u.last FROM users u.
+   Expected: Team decision: words that only matter inside ORDER BY ... NULLS FIRST/LAST (FIRST, LAST) are valid column names everywhere else, bare or qualified. Expected output: columns first | sessions | total_minutes, rows Ana | 1 | 15 and Erin | 1 | 9.
+   Observed: 'Error: Expected FROM at position 8 (found '.')' (qualified) or 'Expected expression at position 7 (found 'FIRST')' (bare). The query only runs when first is written in double quotes.
+   Specification: not in the specification
+
+Failing scenarios (5): checkpoint 2 core [users-parquet_payments-parquet]; checkpoint 2 edge cases [deeply_nested_parquet]; checkpoint 2 edge cases [nested_jsonl_like]; checkpoint 2 order edges [u1_then_u2]; checkpoint 2 order edges [u2_then_u1]

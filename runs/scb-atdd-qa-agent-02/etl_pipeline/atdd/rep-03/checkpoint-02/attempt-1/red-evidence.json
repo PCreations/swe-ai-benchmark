@@ -1,0 +1,1101 @@
+{
+  "agent_explanation": "I added the checkpoint 2 acceptance tests. Against the current, unchanged code, all 71 earlier tests and 8 of the new ones pass; the other 80 new tests fail. Each failure I looked at is because the executor doesn't exist yet, not a broken test. I ran the suite twice.\n\n**What I changed (only inside `tests/acceptance/`)**\n- **`conftest.py`:** `_run` now takes optional extra CLI arguments, and there is a new `run_exec` fixture that runs `python etl_pipeline.py --execute`. The existing `run` fixture works as before.\n- **`test_execute_pipeline.py`** (new): tests covering:\n  - the three spec examples, with exact messages and paths, and column order in the output rows;\n  - flag behaviour: without `--execute` you still get `normalized`; with it you get `data` and `metrics` and no `normalized`;\n  - `select` order, missing columns in a later row or after an earlier `select`, and columns created by `map`;\n  - `map` overwriting a field, and missing identifiers giving `null`;\n  - `rename`, including later mappings overwriting the same target and `MISSING_COLUMN` paths;\n  - `limit` with 0, with more rows than exist, and placed before a `filter`;\n  - `filter` keeping row order;\n  - expressions: operator precedence, `null` handling, division by zero, comparisons, type mismatch for `==`/`!=`/ordering, `&&`/`||`/`!` treating `null` as falsy, and literals.\n\n**Why the new tests fail now**\n- **No executor (most failures):** the program ignores `--execute` and still returns `{\"status\":\"ok\",\"normalized\":\u2026}`. This includes the missing-column checks, which fail because execution never happens.\n- **New operators rejected:** `&&`, `||` and `!` are refused with `BAD_EXPR` because the current parser only knows `and`/`or`/`not`.\n- **Wrong error message:** for `price ** qty` the message is `unexpected token '*'` instead of the required `unsupported operator '**'`.\n\n**Already passing:** output without the flag; dataset rows that aren't objects; schema errors; `BAD_EXPR` for `^^` and `**` paths, including with an empty dataset; and the two `rename` missing-source cases. Those pass because the program already checks these before the step that should run the pipeline.\n\n**Choices I made where the spec is unclear**\n- The flag is passed bare as `--execute`.\n- Errors should exit with a non-zero code.\n- Taking the spec literally: `x != \"1\"` is `false` when `x` is a number, `x == null` is `false` even when `x` is null, and `true == 1` is `false`.\n\n**Interpreter:** there was no project venv here: `python` isn't on PATH and the system `python3` (3.9.6) has no pytest. I ran the suite with a throwaway venv in `$TMPDIR` with pytest installed from PyPI, so I haven't run it on Python 3.12 like the harness uses.",
+  "production_sha256": "dae19788d02d6cf33354d64a68cf884bf47f351ce74665098cbb829488c150b0",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 96 (88 failed for a behavioral reason, 8 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 63 (63 passed).\n- test_execute_pipeline::test_example_pipeline_execution \u2014 failed (behavioral): AssertionError: assert {'normalized'...status': 'ok'} == {'data': [{'i...status': 'ok'}\n- test_execute_pipeline::test_example_map_appends_new_column_last \u2014 failed (behavioral): KeyError: 'data'\n- test_execute_pipeline::test_example_missing_column \u2014 failed (behavioral): AssertionError: {\"status\": \"ok\", \"normalized\": {\"steps\": [{\"op\": \"select\", \"columns\": [\"id\", \"price\", \"missing\"]}]}}\n- test_execute_pipeline::test_example_bad_expr \u2014 failed (behavioral): assert \"ETL_ERROR: i...ted token '*'\" == \"ETL_ERROR: u...operator '**'\"\n- test_execute_pipeline::test_without_execute_flag_still_normalizes \u2014 passed\n- test_execute_pipeline::test_execute_empty_pipeline_returns_dataset \u2014 failed (behavioral): AssertionError: assert 'normalized' not in {'normalized': {'steps': []}, 'status': 'ok'}\n- test_execute_pipeline::test_execute_empty_dataset \u2014 failed (behavioral): AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'columns': ['a'], 'op': 'select'}, {'op': 'filter', 'where': 'a > 1'}]}, 'status': 'ok'}\n- test_execute_pipeline::test_execute_unknown_top_level_keys_ignored \u2014 failed (behavioral): AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'n': 1, 'op': 'limit'}]}, 'status': 'ok'}\n- test_execute_pipeline::test_execute_dataset_row_not_object \u2014 passed\n- test_execute_pipeline::test_execute_schema_error_still_reported \u2014 passed\n- test_execute_pipeline::test_execute_normalizes_op_names \u2014 failed (behavioral): AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'n': 1, 'op': 'limit'}]}, 'status': 'ok'}\n- test_execute_pipeline::test_select_output_order_follows_columns \u2014 failed (behavioral): AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'columns': ['c', 'a'], 'op': 'select'}]}, 'status': 'ok'}\n- test_execute_pipeline::test_select_missing_column_in_later_row \u2014 failed (behavioral): AssertionError: {\"status\": \"ok\", \"normalized\": {\"steps\": [{\"op\": \"limit\", \"n\": 10}, {\"op\": \"select\", \"columns\": [\"id\", \"x\"]}]}}\n- test_execute_pipeline::test_select_null_value_column_exists \u2014 failed (behavioral): AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'columns': ['a'], 'op': 'select'}]}, 'status': 'ok'}\n- test_execute_pipeline::test_select_column_created_by_map \u2014 failed (behavioral): AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 't', 'expr': 'a + 1', 'op': 'map'}, {'columns': ['t'], 'op': 'select'}]}, 'status': \n- test_execute_pipeline::test_select_removed_column_later_missing \u2014 failed (behavioral): AssertionError: {\"status\": \"ok\", \"normalized\": {\"steps\": [{\"op\": \"select\", \"columns\": [\"a\"]}, {\"op\": \"select\", \"columns\": [\"a\", \"b\"]}]}}\n- test_execute_pipeline::test_map_overwrites_existing_field \u2014 failed (behavioral): AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'price', 'expr': 'price * 2', 'op': 'map'}]}, 'status': 'ok'}\n- test_execute_pipeline::test_map_missing_identifier_is_null \u2014 failed (behavioral): AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': 'nope', 'op': 'map'}]}, 'status': 'ok'}\n- test_execute_pipeline::test_map_bad_expr_operator_caret \u2014 passed\n- test_execute_pipeline::test_filter_bad_expr_path \u2014 passed\n- test_execute_pipeline::test_bad_expr_with_empty_dataset \u2014 passed\n- test_execute_pipeline::test_rename_from_to \u2014 failed (behavioral): AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'mapping': {'price': 'usd'}, 'op': 'rename'}]}, 'status': 'ok'}\n- test_execute_pipeline::test_rename_mapping_multiple \u2014 failed (behavioral): AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'mapping': {'a': 'x', 'b': 'y'}, 'op': 'rename'}]}, 'status': 'ok'}\n- test_execute_pipeline::test_rename_later_mapping_overwrites_same_target \u2014 failed (behavioral): AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'mapping': {'a': 't', 'b': 't'}, 'op': 'rename'}]}, 'status': 'ok'}\n- test_execute_pipeline::test_rename_missing_source \u2014 passed\n- test_execute_pipeline::test_rename_source_removed_by_select \u2014 passed\n- test_execute_pipeline::test_rename_then_filter_uses_new_name \u2014 failed (behavioral): AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'mapping': {'p': 'price'}, 'op': 'rename'}, {'op': 'filter', 'where': 'price > 1'}]}, 'sta\n- test_execute_pipeline::test_limit_zero \u2014 failed (behavioral): AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'n': 0, 'op': 'limit'}]}, 'status': 'ok'}\n- test_execute_pipeline::test_limit_larger_than_dataset \u2014 failed (behavioral): AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'n': 50, 'op': 'limit'}]}, 'status': 'ok'}\n- test_execute_pipeline::test_limit_before_filter_order_matters \u2014 failed (behavioral): AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'n': 2, 'op': 'limit'}, {'op': 'filter', 'where': 'a > 3'}]}, 'status': 'ok'}\n- test_execute_pipeline::test_filter_preserves_order \u2014 failed (behavioral): AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'op': 'filter', 'where': 'a != 1'}]}, 'status': 'ok'}\n- test_execute_pipeline::test_filter_missing_identifier_drops_rows \u2014 failed (behavioral): AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'op': 'filter', 'where': 'missing > 0'}]}, 'status': 'ok'}\n- test_execute_pipeline::test_filter_string_equality \u2014 failed (behavioral): assert 'normalized' not in {'normalized': {'steps': [{'op': 'filter', 'where': 'name == \"bob\"'}]}, 'status': 'ok'}\n- test_execute_pipeline::test_arithmetic[1 + 2 * 3-7] \u2014 failed (behavioral): AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': '1 + 2 * 3', 'op': 'map'}]}, 'status': 'ok'}\n- test_execute_pipeline::test_arithmetic[(1 + 2) * 3-9] \u2014 failed (behavioral): AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': '(1 + 2) * 3', 'op': 'map'}]}, 'status': 'ok'}\n- test_execute_pipeline::test_arithmetic[10 - 4 - 3-3] \u2014 failed (behavioral): AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': '10 - 4 - 3', 'op': 'map'}]}, 'status': 'ok'}\n- test_execute_pipeline::test_arithmetic[12 / 4 / 3-1] \u2014 failed (behavioral): AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': '12 / 4 / 3', 'op': 'map'}]}, 'status': 'ok'}\n- ... 59 more",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 5.337559166364372,
+    "exit_code": 1,
+    "finished_tests": 159,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_execute_pipeline::test_example_pipeline_execution",
+        "kind": "behavioral",
+        "message": "AssertionError: assert {'normalized'...status': 'ok'} == {'data': [{'i...status': 'ok'}\n  \n  Omitting 1 identical items, use -vv to show\n  Left contains 1 more item:\n  {'normalized': {'steps': [{'columns': ['id', 'price', 'qty'], 'op': 'select'},\n                            {'as': 'total', 'expr': '",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_example_map_appends_new_column_last",
+        "kind": "behavioral",
+        "message": "KeyError: 'data'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_example_missing_column",
+        "kind": "behavioral",
+        "message": "AssertionError: {\"status\": \"ok\", \"normalized\": {\"steps\": [{\"op\": \"select\", \"columns\": [\"id\", \"price\", \"missing\"]}]}}\n  \nassert 0 != 0\n +  where 0 = <conftest.Result object at 0x105ab3470>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_example_bad_expr",
+        "kind": "behavioral",
+        "message": "assert \"ETL_ERROR: i...ted token '*'\" == \"ETL_ERROR: u...operator '**'\"\n  \n  - ETL_ERROR: unsupported operator '**'\n  + ETL_ERROR: invalid expression 'price ** qty': unexpected token '*'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_without_execute_flag_still_normalizes",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute_pipeline::test_execute_empty_pipeline_returns_dataset",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': []}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_execute_empty_dataset",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'columns': ['a'], 'op': 'select'}, {'op': 'filter', 'where': 'a > 1'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_execute_unknown_top_level_keys_ignored",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'n': 1, 'op': 'limit'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_execute_dataset_row_not_object",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute_pipeline::test_execute_schema_error_still_reported",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute_pipeline::test_execute_normalizes_op_names",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'n': 1, 'op': 'limit'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_select_output_order_follows_columns",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'columns': ['c', 'a'], 'op': 'select'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_select_missing_column_in_later_row",
+        "kind": "behavioral",
+        "message": "AssertionError: {\"status\": \"ok\", \"normalized\": {\"steps\": [{\"op\": \"limit\", \"n\": 10}, {\"op\": \"select\", \"columns\": [\"id\", \"x\"]}]}}\n  \nassert 0 != 0\n +  where 0 = <conftest.Result object at 0x105f436e0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_select_null_value_column_exists",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'columns': ['a'], 'op': 'select'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_select_column_created_by_map",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 't', 'expr': 'a + 1', 'op': 'map'}, {'columns': ['t'], 'op': 'select'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_select_removed_column_later_missing",
+        "kind": "behavioral",
+        "message": "AssertionError: {\"status\": \"ok\", \"normalized\": {\"steps\": [{\"op\": \"select\", \"columns\": [\"a\"]}, {\"op\": \"select\", \"columns\": [\"a\", \"b\"]}]}}\n  \nassert 0 != 0\n +  where 0 = <conftest.Result object at 0x105f43770>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_map_overwrites_existing_field",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'price', 'expr': 'price * 2', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_map_missing_identifier_is_null",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': 'nope', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_map_bad_expr_operator_caret",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute_pipeline::test_filter_bad_expr_path",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute_pipeline::test_bad_expr_with_empty_dataset",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute_pipeline::test_rename_from_to",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'mapping': {'price': 'usd'}, 'op': 'rename'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_rename_mapping_multiple",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'mapping': {'a': 'x', 'b': 'y'}, 'op': 'rename'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_rename_later_mapping_overwrites_same_target",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'mapping': {'a': 't', 'b': 't'}, 'op': 'rename'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_rename_missing_source",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute_pipeline::test_rename_source_removed_by_select",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_execute_pipeline::test_rename_then_filter_uses_new_name",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'mapping': {'p': 'price'}, 'op': 'rename'}, {'op': 'filter', 'where': 'price > 1'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_limit_zero",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'n': 0, 'op': 'limit'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_limit_larger_than_dataset",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'n': 50, 'op': 'limit'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_limit_before_filter_order_matters",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'n': 2, 'op': 'limit'}, {'op': 'filter', 'where': 'a > 3'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_filter_preserves_order",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'op': 'filter', 'where': 'a != 1'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_filter_missing_identifier_drops_rows",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'op': 'filter', 'where': 'missing > 0'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_filter_string_equality",
+        "kind": "behavioral",
+        "message": "assert 'normalized' not in {'normalized': {'steps': [{'op': 'filter', 'where': 'name == \"bob\"'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_arithmetic[1 + 2 * 3-7]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': '1 + 2 * 3', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_arithmetic[(1 + 2) * 3-9]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': '(1 + 2) * 3', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_arithmetic[10 - 4 - 3-3]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': '10 - 4 - 3', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_arithmetic[12 / 4 / 3-1]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': '12 / 4 / 3', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_arithmetic[7 / 2-3.5]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': '7 / 2', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_arithmetic[-a + 10-7]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': '-a + 10', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_arithmetic[a * b-12]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': 'a * b', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_arithmetic[2.5 * 2-5]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': '2.5 * 2', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_arithmetic_with_null_is_null[n + 1]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': 'n + 1', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_arithmetic_with_null_is_null[1 - n]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': '1 - n', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_arithmetic_with_null_is_null[n * 2]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': 'n * 2', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_arithmetic_with_null_is_null[n / 2]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': 'n / 2', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_arithmetic_with_null_is_null[2 / n]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': '2 / n', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_arithmetic_with_null_is_null[missing * 3]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': 'missing * 3', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_division_by_zero_is_null[a / 0]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': 'a / 0', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_division_by_zero_is_null[a / z]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': 'a / z', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_division_by_zero_is_null[0 / 0]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': '0 / 0', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_comparisons[a < b-True]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': 'a < b', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_comparisons[a <= 3-True]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': 'a <= 3', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_comparisons[a > b-False]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': 'a > b', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_comparisons[b >= 4-True]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': 'b >= 4', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_comparisons[a == 3-True]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': 'a == 3', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_comparisons[a != 3-False]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': 'a != 3', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_comparisons[a != b-True]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': 'a != b', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_comparisons[s == \"x\"-True]",
+        "kind": "behavioral",
+        "message": "assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': 's == \"x\"', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_comparisons[s < \"y\"-True]",
+        "kind": "behavioral",
+        "message": "assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': 's < \"y\"', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_comparisons[s > \"y\"-False]",
+        "kind": "behavioral",
+        "message": "assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': 's > \"y\"', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_comparisons[t == true-True]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': 't == true', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_comparisons[f == false-True]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': 'f == false', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_comparisons_with_null_are_false[n == null]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': 'n == null', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_comparisons_with_null_are_false[n != null]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': 'n != null', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_comparisons_with_null_are_false[n < 1]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': 'n < 1', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_comparisons_with_null_are_false[n >= 0]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': 'n >= 0', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_comparisons_with_null_are_false[a == n]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': 'a == n', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_comparisons_with_null_are_false[a != n]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': 'a != n', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_comparisons_with_null_are_false[missing == null]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': 'missing == null', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_comparisons_with_null_are_false[missing != 1]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': 'missing != 1', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_comparisons_with_null_are_false[a > null]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': 'a > null', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_type_mismatch_is_false[a == \"1\"]",
+        "kind": "behavioral",
+        "message": "assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': 'a == \"1\"', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_type_mismatch_is_false[a != \"1\"]",
+        "kind": "behavioral",
+        "message": "assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': 'a != \"1\"', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_type_mismatch_is_false[a < \"2\"]",
+        "kind": "behavioral",
+        "message": "assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': 'a < \"2\"', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_type_mismatch_is_false[a >= \"0\"]",
+        "kind": "behavioral",
+        "message": "assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': 'a >= \"0\"', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_type_mismatch_is_false[t == 1]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': 't == 1', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_type_mismatch_is_false[t != 1]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': 't != 1', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_type_mismatch_is_false[a > t]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': 'a > t', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_boolean_operators[t && t-True]",
+        "kind": "behavioral",
+        "message": "AssertionError: {\"status\": \"error\", \"error_code\": \"BAD_EXPR\", \"message\": \"ETL_ERROR: invalid expression 't && t': unexpected character '&' at position 2\", \"path\": \"pipeline.steps[0].expr\"}\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1063cf770>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_boolean_operators[t && f-False]",
+        "kind": "behavioral",
+        "message": "AssertionError: {\"status\": \"error\", \"error_code\": \"BAD_EXPR\", \"message\": \"ETL_ERROR: invalid expression 't && f': unexpected character '&' at position 2\", \"path\": \"pipeline.steps[0].expr\"}\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1063dce60>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_boolean_operators[f || t-True]",
+        "kind": "behavioral",
+        "message": "AssertionError: {\"status\": \"error\", \"error_code\": \"BAD_EXPR\", \"message\": \"ETL_ERROR: invalid expression 'f || t': unexpected character '|' at position 2\", \"path\": \"pipeline.steps[0].expr\"}\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1063ddbe0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_boolean_operators[f || f-False]",
+        "kind": "behavioral",
+        "message": "AssertionError: {\"status\": \"error\", \"error_code\": \"BAD_EXPR\", \"message\": \"ETL_ERROR: invalid expression 'f || f': unexpected character '|' at position 2\", \"path\": \"pipeline.steps[0].expr\"}\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1063df110>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_boolean_operators[!f-True]",
+        "kind": "behavioral",
+        "message": "AssertionError: {\"status\": \"error\", \"error_code\": \"BAD_EXPR\", \"message\": \"ETL_ERROR: invalid expression '!f': unexpected character '!' at position 0\", \"path\": \"pipeline.steps[0].expr\"}\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1063cd0a0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_boolean_operators[!t-False]",
+        "kind": "behavioral",
+        "message": "AssertionError: {\"status\": \"error\", \"error_code\": \"BAD_EXPR\", \"message\": \"ETL_ERROR: invalid expression '!t': unexpected character '!' at position 0\", \"path\": \"pipeline.steps[0].expr\"}\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1063ceff0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_boolean_operators[!n-True]",
+        "kind": "behavioral",
+        "message": "AssertionError: {\"status\": \"error\", \"error_code\": \"BAD_EXPR\", \"message\": \"ETL_ERROR: invalid expression '!n': unexpected character '!' at position 0\", \"path\": \"pipeline.steps[0].expr\"}\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1064f6d50>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_boolean_operators[n || t-True]",
+        "kind": "behavioral",
+        "message": "AssertionError: {\"status\": \"error\", \"error_code\": \"BAD_EXPR\", \"message\": \"ETL_ERROR: invalid expression 'n || t': unexpected character '|' at position 2\", \"path\": \"pipeline.steps[0].expr\"}\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1063922a0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_boolean_operators[n && t-False]",
+        "kind": "behavioral",
+        "message": "AssertionError: {\"status\": \"error\", \"error_code\": \"BAD_EXPR\", \"message\": \"ETL_ERROR: invalid expression 'n && t': unexpected character '&' at position 2\", \"path\": \"pipeline.steps[0].expr\"}\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x105e3d070>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_boolean_operators[!missing-True]",
+        "kind": "behavioral",
+        "message": "AssertionError: {\"status\": \"error\", \"error_code\": \"BAD_EXPR\", \"message\": \"ETL_ERROR: invalid expression '!missing': unexpected character '!' at position 0\", \"path\": \"pipeline.steps[0].expr\"}\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1065aaab0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_boolean_operators[t || f && f-True]",
+        "kind": "behavioral",
+        "message": "AssertionError: {\"status\": \"error\", \"error_code\": \"BAD_EXPR\", \"message\": \"ETL_ERROR: invalid expression 't || f && f': unexpected character '|' at position 2\", \"path\": \"pipeline.steps[0].expr\"}\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1065aa2d0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_boolean_operators[(t || f) && f-False]",
+        "kind": "behavioral",
+        "message": "AssertionError: {\"status\": \"error\", \"error_code\": \"BAD_EXPR\", \"message\": \"ETL_ERROR: invalid expression '(t || f) && f': unexpected character '|' at position 3\", \"path\": \"pipeline.steps[0].expr\"}\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1063df4a0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_boolean_operators[!(a > 1)-True]",
+        "kind": "behavioral",
+        "message": "AssertionError: {\"status\": \"error\", \"error_code\": \"BAD_EXPR\", \"message\": \"ETL_ERROR: invalid expression '!(a > 1)': unexpected character '!' at position 0\", \"path\": \"pipeline.steps[0].expr\"}\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1063df7d0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_boolean_operators[a > 0 && a < 2-True]",
+        "kind": "behavioral",
+        "message": "AssertionError: {\"status\": \"error\", \"error_code\": \"BAD_EXPR\", \"message\": \"ETL_ERROR: invalid expression 'a > 0 && a < 2': unexpected character '&' at position 6\", \"path\": \"pipeline.steps[0].expr\"}\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1064a41a0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_boolean_operators[a == 2 || a == 1-True]",
+        "kind": "behavioral",
+        "message": "AssertionError: {\"status\": \"error\", \"error_code\": \"BAD_EXPR\", \"message\": \"ETL_ERROR: invalid expression 'a == 2 || a == 1': unexpected character '|' at position 7\", \"path\": \"pipeline.steps[0].expr\"}\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1064a57c0>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_comparison_binds_tighter_than_and",
+        "kind": "behavioral",
+        "message": "AssertionError: {\"status\": \"error\", \"error_code\": \"BAD_EXPR\", \"message\": \"ETL_ERROR: invalid expression 'a + 1 > 1 && b * 2 == 4': unexpected character '&' at position 10\", \"path\": \"pipeline.steps[0].where\"}\n  \nassert 1 == 0\n +  where 1 = <conftest.Result object at 0x1064a6060>.returncode",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_literals",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'as': 'out', 'expr': 'null', 'op': 'map'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_execute_pipeline::test_filter_null_where_value_falsy",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 'normalized' not in {'normalized': {'steps': [{'op': 'filter', 'where': 'n'}]}, 'status': 'ok'}",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_parse_pipeline::test_example_select_and_rename",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_example_unknown_op",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_example_empty_pipeline",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_all_ops_normalized",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_from_to_trimmed_into_mapping",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_key_ordering_op_first_then_alphabetical",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_unknown_step_keys_dropped",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_unknown_top_level_keys_ignored",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_limit_zero_valid",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_dataset_with_objects_ok",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_valid_expressions_accepted[qty * price]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_valid_expressions_accepted[(a + b) * c - d / 2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_valid_expressions_accepted[price > 10 and qty <= 5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_valid_expressions_accepted[a == 1 or b != 2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_valid_expressions_accepted[not (a < b)]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_valid_expressions_accepted[x >= 3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_unknown_op_later_step_path",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_unknown_op_message_lowercased_name",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_missing_op",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_op_not_string",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_step_not_object",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_select_missing_columns",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_select_columns_bad_type[id]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_select_columns_bad_type[cols1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_select_columns_bad_type[cols2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_select_columns_bad_type[None]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_filter_missing_where",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_filter_where_not_string",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_map_missing_as",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_map_missing_expr",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_map_as_whitespace_only",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_filter_where_whitespace_only",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_rename_from_to_whitespace_only[from]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_rename_from_to_whitespace_only[to]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_rename_missing_everything",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_rename_mapping_bad_value",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_rename_mapping_not_object",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_limit_bad_n[-1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_limit_bad_n[1.5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_limit_bad_n[3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_limit_bad_n[True]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_limit_bad_n[None]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_limit_missing_n",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_first_error_reported_by_step_index",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_bad_filter_expr[a ^^ b]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_bad_filter_expr[a + * b]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_bad_filter_expr[(a + b]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_bad_filter_expr[a + b)]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_bad_filter_expr[a >]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_bad_filter_expr[price > > 3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_bad_map_expr[qty ^^ price]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_bad_map_expr[qty * * price]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_bad_map_expr[(qty]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_missing_dataset",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_dataset_not_array",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_dataset_element_not_object",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_missing_pipeline",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_steps_not_array",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_parse_pipeline::test_invalid_json_input",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa1_rename_missing_column::test_rename_mapping_source_missing_from_dataset",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa1_rename_missing_column::test_rename_from_to_source_missing_from_dataset",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa1_rename_missing_column::test_rename_missing_source_at_later_step",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa1_rename_missing_column::test_rename_existing_source_in_dataset_ok",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/conftest.py",
+      "tests/acceptance/test_execute_pipeline.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 63,
+    "existing_tests": 63,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 88,
+    "new_passed": 8,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_execute_pipeline::test_arithmetic[(1 + 2) * 3-9]",
+      "test_execute_pipeline::test_arithmetic[-a + 10-7]",
+      "test_execute_pipeline::test_arithmetic[1 + 2 * 3-7]",
+      "test_execute_pipeline::test_arithmetic[10 - 4 - 3-3]",
+      "test_execute_pipeline::test_arithmetic[12 / 4 / 3-1]",
+      "test_execute_pipeline::test_arithmetic[2.5 * 2-5]",
+      "test_execute_pipeline::test_arithmetic[7 / 2-3.5]",
+      "test_execute_pipeline::test_arithmetic[a * b-12]",
+      "test_execute_pipeline::test_arithmetic_with_null_is_null[1 - n]",
+      "test_execute_pipeline::test_arithmetic_with_null_is_null[2 / n]",
+      "test_execute_pipeline::test_arithmetic_with_null_is_null[missing * 3]",
+      "test_execute_pipeline::test_arithmetic_with_null_is_null[n * 2]",
+      "test_execute_pipeline::test_arithmetic_with_null_is_null[n + 1]",
+      "test_execute_pipeline::test_arithmetic_with_null_is_null[n / 2]",
+      "test_execute_pipeline::test_bad_expr_with_empty_dataset",
+      "test_execute_pipeline::test_boolean_operators[!(a > 1)-True]",
+      "test_execute_pipeline::test_boolean_operators[!f-True]",
+      "test_execute_pipeline::test_boolean_operators[!missing-True]",
+      "test_execute_pipeline::test_boolean_operators[!n-True]",
+      "test_execute_pipeline::test_boolean_operators[!t-False]",
+      "test_execute_pipeline::test_boolean_operators[(t || f) && f-False]",
+      "test_execute_pipeline::test_boolean_operators[a == 2 || a == 1-True]",
+      "test_execute_pipeline::test_boolean_operators[a > 0 && a < 2-True]",
+      "test_execute_pipeline::test_boolean_operators[f || f-False]",
+      "test_execute_pipeline::test_boolean_operators[f || t-True]",
+      "test_execute_pipeline::test_boolean_operators[n && t-False]",
+      "test_execute_pipeline::test_boolean_operators[n || t-True]",
+      "test_execute_pipeline::test_boolean_operators[t && f-False]",
+      "test_execute_pipeline::test_boolean_operators[t && t-True]",
+      "test_execute_pipeline::test_boolean_operators[t || f && f-True]",
+      "test_execute_pipeline::test_comparison_binds_tighter_than_and",
+      "test_execute_pipeline::test_comparisons[a != 3-False]",
+      "test_execute_pipeline::test_comparisons[a != b-True]",
+      "test_execute_pipeline::test_comparisons[a < b-True]",
+      "test_execute_pipeline::test_comparisons[a <= 3-True]",
+      "test_execute_pipeline::test_comparisons[a == 3-True]",
+      "test_execute_pipeline::test_comparisons[a > b-False]",
+      "test_execute_pipeline::test_comparisons[b >= 4-True]",
+      "test_execute_pipeline::test_comparisons[f == false-True]",
+      "test_execute_pipeline::test_comparisons[s < \"y\"-True]",
+      "test_execute_pipeline::test_comparisons[s == \"x\"-True]",
+      "test_execute_pipeline::test_comparisons[s > \"y\"-False]",
+      "test_execute_pipeline::test_comparisons[t == true-True]",
+      "test_execute_pipeline::test_comparisons_with_null_are_false[a != n]",
+      "test_execute_pipeline::test_comparisons_with_null_are_false[a == n]",
+      "test_execute_pipeline::test_comparisons_with_null_are_false[a > null]",
+      "test_execute_pipeline::test_comparisons_with_null_are_false[missing != 1]",
+      "test_execute_pipeline::test_comparisons_with_null_are_false[missing == null]",
+      "test_execute_pipeline::test_comparisons_with_null_are_false[n != null]",
+      "test_execute_pipeline::test_comparisons_with_null_are_false[n < 1]",
+      "test_execute_pipeline::test_comparisons_with_null_are_false[n == null]",
+      "test_execute_pipeline::test_comparisons_with_null_are_false[n >= 0]",
+      "test_execute_pipeline::test_division_by_zero_is_null[0 / 0]",
+      "test_execute_pipeline::test_division_by_zero_is_null[a / 0]",
+      "test_execute_pipeline::test_division_by_zero_is_null[a / z]",
+      "test_execute_pipeline::test_example_bad_expr",
+      "test_execute_pipeline::test_example_map_appends_new_column_last",
+      "test_execute_pipeline::test_example_missing_column",
+      "test_execute_pipeline::test_example_pipeline_execution",
+      "test_execute_pipeline::test_execute_dataset_row_not_object",
+      "test_execute_pipeline::test_execute_empty_dataset",
+      "test_execute_pipeline::test_execute_empty_pipeline_returns_dataset",
+      "test_execute_pipeline::test_execute_normalizes_op_names",
+      "test_execute_pipeline::test_execute_schema_error_still_reported",
+      "test_execute_pipeline::test_execute_unknown_top_level_keys_ignored",
+      "test_execute_pipeline::test_filter_bad_expr_path",
+      "test_execute_pipeline::test_filter_missing_identifier_drops_rows",
+      "test_execute_pipeline::test_filter_null_where_value_falsy",
+      "test_execute_pipeline::test_filter_preserves_order",
+      "test_execute_pipeline::test_filter_string_equality",
+      "test_execute_pipeline::test_limit_before_filter_order_matters",
+      "test_execute_pipeline::test_limit_larger_than_dataset",
+      "test_execute_pipeline::test_limit_zero",
+      "test_execute_pipeline::test_literals",
+      "test_execute_pipeline::test_map_bad_expr_operator_caret",
+      "test_execute_pipeline::test_map_missing_identifier_is_null",
+      "test_execute_pipeline::test_map_overwrites_existing_field",
+      "test_execute_pipeline::test_rename_from_to",
+      "test_execute_pipeline::test_rename_later_mapping_overwrites_same_target",
+      "test_execute_pipeline::test_rename_mapping_multiple",
+      "test_execute_pipeline::test_rename_missing_source",
+      "test_execute_pipeline::test_rename_source_removed_by_select",
+      "test_execute_pipeline::test_rename_then_filter_uses_new_name",
+      "test_execute_pipeline::test_select_column_created_by_map",
+      "test_execute_pipeline::test_select_missing_column_in_later_row",
+      "test_execute_pipeline::test_select_null_value_column_exists",
+      "test_execute_pipeline::test_select_output_order_follows_columns",
+      "test_execute_pipeline::test_select_removed_column_later_missing",
+      "test_execute_pipeline::test_type_mismatch_is_false[a != \"1\"]",
+      "test_execute_pipeline::test_type_mismatch_is_false[a < \"2\"]",
+      "test_execute_pipeline::test_type_mismatch_is_false[a == \"1\"]",
+      "test_execute_pipeline::test_type_mismatch_is_false[a > t]",
+      "test_execute_pipeline::test_type_mismatch_is_false[a >= \"0\"]",
+      "test_execute_pipeline::test_type_mismatch_is_false[t != 1]",
+      "test_execute_pipeline::test_type_mismatch_is_false[t == 1]",
+      "test_execute_pipeline::test_without_execute_flag_still_normalizes"
+    ],
+    "new_tests": 96,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

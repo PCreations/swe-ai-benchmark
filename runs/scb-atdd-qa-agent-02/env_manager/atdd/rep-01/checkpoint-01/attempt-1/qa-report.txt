@@ -1,0 +1,35 @@
+QA ran its acceptance scenarios for this checkpoint and those of the earlier checkpoints: 58 of 66 pass, 8 fail.
+
+QA's report:
+1. Rejected os.name / os.package_manager values: the error message does not list the allowed values
+   Steps: Create git/config.json with {"version":"1","schema":"module","os":{"name":"windows"}} and run `python rig.py validate <dir>`. Repeat with "os":{"name":"linux","package_manager":"pacman"}.
+   Expected: Exit 1 with the file marked invalid. The team decided that the error for a bad value must name the field and list every allowed value, for example "os.name: unsupported os 'windows' (expected 'macos' or 'linux')" and "os.package_manager: unsupported package manager 'pacman' (expected 'brew', 'apt' or 'yum')". The error must contain the field name plus macos and linux, or brew, apt and yum. The same errors must appear in plan's validation_failed details.
+   Observed: The errors are "os.name: unsupported os 'windows'" and "os.package_manager: unsupported package manager 'pacman'". Neither one lists the allowed values.
+   Specification: if `os` exists, `os.name` required and must be `"macos"` or `"linux"` ... `os.package_manager` required and must be `"brew"`, `"apt"`, or `"yum"`.
+2. Empty-string errors for packages, applications and action source must say 'non-empty'
+   Steps: Create git/config.json with {"version":"1","schema":"module","os":{"name":"linux","package_manager":"apt","packages":[""],"applications":[""]},"actions":[{"type":"run","source":""}]} and run `python rig.py validate <dir>`.
+   Expected: Exit 1. Each error must name the exact field and use the word 'non-empty', which is the wording the spec uses. For example: "os.packages[0]: must be a non-empty string", "os.applications[0]: must be a non-empty string", "actions[0].source: must be a non-empty string".
+   Observed: The errors read "os.packages[0]: must not be empty", "os.applications[0]: must not be empty" and "actions[0].source: must not be empty". None contains 'non-empty'.
+   Specification: `os.packages` and `os.applications` are optional lists of non-empty strings. ... each action requires `type` ... and non-empty string `source`.
+3. Absolute action source: the error message must say 'module-relative' (validate and plan)
+   Steps: Create core/module.json with {"version":"1","schema":"module","actions":[{"type":"copy","source":"/etc/passwd","destination":"/tmp/passwd"}]} and, optionally, a file core/etc/passwd. Run `python rig.py validate <dir>` and `python rig.py plan <dir>`.
+   Expected: validate exits 1. plan exits 1 with nothing on stdout and {"error":"validation_failed",...} on stderr. In both outputs, the errors for core/module.json must include one that contains both 'actions[0].source' and 'module-relative', for example "actions[0].source: must be module-relative (must not start with '/')". The source must not be normalized or resolved against the module directory.
+   Observed: The file is rejected, but the error says "actions[0].source: must be relative to the module directory" and does not contain 'module-relative'.
+   Specification: non-wildcard `source` must be module-relative and not start with `/`.
+4. Non-wildcard destination ending in '/' is emitted with the trailing slash
+   Steps: Set HOME=<home>. Create shell/bashrc and shell/config.json with {"version":"1","schema":"module","actions":[{"type":"copy","source":"bashrc","destination":"~/cfg/"}]}. Run `python rig.py plan <dir>`.
+   Expected: Exit 0. The copy action's destination must be the literal path, normalized to a clean absolute path, which is "<home>/cfg" with no trailing slash. The source filename must NOT be appended, because that only happens for wildcard sources.
+   Observed: The destination is "<home>/cfg/", with the trailing slash kept.
+   Specification: resolve all `~` in destinations using `$HOME`. ... all emitted paths are absolute. (Appending `<destination><filename>` applies only to wildcard sources.)
+5. Valid YAML with inline (flow-style) mappings is reported as a parse error
+   Steps: Create git/config.yaml containing:
+version: "1"
+schema: module
+actions:
+  - {type: run, source: setup.sh}
+Also create git/setup.sh. Run `python rig.py validate <dir>`.
+   Expected: The file is standard YAML and must be parsed like the equivalent block-style config. Here, that gives exit 0 with git/config.yaml marked valid.
+   Observed: The file is reported invalid with "parse error: unterminated flow mapping", and plan fails with validation_failed.
+   Specification: parse each file; a file is a rig config only if it has top-level `version`. ... 1. parse YAML/JSON (`parse error:`)
+
+Failing scenarios (8): plan non wildcard trailing slash preserves destination literal; plan rejects absolute action source; validate rejects invalid fields [action-source-empty]; validate rejects invalid fields [action-source-relative]; validate rejects invalid fields [applications-item-empty]; validate rejects invalid fields [os-name-invalid]; validate rejects invalid fields [package-manager-invalid]; validate rejects invalid fields [packages-item-empty]

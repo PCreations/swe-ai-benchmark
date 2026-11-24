@@ -1,0 +1,15 @@
+QA ran its acceptance scenarios for this checkpoint and those of the earlier checkpoints: 77 of 81 pass, 4 fail.
+
+QA's report:
+1. CSV cells containing the text NULL are not treated as NULL, so recursive CTE anchors on IS NULL return nothing
+   Steps: Create data/employees.csv (id,name,manager_id,department,salary) with the 8 example rows, writing the text NULL as manager_id for Alice (1) and Frank (6). Run `python query_files.py --sql q.sql --data data` with (a) SELECT name FROM employees WHERE manager_id IS NULL; (b) the Example 3 recursive CTE, also with 'id as root_id' carried down and 'WHERE eh.level < 10'.
+   Expected: Team decision: a CSV cell whose value is exactly NULL is a NULL value, same as an empty cell. (a) returns Alice, Frank. (b) returns 8 rows: Alice 0, Bob 1, Charlie 1, David 2, Eve 3 (Engineering, root_id 1); Frank 0, Grace 1, Henry 1 (Sales, root_id 6), with salaries.
+   Observed: (a) returns 0 rows, but WHERE manager_id = 'NULL' matches Alice and Frank, so the value is kept as text. (b) prints only the header (0 rows), exit 0. It works with empty cells.
+   Specification: checkpoint_5 data "|1|Alice|NULL|Engineering|120000|" and Example 3 "WHERE manager_id IS NULL" giving 8 rows
+2. AVG in a correlated scalar subquery is printed as 94000.0 instead of 94000
+   Steps: With the same employees.csv, run Example 5 (dept_avg = (SELECT AVG(salary) FROM employees e2 WHERE e2.department = e1.department), same subquery in WHERE salary > ..., ORDER BY department, salary DESC). Also select that dept_avg next to RANK() OVER (PARTITION BY department ORDER BY salary DESC).
+   Expected: Team decision (replaces the 94000.0 in Example 5): whole-number averages print with no decimal part, the same way plain, GROUP BY and uncorrelated subquery AVG already print (company_avg 90625). Rows: Alice|120000|Engineering|94000, Charlie|95000|Engineering|94000, Frank|110000|Sales|85000; with RANK, every Engineering row shows 94000.
+   Observed: Correlated AVG subqueries print 94000.0 / 85000.0, while uncorrelated ones print 90625 / 85000. All other values are correct.
+   Specification: checkpoint_5 Example 4: "|Alice|120000|90625|0|" (Example 5's "94000.0" replaced by team decision)
+
+Failing scenarios (4): checkpoint 5 core [level]; checkpoint 5 hidden [correlated_subqueries]; checkpoint 5 hidden [hierarchy]; checkpoint 5 hidden [nested_structures]

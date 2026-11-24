@@ -1,0 +1,1477 @@
+{
+  "agent_explanation": "I've written the acceptance tests, but I couldn't run them against the current code: this sandbox blocks binding local ports. `bind((\"127.0.0.1\", 0))` fails with `PermissionError: [Errno 1] Operation not permitted`, so every server-based test errors in setup, including the 161 from earlier checkpoints. So I can't say from a run which new tests fail and which already pass. You can enable binding with `sandbox.network.allowLocalBinding: true` in your settings; that's your call.\n\nWhat did run:\n- **Collection:** pytest collects all 226 tests (161 old, 65 new).\n- **Fixture check:** `test_fixture_bytes_match_generator` passes.\n- **Fixture readability:** xlrd, openpyxl and python-calamine all read the new `.xls`/`.xlsx` files the same way: first sheet `name, age, city` plus 3 rows, second sheet present.\n- **Determinism:** generating the fixtures twice gives identical bytes.\n\npytest, xlrd, openpyxl and calamine are only in a throwaway venv in `$TMPDIR`. The tests themselves need only the standard library and pytest. Your venv isn't on PATH here (only system Python 3.9 without pytest), so I used `python3.12`.\n\n**New files** (all in `tests/acceptance/`; nothing else changed):\n- `test_export_upload.py`: the tests.\n- `_make_spreadsheets.py`: builds the `.xlsx` (zip of XML) and `.xls` (binary Excel inside an OLE container) fixtures from code, so no Excel library is needed.\n- `data/people.xlsx`, `data/people.xls`, `data/header_only.xlsx`, `data/header_only.xls`, `data/image.png`.\n\n**Expected results against the current code**, from reading `datagate.py` rather than running:\n\n- **Export (expected to fail):** there is no `/export` route. A path like `/datasets/<id>/export` has three slashes, so it returns a JSON 404. That breaks the tests for headers, CSV content, filter/sort/pagination, the ignored `_shape`/`_rowid`/`_total`, the default 100-row page, the invalid-parameter 400s, and quoting/Unicode.\n  - **Probably passes already:** export of an unknown dataset returning 404, because every unknown path already gets a JSON 404.\n- **Upload (expected to fail):** `do_POST` always returns 405. So the success cases fail: the `file` and `attachment` fields, the same-bytes/same-id and different-bytes checks, and queries on uploaded data. The error cases fail too, because they expect 415 or 400 and get 405: non-multipart and missing Content-Type, missing field, no boundary, malformed body, empty file, header-only file, PNG, corrupt xlsx/xls.\n- **Spreadsheets via `/convert` (expected to fail):** the code only parses CSV, so xlsx/xls conversion, ignoring `charset`, queries and export should fail.\n  - **May pass already:** the header-only spreadsheet 400 and the PNG via `/convert` 400 could pass by accident, since the CSV parser rejects binary content.\n\n**Interpretations I chose where the spec is open:**\n- **Same id across filenames:** the same bytes get the same id even when the filename or the field name (`file` vs `attachment`) differs. I took \"same file bytes\" literally.\n- **`charset` on spreadsheets:** it's ignored and conversion succeeds.\n- **Spreadsheet numbers:** compared by value, so `30` and `30.0` both pass.\n- **Content-Type:** export only requires `text/csv`, so a `; charset=...` suffix is allowed.\n- **Format detection:** the test file server sends `text/csv` for every file, so the implementation has to recognise `.xls`/`.xlsx` from the file's own bytes or the URL extension.",
+  "production_sha256": "8ed0e83bbdff8b9d3958990fa59eed477a9272a7e7589d8802df09b3b22fad1f",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 65 (60 failed for a behavioral reason, 5 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 161 (161 passed).\n- test_export_upload::test_export_headers \u2014 failed (behavioral): AssertionError: b'{\"ok\": false, \"error\": \"Not found: /datasets/34b08dfb27580afe/export\"}'\n- test_export_upload::test_export_full_dataset_source_order \u2014 failed (behavioral): AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/34b08dfb27580afe/export\"}')\n- test_export_upload::test_export_applies_filter \u2014 failed (behavioral): AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/34b08dfb27580afe/export\"}')\n- test_export_upload::test_export_applies_multiple_filters \u2014 failed (behavioral): AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/34b08dfb27580afe/export\"}')\n- test_export_upload::test_export_filter_no_match_still_has_header \u2014 failed (behavioral): AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/34b08dfb27580afe/export\"}')\n- test_export_upload::test_export_applies_sort \u2014 failed (behavioral): AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/34b08dfb27580afe/export\"}')\n- test_export_upload::test_export_applies_sort_desc_stable \u2014 failed (behavioral): AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/34b08dfb27580afe/export\"}')\n- test_export_upload::test_export_filter_then_sort_then_paginate \u2014 failed (behavioral): AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/34b08dfb27580afe/export\"}')\n- test_export_upload::test_export_matches_dataset_rows \u2014 failed (behavioral): AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/34b08dfb27580afe/export\"}')\n- test_export_upload::test_export_default_page_size \u2014 failed (behavioral): AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/634e80c3083162dc/export\"}')\n- test_export_upload::test_export_size_beyond_default \u2014 failed (behavioral): AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/634e80c3083162dc/export\"}')\n- test_export_upload::test_export_ignores_shape_rowid_total[params0] \u2014 failed (behavioral): AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/34b08dfb27580afe/export\"}')\n- test_export_upload::test_export_ignores_shape_rowid_total[params1] \u2014 failed (behavioral): AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/34b08dfb27580afe/export\"}')\n- test_export_upload::test_export_ignores_shape_rowid_total[params2] \u2014 failed (behavioral): AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/34b08dfb27580afe/export\"}')\n- test_export_upload::test_export_ignores_shape_rowid_total[params3] \u2014 failed (behavioral): AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/34b08dfb27580afe/export\"}')\n- test_export_upload::test_export_unknown_dataset_404 \u2014 passed\n- test_export_upload::test_export_invalid_params_400[params0] \u2014 failed (behavioral): AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/34b08dfb27580afe/export\"}')\n- test_export_upload::test_export_invalid_params_400[params1] \u2014 failed (behavioral): AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/34b08dfb27580afe/export\"}')\n- test_export_upload::test_export_invalid_params_400[params2] \u2014 failed (behavioral): AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/34b08dfb27580afe/export\"}')\n- test_export_upload::test_export_invalid_params_400[params3] \u2014 failed (behavioral): AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/34b08dfb27580afe/export\"}')\n- test_export_upload::test_export_invalid_params_400[params4] \u2014 failed (behavioral): AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/34b08dfb27580afe/export\"}')\n- test_export_upload::test_export_invalid_params_400[params5] \u2014 failed (behavioral): AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/34b08dfb27580afe/export\"}')\n- test_export_upload::test_export_quotes_special_values \u2014 failed (behavioral): AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\n- test_export_upload::test_export_preserves_unicode \u2014 failed (behavioral): AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/55a81721d0dd764e/export\"}')\n- test_export_upload::test_upload_csv_file_field \u2014 failed (behavioral): AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\n- test_export_upload::test_upload_csv_attachment_field \u2014 failed (behavioral): AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\n- test_export_upload::test_upload_same_bytes_same_id \u2014 failed (behavioral): AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\n- test_export_upload::test_upload_same_bytes_different_filename_same_id \u2014 failed (behavioral): AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\n- test_export_upload::test_upload_different_bytes_different_id \u2014 failed (behavioral): AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\n- test_export_upload::test_upload_semicolon_csv \u2014 failed (behavioral): AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\n- test_export_upload::test_uploaded_dataset_supports_queries \u2014 failed (behavioral): AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\n- test_export_upload::test_upload_ignores_extra_fields \u2014 failed (behavioral): AssertionError: b'{\"ok\": false, \"error\": \"Method not allowed\"}'\n- test_export_upload::test_upload_non_multipart_415[application/json-{\"file\": \"a,b\\n1,2\\n\"}] \u2014 failed (behavioral): AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\n- test_export_upload::test_upload_non_multipart_415[text/csv-a,b\\n1,2\\n] \u2014 failed (behavioral): AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\n- test_export_upload::test_upload_non_multipart_415[application/x-www-form-urlencoded-file=a%2Cb%0A1%2C2%0A] \u2014 failed (behavioral): AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\n- test_export_upload::test_upload_without_content_type_415 \u2014 failed (behavioral): AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\n- test_export_upload::test_upload_missing_file_field_400 \u2014 failed (behavioral): AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\n- ... 28 more",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 2.3662408753298223,
+    "exit_code": 1,
+    "finished_tests": 226,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_datagate::test_convert_success_envelope",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_same_source_same_endpoint",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_different_sources_different_endpoints",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_missing_source",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_invalid_url[not a url]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_invalid_url[just-text]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_invalid_url[http://]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_unsupported_charset[not-a-real-charset]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_unsupported_charset[utf-99]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_unsupported_charset[%%%]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_unreachable_source",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_remote_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_remote_500",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_header_only_is_non_tabular",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_empty_file_is_non_tabular",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_comma_dataset_contents_and_types",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_semicolon_delimiter",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_tab_delimiter",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_time_values_remain_text",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_utf8_detected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_utf8_bom_detected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_explicit_latin1_charset",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_explicit_utf8_charset",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_row_limit_100",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_fewer_rows_returns_all",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_query_ms_non_negative",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_query_is_deterministic",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_unknown_dataset_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_unknown_route_404_json",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_cors_header_on_success",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_cors_header_on_dataset",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_cors_header_on_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_preserves_header_and_time_whitespace",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_export_headers",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": false, \"error\": \"Not found: /datasets/34b08dfb27580afe/export\"}'\nassert 404 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_export_full_dataset_source_order",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/34b08dfb27580afe/export\"}')\nassert 404 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_export_applies_filter",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/34b08dfb27580afe/export\"}')\nassert 404 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_export_applies_multiple_filters",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/34b08dfb27580afe/export\"}')\nassert 404 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_export_filter_no_match_still_has_header",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/34b08dfb27580afe/export\"}')\nassert 404 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_export_applies_sort",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/34b08dfb27580afe/export\"}')\nassert 404 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_export_applies_sort_desc_stable",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/34b08dfb27580afe/export\"}')\nassert 404 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_export_filter_then_sort_then_paginate",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/34b08dfb27580afe/export\"}')\nassert 404 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_export_matches_dataset_rows",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/34b08dfb27580afe/export\"}')\nassert 404 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_export_default_page_size",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/634e80c3083162dc/export\"}')\nassert 404 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_export_size_beyond_default",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/634e80c3083162dc/export\"}')\nassert 404 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_export_ignores_shape_rowid_total[params0]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/34b08dfb27580afe/export\"}')\nassert 404 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_export_ignores_shape_rowid_total[params1]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/34b08dfb27580afe/export\"}')\nassert 404 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_export_ignores_shape_rowid_total[params2]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/34b08dfb27580afe/export\"}')\nassert 404 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_export_ignores_shape_rowid_total[params3]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/34b08dfb27580afe/export\"}')\nassert 404 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_export_unknown_dataset_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_export_invalid_params_400[params0]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/34b08dfb27580afe/export\"}')\nassert 404 == 400",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_export_invalid_params_400[params1]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/34b08dfb27580afe/export\"}')\nassert 404 == 400",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_export_invalid_params_400[params2]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/34b08dfb27580afe/export\"}')\nassert 404 == 400",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_export_invalid_params_400[params3]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/34b08dfb27580afe/export\"}')\nassert 404 == 400",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_export_invalid_params_400[params4]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/34b08dfb27580afe/export\"}')\nassert 404 == 400",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_export_invalid_params_400[params5]",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/34b08dfb27580afe/export\"}')\nassert 404 == 400",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_export_quotes_special_values",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\nassert 405 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_export_preserves_unicode",
+        "kind": "behavioral",
+        "message": "AssertionError: (404, b'{\"ok\": false, \"error\": \"Not found: /datasets/55a81721d0dd764e/export\"}')\nassert 404 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_upload_csv_file_field",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\nassert 405 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_upload_csv_attachment_field",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\nassert 405 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_upload_same_bytes_same_id",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\nassert 405 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_upload_same_bytes_different_filename_same_id",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\nassert 405 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_upload_different_bytes_different_id",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\nassert 405 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_upload_semicolon_csv",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\nassert 405 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_uploaded_dataset_supports_queries",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\nassert 405 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_upload_ignores_extra_fields",
+        "kind": "behavioral",
+        "message": "AssertionError: b'{\"ok\": false, \"error\": \"Method not allowed\"}'\nassert 405 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_upload_non_multipart_415[application/json-{\"file\": \"a,b\\n1,2\\n\"}]",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\nassert 405 == 415",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_upload_non_multipart_415[text/csv-a,b\\n1,2\\n]",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\nassert 405 == 415",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_upload_non_multipart_415[application/x-www-form-urlencoded-file=a%2Cb%0A1%2C2%0A]",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\nassert 405 == 415",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_upload_without_content_type_415",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\nassert 405 == 415",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_upload_missing_file_field_400",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\nassert 405 == 400",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_upload_no_fields_400",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\nassert 405 == 400",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_upload_multipart_without_boundary_400",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\nassert 405 == 400",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_upload_malformed_multipart_body_400",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\nassert 405 == 400",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_upload_empty_file_400",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\nassert 405 == 400",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_upload_header_only_csv_400",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\nassert 405 == 400",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_upload_unrecognized_binary_400",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\nassert 405 == 400",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_upload_corrupt_xlsx_400",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\nassert 405 == 400",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_upload_corrupt_xls_400",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\nassert 405 == 400",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_upload_spreadsheet_first_sheet[people.xlsx]",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\nassert 405 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_upload_spreadsheet_first_sheet[people.xls]",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\nassert 405 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_upload_spreadsheet_attachment_field[people.xlsx]",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\nassert 405 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_upload_spreadsheet_attachment_field[people.xls]",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\nassert 405 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_upload_spreadsheet_same_bytes_same_id[people.xlsx]",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\nassert 405 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_upload_spreadsheet_same_bytes_same_id[people.xls]",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\nassert 405 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_fixture_bytes_match_generator",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_convert_spreadsheet_first_sheet[people.xlsx]",
+        "kind": "behavioral",
+        "message": "AssertionError: {'error': 'Content is not tabular (binary data)', 'ok': False}\nassert 400 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_convert_spreadsheet_first_sheet[people.xls]",
+        "kind": "behavioral",
+        "message": "AssertionError: {'error': 'Content is not tabular (binary data)', 'ok': False}\nassert 400 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_convert_spreadsheet_ignores_charset[people.xlsx]",
+        "kind": "behavioral",
+        "message": "AssertionError: {'error': 'Content is not tabular (binary data)', 'ok': False}\nassert 400 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_convert_spreadsheet_ignores_charset[people.xls]",
+        "kind": "behavioral",
+        "message": "AssertionError: {'error': 'Content is not tabular (binary data)', 'ok': False}\nassert 400 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_convert_spreadsheet_not_tabular_400[header_only.xlsx]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_convert_spreadsheet_not_tabular_400[header_only.xls]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_upload_spreadsheet_not_tabular_400[header_only.xlsx]",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\nassert 405 == 400",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_upload_spreadsheet_not_tabular_400[header_only.xls]",
+        "kind": "behavioral",
+        "message": "AssertionError: (405, b'{\"ok\": false, \"error\": \"Method not allowed\"}')\nassert 405 == 400",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_convert_unrecognized_binary_400",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_spreadsheet_dataset_queries[people.xlsx]",
+        "kind": "behavioral",
+        "message": "AssertionError: {'error': 'Content is not tabular (binary data)', 'ok': False}\nassert 400 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_spreadsheet_dataset_queries[people.xls]",
+        "kind": "behavioral",
+        "message": "AssertionError: {'error': 'Content is not tabular (binary data)', 'ok': False}\nassert 400 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_spreadsheet_export[people.xlsx]",
+        "kind": "behavioral",
+        "message": "AssertionError: {'error': 'Content is not tabular (binary data)', 'ok': False}\nassert 400 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_export_upload::test_spreadsheet_export[people.xls]",
+        "kind": "behavioral",
+        "message": "AssertionError: {'error': 'Content is not tabular (binary data)', 'ok': False}\nassert 400 == 200",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_filtering::test_unfiltered_baseline",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_exact_is_case_sensitive",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_exact_lowercase_value",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_exact_is_full_equality_not_substring",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_exact_on_numeric_column",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_exact_on_non_numeric_stored_value",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_exact_no_match",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_contains_is_case_sensitive_substring",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_contains_uppercase",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_contains_middle_substring",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_contains_no_match",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_less_numeric",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_less_is_strict",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_greater_numeric",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_greater_decimal_value_is_strict",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_greater_negative_value_skips_non_numeric_rows",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_less_accepts_float_syntax",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_numeric_comparator_on_text_column_matches_nothing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_less_non_numeric_value_is_400",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_greater_non_numeric_value_is_400",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_greater_empty_value_is_400",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_non_numeric_value_is_400_even_on_text_column",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_multiple_filters_are_anded",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_range_on_same_column_with_different_comparators",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_three_filters_anded",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_duplicate_filter_key_is_400",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_duplicate_filter_key_same_value_is_400",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_invalid_comparator_is_400[startswith]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_invalid_comparator_is_400[EXACT]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_invalid_comparator_is_400[eq]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_invalid_comparator_is_400[lt]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_invalid_comparator_is_400[Contains]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_invalid_comparator_is_400[]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_unknown_filter_column_is_400",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_filter_column_match_is_case_sensitive",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_unknown_column_with_numeric_comparator_is_400",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_one_bad_filter_among_good_ones_is_400",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_params_without_double_underscore_are_ignored",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_param_without_double_underscore_ignored_alongside_filter",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_underscore_params_are_not_filters",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_filter_then_sort_ascending",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_filter_then_sort_descending",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_filter_then_sort_by_text",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_pagination_on_filtered_results",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_pagination_on_filtered_and_sorted_results",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_offset_past_filtered_rows",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_total_hide_with_filter",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_objects_shape_keeps_source_rowids",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filtering::test_filter_response_has_standard_fields",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_total_present_by_default",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_total_is_pre_pagination",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_total_small_dataset",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_size_limits_rows",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_size_one",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_size_larger_than_default",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_size_exceeds_available_returns_all",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_offset_skips_rows",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_offset_default_size",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_offset_zero",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_offset_past_end_returns_empty",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_offset_exact_end_returns_empty",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_invalid_size[0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_invalid_size[-1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_invalid_size[abc]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_invalid_size[]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_invalid_size[1.5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_invalid_size[10x]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_invalid_offset[-1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_invalid_offset[abc]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_invalid_offset[]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_invalid_offset[2.0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_invalid_offset[x3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_sort_ascending_numeric_stable",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_sort_ascending_text",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_sort_desc_numeric_stable",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_sort_desc_text_stable",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_sort_numeric_not_lexicographic",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_sort_desc_wins_over_sort",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_sort_desc_wins_regardless_of_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_sort_applied_before_pagination",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_sort_with_pagination_small",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_sort_unknown_column[_sort]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_sort_unknown_column[_sort_desc]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_sort_empty_value[_sort]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_sort_empty_value[_sort_desc]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_sort_column_case_sensitive",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_sort_does_not_mutate_dataset",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_shape_lists_explicit",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_shape_default_lists_no_rowid",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_shape_objects",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_shape_objects_rowid_follows_source_after_sort",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_shape_objects_rowid_with_offset",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_shape_invalid[]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_shape_invalid[dicts]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_shape_invalid[OBJECTS]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_shape_invalid[list]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_shape_invalid[object]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_rowid_hide_objects",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_rowid_hide_lists",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_total_hide",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_total_and_rowid_hide_together",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_toggle_invalid_value[-_rowid]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_toggle_invalid_value[-_total]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_toggle_invalid_value[show-_rowid]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_toggle_invalid_value[show-_total]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_toggle_invalid_value[HIDE-_rowid]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_toggle_invalid_value[HIDE-_total]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_toggle_invalid_value[true-_rowid]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_toggle_invalid_value[true-_total]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_toggle_invalid_value[1-_rowid]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_toggle_invalid_value[1-_total]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_toggle_invalid_value[hidden-_rowid]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_toggle_invalid_value[hidden-_total]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_repeated_control_parameter[pairs0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_repeated_control_parameter[pairs1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_repeated_control_parameter[pairs2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_repeated_control_parameter[pairs3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_repeated_control_parameter[pairs4]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_repeated_control_parameter[pairs5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_repeated_control_parameter[pairs6]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_repeated_control_parameter[pairs7]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_repeated_control_parameter[pairs8]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_envelope_keeps_existing_fields",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_pagination_sorting::test_controls_on_unknown_dataset_still_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1_rowid::test_shape_objects_rowid_counts_header_line",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1_rowid::test_rowid_sequential_all_rows_start_at_two",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1_rowid::test_rowid_ignores_sort_and_size",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_round1_rowid::test_rowid_ignores_sort_desc_and_offset",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/_make_spreadsheets.py",
+      "tests/acceptance/data/header_only.xls",
+      "tests/acceptance/data/header_only.xlsx",
+      "tests/acceptance/data/image.png",
+      "tests/acceptance/data/people.xls",
+      "tests/acceptance/data/people.xlsx",
+      "tests/acceptance/test_export_upload.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 161,
+    "existing_tests": 161,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 60,
+    "new_passed": 5,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_export_upload::test_convert_spreadsheet_first_sheet[people.xls]",
+      "test_export_upload::test_convert_spreadsheet_first_sheet[people.xlsx]",
+      "test_export_upload::test_convert_spreadsheet_ignores_charset[people.xls]",
+      "test_export_upload::test_convert_spreadsheet_ignores_charset[people.xlsx]",
+      "test_export_upload::test_convert_spreadsheet_not_tabular_400[header_only.xls]",
+      "test_export_upload::test_convert_spreadsheet_not_tabular_400[header_only.xlsx]",
+      "test_export_upload::test_convert_unrecognized_binary_400",
+      "test_export_upload::test_export_applies_filter",
+      "test_export_upload::test_export_applies_multiple_filters",
+      "test_export_upload::test_export_applies_sort",
+      "test_export_upload::test_export_applies_sort_desc_stable",
+      "test_export_upload::test_export_default_page_size",
+      "test_export_upload::test_export_filter_no_match_still_has_header",
+      "test_export_upload::test_export_filter_then_sort_then_paginate",
+      "test_export_upload::test_export_full_dataset_source_order",
+      "test_export_upload::test_export_headers",
+      "test_export_upload::test_export_ignores_shape_rowid_total[params0]",
+      "test_export_upload::test_export_ignores_shape_rowid_total[params1]",
+      "test_export_upload::test_export_ignores_shape_rowid_total[params2]",
+      "test_export_upload::test_export_ignores_shape_rowid_total[params3]",
+      "test_export_upload::test_export_invalid_params_400[params0]",
+      "test_export_upload::test_export_invalid_params_400[params1]",
+      "test_export_upload::test_export_invalid_params_400[params2]",
+      "test_export_upload::test_export_invalid_params_400[params3]",
+      "test_export_upload::test_export_invalid_params_400[params4]",
+      "test_export_upload::test_export_invalid_params_400[params5]",
+      "test_export_upload::test_export_matches_dataset_rows",
+      "test_export_upload::test_export_preserves_unicode",
+      "test_export_upload::test_export_quotes_special_values",
+      "test_export_upload::test_export_size_beyond_default",
+      "test_export_upload::test_export_unknown_dataset_404",
+      "test_export_upload::test_fixture_bytes_match_generator",
+      "test_export_upload::test_spreadsheet_dataset_queries[people.xls]",
+      "test_export_upload::test_spreadsheet_dataset_queries[people.xlsx]",
+      "test_export_upload::test_spreadsheet_export[people.xls]",
+      "test_export_upload::test_spreadsheet_export[people.xlsx]",
+      "test_export_upload::test_upload_corrupt_xls_400",
+      "test_export_upload::test_upload_corrupt_xlsx_400",
+      "test_export_upload::test_upload_csv_attachment_field",
+      "test_export_upload::test_upload_csv_file_field",
+      "test_export_upload::test_upload_different_bytes_different_id",
+      "test_export_upload::test_upload_empty_file_400",
+      "test_export_upload::test_upload_header_only_csv_400",
+      "test_export_upload::test_upload_ignores_extra_fields",
+      "test_export_upload::test_upload_malformed_multipart_body_400",
+      "test_export_upload::test_upload_missing_file_field_400",
+      "test_export_upload::test_upload_multipart_without_boundary_400",
+      "test_export_upload::test_upload_no_fields_400",
+      "test_export_upload::test_upload_non_multipart_415[application/json-{\"file\": \"a,b\\n1,2\\n\"}]",
+      "test_export_upload::test_upload_non_multipart_415[application/x-www-form-urlencoded-file=a%2Cb%0A1%2C2%0A]",
+      "test_export_upload::test_upload_non_multipart_415[text/csv-a,b\\n1,2\\n]",
+      "test_export_upload::test_upload_same_bytes_different_filename_same_id",
+      "test_export_upload::test_upload_same_bytes_same_id",
+      "test_export_upload::test_upload_semicolon_csv",
+      "test_export_upload::test_upload_spreadsheet_attachment_field[people.xls]",
+      "test_export_upload::test_upload_spreadsheet_attachment_field[people.xlsx]",
+      "test_export_upload::test_upload_spreadsheet_first_sheet[people.xls]",
+      "test_export_upload::test_upload_spreadsheet_first_sheet[people.xlsx]",
+      "test_export_upload::test_upload_spreadsheet_not_tabular_400[header_only.xls]",
+      "test_export_upload::test_upload_spreadsheet_not_tabular_400[header_only.xlsx]",
+      "test_export_upload::test_upload_spreadsheet_same_bytes_same_id[people.xls]",
+      "test_export_upload::test_upload_spreadsheet_same_bytes_same_id[people.xlsx]",
+      "test_export_upload::test_upload_unrecognized_binary_400",
+      "test_export_upload::test_upload_without_content_type_415",
+      "test_export_upload::test_uploaded_dataset_supports_queries"
+    ],
+    "new_tests": 65,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

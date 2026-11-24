@@ -1,0 +1,20 @@
+QA ran its acceptance scenarios for this checkpoint and those of the earlier checkpoints: 301 of 304 pass, 3 fail.
+
+QA's report:
+1. Release archive wraps the package in an extra top-level folder, so extracting it does not reproduce the package
+   Steps: Modules alpha (copy alpha.txt to /tmp/alpha.txt) and beta (copy beta.txt to /tmp/beta.txt). Manifest profiles 'a-b': [alpha] and 'a/b': [beta]. Run `python rig.py build <dir> --os macos --output out --release`, then extract the archive reported for a-b into an empty folder X. Then build again with `--profile a/b --output out --release`.
+   Expected: Extracting the archive into X reproduces the package contents at X's root: X/alpha/alpha.txt = 'alpha', the installer is in X, and there is no X/beta. Building 'a/b' later leaves the a-b package directory and archive unchanged.
+   Observed: The archive stores everything under an extra folder named after the package (a-b-macos/alpha/alpha.txt). After extraction X/alpha/alpha.txt does not exist; the content is at X/a-b-macos/alpha/alpha.txt.
+   Specification: "The archive format is implementation-defined, but extracting it must reproduce the generated package contents."
+2. pyenv plugin install fails ('/plugins' permission denied) when 'pyenv root' prints nothing; PYENV_ROOT ignored
+   Steps: Environments config: python, versions [3.11.2], manager pyenv, plugin pyenv-virtualenv with venv {version 3.11.2, name default-3.11}. Build with --os macos. Put stand-in 'pyenv' and 'git' commands on PATH that only log their arguments (git clone creates its destination). Set PYENV_ROOT=<tmp>/pyenv-root and run ./install.sh.
+   Expected: Exit 0. The plugin is created at $PYENV_ROOT/plugins/pyenv-virtualenv ($HOME/.pyenv if PYENV_ROOT is unset). 'pyenv install ... 3.11.2' runs, and a pyenv virtualenv command with 3.11.2 and default-3.11 runs.
+   Observed: The plugin root comes from 'pyenv root' even when it prints nothing, so the target is '/plugins/pyenv-virtualenv'. stderr: "mkdir: cannot create directory '/plugins': Permission denied" and "[rig] action failed (exit 1): rig_install_plugin pyenv pyenv-virtualenv". Exit code 1.
+   Specification: "pyenv plugin installation may use `git clone` or another equivalent mechanism that produces the plugin in the expected plugin directory"
+3. asdf with plugin asdf-venv: the installer never invokes or names 'asdf-venv'
+   Steps: Environments config: python, versions [3.11.2], manager asdf, plugin asdf-venv with venv {version 3.11.2, name project}. Build with --os linux. Put stand-in 'asdf' and 'asdf-venv' commands on PATH that log the command name and arguments, then run ./install.sh.
+   Expected: Exit 0, and these commands run: asdf with version 3.11.2 (for example 'asdf install python 3.11.2'); the plugin under its declared name 'asdf-venv', either by running the asdf-venv command or by passing 'asdf-venv' to asdf; and a venv creation command that includes 'project' and '3.11.2'.
+   Observed: The 'asdf-' prefix is dropped: the installer runs 'asdf plugin add venv' and 'asdf venv create project 3.11.2'. It never runs asdf-venv and never passes the string 'asdf-venv' to any command.
+   Specification: "non-`pyenv` environment managers may use manager/plugin-specific commands (for example `asdf` and `asdf-venv`) for plugin and virtual-environment actions."
+
+Failing scenarios (3): build profile name collisions do not overwrite other profile outputs; install script executes runtime plugin and virtual env steps for fallback manager; install script executes runtime plugin and virtual env steps for pyenv

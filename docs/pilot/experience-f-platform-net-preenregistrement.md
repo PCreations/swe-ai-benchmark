@@ -548,3 +548,10 @@ pour à terme réduire potentiellement le périmètre de l'expérience »).
   allonge l'écart de date (et éventuellement de CLI) entre les bras d'une
   même répétition : E₁, E₂ et E₄ seront aussi donnés séparément sur les
   paires jouées avant et après le report.
+- 24/11/2026, bascule vers T et H à 21:20 UTC, dès H rep4 notée (16,18 $,
+  34,5 M jetons, 3 corrections) : la conduite, qui venait d'entamer A rep4
+  P1, a été arrêtée (session interrompue, rien de persisté pour A rep4),
+  puis relancée à 21:20:46 UTC sur le manifeste réduit à `cfg-net-t` et
+  `cfg-net-h`, sous la CLI épinglée et sous le nom `bench-conduct`, banc
+  inchangé. Sa première session est T rep5 P1. Relance volontaire, non
+  comptée comme reprise.

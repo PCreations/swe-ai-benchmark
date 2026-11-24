@@ -1,0 +1,329 @@
+"""datagate: fetch remote CSV files and expose them as JSON datasets."""
+import argparse
+import codecs
+import csv
+import hashlib
+import io
+import json
+import re
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+DEFAULT_LIMIT = 100
+FETCH_TIMEOUT = 15
+MAX_BYTES = 50 * 1024 * 1024
+CANDIDATE_DELIMITERS = [",", ";", "\t", "|"]
+
+INT_RE = re.compile(r"^[+-]?(0|[1-9]\d*)$")
+DEC_RE = re.compile(r"^[+-]?(\d+\.\d*|\.\d+|\d+)([eE][+-]?\d+)?$")
+
+
+class ApiError(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+# ---------------------------------------------------------------- storage
+
+class Store:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._data = {}
+
+    def put(self, ds_id, dataset):
+        with self._lock:
+            self._data[ds_id] = dataset
+
+    def get(self, ds_id):
+        with self._lock:
+            return self._data.get(ds_id)
+
+
+STORE = Store()
+
+
+def dataset_id(source):
+    return hashlib.sha256(source.encode("utf-8")).hexdigest()[:16]
+
+
+# ---------------------------------------------------------------- fetching
+
+def validate_url(source):
+    try:
+        parsed = urllib.parse.urlsplit(source)
+    except ValueError:
+        raise ApiError(400, "invalid source URL")
+    if parsed.scheme.lower() not in ("http", "https"):
+        raise ApiError(400, "invalid source URL: scheme must be http or https")
+    try:
+        host = parsed.hostname
+        parsed.port  # raises ValueError for bad ports
+    except ValueError:
+        raise ApiError(400, "invalid source URL")
+    if not host or any(c.isspace() for c in source):
+        raise ApiError(400, "invalid source URL")
+
+
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def fetch(source):
+    req = urllib.request.Request(source, headers={"User-Agent": "datagate/1.0"})
+    try:
+        with _OPENER.open(req, timeout=FETCH_TIMEOUT) as resp:
+            data = resp.read(MAX_BYTES + 1)
+    except urllib.error.HTTPError as e:
+        raise ApiError(404, "remote source returned HTTP %d" % e.code)
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise ApiError(404, "source unreachable: %s" % getattr(e, "reason", e))
+    if len(data) > MAX_BYTES:
+        raise ApiError(400, "source file too large")
+    return data
+
+
+# ---------------------------------------------------------------- decoding
+
+def resolve_charset(charset):
+    name = charset.strip()
+    if not name:
+        raise ApiError(400, "unsupported charset: %r" % charset)
+    try:
+        info = codecs.lookup(name)
+    except LookupError:
+        raise ApiError(400, "unsupported charset: %r" % charset)
+    if not getattr(info, "_is_text_encoding", True):
+        raise ApiError(400, "unsupported charset: %r" % charset)
+    return info.name
+
+
+BOMS = [
+    (codecs.BOM_UTF32_LE, "utf-32"),
+    (codecs.BOM_UTF32_BE, "utf-32"),
+    (codecs.BOM_UTF8, "utf-8-sig"),
+    (codecs.BOM_UTF16_LE, "utf-16"),
+    (codecs.BOM_UTF16_BE, "utf-16"),
+]
+
+
+def detect_and_decode(data):
+    for bom, enc in BOMS:
+        if data.startswith(bom):
+            try:
+                return data.decode(enc)
+            except UnicodeDecodeError:
+                break
+    if b"\x00" in data:
+        raise ApiError(400, "content is not tabular text")
+    for enc in ("utf-8", "cp1252"):
+        try:
+            return data.decode(enc)
+        except UnicodeDecodeError:
+            pass
+    return data.decode("latin-1")
+
+
+def decode(data, charset):
+    if charset is None:
+        return detect_and_decode(data)
+    enc = resolve_charset(charset)
+    if enc == "utf-8" and data.startswith(codecs.BOM_UTF8):
+        enc = "utf-8-sig"
+    try:
+        text = data.decode(enc)
+    except (UnicodeDecodeError, ValueError) as e:
+        raise ApiError(400, "cannot decode content with charset %r: %s" % (charset, e))
+    if "\x00" in text:
+        raise ApiError(400, "content is not tabular text")
+    return text
+
+
+# ---------------------------------------------------------------- parsing
+
+def _parse(text, delimiter):
+    reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
+    return [row for row in reader if any(cell.strip() for cell in row)]
+
+
+def infer_delimiter(text):
+    sample_lines = text.splitlines()[:50]
+    sample = "\n".join(sample_lines)
+    best = None
+    for index, delim in enumerate(CANDIDATE_DELIMITERS):
+        try:
+            rows = _parse(sample, delim)
+        except csv.Error:
+            continue
+        if not rows:
+            continue
+        width = len(rows[0])
+        if width < 2:
+            continue
+        consistent = sum(1 for r in rows if len(r) == width)
+        score = (consistent / len(rows), width, -index)
+        if best is None or score > best[0]:
+            best = (score, delim)
+    return best[1] if best else ","
+
+
+def coerce(value):
+    v = value.strip()
+    if INT_RE.match(v):
+        return int(v)
+    if DEC_RE.match(v) and not (v.lstrip("+-")[:1] == "0" and len(v.lstrip("+-")) > 1
+                                and v.lstrip("+-")[1:2].isdigit()):
+        f = float(v)
+        if f == f and f not in (float("inf"), float("-inf")):
+            return f
+    return value
+
+
+def parse_csv(text):
+    if text.startswith("﻿"):
+        text = text[1:]
+    if not text.strip():
+        raise ApiError(400, "content is empty")
+    lowered = text.lstrip()[:100].lower()
+    if lowered.startswith("<!doctype") or lowered.startswith("<html"):
+        raise ApiError(400, "content is not tabular (HTML)")
+    delim = infer_delimiter(text)
+    try:
+        rows = _parse(text, delim)
+    except csv.Error as e:
+        raise ApiError(400, "malformed CSV: %s" % e)
+    if len(rows) < 2:
+        raise ApiError(400, "content is not tabular: needs a header row and at least one data row")
+    columns = list(rows[0])
+    width = len(columns)
+    out = []
+    for row in rows[1:]:
+        if len(row) < width:
+            row = row + [""] * (width - len(row))
+        elif len(row) > width:
+            row = row[:width]
+        out.append([coerce(cell) for cell in row])
+    return {"columns": columns, "rows": out}
+
+
+# ---------------------------------------------------------------- handlers
+
+def handle_convert(params):
+    source = params.get("source")
+    if source is None or source.strip() == "":
+        raise ApiError(400, "missing required parameter: source")
+    charset = params.get("charset")
+    validate_url(source)
+    if charset is not None:
+        resolve_charset(charset)
+    data = fetch(source)
+    text = decode(data, charset)
+    dataset = parse_csv(text)
+    ds_id = dataset_id(source)
+    STORE.put(ds_id, dataset)
+    return 200, {"ok": True, "endpoint": "/datasets/%s" % ds_id}
+
+
+def handle_dataset(ds_id):
+    start = time.perf_counter()
+    dataset = STORE.get(ds_id)
+    if dataset is None:
+        raise ApiError(404, "unknown dataset: %s" % ds_id)
+    rows = dataset["rows"][:DEFAULT_LIMIT]
+    elapsed = max(0.0, (time.perf_counter() - start) * 1000.0)
+    return 200, {
+        "ok": True,
+        "columns": list(dataset["columns"]),
+        "rows": rows,
+        "query_ms": round(elapsed, 3),
+    }
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "datagate/1.0"
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def _cors(self):
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+
+    def _send(self, status, payload):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self._cors()
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _route(self):
+        parsed = urllib.parse.urlsplit(self.path)
+        path = parsed.path
+        if len(path) > 1:
+            path = path.rstrip("/")
+        params = {}
+        for k, v in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True):
+            params.setdefault(k, v)
+        if path == "/convert":
+            return handle_convert(params)
+        m = re.match(r"^/datasets/([^/]+)$", path)
+        if m:
+            return handle_dataset(urllib.parse.unquote(m.group(1)))
+        raise ApiError(404, "not found: %s" % path)
+
+    def do_GET(self):
+        try:
+            status, payload = self._route()
+        except ApiError as e:
+            status, payload = e.status, {"ok": False, "error": e.message}
+        except Exception as e:  # pragma: no cover
+            status, payload = 500, {"ok": False, "error": "internal error: %s" % e}
+        self._send(status, payload)
+
+    do_HEAD = do_GET
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self._cors()
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _not_allowed(self):
+        self._send(405, {"ok": False, "error": "method not allowed"})
+
+    do_POST = do_PUT = do_DELETE = do_PATCH = _not_allowed
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="datagate")
+    sub = parser.add_subparsers(dest="command")
+    start = sub.add_parser("start", help="start the HTTP server")
+    start.add_argument("--port", type=int, default=8001)
+    start.add_argument("--address", default="127.0.0.1")
+    args = parser.parse_args(argv)
+    if args.command != "start":
+        parser.print_help()
+        return 2
+    httpd = ThreadingHTTPServer((args.address, args.port), Handler)
+    httpd.daemon_threads = True
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        httpd.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

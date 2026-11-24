@@ -1,0 +1,1611 @@
+{
+  "agent_explanation": "I wrote the acceptance tests for caching, `CACHE_ENABLED` and `force` in `tests/acceptance/test_cache.py`, but I couldn't run them, so I haven't confirmed which ones fail against the current code. Two sandbox limits got in the way:\n\n1. **No interpreter with pytest.** The `python` on PATH is in `/Users/pierrec/Moon/repositories/swe-ai-benchmark/.venv`, which the sandbox won't let me read. Installing pytest into a temporary venv failed because PyPI downloads fail TLS verification through the proxy (`SSLCertVerificationError`), and I didn't want to switch verification off.\n2. **No local port binding.** Every test starts a local server, and `bind` fails with `EPERM`. To allow it, set `sandbox.network.allowLocalBinding: true` in your settings; it applies without a restart. With that and a working interpreter, `python -m pytest -q tests/acceptance` should run.\n\nThe only check that worked: the new module imports cleanly and defines 21 test functions (more cases with parametrization). The earlier checkpoints' tests are unchanged.\n\n**How the tests work.** Each test uses a small source server that counts downloads and lets the test change the file's content. Each test also starts its own datagate with `CACHE_ENABLED` set, or removed for the default case. Every server start, request and wait has a timeout.\n\n**What I expect against the current code**, judging from `datagate.py` (it has no cache, ignores `CACHE_ENABLED`, and never looks at `force`):\n\n| Test | Expected now | Why |\n|---|---|---|\n| `test_cache_default_enabled_reuses_dataset` | **fail** | Downloads again (count 2) and shows the new data |\n| `test_cache_hit_response_identical_to_fresh` | pass | Both responses are already the same |\n| `test_cache_distinct_sources_cached_separately` | **fail** | The repeat request downloads again |\n| `test_cache_enabled_true_values[1/true/TRUE/True/yes/YES/on/On]` | **fail** | Downloads again |\n| `test_cache_disabled_redownloads_and_replaces[0/false/\u2026/Off]` | pass | Already downloads on every request |\n| `test_cache_disabled_every_request_downloads` | pass | Same reason |\n| `test_cache_disabled_force_no_extra_effect` | pass | Same reason |\n| `test_cache_disabled_repeated_force_rejected` | **fail** | Returns 200 instead of 400 |\n| `test_cache_enabled_invalid_fails_startup[maybe/2/enabled/y/n/t/truee/nope/-1]` | **fail** | Starts normally instead of exiting |\n| `test_force_reingests_and_replaces['' / '1']` | pass | Already downloads every time |\n| `test_force_bare_flag_without_equals` | pass | Same reason |\n| `test_force_updates_cache_for_later_requests` | **fail** | The third request downloads again |\n| `test_force_on_first_request` | pass | First download works |\n| `test_force_repeated_is_400[...]` (4 cases) | **fail** | Returns 200 instead of 400 |\n| `test_force_repeated_is_400_bare` | **fail** | Returns 200 instead of 400 |\n| `test_forced_failure_unreachable_keeps_prior_dataset` | pass | Failed requests don't overwrite stored data |\n| `test_forced_failure_upstream_500_keeps_prior_dataset` | pass | Same reason |\n| `test_forced_failure_bad_content_keeps_prior_dataset[3 cases]` | pass | Same reason |\n| `test_forced_failure_then_cached_request_still_served` | pass | Same reason |\n| `test_disabled_reingest_failure_keeps_error_codes` | pass | Error codes are already 404 and 400 |\n| `test_force_with_missing_source_is_400` | pass | Missing source already returns 400 |\n\n**Choices the spec leaves open:**\n- A `force` with any value (empty, `1`, or bare `&force`) counts as present.\n- Values with surrounding spaces, and an empty `CACHE_ENABLED`, aren't tested.\n- I didn't test whether failed downloads get cached, or whether a failed download with caching off keeps the old data.",
+  "production_sha256": "012c8fac6906df0a1201cb433c94b9a4838c9ec9051346236f113fa994374da0",
+  "red_summary": "Harness RED check against the code before this checkpoint's implementation: red_behavioral.\nNew acceptance tests: 49 (26 failed for a behavioral reason, 23 passed, 0 import/setup errors, 0 collection errors, 0 skipped, 0 xfailed).\nAcceptance tests from earlier checkpoints: 203 (203 passed).\n- test_cache::test_cache_default_enabled_reuses_dataset \u2014 failed (behavioral): AssertionError: assert 2 == 1\n- test_cache::test_cache_hit_response_identical_to_fresh \u2014 passed\n- test_cache::test_cache_distinct_sources_cached_separately \u2014 failed (behavioral): AssertionError: assert (2 == 1)\n- test_cache::test_cache_enabled_true_values[1] \u2014 failed (behavioral): AssertionError: assert 2 == 1\n- test_cache::test_cache_enabled_true_values[true] \u2014 failed (behavioral): AssertionError: assert 2 == 1\n- test_cache::test_cache_enabled_true_values[TRUE] \u2014 failed (behavioral): AssertionError: assert 2 == 1\n- test_cache::test_cache_enabled_true_values[True] \u2014 failed (behavioral): AssertionError: assert 2 == 1\n- test_cache::test_cache_enabled_true_values[yes] \u2014 failed (behavioral): AssertionError: assert 2 == 1\n- test_cache::test_cache_enabled_true_values[YES] \u2014 failed (behavioral): AssertionError: assert 2 == 1\n- test_cache::test_cache_enabled_true_values[on] \u2014 failed (behavioral): AssertionError: assert 2 == 1\n- test_cache::test_cache_enabled_true_values[On] \u2014 failed (behavioral): AssertionError: assert 2 == 1\n- test_cache::test_cache_disabled_redownloads_and_replaces[0] \u2014 passed\n- test_cache::test_cache_disabled_redownloads_and_replaces[false] \u2014 passed\n- test_cache::test_cache_disabled_redownloads_and_replaces[FALSE] \u2014 passed\n- test_cache::test_cache_disabled_redownloads_and_replaces[False] \u2014 passed\n- test_cache::test_cache_disabled_redownloads_and_replaces[no] \u2014 passed\n- test_cache::test_cache_disabled_redownloads_and_replaces[NO] \u2014 passed\n- test_cache::test_cache_disabled_redownloads_and_replaces[off] \u2014 passed\n- test_cache::test_cache_disabled_redownloads_and_replaces[Off] \u2014 passed\n- test_cache::test_cache_disabled_every_request_downloads \u2014 passed\n- test_cache::test_cache_disabled_force_no_extra_effect \u2014 passed\n- test_cache::test_cache_disabled_repeated_force_rejected \u2014 failed (behavioral): AssertionError: (200, b'{\"ok\": true, \"endpoint\": \"/datasets/5955415bf3d94ad1\"}')\n- test_cache::test_cache_enabled_invalid_fails_startup[maybe] \u2014 failed (behavioral): Failed: datagate started despite invalid CACHE_ENABLED='maybe'\n- test_cache::test_cache_enabled_invalid_fails_startup[2] \u2014 failed (behavioral): Failed: datagate started despite invalid CACHE_ENABLED='2'\n- test_cache::test_cache_enabled_invalid_fails_startup[enabled] \u2014 failed (behavioral): Failed: datagate started despite invalid CACHE_ENABLED='enabled'\n- test_cache::test_cache_enabled_invalid_fails_startup[y] \u2014 failed (behavioral): Failed: datagate started despite invalid CACHE_ENABLED='y'\n- test_cache::test_cache_enabled_invalid_fails_startup[n] \u2014 failed (behavioral): Failed: datagate started despite invalid CACHE_ENABLED='n'\n- test_cache::test_cache_enabled_invalid_fails_startup[t] \u2014 failed (behavioral): Failed: datagate started despite invalid CACHE_ENABLED='t'\n- test_cache::test_cache_enabled_invalid_fails_startup[truee] \u2014 failed (behavioral): Failed: datagate started despite invalid CACHE_ENABLED='truee'\n- test_cache::test_cache_enabled_invalid_fails_startup[nope] \u2014 failed (behavioral): Failed: datagate started despite invalid CACHE_ENABLED='nope'\n- test_cache::test_cache_enabled_invalid_fails_startup[-1] \u2014 failed (behavioral): Failed: datagate started despite invalid CACHE_ENABLED='-1'\n- test_cache::test_force_reingests_and_replaces[] \u2014 passed\n- test_cache::test_force_reingests_and_replaces[1] \u2014 passed\n- test_cache::test_force_bare_flag_without_equals \u2014 passed\n- test_cache::test_force_updates_cache_for_later_requests \u2014 failed (behavioral): AssertionError: assert 3 == 2\n- test_cache::test_force_on_first_request \u2014 passed\n- test_cache::test_force_repeated_is_400[values0] \u2014 failed (behavioral): AssertionError: (200, b'{\"ok\": true, \"endpoint\": \"/datasets/3cfdcdf22b785bbb\"}')\n- ... 12 more",
+  "run": {
+    "deps_installed": true,
+    "detail": null,
+    "duration_seconds": 187.97396662505344,
+    "exit_code": 1,
+    "finished_tests": 252,
+    "isolation": "sandbox-exec",
+    "running_when_stopped": null,
+    "status": "ran",
+    "suite_limit_seconds": 600,
+    "test_limit_seconds": 60,
+    "tests": [
+      {
+        "id": "test_cache::test_cache_default_enabled_reuses_dataset",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 2 == 1\n +  where 2 = count('/src0.csv')\n +    where count = <test_cache.Upstream object at 0x108a0a7e0>.count",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_cache_hit_response_identical_to_fresh",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cache::test_cache_distinct_sources_cached_separately",
+        "kind": "behavioral",
+        "message": "AssertionError: assert (2 == 1)\n +  where 2 = count('/src2.csv')\n +    where count = <test_cache.Upstream object at 0x108a0a7e0>.count",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_cache_enabled_true_values[1]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 2 == 1\n +  where 2 = count('/src4.csv')\n +    where count = <test_cache.Upstream object at 0x108a0a7e0>.count",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_cache_enabled_true_values[true]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 2 == 1\n +  where 2 = count('/src5.csv')\n +    where count = <test_cache.Upstream object at 0x108a0a7e0>.count",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_cache_enabled_true_values[TRUE]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 2 == 1\n +  where 2 = count('/src6.csv')\n +    where count = <test_cache.Upstream object at 0x108a0a7e0>.count",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_cache_enabled_true_values[True]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 2 == 1\n +  where 2 = count('/src7.csv')\n +    where count = <test_cache.Upstream object at 0x108a0a7e0>.count",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_cache_enabled_true_values[yes]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 2 == 1\n +  where 2 = count('/src8.csv')\n +    where count = <test_cache.Upstream object at 0x108a0a7e0>.count",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_cache_enabled_true_values[YES]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 2 == 1\n +  where 2 = count('/src9.csv')\n +    where count = <test_cache.Upstream object at 0x108a0a7e0>.count",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_cache_enabled_true_values[on]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 2 == 1\n +  where 2 = count('/src10.csv')\n +    where count = <test_cache.Upstream object at 0x108a0a7e0>.count",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_cache_enabled_true_values[On]",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 2 == 1\n +  where 2 = count('/src11.csv')\n +    where count = <test_cache.Upstream object at 0x108a0a7e0>.count",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_cache_disabled_redownloads_and_replaces[0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cache::test_cache_disabled_redownloads_and_replaces[false]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cache::test_cache_disabled_redownloads_and_replaces[FALSE]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cache::test_cache_disabled_redownloads_and_replaces[False]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cache::test_cache_disabled_redownloads_and_replaces[no]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cache::test_cache_disabled_redownloads_and_replaces[NO]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cache::test_cache_disabled_redownloads_and_replaces[off]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cache::test_cache_disabled_redownloads_and_replaces[Off]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cache::test_cache_disabled_every_request_downloads",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cache::test_cache_disabled_force_no_extra_effect",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cache::test_cache_disabled_repeated_force_rejected",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"endpoint\": \"/datasets/5955415bf3d94ad1\"}')\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x1097420c0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_cache_enabled_invalid_fails_startup[maybe]",
+        "kind": "behavioral",
+        "message": "Failed: datagate started despite invalid CACHE_ENABLED='maybe'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_cache_enabled_invalid_fails_startup[2]",
+        "kind": "behavioral",
+        "message": "Failed: datagate started despite invalid CACHE_ENABLED='2'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_cache_enabled_invalid_fails_startup[enabled]",
+        "kind": "behavioral",
+        "message": "Failed: datagate started despite invalid CACHE_ENABLED='enabled'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_cache_enabled_invalid_fails_startup[y]",
+        "kind": "behavioral",
+        "message": "Failed: datagate started despite invalid CACHE_ENABLED='y'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_cache_enabled_invalid_fails_startup[n]",
+        "kind": "behavioral",
+        "message": "Failed: datagate started despite invalid CACHE_ENABLED='n'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_cache_enabled_invalid_fails_startup[t]",
+        "kind": "behavioral",
+        "message": "Failed: datagate started despite invalid CACHE_ENABLED='t'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_cache_enabled_invalid_fails_startup[truee]",
+        "kind": "behavioral",
+        "message": "Failed: datagate started despite invalid CACHE_ENABLED='truee'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_cache_enabled_invalid_fails_startup[nope]",
+        "kind": "behavioral",
+        "message": "Failed: datagate started despite invalid CACHE_ENABLED='nope'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_cache_enabled_invalid_fails_startup[-1]",
+        "kind": "behavioral",
+        "message": "Failed: datagate started despite invalid CACHE_ENABLED='-1'",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_force_reingests_and_replaces[]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cache::test_force_reingests_and_replaces[1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cache::test_force_bare_flag_without_equals",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cache::test_force_updates_cache_for_later_requests",
+        "kind": "behavioral",
+        "message": "AssertionError: assert 3 == 2\n +  where 3 = count('/src26.csv')\n +    where count = <test_cache.Upstream object at 0x108a0a7e0>.count",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_force_on_first_request",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cache::test_force_repeated_is_400[values0]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"endpoint\": \"/datasets/3cfdcdf22b785bbb\"}')\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x109791250>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_force_repeated_is_400[values1]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"endpoint\": \"/datasets/c1b2e564676f3c38\"}')\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x1097906b0>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_force_repeated_is_400[values2]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"endpoint\": \"/datasets/bc32f5ab3e36d77f\"}')\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x109791b50>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_force_repeated_is_400[values3]",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"endpoint\": \"/datasets/fb14ece04d707559\"}')\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x109743b30>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_force_repeated_is_400_bare",
+        "kind": "behavioral",
+        "message": "AssertionError: (200, b'{\"ok\": true, \"endpoint\": \"/datasets/91fb7970e92c74f6\"}')\nassert 200 == 400\n +  where 200 = <conftest.Response object at 0x108d3f770>.status",
+        "outcome": "failed"
+      },
+      {
+        "id": "test_cache::test_forced_failure_unreachable_keeps_prior_dataset",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cache::test_forced_failure_upstream_500_keeps_prior_dataset",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cache::test_forced_failure_bad_content_keeps_prior_dataset[]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cache::test_forced_failure_bad_content_keeps_prior_dataset[<html><body>nope</body></html>]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cache::test_forced_failure_bad_content_keeps_prior_dataset[just one line\\n]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cache::test_forced_failure_then_cached_request_still_served",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cache::test_disabled_reingest_failure_keeps_error_codes",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_cache::test_force_with_missing_source_is_400",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_total_default",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_total_small_dataset",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_total_unaffected_by_pagination",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_total_hide",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_size_limits_rows",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_size_one",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_size_above_default",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_size_exceeds_available_returns_all",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_offset_skips_rows",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_offset_zero",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_offset_and_size",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_offset_near_end_returns_remaining",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_offset_beyond_end_returns_empty",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_invalid_size_400[0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_invalid_size_400[-1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_invalid_size_400[abc]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_invalid_size_400[1.5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_invalid_size_400[]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_invalid_size_400[ ]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_invalid_size_400[1e2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_invalid_offset_400[-1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_invalid_offset_400[abc]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_invalid_offset_400[1.5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_invalid_offset_400[]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_invalid_offset_400[ ]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_invalid_offset_400[-0.5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_sort_ascending_numeric",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_sort_ascending_text",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_sort_descending_text",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_sort_descending_numeric",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_sort_is_stable",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_sort_desc_is_stable",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_sort_desc_wins_over_sort",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_sort_before_pagination",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_sort_does_not_mutate_dataset",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_sort_invalid_column_400[-_sort]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_sort_invalid_column_400[-_sort_desc]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_sort_invalid_column_400[nope-_sort]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_sort_invalid_column_400[nope-_sort_desc]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_sort_invalid_column_400[ID-_sort]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_sort_invalid_column_400[ID-_sort_desc]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_shape_lists_explicit",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_shape_objects",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_shape_objects_rowid_follows_source_after_sort",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_shape_objects_rowid_with_offset",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_shape_objects_rowid_hide",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_rowid_hide_with_lists",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_all_controls_combined",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_invalid_shape_400[]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_invalid_shape_400[list]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_invalid_shape_400[object]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_invalid_shape_400[OBJECTS]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_invalid_shape_400[arrays]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_invalid_toggle_400[-_rowid]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_invalid_toggle_400[-_total]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_invalid_toggle_400[show-_rowid]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_invalid_toggle_400[show-_total]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_invalid_toggle_400[HIDE-_rowid]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_invalid_toggle_400[HIDE-_total]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_invalid_toggle_400[1-_rowid]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_invalid_toggle_400[1-_total]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_invalid_toggle_400[true-_rowid]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_invalid_toggle_400[true-_total]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_repeated_control_param_400[pairs0]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_repeated_control_param_400[pairs1]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_repeated_control_param_400[pairs2]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_repeated_control_param_400[pairs3]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_repeated_control_param_400[pairs4]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_repeated_control_param_400[pairs5]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_repeated_control_param_400[pairs6]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_repeated_control_param_400[pairs7]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_repeated_control_param_400[pairs8]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_controls::test_existing_fields_still_present_with_controls",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_returns_dataset_endpoint",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_convert_same_source_same_endpoint",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_different_sources_different_endpoints",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_same_source_same_endpoint_across_instances",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_dataset_columns_rows_and_types",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_query_ms_non_negative",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_semicolon_delimiter",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_tab_delimiter",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_quoted_fields_with_delimiter",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_row_limit_100_in_source_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_repeated_query_is_deterministic",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_unknown_dataset_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_utf8_detected",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_explicit_charset_latin1",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_explicit_charset_utf8",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_latin1_detected_without_charset",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_unsupported_charset_400[not-a-charset]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_unsupported_charset_400[utf-99]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_unsupported_charset_400[???]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_missing_source_400",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_invalid_url_400[not a url]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_invalid_url_400[ftp//broken]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_invalid_url_400[http://]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_remote_http_error_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_unreachable_source_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_non_tabular_400[header_only.csv]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_non_tabular_400[empty.csv]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_non_tabular_400[prose.txt]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_unknown_route_404_json",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_cors_header_on_success",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_cors_header_on_error",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_responses_are_json",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_datagate::test_preserves_header_and_time_whitespace",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_export_headers",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_export_full_content",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_export_quotes_embedded_delimiters",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_export_semicolon_source_written_as_csv",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_export_unicode",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_export_applies_filters",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_export_filter_no_match_header_only",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_export_applies_sort",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_export_filter_sort_paginate_order",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_export_matches_dataset_rows",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_export_default_page_size",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_export_ignores_shape_rowid_total",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_export_unknown_dataset_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_export_invalid_control_400",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_dataset_query_unchanged_by_export",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_upload_csv_file_field",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_upload_response_shape",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_upload_attachment_field",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_upload_same_bytes_same_id",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_upload_same_bytes_same_id_across_instances",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_upload_different_bytes_different_id",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_upload_with_other_fields",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_upload_then_export",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_upload_non_multipart_415",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_upload_urlencoded_415",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_upload_missing_field_400",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_upload_malformed_multipart_400",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_upload_multipart_without_boundary_400",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_upload_non_tabular_csv_400",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_upload_unrecognized_format_400",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_convert_xlsx",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_convert_xls",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_upload_xlsx",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_upload_xls",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_upload_xlsx_same_bytes_same_id",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_spreadsheet_only_first_sheet",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_spreadsheet_query_controls",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_spreadsheet_filters",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_spreadsheet_export[sheet.xlsx]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_spreadsheet_export[sheet.xls]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_spreadsheet_charset_ignored",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_convert_non_tabular_first_sheet_400[header_only.xlsx]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_convert_non_tabular_first_sheet_400[empty_first.xlsx]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_upload_non_tabular_first_sheet_400[header_only.xlsx]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_upload_non_tabular_first_sheet_400[empty_first.xlsx]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_export_upload::test_convert_unrecognized_format_400",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_exact_match",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_exact_case_sensitive",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_exact_no_substring",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_exact_no_match",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_exact_numeric_column",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_contains",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_contains_case_sensitive",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_less",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_less_is_strict",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_greater",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_greater_is_strict",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_numeric_filter_float_value",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_numeric_skips_non_numeric_stored",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_numeric_on_text_column_matches_nothing",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_filters_anded",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_same_column_different_comparators",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_filter_then_sort",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_filter_sort_paginate_total",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_filter_offset_beyond",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_filter_with_objects_shape",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_filter_with_total_hidden",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_non_filter_params_ignored",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_no_filters_unchanged",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_invalid_comparator[name__startswith]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_invalid_comparator[name__EXACT]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_invalid_comparator[name__]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_invalid_comparator[name__eq]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_non_numeric_target[abc-less]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_non_numeric_target[abc-greater]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_non_numeric_target[-less]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_non_numeric_target[-greater]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_non_numeric_target[10x-less]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_non_numeric_target[10x-greater]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_unknown_column[nope__exact]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_unknown_column[Name__exact]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_unknown_column[NAME__contains]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_unknown_column[unit__less]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_duplicate_filter_key",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_duplicate_numeric_filter_key",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_filters::test_error_on_unknown_dataset_still_404",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_rowid::test_qa_shape_objects_includes_rowid",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_rowid::test_qa_rowid_ignores_sort",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_rowid::test_qa_rowid_ignores_sort_desc",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_rowid::test_qa_rowid_sequential_all_rows",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_rowid::test_qa_rowid_last_row_with_offset",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_spreadsheet_charset::test_convert_spreadsheet_invalid_charset_ignored[bad-charset-name-sheet.xls]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_spreadsheet_charset::test_convert_spreadsheet_invalid_charset_ignored[bad-charset-name-sheet.xlsx]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_spreadsheet_charset::test_convert_spreadsheet_invalid_charset_ignored[utf-99-sheet.xls]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_spreadsheet_charset::test_convert_spreadsheet_invalid_charset_ignored[utf-99-sheet.xlsx]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_spreadsheet_charset::test_convert_spreadsheet_invalid_charset_same_dataset[sheet.xls]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      },
+      {
+        "id": "test_qa_spreadsheet_charset::test_convert_spreadsheet_invalid_charset_same_dataset[sheet.xlsx]",
+        "kind": null,
+        "message": "",
+        "outcome": "passed"
+      }
+    ],
+    "timed_out_tests": []
+  },
+  "test_phase_agent_status": "success",
+  "test_phase_diff": {
+    "acceptance_changes": [
+      "tests/acceptance/test_cache.py"
+    ],
+    "changed_production": false,
+    "reverted_added": [],
+    "reverted_deleted": [],
+    "reverted_modified": []
+  },
+  "test_phase_modified_existing": [],
+  "verdict": {
+    "existing_passed": 203,
+    "existing_tests": 203,
+    "flaky_new_tests": [],
+    "new_collection_errors": 0,
+    "new_failed_behavioral": 26,
+    "new_passed": 23,
+    "new_skipped": 0,
+    "new_structural_or_setup": 0,
+    "new_test_ids": [
+      "test_cache::test_cache_default_enabled_reuses_dataset",
+      "test_cache::test_cache_disabled_every_request_downloads",
+      "test_cache::test_cache_disabled_force_no_extra_effect",
+      "test_cache::test_cache_disabled_redownloads_and_replaces[0]",
+      "test_cache::test_cache_disabled_redownloads_and_replaces[FALSE]",
+      "test_cache::test_cache_disabled_redownloads_and_replaces[False]",
+      "test_cache::test_cache_disabled_redownloads_and_replaces[NO]",
+      "test_cache::test_cache_disabled_redownloads_and_replaces[Off]",
+      "test_cache::test_cache_disabled_redownloads_and_replaces[false]",
+      "test_cache::test_cache_disabled_redownloads_and_replaces[no]",
+      "test_cache::test_cache_disabled_redownloads_and_replaces[off]",
+      "test_cache::test_cache_disabled_repeated_force_rejected",
+      "test_cache::test_cache_distinct_sources_cached_separately",
+      "test_cache::test_cache_enabled_invalid_fails_startup[-1]",
+      "test_cache::test_cache_enabled_invalid_fails_startup[2]",
+      "test_cache::test_cache_enabled_invalid_fails_startup[enabled]",
+      "test_cache::test_cache_enabled_invalid_fails_startup[maybe]",
+      "test_cache::test_cache_enabled_invalid_fails_startup[n]",
+      "test_cache::test_cache_enabled_invalid_fails_startup[nope]",
+      "test_cache::test_cache_enabled_invalid_fails_startup[t]",
+      "test_cache::test_cache_enabled_invalid_fails_startup[truee]",
+      "test_cache::test_cache_enabled_invalid_fails_startup[y]",
+      "test_cache::test_cache_enabled_true_values[1]",
+      "test_cache::test_cache_enabled_true_values[On]",
+      "test_cache::test_cache_enabled_true_values[TRUE]",
+      "test_cache::test_cache_enabled_true_values[True]",
+      "test_cache::test_cache_enabled_true_values[YES]",
+      "test_cache::test_cache_enabled_true_values[on]",
+      "test_cache::test_cache_enabled_true_values[true]",
+      "test_cache::test_cache_enabled_true_values[yes]",
+      "test_cache::test_cache_hit_response_identical_to_fresh",
+      "test_cache::test_disabled_reingest_failure_keeps_error_codes",
+      "test_cache::test_force_bare_flag_without_equals",
+      "test_cache::test_force_on_first_request",
+      "test_cache::test_force_reingests_and_replaces[1]",
+      "test_cache::test_force_reingests_and_replaces[]",
+      "test_cache::test_force_repeated_is_400[values0]",
+      "test_cache::test_force_repeated_is_400[values1]",
+      "test_cache::test_force_repeated_is_400[values2]",
+      "test_cache::test_force_repeated_is_400[values3]",
+      "test_cache::test_force_repeated_is_400_bare",
+      "test_cache::test_force_updates_cache_for_later_requests",
+      "test_cache::test_force_with_missing_source_is_400",
+      "test_cache::test_forced_failure_bad_content_keeps_prior_dataset[<html><body>nope</body></html>]",
+      "test_cache::test_forced_failure_bad_content_keeps_prior_dataset[]",
+      "test_cache::test_forced_failure_bad_content_keeps_prior_dataset[just one line\\n]",
+      "test_cache::test_forced_failure_then_cached_request_still_served",
+      "test_cache::test_forced_failure_unreachable_keeps_prior_dataset",
+      "test_cache::test_forced_failure_upstream_500_keeps_prior_dataset"
+    ],
+    "new_tests": 49,
+    "new_timed_out": 0,
+    "new_xfailed": 0,
+    "red_deterministic": true,
+    "red_runs": 2,
+    "red_status": "red_behavioral",
+    "red_valid": true
+  }
+}

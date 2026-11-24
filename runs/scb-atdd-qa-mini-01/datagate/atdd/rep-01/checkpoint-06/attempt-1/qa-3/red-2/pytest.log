@@ -1,0 +1,1295 @@
+................................F....................................... [ 20%]
+........................................................................ [ 40%]
+........................................................................ [ 61%]
+........................................................................ [ 81%]
+................F....FFFFFFFFFFFFFFFFFFF.FFF......................       [100%]
+=================================== FAILURES ===================================
+_____________________ test_force_reingests_and_replaces[1] _____________________
+
+launch = <function launch.<locals>._launch at 0x107234ae0>
+upstream = <test_cache.Upstream object at 0x10609b4d0>, force_value = '1'
+
+    @pytest.mark.parametrize("force_value", ["", "1"])
+    def test_force_reingests_and_replaces(launch, upstream, force_value):
+        srv = launch()
+        path = upstream.new_path(CSV_V1)
+        src = upstream.url(path)
+        r1, b1 = convert_ok(srv, [("source", src)])
+        upstream.set(path, CSV_V2)
+        r2, b2 = convert_ok(srv, [("source", src), ("force", force_value)])
+        assert upstream.count(path) == 2
+        # checkpoint 6 QA round 1: the endpoint is per source URL; the forced
+        # refresh replaces the dataset behind it
+        if force_value:
+            # checkpoint 6 QA round 2: valued force answers with a new endpoint
+            assert b2["endpoint"] != b1["endpoint"], b2
+            assert rows_of(srv, b2["endpoint"]) == V2_ROWS
+        else:
+            assert b2 == b1
+        assert rows_of(srv, b1["endpoint"]) == V2_ROWS
+        _, b3 = convert_ok(srv, [("source", src)])
+        # checkpoint 6 QA round 3: the refreshed dataset is the cached one, so a
+        # later plain request answers with the endpoint the refresh returned
+>       assert b3 == b2, b3
+E       AssertionError: {'endpoint': '/datasets/9d9c37d8e7100223', 'ok': True}
+E       assert {'endpoint': ...', 'ok': True} == {'endpoint': ...', 'ok': True}
+E         
+E         Omitting 1 identical items, use -vv to show
+E         Differing items:
+E         {'endpoint': '/datasets/9d9c37d8e7100223'} != {'endpoint': '/datasets/d38debdbcdeaaa7f'}
+E         Use -v to get more diff
+
+tests/acceptance/test_cache.py:294: AssertionError
+______________________ test_dataset_id_url_deterministic _______________________
+
+launch = <function launch.<locals>._launch at 0x10743d6c0>
+upstream = <test_cache.Upstream object at 0x1074451c0>
+
+    def test_dataset_id_url_deterministic(launch, upstream):
+        path = upstream.new_path(CSV_V1)
+        src = upstream.url(path)
+        expected = fresh_endpoint(launch, src)
+        srv = launch()
+        _, b1 = convert_ok(srv, [("source", src)])
+        assert b1["endpoint"] == expected
+        _, b2 = convert_ok(srv, [("source", src), ("force", "")])
+        assert b2["endpoint"] == expected
+        # checkpoint 6 QA round 2: a refresh forced with a value answers with its
+        # own snapshot endpoint; checkpoint 6 QA round 3: that refreshed dataset
+        # becomes the cached one for the source.
+        _, b3 = convert_ok(srv, [("source", src), ("force", "1")])
+        assert b3["endpoint"] != expected
+        _, b4 = convert_ok(srv, [("source", src)])
+>       assert b4 == b3, b4
+E       AssertionError: {'endpoint': '/datasets/952aa6384ea9ff6b', 'ok': True}
+E       assert {'endpoint': ...', 'ok': True} == {'endpoint': ...', 'ok': True}
+E         
+E         Omitting 1 identical items, use -vv to show
+E         Differing items:
+E         {'endpoint': '/datasets/952aa6384ea9ff6b'} != {'endpoint': '/datasets/eae191c0a8163ac9'}
+E         Use -v to get more diff
+
+tests/acceptance/test_qa_dataset_id_deterministic.py:55: AssertionError
+____________________ test_force_value_keeps_url_endpoint[1] ____________________
+
+launch = <function launch.<locals>._launch at 0x10743d580>
+upstream = <test_cache.Upstream object at 0x1074451c0>, value = '1'
+
+    @pytest.mark.parametrize("value", ["1", "true", "yes", "on", "banana"])
+    def test_force_value_keeps_url_endpoint(launch, upstream, value):
+        path = upstream.new_path(CSV_V1)
+        src = upstream.url(path)
+        expected = fresh_endpoint(launch, src)
+        srv = launch()
+        _, b1 = convert_ok(srv, [("source", src)])
+        upstream.set(path, CSV_V2)
+        r = srv.request("/convert?" + urllib.parse.urlencode([("source", src), ("force", value)]))
+        assert r.status == 200, (r.status, r.body)
+        assert upstream.count(path) == 3  # fresh server + initial + forced
+        assert b1 == {"ok": True, "endpoint": expected}
+        # checkpoint 6 QA round 2: a valued force answers with a new endpoint,
+        # while the URL endpoint is refreshed in place
+        b2 = r.json()
+        assert b2["ok"] is True and b2["endpoint"] != expected, b2
+        assert rows_of(srv, b2["endpoint"]) == V2_ROWS
+        assert rows_of(srv, expected) == V2_ROWS
+        # checkpoint 6 QA round 3: later plain requests hit the refreshed dataset
+        _, b3 = convert_ok(srv, [("source", src)])
+>       assert b3 == b2, b3
+E       AssertionError: {'endpoint': '/datasets/e205b8e663648664', 'ok': True}
+E       assert {'endpoint': ...', 'ok': True} == {'endpoint': ...', 'ok': True}
+E         
+E         Omitting 1 identical items, use -vv to show
+E         Differing items:
+E         {'endpoint': '/datasets/e205b8e663648664'} != {'endpoint': '/datasets/3b87a82ad7fc54b4'}
+E         Use -v to get more diff
+
+tests/acceptance/test_qa_dataset_id_deterministic.py:138: AssertionError
+__________________ test_force_value_keeps_url_endpoint[true] ___________________
+
+launch = <function launch.<locals>._launch at 0x10743e0c0>
+upstream = <test_cache.Upstream object at 0x1074451c0>, value = 'true'
+
+    @pytest.mark.parametrize("value", ["1", "true", "yes", "on", "banana"])
+    def test_force_value_keeps_url_endpoint(launch, upstream, value):
+        path = upstream.new_path(CSV_V1)
+        src = upstream.url(path)
+        expected = fresh_endpoint(launch, src)
+        srv = launch()
+        _, b1 = convert_ok(srv, [("source", src)])
+        upstream.set(path, CSV_V2)
+        r = srv.request("/convert?" + urllib.parse.urlencode([("source", src), ("force", value)]))
+        assert r.status == 200, (r.status, r.body)
+        assert upstream.count(path) == 3  # fresh server + initial + forced
+        assert b1 == {"ok": True, "endpoint": expected}
+        # checkpoint 6 QA round 2: a valued force answers with a new endpoint,
+        # while the URL endpoint is refreshed in place
+        b2 = r.json()
+        assert b2["ok"] is True and b2["endpoint"] != expected, b2
+        assert rows_of(srv, b2["endpoint"]) == V2_ROWS
+        assert rows_of(srv, expected) == V2_ROWS
+        # checkpoint 6 QA round 3: later plain requests hit the refreshed dataset
+        _, b3 = convert_ok(srv, [("source", src)])
+>       assert b3 == b2, b3
+E       AssertionError: {'endpoint': '/datasets/9bfecace631d4ced', 'ok': True}
+E       assert {'endpoint': ...', 'ok': True} == {'endpoint': ...', 'ok': True}
+E         
+E         Omitting 1 identical items, use -vv to show
+E         Differing items:
+E         {'endpoint': '/datasets/9bfecace631d4ced'} != {'endpoint': '/datasets/9afb342573c0761e'}
+E         Use -v to get more diff
+
+tests/acceptance/test_qa_dataset_id_deterministic.py:138: AssertionError
+___________________ test_force_value_keeps_url_endpoint[yes] ___________________
+
+launch = <function launch.<locals>._launch at 0x10743e480>
+upstream = <test_cache.Upstream object at 0x1074451c0>, value = 'yes'
+
+    @pytest.mark.parametrize("value", ["1", "true", "yes", "on", "banana"])
+    def test_force_value_keeps_url_endpoint(launch, upstream, value):
+        path = upstream.new_path(CSV_V1)
+        src = upstream.url(path)
+        expected = fresh_endpoint(launch, src)
+        srv = launch()
+        _, b1 = convert_ok(srv, [("source", src)])
+        upstream.set(path, CSV_V2)
+        r = srv.request("/convert?" + urllib.parse.urlencode([("source", src), ("force", value)]))
+        assert r.status == 200, (r.status, r.body)
+        assert upstream.count(path) == 3  # fresh server + initial + forced
+        assert b1 == {"ok": True, "endpoint": expected}
+        # checkpoint 6 QA round 2: a valued force answers with a new endpoint,
+        # while the URL endpoint is refreshed in place
+        b2 = r.json()
+        assert b2["ok"] is True and b2["endpoint"] != expected, b2
+        assert rows_of(srv, b2["endpoint"]) == V2_ROWS
+        assert rows_of(srv, expected) == V2_ROWS
+        # checkpoint 6 QA round 3: later plain requests hit the refreshed dataset
+        _, b3 = convert_ok(srv, [("source", src)])
+>       assert b3 == b2, b3
+E       AssertionError: {'endpoint': '/datasets/e682848ef3390b74', 'ok': True}
+E       assert {'endpoint': ...', 'ok': True} == {'endpoint': ...', 'ok': True}
+E         
+E         Omitting 1 identical items, use -vv to show
+E         Differing items:
+E         {'endpoint': '/datasets/e682848ef3390b74'} != {'endpoint': '/datasets/d249d67eab386ac2'}
+E         Use -v to get more diff
+
+tests/acceptance/test_qa_dataset_id_deterministic.py:138: AssertionError
+___________________ test_force_value_keeps_url_endpoint[on] ____________________
+
+launch = <function launch.<locals>._launch at 0x10743e700>
+upstream = <test_cache.Upstream object at 0x1074451c0>, value = 'on'
+
+    @pytest.mark.parametrize("value", ["1", "true", "yes", "on", "banana"])
+    def test_force_value_keeps_url_endpoint(launch, upstream, value):
+        path = upstream.new_path(CSV_V1)
+        src = upstream.url(path)
+        expected = fresh_endpoint(launch, src)
+        srv = launch()
+        _, b1 = convert_ok(srv, [("source", src)])
+        upstream.set(path, CSV_V2)
+        r = srv.request("/convert?" + urllib.parse.urlencode([("source", src), ("force", value)]))
+        assert r.status == 200, (r.status, r.body)
+        assert upstream.count(path) == 3  # fresh server + initial + forced
+        assert b1 == {"ok": True, "endpoint": expected}
+        # checkpoint 6 QA round 2: a valued force answers with a new endpoint,
+        # while the URL endpoint is refreshed in place
+        b2 = r.json()
+        assert b2["ok"] is True and b2["endpoint"] != expected, b2
+        assert rows_of(srv, b2["endpoint"]) == V2_ROWS
+        assert rows_of(srv, expected) == V2_ROWS
+        # checkpoint 6 QA round 3: later plain requests hit the refreshed dataset
+        _, b3 = convert_ok(srv, [("source", src)])
+>       assert b3 == b2, b3
+E       AssertionError: {'endpoint': '/datasets/7ec1d3a76213ce3a', 'ok': True}
+E       assert {'endpoint': ...', 'ok': True} == {'endpoint': ...', 'ok': True}
+E         
+E         Omitting 1 identical items, use -vv to show
+E         Differing items:
+E         {'endpoint': '/datasets/7ec1d3a76213ce3a'} != {'endpoint': '/datasets/0e7ede1fae1a9fb2'}
+E         Use -v to get more diff
+
+tests/acceptance/test_qa_dataset_id_deterministic.py:138: AssertionError
+_________________ test_force_value_keeps_url_endpoint[banana] __________________
+
+launch = <function launch.<locals>._launch at 0x10743ea20>
+upstream = <test_cache.Upstream object at 0x1074451c0>, value = 'banana'
+
+    @pytest.mark.parametrize("value", ["1", "true", "yes", "on", "banana"])
+    def test_force_value_keeps_url_endpoint(launch, upstream, value):
+        path = upstream.new_path(CSV_V1)
+        src = upstream.url(path)
+        expected = fresh_endpoint(launch, src)
+        srv = launch()
+        _, b1 = convert_ok(srv, [("source", src)])
+        upstream.set(path, CSV_V2)
+        r = srv.request("/convert?" + urllib.parse.urlencode([("source", src), ("force", value)]))
+        assert r.status == 200, (r.status, r.body)
+        assert upstream.count(path) == 3  # fresh server + initial + forced
+        assert b1 == {"ok": True, "endpoint": expected}
+        # checkpoint 6 QA round 2: a valued force answers with a new endpoint,
+        # while the URL endpoint is refreshed in place
+        b2 = r.json()
+        assert b2["ok"] is True and b2["endpoint"] != expected, b2
+        assert rows_of(srv, b2["endpoint"]) == V2_ROWS
+        assert rows_of(srv, expected) == V2_ROWS
+        # checkpoint 6 QA round 3: later plain requests hit the refreshed dataset
+        _, b3 = convert_ok(srv, [("source", src)])
+>       assert b3 == b2, b3
+E       AssertionError: {'endpoint': '/datasets/26e8ed1125c31d4e', 'ok': True}
+E       assert {'endpoint': ...', 'ok': True} == {'endpoint': ...', 'ok': True}
+E         
+E         Omitting 1 identical items, use -vv to show
+E         Differing items:
+E         {'endpoint': '/datasets/26e8ed1125c31d4e'} != {'endpoint': '/datasets/e5194c2797cc49cd'}
+E         Use -v to get more diff
+
+tests/acceptance/test_qa_dataset_id_deterministic.py:138: AssertionError
+____________________ test_force_variants_trigger_refresh[1] ____________________
+
+launch = <function launch.<locals>._launch at 0x10743f100>
+upstream = <test_cache.Upstream object at 0x10745f8f0>, value = '1'
+
+    @pytest.mark.parametrize("value", ["1", "true", "yes", "on"])
+    def test_force_variants_trigger_refresh(launch, upstream, value):
+>       _forced_refresh(launch, upstream, lambda src: urllib.parse.urlencode(
+            [("source", src), ("force", value)]))
+
+tests/acceptance/test_qa_force_values.py:71: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+launch = <function launch.<locals>._launch at 0x10743f100>
+upstream = <test_cache.Upstream object at 0x10745f8f0>
+query_for = <function test_force_variants_trigger_refresh.<locals>.<lambda> at 0x10743f1a0>
+cache_enabled = None
+
+    def _forced_refresh(launch, upstream, query_for, cache_enabled=None):
+        path = upstream.new_path(CSV_V2)
+        src = upstream.url(path)
+        # endpoint a brand-new datagate process assigns to `src`
+        expected = fresh_endpoint(launch, src)
+        upstream.set(path, CSV_V1)
+        base = upstream.count(path)
+        srv = launch(cache_enabled)
+        _, b1 = convert_ok(srv, [("source", src)])
+        assert upstream.count(path) == base + 1
+        assert b1 == {"ok": True, "endpoint": expected}, b1
+        assert rows_of(srv, b1["endpoint"]) == V1_ROWS
+        upstream.set(path, CSV_V2)
+        r2 = srv.request("/convert?" + query_for(src))
+        assert r2.status == 200, (r2.status, r2.body)
+        b2 = r2.json()
+        # refresh must have re-downloaded the source
+        assert upstream.count(path) == base + 2, b2
+        # the URL endpoint's dataset was replaced in place; a refresh forced
+        # with a non-empty value answers with its own snapshot endpoint
+        # (checkpoint 6 QA round 2)
+        if "force=&" in query_for(src) + "&" or query_for(src).endswith("&force"):
+            assert b2 == b1, b2
+        else:
+            assert b2["ok"] is True and b2["endpoint"] != b1["endpoint"], b2
+            assert rows_of(srv, b2["endpoint"]) == V2_ROWS
+        assert rows_of(srv, b1["endpoint"]) == V2_ROWS
+        # the refreshed dataset is now the cached one
+        _, b3 = convert_ok(srv, [("source", src)])
+        assert upstream.count(path) == base + 2, b3
+        # checkpoint 6 QA round 3: the refreshed dataset (and the endpoint the
+        # refresh answered with) is now the cached one for this source
+>       assert b3 == b2, b3
+E       AssertionError: {'endpoint': '/datasets/87bb929414f515bd', 'ok': True}
+E       assert {'endpoint': ...', 'ok': True} == {'endpoint': ...', 'ok': True}
+E         
+E         Omitting 1 identical items, use -vv to show
+E         Differing items:
+E         {'endpoint': '/datasets/87bb929414f515bd'} != {'endpoint': '/datasets/b5bfd6194deab7cd'}
+E         Use -v to get more diff
+
+tests/acceptance/test_qa_force_values.py:65: AssertionError
+__________________ test_force_variants_trigger_refresh[true] ___________________
+
+launch = <function launch.<locals>._launch at 0x10743f560>
+upstream = <test_cache.Upstream object at 0x10745f8f0>, value = 'true'
+
+    @pytest.mark.parametrize("value", ["1", "true", "yes", "on"])
+    def test_force_variants_trigger_refresh(launch, upstream, value):
+>       _forced_refresh(launch, upstream, lambda src: urllib.parse.urlencode(
+            [("source", src), ("force", value)]))
+
+tests/acceptance/test_qa_force_values.py:71: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+launch = <function launch.<locals>._launch at 0x10743f560>
+upstream = <test_cache.Upstream object at 0x10745f8f0>
+query_for = <function test_force_variants_trigger_refresh.<locals>.<lambda> at 0x10743f600>
+cache_enabled = None
+
+    def _forced_refresh(launch, upstream, query_for, cache_enabled=None):
+        path = upstream.new_path(CSV_V2)
+        src = upstream.url(path)
+        # endpoint a brand-new datagate process assigns to `src`
+        expected = fresh_endpoint(launch, src)
+        upstream.set(path, CSV_V1)
+        base = upstream.count(path)
+        srv = launch(cache_enabled)
+        _, b1 = convert_ok(srv, [("source", src)])
+        assert upstream.count(path) == base + 1
+        assert b1 == {"ok": True, "endpoint": expected}, b1
+        assert rows_of(srv, b1["endpoint"]) == V1_ROWS
+        upstream.set(path, CSV_V2)
+        r2 = srv.request("/convert?" + query_for(src))
+        assert r2.status == 200, (r2.status, r2.body)
+        b2 = r2.json()
+        # refresh must have re-downloaded the source
+        assert upstream.count(path) == base + 2, b2
+        # the URL endpoint's dataset was replaced in place; a refresh forced
+        # with a non-empty value answers with its own snapshot endpoint
+        # (checkpoint 6 QA round 2)
+        if "force=&" in query_for(src) + "&" or query_for(src).endswith("&force"):
+            assert b2 == b1, b2
+        else:
+            assert b2["ok"] is True and b2["endpoint"] != b1["endpoint"], b2
+            assert rows_of(srv, b2["endpoint"]) == V2_ROWS
+        assert rows_of(srv, b1["endpoint"]) == V2_ROWS
+        # the refreshed dataset is now the cached one
+        _, b3 = convert_ok(srv, [("source", src)])
+        assert upstream.count(path) == base + 2, b3
+        # checkpoint 6 QA round 3: the refreshed dataset (and the endpoint the
+        # refresh answered with) is now the cached one for this source
+>       assert b3 == b2, b3
+E       AssertionError: {'endpoint': '/datasets/ab012e099aadda53', 'ok': True}
+E       assert {'endpoint': ...', 'ok': True} == {'endpoint': ...', 'ok': True}
+E         
+E         Omitting 1 identical items, use -vv to show
+E         Differing items:
+E         {'endpoint': '/datasets/ab012e099aadda53'} != {'endpoint': '/datasets/ffc8f2a92266921f'}
+E         Use -v to get more diff
+
+tests/acceptance/test_qa_force_values.py:65: AssertionError
+___________________ test_force_variants_trigger_refresh[yes] ___________________
+
+launch = <function launch.<locals>._launch at 0x1073f93a0>
+upstream = <test_cache.Upstream object at 0x10745f8f0>, value = 'yes'
+
+    @pytest.mark.parametrize("value", ["1", "true", "yes", "on"])
+    def test_force_variants_trigger_refresh(launch, upstream, value):
+>       _forced_refresh(launch, upstream, lambda src: urllib.parse.urlencode(
+            [("source", src), ("force", value)]))
+
+tests/acceptance/test_qa_force_values.py:71: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+launch = <function launch.<locals>._launch at 0x1073f93a0>
+upstream = <test_cache.Upstream object at 0x10745f8f0>
+query_for = <function test_force_variants_trigger_refresh.<locals>.<lambda> at 0x1073f8180>
+cache_enabled = None
+
+    def _forced_refresh(launch, upstream, query_for, cache_enabled=None):
+        path = upstream.new_path(CSV_V2)
+        src = upstream.url(path)
+        # endpoint a brand-new datagate process assigns to `src`
+        expected = fresh_endpoint(launch, src)
+        upstream.set(path, CSV_V1)
+        base = upstream.count(path)
+        srv = launch(cache_enabled)
+        _, b1 = convert_ok(srv, [("source", src)])
+        assert upstream.count(path) == base + 1
+        assert b1 == {"ok": True, "endpoint": expected}, b1
+        assert rows_of(srv, b1["endpoint"]) == V1_ROWS
+        upstream.set(path, CSV_V2)
+        r2 = srv.request("/convert?" + query_for(src))
+        assert r2.status == 200, (r2.status, r2.body)
+        b2 = r2.json()
+        # refresh must have re-downloaded the source
+        assert upstream.count(path) == base + 2, b2
+        # the URL endpoint's dataset was replaced in place; a refresh forced
+        # with a non-empty value answers with its own snapshot endpoint
+        # (checkpoint 6 QA round 2)
+        if "force=&" in query_for(src) + "&" or query_for(src).endswith("&force"):
+            assert b2 == b1, b2
+        else:
+            assert b2["ok"] is True and b2["endpoint"] != b1["endpoint"], b2
+            assert rows_of(srv, b2["endpoint"]) == V2_ROWS
+        assert rows_of(srv, b1["endpoint"]) == V2_ROWS
+        # the refreshed dataset is now the cached one
+        _, b3 = convert_ok(srv, [("source", src)])
+        assert upstream.count(path) == base + 2, b3
+        # checkpoint 6 QA round 3: the refreshed dataset (and the endpoint the
+        # refresh answered with) is now the cached one for this source
+>       assert b3 == b2, b3
+E       AssertionError: {'endpoint': '/datasets/005a55773faf6e9a', 'ok': True}
+E       assert {'endpoint': ...', 'ok': True} == {'endpoint': ...', 'ok': True}
+E         
+E         Omitting 1 identical items, use -vv to show
+E         Differing items:
+E         {'endpoint': '/datasets/005a55773faf6e9a'} != {'endpoint': '/datasets/c8b5d6c2049eb83d'}
+E         Use -v to get more diff
+
+tests/acceptance/test_qa_force_values.py:65: AssertionError
+___________________ test_force_variants_trigger_refresh[on] ____________________
+
+launch = <function launch.<locals>._launch at 0x1068528e0>
+upstream = <test_cache.Upstream object at 0x10745f8f0>, value = 'on'
+
+    @pytest.mark.parametrize("value", ["1", "true", "yes", "on"])
+    def test_force_variants_trigger_refresh(launch, upstream, value):
+>       _forced_refresh(launch, upstream, lambda src: urllib.parse.urlencode(
+            [("source", src), ("force", value)]))
+
+tests/acceptance/test_qa_force_values.py:71: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+launch = <function launch.<locals>._launch at 0x1068528e0>
+upstream = <test_cache.Upstream object at 0x10745f8f0>
+query_for = <function test_force_variants_trigger_refresh.<locals>.<lambda> at 0x106850040>
+cache_enabled = None
+
+    def _forced_refresh(launch, upstream, query_for, cache_enabled=None):
+        path = upstream.new_path(CSV_V2)
+        src = upstream.url(path)
+        # endpoint a brand-new datagate process assigns to `src`
+        expected = fresh_endpoint(launch, src)
+        upstream.set(path, CSV_V1)
+        base = upstream.count(path)
+        srv = launch(cache_enabled)
+        _, b1 = convert_ok(srv, [("source", src)])
+        assert upstream.count(path) == base + 1
+        assert b1 == {"ok": True, "endpoint": expected}, b1
+        assert rows_of(srv, b1["endpoint"]) == V1_ROWS
+        upstream.set(path, CSV_V2)
+        r2 = srv.request("/convert?" + query_for(src))
+        assert r2.status == 200, (r2.status, r2.body)
+        b2 = r2.json()
+        # refresh must have re-downloaded the source
+        assert upstream.count(path) == base + 2, b2
+        # the URL endpoint's dataset was replaced in place; a refresh forced
+        # with a non-empty value answers with its own snapshot endpoint
+        # (checkpoint 6 QA round 2)
+        if "force=&" in query_for(src) + "&" or query_for(src).endswith("&force"):
+            assert b2 == b1, b2
+        else:
+            assert b2["ok"] is True and b2["endpoint"] != b1["endpoint"], b2
+            assert rows_of(srv, b2["endpoint"]) == V2_ROWS
+        assert rows_of(srv, b1["endpoint"]) == V2_ROWS
+        # the refreshed dataset is now the cached one
+        _, b3 = convert_ok(srv, [("source", src)])
+        assert upstream.count(path) == base + 2, b3
+        # checkpoint 6 QA round 3: the refreshed dataset (and the endpoint the
+        # refresh answered with) is now the cached one for this source
+>       assert b3 == b2, b3
+E       AssertionError: {'endpoint': '/datasets/e903ee4643304aac', 'ok': True}
+E       assert {'endpoint': ...', 'ok': True} == {'endpoint': ...', 'ok': True}
+E         
+E         Omitting 1 identical items, use -vv to show
+E         Differing items:
+E         {'endpoint': '/datasets/e903ee4643304aac'} != {'endpoint': '/datasets/3d71c74206867c1a'}
+E         Use -v to get more diff
+
+tests/acceptance/test_qa_force_values.py:65: AssertionError
+_____________ test_force_variants_before_source_trigger_refresh[1] _____________
+
+launch = <function launch.<locals>._launch at 0x1068505e0>
+upstream = <test_cache.Upstream object at 0x10745f8f0>, value = '1'
+
+    @pytest.mark.parametrize("value", ["1", "true", "yes", "on"])
+    def test_force_variants_before_source_trigger_refresh(launch, upstream, value):
+>       _forced_refresh(launch, upstream, lambda src: urllib.parse.urlencode(
+            [("force", value), ("source", src)]))
+
+tests/acceptance/test_qa_force_values.py:77: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+launch = <function launch.<locals>._launch at 0x1068505e0>
+upstream = <test_cache.Upstream object at 0x10745f8f0>
+query_for = <function test_force_variants_before_source_trigger_refresh.<locals>.<lambda> at 0x106850720>
+cache_enabled = None
+
+    def _forced_refresh(launch, upstream, query_for, cache_enabled=None):
+        path = upstream.new_path(CSV_V2)
+        src = upstream.url(path)
+        # endpoint a brand-new datagate process assigns to `src`
+        expected = fresh_endpoint(launch, src)
+        upstream.set(path, CSV_V1)
+        base = upstream.count(path)
+        srv = launch(cache_enabled)
+        _, b1 = convert_ok(srv, [("source", src)])
+        assert upstream.count(path) == base + 1
+        assert b1 == {"ok": True, "endpoint": expected}, b1
+        assert rows_of(srv, b1["endpoint"]) == V1_ROWS
+        upstream.set(path, CSV_V2)
+        r2 = srv.request("/convert?" + query_for(src))
+        assert r2.status == 200, (r2.status, r2.body)
+        b2 = r2.json()
+        # refresh must have re-downloaded the source
+        assert upstream.count(path) == base + 2, b2
+        # the URL endpoint's dataset was replaced in place; a refresh forced
+        # with a non-empty value answers with its own snapshot endpoint
+        # (checkpoint 6 QA round 2)
+        if "force=&" in query_for(src) + "&" or query_for(src).endswith("&force"):
+            assert b2 == b1, b2
+        else:
+            assert b2["ok"] is True and b2["endpoint"] != b1["endpoint"], b2
+            assert rows_of(srv, b2["endpoint"]) == V2_ROWS
+        assert rows_of(srv, b1["endpoint"]) == V2_ROWS
+        # the refreshed dataset is now the cached one
+        _, b3 = convert_ok(srv, [("source", src)])
+        assert upstream.count(path) == base + 2, b3
+        # checkpoint 6 QA round 3: the refreshed dataset (and the endpoint the
+        # refresh answered with) is now the cached one for this source
+>       assert b3 == b2, b3
+E       AssertionError: {'endpoint': '/datasets/080d7131d278169a', 'ok': True}
+E       assert {'endpoint': ...', 'ok': True} == {'endpoint': ...', 'ok': True}
+E         
+E         Omitting 1 identical items, use -vv to show
+E         Differing items:
+E         {'endpoint': '/datasets/080d7131d278169a'} != {'endpoint': '/datasets/120f52c06b60f958'}
+E         Use -v to get more diff
+
+tests/acceptance/test_qa_force_values.py:65: AssertionError
+___________ test_force_variants_before_source_trigger_refresh[true] ____________
+
+launch = <function launch.<locals>._launch at 0x106850ae0>
+upstream = <test_cache.Upstream object at 0x10745f8f0>, value = 'true'
+
+    @pytest.mark.parametrize("value", ["1", "true", "yes", "on"])
+    def test_force_variants_before_source_trigger_refresh(launch, upstream, value):
+>       _forced_refresh(launch, upstream, lambda src: urllib.parse.urlencode(
+            [("force", value), ("source", src)]))
+
+tests/acceptance/test_qa_force_values.py:77: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+launch = <function launch.<locals>._launch at 0x106850ae0>
+upstream = <test_cache.Upstream object at 0x10745f8f0>
+query_for = <function test_force_variants_before_source_trigger_refresh.<locals>.<lambda> at 0x106850c20>
+cache_enabled = None
+
+    def _forced_refresh(launch, upstream, query_for, cache_enabled=None):
+        path = upstream.new_path(CSV_V2)
+        src = upstream.url(path)
+        # endpoint a brand-new datagate process assigns to `src`
+        expected = fresh_endpoint(launch, src)
+        upstream.set(path, CSV_V1)
+        base = upstream.count(path)
+        srv = launch(cache_enabled)
+        _, b1 = convert_ok(srv, [("source", src)])
+        assert upstream.count(path) == base + 1
+        assert b1 == {"ok": True, "endpoint": expected}, b1
+        assert rows_of(srv, b1["endpoint"]) == V1_ROWS
+        upstream.set(path, CSV_V2)
+        r2 = srv.request("/convert?" + query_for(src))
+        assert r2.status == 200, (r2.status, r2.body)
+        b2 = r2.json()
+        # refresh must have re-downloaded the source
+        assert upstream.count(path) == base + 2, b2
+        # the URL endpoint's dataset was replaced in place; a refresh forced
+        # with a non-empty value answers with its own snapshot endpoint
+        # (checkpoint 6 QA round 2)
+        if "force=&" in query_for(src) + "&" or query_for(src).endswith("&force"):
+            assert b2 == b1, b2
+        else:
+            assert b2["ok"] is True and b2["endpoint"] != b1["endpoint"], b2
+            assert rows_of(srv, b2["endpoint"]) == V2_ROWS
+        assert rows_of(srv, b1["endpoint"]) == V2_ROWS
+        # the refreshed dataset is now the cached one
+        _, b3 = convert_ok(srv, [("source", src)])
+        assert upstream.count(path) == base + 2, b3
+        # checkpoint 6 QA round 3: the refreshed dataset (and the endpoint the
+        # refresh answered with) is now the cached one for this source
+>       assert b3 == b2, b3
+E       AssertionError: {'endpoint': '/datasets/10b018f7dcb21dbb', 'ok': True}
+E       assert {'endpoint': ...', 'ok': True} == {'endpoint': ...', 'ok': True}
+E         
+E         Omitting 1 identical items, use -vv to show
+E         Differing items:
+E         {'endpoint': '/datasets/10b018f7dcb21dbb'} != {'endpoint': '/datasets/188bfd8ac2e111bb'}
+E         Use -v to get more diff
+
+tests/acceptance/test_qa_force_values.py:65: AssertionError
+____________ test_force_variants_before_source_trigger_refresh[yes] ____________
+
+launch = <function launch.<locals>._launch at 0x106851120>
+upstream = <test_cache.Upstream object at 0x10745f8f0>, value = 'yes'
+
+    @pytest.mark.parametrize("value", ["1", "true", "yes", "on"])
+    def test_force_variants_before_source_trigger_refresh(launch, upstream, value):
+>       _forced_refresh(launch, upstream, lambda src: urllib.parse.urlencode(
+            [("force", value), ("source", src)]))
+
+tests/acceptance/test_qa_force_values.py:77: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+launch = <function launch.<locals>._launch at 0x106851120>
+upstream = <test_cache.Upstream object at 0x10745f8f0>
+query_for = <function test_force_variants_before_source_trigger_refresh.<locals>.<lambda> at 0x1068511c0>
+cache_enabled = None
+
+    def _forced_refresh(launch, upstream, query_for, cache_enabled=None):
+        path = upstream.new_path(CSV_V2)
+        src = upstream.url(path)
+        # endpoint a brand-new datagate process assigns to `src`
+        expected = fresh_endpoint(launch, src)
+        upstream.set(path, CSV_V1)
+        base = upstream.count(path)
+        srv = launch(cache_enabled)
+        _, b1 = convert_ok(srv, [("source", src)])
+        assert upstream.count(path) == base + 1
+        assert b1 == {"ok": True, "endpoint": expected}, b1
+        assert rows_of(srv, b1["endpoint"]) == V1_ROWS
+        upstream.set(path, CSV_V2)
+        r2 = srv.request("/convert?" + query_for(src))
+        assert r2.status == 200, (r2.status, r2.body)
+        b2 = r2.json()
+        # refresh must have re-downloaded the source
+        assert upstream.count(path) == base + 2, b2
+        # the URL endpoint's dataset was replaced in place; a refresh forced
+        # with a non-empty value answers with its own snapshot endpoint
+        # (checkpoint 6 QA round 2)
+        if "force=&" in query_for(src) + "&" or query_for(src).endswith("&force"):
+            assert b2 == b1, b2
+        else:
+            assert b2["ok"] is True and b2["endpoint"] != b1["endpoint"], b2
+            assert rows_of(srv, b2["endpoint"]) == V2_ROWS
+        assert rows_of(srv, b1["endpoint"]) == V2_ROWS
+        # the refreshed dataset is now the cached one
+        _, b3 = convert_ok(srv, [("source", src)])
+        assert upstream.count(path) == base + 2, b3
+        # checkpoint 6 QA round 3: the refreshed dataset (and the endpoint the
+        # refresh answered with) is now the cached one for this source
+>       assert b3 == b2, b3
+E       AssertionError: {'endpoint': '/datasets/1b9250ec4186e077', 'ok': True}
+E       assert {'endpoint': ...', 'ok': True} == {'endpoint': ...', 'ok': True}
+E         
+E         Omitting 1 identical items, use -vv to show
+E         Differing items:
+E         {'endpoint': '/datasets/1b9250ec4186e077'} != {'endpoint': '/datasets/72bfd3ad8f048aa6'}
+E         Use -v to get more diff
+
+tests/acceptance/test_qa_force_values.py:65: AssertionError
+____________ test_force_variants_before_source_trigger_refresh[on] _____________
+
+launch = <function launch.<locals>._launch at 0x106851800>
+upstream = <test_cache.Upstream object at 0x10745f8f0>, value = 'on'
+
+    @pytest.mark.parametrize("value", ["1", "true", "yes", "on"])
+    def test_force_variants_before_source_trigger_refresh(launch, upstream, value):
+>       _forced_refresh(launch, upstream, lambda src: urllib.parse.urlencode(
+            [("force", value), ("source", src)]))
+
+tests/acceptance/test_qa_force_values.py:77: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+launch = <function launch.<locals>._launch at 0x106851800>
+upstream = <test_cache.Upstream object at 0x10745f8f0>
+query_for = <function test_force_variants_before_source_trigger_refresh.<locals>.<lambda> at 0x106851940>
+cache_enabled = None
+
+    def _forced_refresh(launch, upstream, query_for, cache_enabled=None):
+        path = upstream.new_path(CSV_V2)
+        src = upstream.url(path)
+        # endpoint a brand-new datagate process assigns to `src`
+        expected = fresh_endpoint(launch, src)
+        upstream.set(path, CSV_V1)
+        base = upstream.count(path)
+        srv = launch(cache_enabled)
+        _, b1 = convert_ok(srv, [("source", src)])
+        assert upstream.count(path) == base + 1
+        assert b1 == {"ok": True, "endpoint": expected}, b1
+        assert rows_of(srv, b1["endpoint"]) == V1_ROWS
+        upstream.set(path, CSV_V2)
+        r2 = srv.request("/convert?" + query_for(src))
+        assert r2.status == 200, (r2.status, r2.body)
+        b2 = r2.json()
+        # refresh must have re-downloaded the source
+        assert upstream.count(path) == base + 2, b2
+        # the URL endpoint's dataset was replaced in place; a refresh forced
+        # with a non-empty value answers with its own snapshot endpoint
+        # (checkpoint 6 QA round 2)
+        if "force=&" in query_for(src) + "&" or query_for(src).endswith("&force"):
+            assert b2 == b1, b2
+        else:
+            assert b2["ok"] is True and b2["endpoint"] != b1["endpoint"], b2
+            assert rows_of(srv, b2["endpoint"]) == V2_ROWS
+        assert rows_of(srv, b1["endpoint"]) == V2_ROWS
+        # the refreshed dataset is now the cached one
+        _, b3 = convert_ok(srv, [("source", src)])
+        assert upstream.count(path) == base + 2, b3
+        # checkpoint 6 QA round 3: the refreshed dataset (and the endpoint the
+        # refresh answered with) is now the cached one for this source
+>       assert b3 == b2, b3
+E       AssertionError: {'endpoint': '/datasets/4307e73c720e985d', 'ok': True}
+E       assert {'endpoint': ...', 'ok': True} == {'endpoint': ...', 'ok': True}
+E         
+E         Omitting 1 identical items, use -vv to show
+E         Differing items:
+E         {'endpoint': '/datasets/4307e73c720e985d'} != {'endpoint': '/datasets/e6814ca1980a6c13'}
+E         Use -v to get more diff
+
+tests/acceptance/test_qa_force_values.py:65: AssertionError
+________________ test_arbitrary_force_triggers_refresh[banana] _________________
+
+launch = <function launch.<locals>._launch at 0x1064bec00>
+upstream = <test_cache.Upstream object at 0x10745f8f0>, value = 'banana'
+
+    @pytest.mark.parametrize("value", ["banana", "0", "false", "no", "off", "anything at all"])
+    def test_arbitrary_force_triggers_refresh(launch, upstream, value):
+>       _forced_refresh(launch, upstream, lambda src: urllib.parse.urlencode(
+            [("source", src), ("force", value)]))
+
+tests/acceptance/test_qa_force_values.py:83: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+launch = <function launch.<locals>._launch at 0x1064bec00>
+upstream = <test_cache.Upstream object at 0x10745f8f0>
+query_for = <function test_arbitrary_force_triggers_refresh.<locals>.<lambda> at 0x1064beb60>
+cache_enabled = None
+
+    def _forced_refresh(launch, upstream, query_for, cache_enabled=None):
+        path = upstream.new_path(CSV_V2)
+        src = upstream.url(path)
+        # endpoint a brand-new datagate process assigns to `src`
+        expected = fresh_endpoint(launch, src)
+        upstream.set(path, CSV_V1)
+        base = upstream.count(path)
+        srv = launch(cache_enabled)
+        _, b1 = convert_ok(srv, [("source", src)])
+        assert upstream.count(path) == base + 1
+        assert b1 == {"ok": True, "endpoint": expected}, b1
+        assert rows_of(srv, b1["endpoint"]) == V1_ROWS
+        upstream.set(path, CSV_V2)
+        r2 = srv.request("/convert?" + query_for(src))
+        assert r2.status == 200, (r2.status, r2.body)
+        b2 = r2.json()
+        # refresh must have re-downloaded the source
+        assert upstream.count(path) == base + 2, b2
+        # the URL endpoint's dataset was replaced in place; a refresh forced
+        # with a non-empty value answers with its own snapshot endpoint
+        # (checkpoint 6 QA round 2)
+        if "force=&" in query_for(src) + "&" or query_for(src).endswith("&force"):
+            assert b2 == b1, b2
+        else:
+            assert b2["ok"] is True and b2["endpoint"] != b1["endpoint"], b2
+            assert rows_of(srv, b2["endpoint"]) == V2_ROWS
+        assert rows_of(srv, b1["endpoint"]) == V2_ROWS
+        # the refreshed dataset is now the cached one
+        _, b3 = convert_ok(srv, [("source", src)])
+        assert upstream.count(path) == base + 2, b3
+        # checkpoint 6 QA round 3: the refreshed dataset (and the endpoint the
+        # refresh answered with) is now the cached one for this source
+>       assert b3 == b2, b3
+E       AssertionError: {'endpoint': '/datasets/4d92fd1ecf78149c', 'ok': True}
+E       assert {'endpoint': ...', 'ok': True} == {'endpoint': ...', 'ok': True}
+E         
+E         Omitting 1 identical items, use -vv to show
+E         Differing items:
+E         {'endpoint': '/datasets/4d92fd1ecf78149c'} != {'endpoint': '/datasets/122cbbd2d2be4975'}
+E         Use -v to get more diff
+
+tests/acceptance/test_qa_force_values.py:65: AssertionError
+___________________ test_arbitrary_force_triggers_refresh[0] ___________________
+
+launch = <function launch.<locals>._launch at 0x1064bf060>
+upstream = <test_cache.Upstream object at 0x10745f8f0>, value = '0'
+
+    @pytest.mark.parametrize("value", ["banana", "0", "false", "no", "off", "anything at all"])
+    def test_arbitrary_force_triggers_refresh(launch, upstream, value):
+>       _forced_refresh(launch, upstream, lambda src: urllib.parse.urlencode(
+            [("source", src), ("force", value)]))
+
+tests/acceptance/test_qa_force_values.py:83: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+launch = <function launch.<locals>._launch at 0x1064bf060>
+upstream = <test_cache.Upstream object at 0x10745f8f0>
+query_for = <function test_arbitrary_force_triggers_refresh.<locals>.<lambda> at 0x1064bf100>
+cache_enabled = None
+
+    def _forced_refresh(launch, upstream, query_for, cache_enabled=None):
+        path = upstream.new_path(CSV_V2)
+        src = upstream.url(path)
+        # endpoint a brand-new datagate process assigns to `src`
+        expected = fresh_endpoint(launch, src)
+        upstream.set(path, CSV_V1)
+        base = upstream.count(path)
+        srv = launch(cache_enabled)
+        _, b1 = convert_ok(srv, [("source", src)])
+        assert upstream.count(path) == base + 1
+        assert b1 == {"ok": True, "endpoint": expected}, b1
+        assert rows_of(srv, b1["endpoint"]) == V1_ROWS
+        upstream.set(path, CSV_V2)
+        r2 = srv.request("/convert?" + query_for(src))
+        assert r2.status == 200, (r2.status, r2.body)
+        b2 = r2.json()
+        # refresh must have re-downloaded the source
+        assert upstream.count(path) == base + 2, b2
+        # the URL endpoint's dataset was replaced in place; a refresh forced
+        # with a non-empty value answers with its own snapshot endpoint
+        # (checkpoint 6 QA round 2)
+        if "force=&" in query_for(src) + "&" or query_for(src).endswith("&force"):
+            assert b2 == b1, b2
+        else:
+            assert b2["ok"] is True and b2["endpoint"] != b1["endpoint"], b2
+            assert rows_of(srv, b2["endpoint"]) == V2_ROWS
+        assert rows_of(srv, b1["endpoint"]) == V2_ROWS
+        # the refreshed dataset is now the cached one
+        _, b3 = convert_ok(srv, [("source", src)])
+        assert upstream.count(path) == base + 2, b3
+        # checkpoint 6 QA round 3: the refreshed dataset (and the endpoint the
+        # refresh answered with) is now the cached one for this source
+>       assert b3 == b2, b3
+E       AssertionError: {'endpoint': '/datasets/22d9fa3da381b02b', 'ok': True}
+E       assert {'endpoint': ...', 'ok': True} == {'endpoint': ...', 'ok': True}
+E         
+E         Omitting 1 identical items, use -vv to show
+E         Differing items:
+E         {'endpoint': '/datasets/22d9fa3da381b02b'} != {'endpoint': '/datasets/488bbd0bee9948da'}
+E         Use -v to get more diff
+
+tests/acceptance/test_qa_force_values.py:65: AssertionError
+_________________ test_arbitrary_force_triggers_refresh[false] _________________
+
+launch = <function launch.<locals>._launch at 0x1064bf560>
+upstream = <test_cache.Upstream object at 0x10745f8f0>, value = 'false'
+
+    @pytest.mark.parametrize("value", ["banana", "0", "false", "no", "off", "anything at all"])
+    def test_arbitrary_force_triggers_refresh(launch, upstream, value):
+>       _forced_refresh(launch, upstream, lambda src: urllib.parse.urlencode(
+            [("source", src), ("force", value)]))
+
+tests/acceptance/test_qa_force_values.py:83: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+launch = <function launch.<locals>._launch at 0x1064bf560>
+upstream = <test_cache.Upstream object at 0x10745f8f0>
+query_for = <function test_arbitrary_force_triggers_refresh.<locals>.<lambda> at 0x1064bf600>
+cache_enabled = None
+
+    def _forced_refresh(launch, upstream, query_for, cache_enabled=None):
+        path = upstream.new_path(CSV_V2)
+        src = upstream.url(path)
+        # endpoint a brand-new datagate process assigns to `src`
+        expected = fresh_endpoint(launch, src)
+        upstream.set(path, CSV_V1)
+        base = upstream.count(path)
+        srv = launch(cache_enabled)
+        _, b1 = convert_ok(srv, [("source", src)])
+        assert upstream.count(path) == base + 1
+        assert b1 == {"ok": True, "endpoint": expected}, b1
+        assert rows_of(srv, b1["endpoint"]) == V1_ROWS
+        upstream.set(path, CSV_V2)
+        r2 = srv.request("/convert?" + query_for(src))
+        assert r2.status == 200, (r2.status, r2.body)
+        b2 = r2.json()
+        # refresh must have re-downloaded the source
+        assert upstream.count(path) == base + 2, b2
+        # the URL endpoint's dataset was replaced in place; a refresh forced
+        # with a non-empty value answers with its own snapshot endpoint
+        # (checkpoint 6 QA round 2)
+        if "force=&" in query_for(src) + "&" or query_for(src).endswith("&force"):
+            assert b2 == b1, b2
+        else:
+            assert b2["ok"] is True and b2["endpoint"] != b1["endpoint"], b2
+            assert rows_of(srv, b2["endpoint"]) == V2_ROWS
+        assert rows_of(srv, b1["endpoint"]) == V2_ROWS
+        # the refreshed dataset is now the cached one
+        _, b3 = convert_ok(srv, [("source", src)])
+        assert upstream.count(path) == base + 2, b3
+        # checkpoint 6 QA round 3: the refreshed dataset (and the endpoint the
+        # refresh answered with) is now the cached one for this source
+>       assert b3 == b2, b3
+E       AssertionError: {'endpoint': '/datasets/307b893ffb6e79c2', 'ok': True}
+E       assert {'endpoint': ...', 'ok': True} == {'endpoint': ...', 'ok': True}
+E         
+E         Omitting 1 identical items, use -vv to show
+E         Differing items:
+E         {'endpoint': '/datasets/307b893ffb6e79c2'} != {'endpoint': '/datasets/be377e6734e3d6c6'}
+E         Use -v to get more diff
+
+tests/acceptance/test_qa_force_values.py:65: AssertionError
+__________________ test_arbitrary_force_triggers_refresh[no] ___________________
+
+launch = <function launch.<locals>._launch at 0x1064bf9c0>
+upstream = <test_cache.Upstream object at 0x10745f8f0>, value = 'no'
+
+    @pytest.mark.parametrize("value", ["banana", "0", "false", "no", "off", "anything at all"])
+    def test_arbitrary_force_triggers_refresh(launch, upstream, value):
+>       _forced_refresh(launch, upstream, lambda src: urllib.parse.urlencode(
+            [("source", src), ("force", value)]))
+
+tests/acceptance/test_qa_force_values.py:83: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+launch = <function launch.<locals>._launch at 0x1064bf9c0>
+upstream = <test_cache.Upstream object at 0x10745f8f0>
+query_for = <function test_arbitrary_force_triggers_refresh.<locals>.<lambda> at 0x1064bdb20>
+cache_enabled = None
+
+    def _forced_refresh(launch, upstream, query_for, cache_enabled=None):
+        path = upstream.new_path(CSV_V2)
+        src = upstream.url(path)
+        # endpoint a brand-new datagate process assigns to `src`
+        expected = fresh_endpoint(launch, src)
+        upstream.set(path, CSV_V1)
+        base = upstream.count(path)
+        srv = launch(cache_enabled)
+        _, b1 = convert_ok(srv, [("source", src)])
+        assert upstream.count(path) == base + 1
+        assert b1 == {"ok": True, "endpoint": expected}, b1
+        assert rows_of(srv, b1["endpoint"]) == V1_ROWS
+        upstream.set(path, CSV_V2)
+        r2 = srv.request("/convert?" + query_for(src))
+        assert r2.status == 200, (r2.status, r2.body)
+        b2 = r2.json()
+        # refresh must have re-downloaded the source
+        assert upstream.count(path) == base + 2, b2
+        # the URL endpoint's dataset was replaced in place; a refresh forced
+        # with a non-empty value answers with its own snapshot endpoint
+        # (checkpoint 6 QA round 2)
+        if "force=&" in query_for(src) + "&" or query_for(src).endswith("&force"):
+            assert b2 == b1, b2
+        else:
+            assert b2["ok"] is True and b2["endpoint"] != b1["endpoint"], b2
+            assert rows_of(srv, b2["endpoint"]) == V2_ROWS
+        assert rows_of(srv, b1["endpoint"]) == V2_ROWS
+        # the refreshed dataset is now the cached one
+        _, b3 = convert_ok(srv, [("source", src)])
+        assert upstream.count(path) == base + 2, b3
+        # checkpoint 6 QA round 3: the refreshed dataset (and the endpoint the
+        # refresh answered with) is now the cached one for this source
+>       assert b3 == b2, b3
+E       AssertionError: {'endpoint': '/datasets/306a3ebf8e43360a', 'ok': True}
+E       assert {'endpoint': ...', 'ok': True} == {'endpoint': ...', 'ok': True}
+E         
+E         Omitting 1 identical items, use -vv to show
+E         Differing items:
+E         {'endpoint': '/datasets/306a3ebf8e43360a'} != {'endpoint': '/datasets/23474033fdf4d8f0'}
+E         Use -v to get more diff
+
+tests/acceptance/test_qa_force_values.py:65: AssertionError
+__________________ test_arbitrary_force_triggers_refresh[off] __________________
+
+launch = <function launch.<locals>._launch at 0x1064bfce0>
+upstream = <test_cache.Upstream object at 0x10745f8f0>, value = 'off'
+
+    @pytest.mark.parametrize("value", ["banana", "0", "false", "no", "off", "anything at all"])
+    def test_arbitrary_force_triggers_refresh(launch, upstream, value):
+>       _forced_refresh(launch, upstream, lambda src: urllib.parse.urlencode(
+            [("source", src), ("force", value)]))
+
+tests/acceptance/test_qa_force_values.py:83: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+launch = <function launch.<locals>._launch at 0x1064bfce0>
+upstream = <test_cache.Upstream object at 0x10745f8f0>
+query_for = <function test_arbitrary_force_triggers_refresh.<locals>.<lambda> at 0x1064bfc40>
+cache_enabled = None
+
+    def _forced_refresh(launch, upstream, query_for, cache_enabled=None):
+        path = upstream.new_path(CSV_V2)
+        src = upstream.url(path)
+        # endpoint a brand-new datagate process assigns to `src`
+        expected = fresh_endpoint(launch, src)
+        upstream.set(path, CSV_V1)
+        base = upstream.count(path)
+        srv = launch(cache_enabled)
+        _, b1 = convert_ok(srv, [("source", src)])
+        assert upstream.count(path) == base + 1
+        assert b1 == {"ok": True, "endpoint": expected}, b1
+        assert rows_of(srv, b1["endpoint"]) == V1_ROWS
+        upstream.set(path, CSV_V2)
+        r2 = srv.request("/convert?" + query_for(src))
+        assert r2.status == 200, (r2.status, r2.body)
+        b2 = r2.json()
+        # refresh must have re-downloaded the source
+        assert upstream.count(path) == base + 2, b2
+        # the URL endpoint's dataset was replaced in place; a refresh forced
+        # with a non-empty value answers with its own snapshot endpoint
+        # (checkpoint 6 QA round 2)
+        if "force=&" in query_for(src) + "&" or query_for(src).endswith("&force"):
+            assert b2 == b1, b2
+        else:
+            assert b2["ok"] is True and b2["endpoint"] != b1["endpoint"], b2
+            assert rows_of(srv, b2["endpoint"]) == V2_ROWS
+        assert rows_of(srv, b1["endpoint"]) == V2_ROWS
+        # the refreshed dataset is now the cached one
+        _, b3 = convert_ok(srv, [("source", src)])
+        assert upstream.count(path) == base + 2, b3
+        # checkpoint 6 QA round 3: the refreshed dataset (and the endpoint the
+        # refresh answered with) is now the cached one for this source
+>       assert b3 == b2, b3
+E       AssertionError: {'endpoint': '/datasets/33c6ed78f6f58981', 'ok': True}
+E       assert {'endpoint': ...', 'ok': True} == {'endpoint': ...', 'ok': True}
+E         
+E         Omitting 1 identical items, use -vv to show
+E         Differing items:
+E         {'endpoint': '/datasets/33c6ed78f6f58981'} != {'endpoint': '/datasets/6855d84f3192e5c7'}
+E         Use -v to get more diff
+
+tests/acceptance/test_qa_force_values.py:65: AssertionError
+____________ test_arbitrary_force_triggers_refresh[anything at all] ____________
+
+launch = <function launch.<locals>._launch at 0x1064bfd80>
+upstream = <test_cache.Upstream object at 0x10745f8f0>
+value = 'anything at all'
+
+    @pytest.mark.parametrize("value", ["banana", "0", "false", "no", "off", "anything at all"])
+    def test_arbitrary_force_triggers_refresh(launch, upstream, value):
+>       _forced_refresh(launch, upstream, lambda src: urllib.parse.urlencode(
+            [("source", src), ("force", value)]))
+
+tests/acceptance/test_qa_force_values.py:83: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+launch = <function launch.<locals>._launch at 0x1064bfd80>
+upstream = <test_cache.Upstream object at 0x10745f8f0>
+query_for = <function test_arbitrary_force_triggers_refresh.<locals>.<lambda> at 0x1064be660>
+cache_enabled = None
+
+    def _forced_refresh(launch, upstream, query_for, cache_enabled=None):
+        path = upstream.new_path(CSV_V2)
+        src = upstream.url(path)
+        # endpoint a brand-new datagate process assigns to `src`
+        expected = fresh_endpoint(launch, src)
+        upstream.set(path, CSV_V1)
+        base = upstream.count(path)
+        srv = launch(cache_enabled)
+        _, b1 = convert_ok(srv, [("source", src)])
+        assert upstream.count(path) == base + 1
+        assert b1 == {"ok": True, "endpoint": expected}, b1
+        assert rows_of(srv, b1["endpoint"]) == V1_ROWS
+        upstream.set(path, CSV_V2)
+        r2 = srv.request("/convert?" + query_for(src))
+        assert r2.status == 200, (r2.status, r2.body)
+        b2 = r2.json()
+        # refresh must have re-downloaded the source
+        assert upstream.count(path) == base + 2, b2
+        # the URL endpoint's dataset was replaced in place; a refresh forced
+        # with a non-empty value answers with its own snapshot endpoint
+        # (checkpoint 6 QA round 2)
+        if "force=&" in query_for(src) + "&" or query_for(src).endswith("&force"):
+            assert b2 == b1, b2
+        else:
+            assert b2["ok"] is True and b2["endpoint"] != b1["endpoint"], b2
+            assert rows_of(srv, b2["endpoint"]) == V2_ROWS
+        assert rows_of(srv, b1["endpoint"]) == V2_ROWS
+        # the refreshed dataset is now the cached one
+        _, b3 = convert_ok(srv, [("source", src)])
+        assert upstream.count(path) == base + 2, b3
+        # checkpoint 6 QA round 3: the refreshed dataset (and the endpoint the
+        # refresh answered with) is now the cached one for this source
+>       assert b3 == b2, b3
+E       AssertionError: {'endpoint': '/datasets/f1c1783a481a104c', 'ok': True}
+E       assert {'endpoint': ...', 'ok': True} == {'endpoint': ...', 'ok': True}
+E         
+E         Omitting 1 identical items, use -vv to show
+E         Differing items:
+E         {'endpoint': '/datasets/f1c1783a481a104c'} != {'endpoint': '/datasets/b1e113f0e2d17514'}
+E         Use -v to get more diff
+
+tests/acceptance/test_qa_force_values.py:65: AssertionError
+_______________ test_force_value_with_explicit_cache_enabled[1] ________________
+
+launch = <function launch.<locals>._launch at 0x1064be7a0>
+upstream = <test_cache.Upstream object at 0x10745f8f0>, value = '1'
+
+    @pytest.mark.parametrize("value", ["", "1", "yes", "banana"])
+    def test_force_value_with_explicit_cache_enabled(launch, upstream, value):
+>       _forced_refresh(launch, upstream, lambda src: urllib.parse.urlencode(
+            [("source", src), ("force", value)]), cache_enabled="true")
+
+tests/acceptance/test_qa_force_values.py:89: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+launch = <function launch.<locals>._launch at 0x1064be7a0>
+upstream = <test_cache.Upstream object at 0x10745f8f0>
+query_for = <function test_force_value_with_explicit_cache_enabled.<locals>.<lambda> at 0x1064bdd00>
+cache_enabled = 'true'
+
+    def _forced_refresh(launch, upstream, query_for, cache_enabled=None):
+        path = upstream.new_path(CSV_V2)
+        src = upstream.url(path)
+        # endpoint a brand-new datagate process assigns to `src`
+        expected = fresh_endpoint(launch, src)
+        upstream.set(path, CSV_V1)
+        base = upstream.count(path)
+        srv = launch(cache_enabled)
+        _, b1 = convert_ok(srv, [("source", src)])
+        assert upstream.count(path) == base + 1
+        assert b1 == {"ok": True, "endpoint": expected}, b1
+        assert rows_of(srv, b1["endpoint"]) == V1_ROWS
+        upstream.set(path, CSV_V2)
+        r2 = srv.request("/convert?" + query_for(src))
+        assert r2.status == 200, (r2.status, r2.body)
+        b2 = r2.json()
+        # refresh must have re-downloaded the source
+        assert upstream.count(path) == base + 2, b2
+        # the URL endpoint's dataset was replaced in place; a refresh forced
+        # with a non-empty value answers with its own snapshot endpoint
+        # (checkpoint 6 QA round 2)
+        if "force=&" in query_for(src) + "&" or query_for(src).endswith("&force"):
+            assert b2 == b1, b2
+        else:
+            assert b2["ok"] is True and b2["endpoint"] != b1["endpoint"], b2
+            assert rows_of(srv, b2["endpoint"]) == V2_ROWS
+        assert rows_of(srv, b1["endpoint"]) == V2_ROWS
+        # the refreshed dataset is now the cached one
+        _, b3 = convert_ok(srv, [("source", src)])
+        assert upstream.count(path) == base + 2, b3
+        # checkpoint 6 QA round 3: the refreshed dataset (and the endpoint the
+        # refresh answered with) is now the cached one for this source
+>       assert b3 == b2, b3
+E       AssertionError: {'endpoint': '/datasets/357f62802cff32a9', 'ok': True}
+E       assert {'endpoint': ...', 'ok': True} == {'endpoint': ...', 'ok': True}
+E         
+E         Omitting 1 identical items, use -vv to show
+E         Differing items:
+E         {'endpoint': '/datasets/357f62802cff32a9'} != {'endpoint': '/datasets/0f047df873826be0'}
+E         Use -v to get more diff
+
+tests/acceptance/test_qa_force_values.py:65: AssertionError
+______________ test_force_value_with_explicit_cache_enabled[yes] _______________
+
+launch = <function launch.<locals>._launch at 0x106850f40>
+upstream = <test_cache.Upstream object at 0x10745f8f0>, value = 'yes'
+
+    @pytest.mark.parametrize("value", ["", "1", "yes", "banana"])
+    def test_force_value_with_explicit_cache_enabled(launch, upstream, value):
+>       _forced_refresh(launch, upstream, lambda src: urllib.parse.urlencode(
+            [("source", src), ("force", value)]), cache_enabled="true")
+
+tests/acceptance/test_qa_force_values.py:89: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+launch = <function launch.<locals>._launch at 0x106850f40>
+upstream = <test_cache.Upstream object at 0x10745f8f0>
+query_for = <function test_force_value_with_explicit_cache_enabled.<locals>.<lambda> at 0x1068513a0>
+cache_enabled = 'true'
+
+    def _forced_refresh(launch, upstream, query_for, cache_enabled=None):
+        path = upstream.new_path(CSV_V2)
+        src = upstream.url(path)
+        # endpoint a brand-new datagate process assigns to `src`
+        expected = fresh_endpoint(launch, src)
+        upstream.set(path, CSV_V1)
+        base = upstream.count(path)
+        srv = launch(cache_enabled)
+        _, b1 = convert_ok(srv, [("source", src)])
+        assert upstream.count(path) == base + 1
+        assert b1 == {"ok": True, "endpoint": expected}, b1
+        assert rows_of(srv, b1["endpoint"]) == V1_ROWS
+        upstream.set(path, CSV_V2)
+        r2 = srv.request("/convert?" + query_for(src))
+        assert r2.status == 200, (r2.status, r2.body)
+        b2 = r2.json()
+        # refresh must have re-downloaded the source
+        assert upstream.count(path) == base + 2, b2
+        # the URL endpoint's dataset was replaced in place; a refresh forced
+        # with a non-empty value answers with its own snapshot endpoint
+        # (checkpoint 6 QA round 2)
+        if "force=&" in query_for(src) + "&" or query_for(src).endswith("&force"):
+            assert b2 == b1, b2
+        else:
+            assert b2["ok"] is True and b2["endpoint"] != b1["endpoint"], b2
+            assert rows_of(srv, b2["endpoint"]) == V2_ROWS
+        assert rows_of(srv, b1["endpoint"]) == V2_ROWS
+        # the refreshed dataset is now the cached one
+        _, b3 = convert_ok(srv, [("source", src)])
+        assert upstream.count(path) == base + 2, b3
+        # checkpoint 6 QA round 3: the refreshed dataset (and the endpoint the
+        # refresh answered with) is now the cached one for this source
+>       assert b3 == b2, b3
+E       AssertionError: {'endpoint': '/datasets/b226c14cd693bd7b', 'ok': True}
+E       assert {'endpoint': ...', 'ok': True} == {'endpoint': ...', 'ok': True}
+E         
+E         Omitting 1 identical items, use -vv to show
+E         Differing items:
+E         {'endpoint': '/datasets/b226c14cd693bd7b'} != {'endpoint': '/datasets/66094aa8ee46f622'}
+E         Use -v to get more diff
+
+tests/acceptance/test_qa_force_values.py:65: AssertionError
+_____________ test_force_value_with_explicit_cache_enabled[banana] _____________
+
+launch = <function launch.<locals>._launch at 0x106850ea0>
+upstream = <test_cache.Upstream object at 0x10745f8f0>, value = 'banana'
+
+    @pytest.mark.parametrize("value", ["", "1", "yes", "banana"])
+    def test_force_value_with_explicit_cache_enabled(launch, upstream, value):
+>       _forced_refresh(launch, upstream, lambda src: urllib.parse.urlencode(
+            [("source", src), ("force", value)]), cache_enabled="true")
+
+tests/acceptance/test_qa_force_values.py:89: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+launch = <function launch.<locals>._launch at 0x106850ea0>
+upstream = <test_cache.Upstream object at 0x10745f8f0>
+query_for = <function test_force_value_with_explicit_cache_enabled.<locals>.<lambda> at 0x106851300>
+cache_enabled = 'true'
+
+    def _forced_refresh(launch, upstream, query_for, cache_enabled=None):
+        path = upstream.new_path(CSV_V2)
+        src = upstream.url(path)
+        # endpoint a brand-new datagate process assigns to `src`
+        expected = fresh_endpoint(launch, src)
+        upstream.set(path, CSV_V1)
+        base = upstream.count(path)
+        srv = launch(cache_enabled)
+        _, b1 = convert_ok(srv, [("source", src)])
+        assert upstream.count(path) == base + 1
+        assert b1 == {"ok": True, "endpoint": expected}, b1
+        assert rows_of(srv, b1["endpoint"]) == V1_ROWS
+        upstream.set(path, CSV_V2)
+        r2 = srv.request("/convert?" + query_for(src))
+        assert r2.status == 200, (r2.status, r2.body)
+        b2 = r2.json()
+        # refresh must have re-downloaded the source
+        assert upstream.count(path) == base + 2, b2
+        # the URL endpoint's dataset was replaced in place; a refresh forced
+        # with a non-empty value answers with its own snapshot endpoint
+        # (checkpoint 6 QA round 2)
+        if "force=&" in query_for(src) + "&" or query_for(src).endswith("&force"):
+            assert b2 == b1, b2
+        else:
+            assert b2["ok"] is True and b2["endpoint"] != b1["endpoint"], b2
+            assert rows_of(srv, b2["endpoint"]) == V2_ROWS
+        assert rows_of(srv, b1["endpoint"]) == V2_ROWS
+        # the refreshed dataset is now the cached one
+        _, b3 = convert_ok(srv, [("source", src)])
+        assert upstream.count(path) == base + 2, b3
+        # checkpoint 6 QA round 3: the refreshed dataset (and the endpoint the
+        # refresh answered with) is now the cached one for this source
+>       assert b3 == b2, b3
+E       AssertionError: {'endpoint': '/datasets/592709d9cbaba60b', 'ok': True}
+E       assert {'endpoint': ...', 'ok': True} == {'endpoint': ...', 'ok': True}
+E         
+E         Omitting 1 identical items, use -vv to show
+E         Differing items:
+E         {'endpoint': '/datasets/592709d9cbaba60b'} != {'endpoint': '/datasets/6c0296d98bf1901b'}
+E         Use -v to get more diff
+
+tests/acceptance/test_qa_force_values.py:65: AssertionError
+- generated xml file: /var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-uapsbp37/junit.xml -
+=========================== short test summary info ============================
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-uapsbp37/ws/test_cache.py::test_force_reingests_and_replaces[1]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-uapsbp37/ws/test_qa_dataset_id_deterministic.py::test_dataset_id_url_deterministic
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-uapsbp37/ws/test_qa_dataset_id_deterministic.py::test_force_value_keeps_url_endpoint[1]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-uapsbp37/ws/test_qa_dataset_id_deterministic.py::test_force_value_keeps_url_endpoint[true]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-uapsbp37/ws/test_qa_dataset_id_deterministic.py::test_force_value_keeps_url_endpoint[yes]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-uapsbp37/ws/test_qa_dataset_id_deterministic.py::test_force_value_keeps_url_endpoint[on]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-uapsbp37/ws/test_qa_dataset_id_deterministic.py::test_force_value_keeps_url_endpoint[banana]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-uapsbp37/ws/test_qa_force_values.py::test_force_variants_trigger_refresh[1]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-uapsbp37/ws/test_qa_force_values.py::test_force_variants_trigger_refresh[true]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-uapsbp37/ws/test_qa_force_values.py::test_force_variants_trigger_refresh[yes]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-uapsbp37/ws/test_qa_force_values.py::test_force_variants_trigger_refresh[on]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-uapsbp37/ws/test_qa_force_values.py::test_force_variants_before_source_trigger_refresh[1]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-uapsbp37/ws/test_qa_force_values.py::test_force_variants_before_source_trigger_refresh[true]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-uapsbp37/ws/test_qa_force_values.py::test_force_variants_before_source_trigger_refresh[yes]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-uapsbp37/ws/test_qa_force_values.py::test_force_variants_before_source_trigger_refresh[on]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-uapsbp37/ws/test_qa_force_values.py::test_arbitrary_force_triggers_refresh[banana]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-uapsbp37/ws/test_qa_force_values.py::test_arbitrary_force_triggers_refresh[0]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-uapsbp37/ws/test_qa_force_values.py::test_arbitrary_force_triggers_refresh[false]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-uapsbp37/ws/test_qa_force_values.py::test_arbitrary_force_triggers_refresh[no]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-uapsbp37/ws/test_qa_force_values.py::test_arbitrary_force_triggers_refresh[off]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-uapsbp37/ws/test_qa_force_values.py::test_arbitrary_force_triggers_refresh[anything at all]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-uapsbp37/ws/test_qa_force_values.py::test_force_value_with_explicit_cache_enabled[1]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-uapsbp37/ws/test_qa_force_values.py::test_force_value_with_explicit_cache_enabled[yes]
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-uapsbp37/ws/test_qa_force_values.py::test_force_value_with_explicit_cache_enabled[banana]
+24 failed, 330 passed in 23.90s

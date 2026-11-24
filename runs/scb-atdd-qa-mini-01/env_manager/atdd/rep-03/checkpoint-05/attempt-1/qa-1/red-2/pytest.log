@@ -1,0 +1,149 @@
+........................................................................ [ 33%]
+........................................................................ [ 67%]
+...................FF...............................................     [100%]
+=================================== FAILURES ===================================
+__ test_build_profile_name_collisions_do_not_overwrite_other_profile_outputs ___
+
+rig = <function rig.<locals>.run at 0x1094db6a0>
+tree = <function tree.<locals>.write at 0x1094db420>
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-iwx10wjf/tmp/pytest-of-pierrec/pytest-0/test_build_profile_name_collis0')
+
+    def test_build_profile_name_collisions_do_not_overwrite_other_profile_outputs(rig, tree, tmp_path):
+        # Profile names chosen to collide with naive "<profile>-<os>" naming schemes.
+        for name in ("alpha", "beta"):
+            tree(f"{name}/module.yaml", MOD + f"actions:\n  - type: copy\n    source: {name}.txt\n"
+                 f"    destination: /tmp/never-rig-{name}\n")
+            tree(f"{name}/{name}.txt", f"{name.upper()}\n")
+        tree("manifest.yaml", MAN + "profiles:\n"
+             "  alpha:\n    modules: [alpha]\n"
+             "  alpha-linux:\n    modules: [beta]\n"
+             "  alpha-release:\n    modules: [beta]\n")
+        out = tmp_path / "out"
+        r1 = rig("build", tree.base, "--os", "linux", "--profile", "alpha", "--output", out, "--release")
+        assert r1.code == 0, r1.stderr
+        ea = r1.out_json()["packages"][0]
+        pkg_a, arc_a = _abs(ea["directory"]), _abs(ea["archive"])
+        expected = _files(pkg_a)
+        arc_bytes = arc_a.read_bytes()
+    
+        for other in ("alpha-linux", "alpha-release"):
+            r = rig("build", tree.base, "--os", "linux", "--profile", other, "--output", out, "--release")
+            assert r.code == 0, r.stderr
+            eo = r.out_json()["packages"][0]
+            for k in ("directory", "archive"):
+                assert os.path.realpath(_abs(eo[k])) not in (
+                    os.path.realpath(pkg_a), os.path.realpath(arc_a)), (k, eo)
+    
+        # alpha's package and archive untouched
+        assert (pkg_a / "alpha" / "alpha.txt").read_text() == "ALPHA\n"
+        assert _files(pkg_a) == expected
+        assert arc_a.read_bytes() == arc_bytes
+    
+        # extracting the archive reproduces the package contents
+        ex = tmp_path / "alpha-release"
+        _extract(arc_a, ex)
+>       assert (ex / "alpha" / "alpha.txt").read_text() == "ALPHA\n"
+
+tests/acceptance/test_qa_build_round1.py:76: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+/opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/lib/python3.12/pathlib.py:1027: in read_text
+    with self.open(mode='r', encoding=encoding, errors=errors) as f:
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-iwx10wjf/tmp/pytest-of-pierrec/pytest-0/test_build_profile_name_collis0/alpha-release/alpha/alpha.txt')
+mode = 'r', buffering = -1, encoding = 'locale', errors = None, newline = None
+
+    def open(self, mode='r', buffering=-1, encoding=None,
+             errors=None, newline=None):
+        """
+        Open the file pointed to by this path and return a file object, as
+        the built-in open() function does.
+        """
+        if "b" not in mode:
+            encoding = io.text_encoding(encoding)
+>       return io.open(self, mode, buffering, encoding, errors, newline)
+E       FileNotFoundError: [Errno 2] No such file or directory: '/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-iwx10wjf/tmp/pytest-of-pierrec/pytest-0/test_build_profile_name_collis0/alpha-release/alpha/alpha.txt'
+
+/opt/homebrew/Cellar/python@3.12/3.12.13_2/Frameworks/Python.framework/Versions/3.12/lib/python3.12/pathlib.py:1013: FileNotFoundError
+_ test_install_script_executes_runtime_plugin_and_virtual_env_steps_for_pyenv __
+
+rig = <function rig.<locals>.run at 0x109479940>
+tree = <function tree.<locals>.write at 0x109479800>
+home = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-iwx10wjf/tmp/pytest-of-pierrec/pytest-0/test_install_script_executes_r0/home')
+tmp_path = PosixPath('/private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-iwx10wjf/tmp/pytest-of-pierrec/pytest-0/test_install_script_executes_r0')
+
+    def test_install_script_executes_runtime_plugin_and_virtual_env_steps_for_pyenv(rig, tree, home, tmp_path):
+        tree("py/module.yaml", MOD)
+        tree("py/environments.yaml", ENV_HDR + """\
+    environments:
+      - language: python
+        versions:
+          - "3.11.2"
+        manager:
+          name: pyenv
+          plugins:
+            - name: pyenv-virtualenv
+              virtual_environments:
+                - version: "3.11.2"
+                  name: default-3.11
+    """)
+        out = tmp_path / "build"
+        r = rig("build", tree.base, "--os", "linux", "--output", out)
+        assert r.code == 0, (r.stdout, r.stderr)
+        pkg = _abs(r.out_json()["packages"][0]["directory"])
+    
+        bindir = tmp_path / "bin"
+        bindir.mkdir()
+        log = tmp_path / "calls.log"
+        # Minimal stubs: pyenv supports only `install` and `virtualenv`; anything else exits 88.
+        (bindir / "pyenv").write_text(f"""#!/bin/sh
+    echo "pyenv $*" >> '{log}'
+    root="${{PYENV_ROOT:-$HOME/.pyenv}}"
+    case "$1" in
+      install) exit 0 ;;
+      virtualenv)
+        [ -d "$root/plugins/pyenv-virtualenv" ] || exit 88
+        exit 0 ;;
+    esac
+    exit 88
+    """)
+        (bindir / "git").write_text(f"""#!/bin/sh
+    echo "git $*" >> '{log}'
+    if [ "$1" = clone ]; then
+      for last; do :; done
+      mkdir -p "$last" || exit 88
+      exit 0
+    fi
+    exit 88
+    """)
+        for f in ("pyenv", "git"):
+            os.chmod(bindir / f, 0o755)
+    
+        env = dict(os.environ)
+        env.pop("PYENV_ROOT", None)
+        env["HOME"] = str(home)
+        env["PATH"] = f"{bindir}{os.pathsep}{env.get('PATH', '')}"
+        proc = subprocess.run(["./" + _installer(pkg).name], cwd=str(pkg), env=env,
+                              capture_output=True, text=True, timeout=30)
+>       assert proc.returncode == 0, (proc.stdout, proc.stderr, log.read_text() if log.exists() else "")
+E       AssertionError: ('', 'mkdir: /plugins: Operation not permitted
+E         ', 'pyenv install -s 3.11.2
+E         pyenv root
+E         pyenv root
+E         git clone https://github.com/pyenv/pyenv-virtualenv.git /plugins/pyenv-virtualenv
+E         ')
+E       assert 88 == 0
+E        +  where 88 = CompletedProcess(args=['./install.sh'], returncode=88, stdout='', stderr='mkdir: /plugins: Operation not permitted\n').returncode
+
+tests/acceptance/test_qa_build_round1.py:133: AssertionError
+=============================== warnings summary ===============================
+test_build.py::test_release_archive_reproduces_package
+  /private/var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-iwx10wjf/ws/tests/acceptance/test_build.py:179: DeprecationWarning: Python 3.14 will, by default, filter extracted tar archives and reject files or modify their metadata. Use the filter argument to control this behavior.
+    tf.extractall(dest)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+- generated xml file: /var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-iwx10wjf/junit.xml -
+=========================== short test summary info ============================
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-iwx10wjf/ws/test_qa_build_round1.py::test_build_profile_name_collisions_do_not_overwrite_other_profile_outputs
+FAILED ../../../../../../../../var/folders/bs/ddptzpt12jb2jzw1zl3c0_n00000gn/T/scb-acceptance-iwx10wjf/ws/test_qa_build_round1.py::test_install_script_executes_runtime_plugin_and_virtual_env_steps_for_pyenv
+2 failed, 210 passed, 1 warning in 19.87s

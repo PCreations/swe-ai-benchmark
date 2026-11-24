@@ -1,0 +1,1167 @@
+#!/usr/bin/env python3
+"""Run read-only SQL queries over a directory of CSV files."""
+import argparse
+import csv
+import functools
+import io
+import os
+import re
+import sys
+
+
+class QueryError(Exception):
+    pass
+
+
+# ============================================================== tokenizer
+
+KEYWORDS = {
+    "SELECT", "DISTINCT", "FROM", "AS", "INNER", "LEFT", "RIGHT", "FULL",
+    "OUTER", "JOIN", "ON", "WHERE", "GROUP", "BY", "HAVING", "ORDER", "ASC",
+    "DESC", "LIMIT", "OFFSET", "AND", "OR", "NOT", "LIKE", "IS", "NULL",
+    "CROSS", "TRUE", "FALSE",
+}
+AGGREGATES = {"COUNT", "SUM", "MIN", "MAX"}
+
+TOKEN_RE = re.compile(
+    r"""
+    (?P<ws>\s+|--[^\n]*)
+  | (?P<num>\d+(?:\.\d+)?)
+  | (?P<str>'(?:[^']|'')*')
+  | (?P<qid>"(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\])
+  | (?P<id>[A-Za-z_][A-Za-z0-9_$]*)
+  | (?P<op><=|>=|<>|!=|==|=|<|>)
+  | (?P<punct>[(),.*;+-])
+    """,
+    re.VERBOSE,
+)
+
+
+class Tok:
+    __slots__ = ("kind", "value", "pos")
+
+    def __init__(self, kind, value, pos):
+        self.kind = kind
+        self.value = value
+        self.pos = pos
+
+    def __repr__(self):
+        return f"Tok({self.kind},{self.value!r})"
+
+
+def tokenize(sql):
+    toks = []
+    pos = 0
+    while pos < len(sql):
+        m = TOKEN_RE.match(sql, pos)
+        if not m:
+            raise QueryError(f"Unexpected character {sql[pos]!r} at position {pos}")
+        kind = m.lastgroup
+        text = m.group(kind)
+        if kind == "num":
+            toks.append(Tok("num", float(text) if "." in text else int(text), pos))
+        elif kind == "str":
+            toks.append(Tok("str", text[1:-1].replace("''", "'"), pos))
+        elif kind == "qid":
+            inner = text[1:-1]
+            if text[0] == '"':
+                inner = inner.replace('""', '"')
+            toks.append(Tok("id", inner, pos))
+        elif kind == "id":
+            if text.upper() in KEYWORDS:
+                toks.append(Tok("kw", text.upper(), pos))
+            else:
+                toks.append(Tok("id", text, pos))
+        elif kind == "op":
+            if text == "<>":
+                text = "!="
+            elif text == "==":
+                text = "="
+            toks.append(Tok("op", text, pos))
+        elif kind == "punct":
+            toks.append(Tok("punct", text, pos))
+        pos = m.end()
+    toks.append(Tok("eof", None, pos))
+    return toks
+
+
+# ============================================================== AST
+
+class Lit:
+    def __init__(self, value):
+        self.value = value
+
+
+class Col:
+    def __init__(self, qualifier, name):
+        self.qualifier = qualifier  # str or None
+        self.name = name
+
+
+class Star:
+    def __init__(self, qualifier=None):
+        self.qualifier = qualifier
+
+
+class Agg:
+    def __init__(self, func, arg, distinct=False):
+        self.func = func  # upper-case
+        self.arg = arg  # Star or expression
+        self.distinct = distinct
+
+
+class BinOp:
+    def __init__(self, op, left, right):
+        self.op = op
+        self.left = left
+        self.right = right
+
+
+class Not:
+    def __init__(self, expr):
+        self.expr = expr
+
+
+class Like:
+    def __init__(self, expr, pattern, negated):
+        self.expr = expr
+        self.pattern = pattern
+        self.negated = negated
+
+
+class IsNull:
+    def __init__(self, expr, negated):
+        self.expr = expr
+        self.negated = negated
+
+
+class Neg:
+    def __init__(self, expr):
+        self.expr = expr
+
+
+def expr_text(e):
+    if isinstance(e, Lit):
+        if e.value is None:
+            return "NULL"
+        if isinstance(e.value, str):
+            return "'" + e.value.replace("'", "''") + "'"
+        return str(e.value)
+    if isinstance(e, Col):
+        return e.name
+    if isinstance(e, Star):
+        return "*"
+    if isinstance(e, Agg):
+        inner = "*" if isinstance(e.arg, Star) else expr_text_full(e.arg)
+        return f"{e.func}({'DISTINCT ' if e.distinct else ''}{inner})"
+    return expr_text_full(e)
+
+
+def expr_text_full(e):
+    if isinstance(e, Col):
+        return f"{e.qualifier}.{e.name}" if e.qualifier else e.name
+    if isinstance(e, BinOp):
+        return f"{expr_text_full(e.left)} {e.op} {expr_text_full(e.right)}"
+    if isinstance(e, Not):
+        return f"NOT {expr_text_full(e.expr)}"
+    if isinstance(e, Neg):
+        return f"-{expr_text_full(e.expr)}"
+    if isinstance(e, Like):
+        return f"{expr_text_full(e.expr)} {'NOT ' if e.negated else ''}LIKE {expr_text_full(e.pattern)}"
+    if isinstance(e, IsNull):
+        return f"{expr_text_full(e.expr)} IS {'NOT ' if e.negated else ''}NULL"
+    return expr_text(e)
+
+
+def contains_agg(e):
+    if isinstance(e, Agg):
+        return True
+    if isinstance(e, BinOp):
+        return contains_agg(e.left) or contains_agg(e.right)
+    if isinstance(e, (Not, Neg)):
+        return contains_agg(e.expr)
+    if isinstance(e, Like):
+        return contains_agg(e.expr) or contains_agg(e.pattern)
+    if isinstance(e, IsNull):
+        return contains_agg(e.expr)
+    return False
+
+
+def iter_cols_outside_agg(e):
+    if isinstance(e, Col):
+        yield e
+    elif isinstance(e, BinOp):
+        yield from iter_cols_outside_agg(e.left)
+        yield from iter_cols_outside_agg(e.right)
+    elif isinstance(e, (Not, Neg)):
+        yield from iter_cols_outside_agg(e.expr)
+    elif isinstance(e, Like):
+        yield from iter_cols_outside_agg(e.expr)
+        yield from iter_cols_outside_agg(e.pattern)
+    elif isinstance(e, IsNull):
+        yield from iter_cols_outside_agg(e.expr)
+
+
+# ============================================================== parser
+
+class Query:
+    def __init__(self):
+        self.distinct = False
+        self.select = []  # list of (expr, alias or None)
+        self.from_table = None  # (name, alias)
+        self.joins = []  # (kind, (name, alias), on_expr)
+        self.where = None
+        self.group_by = []
+        self.having = None
+        self.order_by = []  # (expr, desc)
+        self.limit = None
+        self.offset = None
+
+
+CLAUSE_STOP = {"FROM", "WHERE", "GROUP", "HAVING", "ORDER", "LIMIT", "OFFSET",
+               "INNER", "LEFT", "RIGHT", "FULL", "JOIN", "ON", "CROSS", "OUTER"}
+
+
+class Parser:
+    def __init__(self, sql):
+        self.toks = tokenize(sql)
+        self.i = 0
+
+    # helpers
+    def peek(self, k=0):
+        return self.toks[min(self.i + k, len(self.toks) - 1)]
+
+    def next(self):
+        t = self.toks[self.i]
+        self.i += 1
+        return t
+
+    def is_kw(self, *words, k=0):
+        t = self.peek(k)
+        return t.kind == "kw" and t.value in words
+
+    def accept_kw(self, *words):
+        if self.is_kw(*words):
+            return self.next().value
+        return None
+
+    def expect_kw(self, word):
+        if not self.is_kw(word):
+            self.error(f"Expected {word}")
+        return self.next()
+
+    def is_punct(self, p, k=0):
+        t = self.peek(k)
+        return t.kind == "punct" and t.value == p
+
+    def accept_punct(self, p):
+        if self.is_punct(p):
+            self.next()
+            return True
+        return False
+
+    def expect_punct(self, p):
+        if not self.accept_punct(p):
+            self.error(f"Expected '{p}'")
+
+    def error(self, msg):
+        t = self.peek()
+        got = "end of query" if t.kind == "eof" else repr(t.value)
+        raise QueryError(f"Syntax error: {msg}, got {got}")
+
+    def ident(self):
+        t = self.peek()
+        if t.kind == "id":
+            self.next()
+            return t.value
+        self.error("Expected identifier")
+
+    # grammar
+    def parse(self):
+        q = Query()
+        self.expect_kw("SELECT")
+        if self.accept_kw("DISTINCT"):
+            q.distinct = True
+        q.select.append(self.select_item())
+        while self.accept_punct(","):
+            q.select.append(self.select_item())
+        self.expect_kw("FROM")
+        q.from_table = self.table_ref()
+        while True:
+            kind = None
+            if self.is_kw("JOIN"):
+                kind = "INNER"
+            elif self.is_kw("INNER"):
+                self.next()
+                kind = "INNER"
+            elif self.is_kw("LEFT", "RIGHT", "FULL"):
+                kind = self.next().value
+                self.accept_kw("OUTER")
+            elif self.is_kw("CROSS"):
+                self.next()
+                self.expect_kw("JOIN")
+                q.joins.append(("CROSS", self.table_ref(), None))
+                continue
+            else:
+                break
+            self.expect_kw("JOIN")
+            tref = self.table_ref()
+            self.expect_kw("ON")
+            on = self.expr()
+            q.joins.append((kind, tref, on))
+        if self.accept_kw("WHERE"):
+            q.where = self.expr()
+        if self.accept_kw("GROUP"):
+            self.expect_kw("BY")
+            q.group_by.append(self.expr())
+            while self.accept_punct(","):
+                q.group_by.append(self.expr())
+        if self.accept_kw("HAVING"):
+            q.having = self.expr()
+        if self.accept_kw("ORDER"):
+            self.expect_kw("BY")
+            q.order_by.append(self.order_item())
+            while self.accept_punct(","):
+                q.order_by.append(self.order_item())
+        while self.is_kw("LIMIT", "OFFSET"):
+            which = self.next().value
+            t = self.next()
+            if t.kind != "num" or not isinstance(t.value, int):
+                raise QueryError(f"{which} requires a nonnegative integer")
+            if which == "LIMIT":
+                if q.limit is not None:
+                    self.error("Duplicate LIMIT")
+                q.limit = t.value
+            else:
+                if q.offset is not None:
+                    self.error("Duplicate OFFSET")
+                q.offset = t.value
+        while self.accept_punct(";"):
+            pass
+        if self.peek().kind != "eof":
+            self.error("Unexpected token")
+        return q
+
+    def select_item(self):
+        if self.is_punct("*"):
+            self.next()
+            return (Star(), None)
+        if self.peek().kind == "id" and self.is_punct(".", 1):
+            # possibly qualified star: a.b.*
+            j = self.i
+            parts = []
+            while self.peek().kind == "id" and self.is_punct(".", 1):
+                parts.append(self.next().value)
+                self.next()
+            if self.is_punct("*"):
+                self.next()
+                return (Star(".".join(parts)), None)
+            self.i = j
+        e = self.expr()
+        alias = None
+        if self.accept_kw("AS"):
+            t = self.next()
+            if t.kind not in ("id", "str"):
+                self.error("Expected alias")
+            alias = t.value
+        elif self.peek().kind == "id":
+            alias = self.next().value
+        return (e, alias)
+
+    def table_ref(self):
+        parts = [self.ident()]
+        while self.accept_punct("."):
+            parts.append(self.ident())
+        name = ".".join(parts)
+        alias = None
+        if self.accept_kw("AS"):
+            alias = self.ident()
+        elif self.peek().kind == "id":
+            alias = self.next().value
+        return (name, alias)
+
+    def order_item(self):
+        e = self.expr()
+        desc = False
+        d = self.accept_kw("ASC", "DESC")
+        if d == "DESC":
+            desc = True
+        return (e, desc)
+
+    def expr(self):
+        return self.or_expr()
+
+    def or_expr(self):
+        left = self.and_expr()
+        while self.accept_kw("OR"):
+            left = BinOp("OR", left, self.and_expr())
+        return left
+
+    def and_expr(self):
+        left = self.not_expr()
+        while self.accept_kw("AND"):
+            left = BinOp("AND", left, self.not_expr())
+        return left
+
+    def not_expr(self):
+        if self.accept_kw("NOT"):
+            return Not(self.not_expr())
+        return self.comparison()
+
+    def comparison(self):
+        left = self.additive()
+        while True:
+            t = self.peek()
+            if t.kind == "op":
+                self.next()
+                left = BinOp(t.value, left, self.additive())
+            elif self.is_kw("LIKE"):
+                self.next()
+                left = Like(left, self.additive(), False)
+            elif self.is_kw("NOT") and self.is_kw("LIKE", k=1):
+                self.next()
+                self.next()
+                left = Like(left, self.additive(), True)
+            elif self.is_kw("IS"):
+                self.next()
+                neg = bool(self.accept_kw("NOT"))
+                self.expect_kw("NULL")
+                left = IsNull(left, neg)
+            else:
+                return left
+
+    def additive(self):
+        left = self.unary()
+        while self.is_punct("+") or self.is_punct("-"):
+            op = self.next().value
+            left = BinOp(op, left, self.unary())
+        return left
+
+    def unary(self):
+        if self.accept_punct("-"):
+            return Neg(self.unary())
+        if self.accept_punct("+"):
+            return self.unary()
+        return self.primary()
+
+    def primary(self):
+        t = self.peek()
+        if t.kind == "num":
+            self.next()
+            return Lit(t.value)
+        if t.kind == "str":
+            self.next()
+            return Lit(t.value)
+        if t.kind == "kw" and t.value == "NULL":
+            self.next()
+            return Lit(None)
+        if t.kind == "kw" and t.value in ("TRUE", "FALSE"):
+            self.next()
+            return Lit(t.value == "TRUE")
+        if self.accept_punct("("):
+            e = self.expr()
+            self.expect_punct(")")
+            return e
+        if t.kind == "id":
+            if t.value.upper() in AGGREGATES and self.is_punct("(", 1):
+                func = self.next().value.upper()
+                self.next()
+                distinct = bool(self.accept_kw("DISTINCT"))
+                if self.is_punct("*"):
+                    if func != "COUNT":
+                        self.error(f"{func}(*) is not allowed")
+                    self.next()
+                    arg = Star()
+                else:
+                    arg = self.expr()
+                    if contains_agg(arg):
+                        raise QueryError("Nested aggregate calls are not allowed")
+                self.expect_punct(")")
+                return Agg(func, arg, distinct)
+            if self.is_punct("(", 1):
+                raise QueryError(f"Unsupported function: {t.value}")
+            parts = [self.next().value]
+            while self.is_punct(".") and self.peek(1).kind == "id":
+                self.next()
+                parts.append(self.next().value)
+            if len(parts) == 1:
+                return Col(None, parts[0])
+            return Col(".".join(parts[:-1]), parts[-1])
+        self.error("Expected expression")
+
+
+# ============================================================== data loading
+
+def convert_value(s):
+    if s is None:
+        return None
+    if s == "":
+        return None
+    t = s.strip()
+    if re.fullmatch(r"[+-]?\d+", t):
+        try:
+            return int(t)
+        except ValueError:
+            pass
+    if re.fullmatch(r"[+-]?(\d+\.\d*|\.\d+|\d+)([eE][+-]?\d+)?", t):
+        try:
+            return float(t)
+        except ValueError:
+            pass
+    return s
+
+
+class Table:
+    def __init__(self, name, path):
+        self.name = name
+        self.path = path
+        self._loaded = False
+        self.columns = None
+        self.rows = None
+
+    def load(self):
+        if self._loaded:
+            return
+        with open(self.path, newline="", encoding="utf-8-sig") as f:
+            reader = csv.reader(f)
+            try:
+                header = next(reader)
+            except StopIteration:
+                raise QueryError(f"Invalid CSV file (missing header): {self.path}")
+            header = [h.strip() for h in header]
+            if not header or all(h == "" for h in header):
+                raise QueryError(f"Invalid CSV file (missing header): {self.path}")
+            rows = []
+            n = len(header)
+            for rec in reader:
+                if not rec:
+                    continue
+                vals = [convert_value(v) for v in rec[:n]]
+                if len(vals) < n:
+                    vals += [None] * (n - len(vals))
+                rows.append(vals)
+        self.columns = header
+        self.rows = rows
+        self._loaded = True
+
+
+def discover_tables(data_dir):
+    if not os.path.isdir(data_dir):
+        raise QueryError(f"Data directory not found: {data_dir}")
+    tables = {}
+    for root, dirs, files in os.walk(data_dir):
+        dirs.sort()
+        for fn in sorted(files):
+            if not fn.lower().endswith(".csv"):
+                continue
+            full = os.path.join(root, fn)
+            rel = os.path.relpath(full, data_dir)
+            parts = rel.split(os.sep)
+            parts[-1] = parts[-1][: -len(".csv")]
+            name = ".".join(p.replace(".", "_") for p in parts)
+            tables[name.lower()] = Table(name, full)
+    return tables
+
+
+# ============================================================== evaluation
+
+def is_num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def coerce_pair(a, b):
+    if is_num(a) and isinstance(b, str):
+        nb = convert_value(b)
+        if is_num(nb):
+            return a, nb
+        return str(a), b
+    if isinstance(a, str) and is_num(b):
+        na = convert_value(a)
+        if is_num(na):
+            return na, b
+        return a, str(b)
+    if isinstance(a, bool) or isinstance(b, bool):
+        return a, b
+    return a, b
+
+
+def compare(op, a, b):
+    if a is None or b is None:
+        return None
+    a, b = coerce_pair(a, b)
+    try:
+        if op == "=":
+            return a == b
+        if op == "!=":
+            return a != b
+        if op == "<":
+            return a < b
+        if op == "<=":
+            return a <= b
+        if op == ">":
+            return a > b
+        if op == ">=":
+            return a >= b
+    except TypeError:
+        a, b = str(a), str(b)
+        return compare(op, a, b)
+    raise QueryError(f"Unknown operator {op}")
+
+
+_like_cache = {}
+
+
+def like_match(value, pattern):
+    if value is None or pattern is None:
+        return None
+    pattern = str(pattern)
+    rx = _like_cache.get(pattern)
+    if rx is None:
+        out = []
+        for ch in pattern:
+            if ch == "%":
+                out.append(".*")
+            elif ch == "_":
+                out.append(".")
+            else:
+                out.append(re.escape(ch))
+        rx = re.compile("".join(out), re.DOTALL)
+        _like_cache[pattern] = rx
+    return rx.fullmatch(format_value(value)) is not None
+
+
+def truthy(v):
+    if v is None:
+        return None
+    return bool(v)
+
+
+class Scope:
+    """Resolves column references for a FROM/JOIN source."""
+
+    def __init__(self):
+        self.sources = []  # list of (alias, table_name, columns, offset)
+        self.width = 0
+
+    def add(self, alias, table_name, columns):
+        self.sources.append((alias, table_name, columns, self.width))
+        self.width += len(columns)
+
+    def resolve(self, col):
+        name = col.name.lower()
+        matches = []
+        for alias, tname, columns, off in self.sources:
+            if col.qualifier is not None:
+                q = col.qualifier.lower()
+                names = {alias.lower(), tname.lower()} if alias else {tname.lower()}
+                if alias is None:
+                    names.add(tname.split(".")[-1].lower())
+                if q not in names:
+                    continue
+            for idx, c in enumerate(columns):
+                if c.lower() == name:
+                    matches.append((off + idx, c))
+        if not matches:
+            # exact case match fallback not needed; report
+            ref = f"{col.qualifier}.{col.name}" if col.qualifier else col.name
+            raise QueryError(f"Unknown column: {ref}")
+        if len(matches) > 1:
+            ref = f"{col.qualifier}.{col.name}" if col.qualifier else col.name
+            raise QueryError(f"Ambiguous column reference: {ref}")
+        return matches[0]
+
+    def star_columns(self, qualifier):
+        out = []
+        found = False
+        for alias, tname, columns, off in self.sources:
+            if qualifier is not None:
+                q = qualifier.lower()
+                names = {alias.lower(), tname.lower()} if alias else {tname.lower()}
+                if alias is None:
+                    names.add(tname.split(".")[-1].lower())
+                if q not in names:
+                    continue
+            found = True
+            for idx, c in enumerate(columns):
+                out.append((off + idx, c))
+        if qualifier is not None and not found:
+            raise QueryError(f"Unknown table: {qualifier}")
+        return out
+
+
+class Evaluator:
+    def __init__(self, scope):
+        self.scope = scope
+        self._col_cache = {}
+
+    def col_index(self, col):
+        key = id(col)
+        r = self._col_cache.get(key)
+        if r is None:
+            r = self.scope.resolve(col)
+            self._col_cache[key] = r
+        return r[0]
+
+    def check(self, e, allow_agg):
+        """Validate column references and aggregate placement."""
+        if isinstance(e, Col):
+            self.col_index(e)
+        elif isinstance(e, Agg):
+            if not allow_agg:
+                raise QueryError("Aggregate functions are not allowed here")
+            if not isinstance(e.arg, Star):
+                self.check(e.arg, False)
+        elif isinstance(e, BinOp):
+            self.check(e.left, allow_agg)
+            self.check(e.right, allow_agg)
+        elif isinstance(e, (Not, Neg)):
+            self.check(e.expr, allow_agg)
+        elif isinstance(e, Like):
+            self.check(e.expr, allow_agg)
+            self.check(e.pattern, allow_agg)
+        elif isinstance(e, IsNull):
+            self.check(e.expr, allow_agg)
+
+    def eval(self, e, row, group=None):
+        if isinstance(e, Lit):
+            return e.value
+        if isinstance(e, Col):
+            if row is None:
+                return None
+            return row[self.col_index(e)]
+        if isinstance(e, Agg):
+            if group is None:
+                raise QueryError("Aggregate functions are not allowed here")
+            return self.aggregate(e, group)
+        if isinstance(e, BinOp):
+            op = e.op
+            if op == "AND":
+                l = truthy(self.eval(e.left, row, group))
+                if l is False:
+                    return False
+                r = truthy(self.eval(e.right, row, group))
+                if r is False:
+                    return False
+                if l is None or r is None:
+                    return None
+                return True
+            if op == "OR":
+                l = truthy(self.eval(e.left, row, group))
+                if l is True:
+                    return True
+                r = truthy(self.eval(e.right, row, group))
+                if r is True:
+                    return True
+                if l is None or r is None:
+                    return None
+                return False
+            l = self.eval(e.left, row, group)
+            r = self.eval(e.right, row, group)
+            if op in ("+", "-"):
+                if l is None or r is None:
+                    return None
+                l, r = coerce_pair(l, r)
+                if not (is_num(l) and is_num(r)):
+                    raise QueryError(f"Arithmetic on non-numeric values: {l!r} {op} {r!r}")
+                return l + r if op == "+" else l - r
+            return compare(op, l, r)
+        if isinstance(e, Not):
+            v = truthy(self.eval(e.expr, row, group))
+            return None if v is None else not v
+        if isinstance(e, Neg):
+            v = self.eval(e.expr, row, group)
+            if v is None:
+                return None
+            v = convert_value(v) if isinstance(v, str) else v
+            if not is_num(v):
+                raise QueryError("Cannot negate non-numeric value")
+            return -v
+        if isinstance(e, Like):
+            m = like_match(self.eval(e.expr, row, group), self.eval(e.pattern, row, group))
+            if m is None:
+                return None
+            return (not m) if e.negated else m
+        if isinstance(e, IsNull):
+            v = self.eval(e.expr, row, group)
+            return (v is not None) if e.negated else (v is None)
+        raise QueryError("Unsupported expression")
+
+    def aggregate(self, e, group):
+        if isinstance(e.arg, Star):
+            return len(group)
+        vals = [self.eval(e.arg, r) for r in group]
+        vals = [v for v in vals if v is not None]
+        if e.distinct:
+            seen = []
+            seen_set = set()
+            for v in vals:
+                k = (type(v).__name__ if not is_num(v) else "num", v)
+                if k not in seen_set:
+                    seen_set.add(k)
+                    seen.append(v)
+            vals = seen
+        if e.func == "COUNT":
+            return len(vals)
+        if not vals:
+            return None
+        if e.func == "SUM":
+            total = 0
+            for v in vals:
+                if isinstance(v, str):
+                    nv = convert_value(v)
+                    if not is_num(nv):
+                        raise QueryError(f"SUM requires numeric values, got {v!r}")
+                    v = nv
+                total += v
+            if isinstance(total, float):
+                total = round(total, 10)
+            return total
+        if e.func in ("MIN", "MAX"):
+            key = functools.cmp_to_key(cmp_values)
+            return min(vals, key=key) if e.func == "MIN" else max(vals, key=key)
+        raise QueryError(f"Unsupported aggregate {e.func}")
+
+
+def cmp_values(a, b):
+    """Total ordering for non-null values."""
+    a2, b2 = coerce_pair(a, b)
+    try:
+        if a2 < b2:
+            return -1
+        if a2 > b2:
+            return 1
+        return 0
+    except TypeError:
+        ra = 0 if is_num(a) else 1
+        rb = 0 if is_num(b) else 1
+        if ra != rb:
+            return ra - rb
+        sa, sb = str(a), str(b)
+        return (sa > sb) - (sa < sb)
+
+
+def same_expr(a, b, scope_eval):
+    """Structural equality used for GROUP BY validation."""
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, Col):
+        return scope_eval.col_index(a) == scope_eval.col_index(b)
+    if isinstance(a, Lit):
+        return a.value == b.value and type(a.value) is type(b.value)
+    if isinstance(a, Star):
+        return True
+    if isinstance(a, Agg):
+        return a.func == b.func and a.distinct == b.distinct and same_expr(a.arg, b.arg, scope_eval)
+    if isinstance(a, BinOp):
+        return a.op == b.op and same_expr(a.left, b.left, scope_eval) and same_expr(a.right, b.right, scope_eval)
+    if isinstance(a, (Not, Neg)):
+        return same_expr(a.expr, b.expr, scope_eval)
+    if isinstance(a, Like):
+        return a.negated == b.negated and same_expr(a.expr, b.expr, scope_eval) and same_expr(a.pattern, b.pattern, scope_eval)
+    if isinstance(a, IsNull):
+        return a.negated == b.negated and same_expr(a.expr, b.expr, scope_eval)
+    return False
+
+
+def hash_key(values):
+    out = []
+    for v in values:
+        if is_num(v):
+            out.append(("n", float(v) if isinstance(v, float) and not v.is_integer() else v))
+        elif v is None:
+            out.append(("z", None))
+        else:
+            out.append((type(v).__name__, v))
+    return tuple(out)
+
+
+def execute(q, tables):
+    def get_table(name):
+        t = tables.get(name.lower())
+        if t is None:
+            raise QueryError(f"Unknown table: {name}")
+        t.load()
+        return t
+
+    scope = Scope()
+    base_name, base_alias = q.from_table
+    base = get_table(base_name)
+    scope.add(base_alias, base.name, base.columns)
+    rows = [list(r) for r in base.rows]
+
+    ev = Evaluator(scope)
+    for kind, (tname, talias), on in q.joins:
+        t = get_table(tname)
+        left_width = scope.width
+        scope.add(talias, t.name, t.columns)
+        if on is not None:
+            ev.check(on, False)
+        right_rows = t.rows
+        rw = len(t.columns)
+        new_rows = []
+        right_matched = [False] * len(right_rows)
+        for lr in rows:
+            matched = False
+            for j, rr in enumerate(right_rows):
+                combined = lr + list(rr)
+                if on is None or ev.eval(on, combined) is True:
+                    new_rows.append(combined)
+                    matched = True
+                    right_matched[j] = True
+            if not matched and kind in ("LEFT", "FULL"):
+                new_rows.append(lr + [None] * rw)
+        if kind in ("RIGHT", "FULL"):
+            for j, rr in enumerate(right_rows):
+                if not right_matched[j]:
+                    new_rows.append([None] * left_width + list(rr))
+        rows = new_rows
+
+    # expand select list
+    select_items = []  # (expr, header)
+    for e, alias in q.select:
+        if isinstance(e, Star):
+            for idx, cname in scope.star_columns(e.qualifier):
+                c = _IndexCol(idx, cname)
+                select_items.append((c, cname))
+        else:
+            ev.check(e, True)
+            select_items.append((e, alias if alias is not None else expr_text(e)))
+
+    if q.where is not None:
+        ev.check(q.where, False)
+        rows = [r for r in rows if ev.eval(q.where, r) is True]
+
+    for g in q.group_by:
+        ev.check(g, False)
+    if q.having is not None:
+        ev.check(q.having, True)
+
+    # order by resolution: alias / output name / ordinal / expression
+    aliases = {}
+    for i, (e, alias) in enumerate(q.select):
+        if alias is not None:
+            aliases.setdefault(alias.lower(), i)
+    order_specs = []  # (kind, value, desc) kind in ('out', 'expr')
+    for e, desc in q.order_by:
+        if isinstance(e, Col) and e.qualifier is None and e.name.lower() in aliases:
+            order_specs.append(("out", _select_pos(q, aliases[e.name.lower()], scope), desc))
+        elif isinstance(e, Lit) and isinstance(e.value, int) and not isinstance(e.value, bool):
+            n = e.value
+            if n < 1 or n > len(select_items):
+                raise QueryError(f"ORDER BY position {n} is out of range")
+            order_specs.append(("out", n - 1, desc))
+        else:
+            ev.check(e, True)
+            order_specs.append(("expr", e, desc))
+
+    aggregated = bool(q.group_by) or q.having is not None or any(
+        contains_agg(e) for e, _ in select_items
+    ) or any(k == "expr" and contains_agg(v) for k, v, _ in order_specs)
+
+    results = []  # (out_values, sort_keys)
+    if aggregated:
+        group_exprs = q.group_by
+
+        def validate(e, where):
+            for c in iter_cols_outside_agg(e):
+                if not any(same_expr(c, g, ev) for g in group_exprs):
+                    # allow if expression itself equals a group expr
+                    raise QueryError(
+                        f"Column '{expr_text_full(c)}' in {where} must appear in the "
+                        f"GROUP BY clause or be used in an aggregate function"
+                    )
+
+        for e, _ in select_items:
+            if any(same_expr(e, g, ev) for g in group_exprs):
+                continue
+            if isinstance(e, _IndexCol):
+                raise QueryError("SELECT * is not allowed with GROUP BY or aggregates")
+            validate(e, "SELECT list")
+        if q.having is not None:
+            validate(q.having, "HAVING")
+        for k, v, _ in order_specs:
+            if k == "expr" and not any(same_expr(v, g, ev) for g in group_exprs):
+                validate(v, "ORDER BY")
+
+        groups = {}
+        order = []
+        if group_exprs:
+            for r in rows:
+                key = hash_key([ev.eval(g, r) for g in group_exprs])
+                if key not in groups:
+                    groups[key] = []
+                    order.append(key)
+                groups[key].append(r)
+        else:
+            groups[()] = rows
+            order.append(())
+        for key in order:
+            grp = groups[key]
+            rep = grp[0] if grp else None
+            if q.having is not None and ev.eval(q.having, rep, grp) is not True:
+                continue
+            out = [ev.eval(e, rep, grp) for e, _ in select_items]
+            sk = [out[v] if k == "out" else ev.eval(v, rep, grp) for k, v, _ in order_specs]
+            results.append((out, sk))
+    else:
+        for r in rows:
+            out = [ev.eval(e, r) for e, _ in select_items]
+            sk = [out[v] if k == "out" else ev.eval(v, r) for k, v, _ in order_specs]
+            results.append((out, sk))
+
+    if q.distinct:
+        seen = set()
+        uniq = []
+        for out, sk in results:
+            k = hash_key(out)
+            if k in seen:
+                continue
+            seen.add(k)
+            uniq.append((out, sk))
+        results = uniq
+
+    if order_specs:
+        descs = [d for _, _, d in order_specs]
+
+        def cmp_rows(x, y):
+            for i, desc in enumerate(descs):
+                a, b = x[1][i], y[1][i]
+                if a is None and b is None:
+                    continue
+                if a is None:
+                    return 1  # NULLs last
+                if b is None:
+                    return -1
+                c = cmp_values(a, b)
+                if c:
+                    return -c if desc else c
+            return 0
+
+        results.sort(key=functools.cmp_to_key(cmp_rows))
+
+    start = q.offset or 0
+    if q.limit is not None:
+        results = results[start:start + q.limit]
+    else:
+        results = results[start:]
+
+    headers = [h for _, h in select_items]
+    return headers, [out for out, _ in results]
+
+
+def _select_pos(q, select_index, scope):
+    """Map an index in the raw select list to an index in the expanded list."""
+    pos = 0
+    for i, (e, _) in enumerate(q.select):
+        if i == select_index:
+            return pos
+        if isinstance(e, Star):
+            pos += len(scope.star_columns(e.qualifier))
+        else:
+            pos += 1
+    return pos
+
+
+class _IndexCol(Col):
+    """A column reference resolved directly to a row index (from SELECT *)."""
+
+    def __init__(self, idx, name):
+        super().__init__(None, name)
+        self.idx = idx
+
+
+_orig_col_index = Evaluator.col_index
+
+
+def _col_index(self, col):
+    if isinstance(col, _IndexCol):
+        return col.idx
+    return _orig_col_index(self, col)
+
+
+Evaluator.col_index = _col_index
+
+
+# ============================================================== output
+
+def format_value(v):
+    if v is None:
+        return "NULL"
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, float):
+        r = round(v, 10)
+        if r == int(r) and abs(r) < 1e16:
+            s = repr(r)
+        else:
+            s = repr(r)
+        if "e" in s or "E" in s:
+            s = format(r, "f").rstrip("0").rstrip(".")
+        return s
+    return str(v)
+
+
+def to_markdown(headers, rows):
+    cells = [[format_value(v) for v in r] for r in rows]
+    widths = [max(3, len(h)) for h in headers]
+    for r in cells:
+        for i, c in enumerate(r):
+            widths[i] = max(widths[i], len(c))
+
+    def esc(s):
+        return s.replace("|", "\\|")
+
+    lines = ["| " + " | ".join(esc(h).ljust(widths[i]) for i, h in enumerate(headers)) + " |"]
+    lines.append("|" + "|".join("-" * (w + 2) for w in widths) + "|")
+    for r in cells:
+        lines.append("| " + " | ".join(esc(c).ljust(widths[i]) for i, c in enumerate(r)) + " |")
+    return "\n".join(lines)
+
+
+def write_csv(path, headers, rows):
+    d = os.path.dirname(os.path.abspath(path))
+    if d:
+        os.makedirs(d, exist_ok=True)
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f, lineterminator="\n")
+        w.writerow(headers)
+        for r in rows:
+            w.writerow([format_value(v) for v in r])
+
+
+# ============================================================== CLI
+
+def read_sql_arg(arg):
+    if os.path.isfile(arg):
+        with open(arg, encoding="utf-8") as f:
+            return f.read()
+    return arg
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Run read-only SQL over CSV files.")
+    ap.add_argument("--data", required=True, help="Directory containing CSV files")
+    ap.add_argument("--sql", required=True, help="SQL query or path to a SQL file")
+    ap.add_argument("--out", help="Optional path to write the result CSV")
+    args = ap.parse_args(argv)
+    try:
+        sql = read_sql_arg(args.sql).strip()
+        if not sql:
+            raise QueryError("Empty query")
+        q = Parser(sql).parse()
+        tables = discover_tables(args.data)
+        headers, rows = execute(q, tables)
+        if args.out:
+            write_csv(args.out, headers, rows)
+        sys.stdout.write(to_markdown(headers, rows) + "\n")
+    except QueryError as e:
+        sys.stderr.write(f"Error: {e}\n")
+        return 1
+    except OSError as e:
+        sys.stderr.write(f"Error: {e}\n")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

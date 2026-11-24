@@ -539,3 +539,12 @@ pour à terme réduire potentiellement le périmètre de l'expérience »).
   arrêtée (la session de la trajectoire suivante, A rep4 P1, est
   interrompue sans rien persister) puis relancée sous la CLI épinglée.
   Relance volontaire, non comptée comme reprise.
+- **Précision du mandant, même jour** : « On fera les autres plus tard je
+  veux juste qu'on fasse d'abord H et T ». M et A ne sont pas arrêtés mais
+  **reportés** : M rep5 à 10 et A rep4 à 10 seront joués après T et H
+  rep10 (ou plus tôt sur décision du mandant), en réajoutant `cfg-net-m` et
+  `cfg-net-a` au manifeste. H1, H2 et H4 restent visés sur 10 paires ; les
+  valeurs sur 4 et 3 paires ci-dessus sont intermédiaires. Le report
+  allonge l'écart de date (et éventuellement de CLI) entre les bras d'une
+  même répétition : E₁, E₂ et E₄ seront aussi donnés séparément sur les
+  paires jouées avant et après le report.

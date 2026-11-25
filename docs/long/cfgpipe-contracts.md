@@ -325,3 +325,13 @@ fixed exact members per code and left schema and store errors without a path.
   that the wider boolean forms are accepted there too.
 - **Format 2** (R19) must place `schemes` under `constraints` and `arg-aliases` under `sources`, and R23's
   `--check` must cover the schema errors of every field added since the contracts were written.
+- **Literals** (19): floats print in shortest form unless `--float-precision <n>` or the declaration field
+  `precision` (floats only) is given; booleans have eight literals, also after a switch.
+- **Format 2** (20): `$format` 1 or 2; root keys starting with `$` are ignored; `precision`, `required`,
+  `priority`, `deprecated` stay at the top level of a declaration; `--migrate-schema` is a print-and-exit mode.
+- **Environment** (21): `--env-prefix`, `--env-file`, `--env NAME=value`, `--ignore-environment`,
+  `--env-fallback`; line errors carry an integer `line` member.
+- **Known deviations of the reference solutions** (no hidden test depends on them; do not "fix" them inside a
+  ticket, they would distort its size): an error raised while scanning flags before a later `--error-format json`
+  is printed as text (checkpoint 12 §3 says the flag applies wherever it stands); a group containing an entry
+  named `type` whose value is an object is rejected.

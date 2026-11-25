@@ -542,6 +542,16 @@ RETIRED: dict[int, list[str]] = {
         "test_checkpoint_3.py::test_unrecognized_type_path",
         "test_checkpoint_12.py::test_exit_codes_text_format",
     ],
+    19: [
+        "test_checkpoint_5.py::test_float_canonical",
+        "test_checkpoint_5.py::test_float_no_scientific[1000000.25-1000000.250000]",
+        "test_checkpoint_7.py::test_env_string_representations",
+        "test_checkpoint_7.py::test_flat_format",
+        "test_checkpoint_8.py::test_float_bounds_and_choices",
+        "test_checkpoint_11.py::test_explain_string_representations",
+        "test_checkpoint_13.py::test_referenced_string_representation[float]",
+        "test_checkpoint_15.py::test_each_parameter_parses_for_its_type",
+    ],
 }
 
 

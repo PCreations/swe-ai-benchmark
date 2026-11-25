@@ -244,3 +244,23 @@ Production report: after a key was deleted from the secondary store, watch mode 
 - `--store-retries <n>` (integer ≥ 0, default 0): a seed-time request that fails with a connector failure is retried
   up to `n` times before the failure is fatal. A `404` / missing key is not a failure.
 - A schema of 2,000 parameters with 1,000 secondary keys resolves correctly with at most 10 secondary requests.
+
+---
+
+## Decisions taken while writing (binding for later tickets)
+
+The specifications already written are the source of truth; read them before writing a later ticket. Points that
+later contracts must respect:
+
+- **Setup error** (checkpoint 7): non-zero exit, empty stdout, no source read, no store contacted. A repeated global
+  flag takes its last occurrence; a flag without its value is a setup error.
+- **Flags added beyond the contracts**: `--env-export` (7), `--legacy-priority` and `--print-priority` (9, added to
+  bring the change request into the size band). `--print-priority` is a "print and exit" mode like the later
+  `--explain`, `--migrate-schema` and `--check`: any two of these modes together are a setup error, and R12 gives
+  such errors exit code 2.
+- **Empty groups**: specifications 1–9 never say whether a group with no entry is valid; R10 must state that a group
+  whose parameters are all left out appears as `{}` in `json`, without relying on empty groups in the schema.
+- **Constraints** (8): checked in the order `choices`, `min`, `max`; float bounds compare the six-decimal
+  representation today, so R18 must state that bounds compare numerically on the parsed value.
+- **Priority** (9): every declared source is still consulted under any order (a failure in a low-ranked source stays
+  fatal); monitoring ignores the order.

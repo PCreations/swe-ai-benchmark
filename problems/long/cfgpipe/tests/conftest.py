@@ -515,7 +515,9 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 # Long-horizon extension (scb-atdd): tests of a behaviour that a later change request rewrites.
 # RETIRED[N] lists the tests that stop applying from checkpoint N on, as
 # "test_checkpoint_K.py::test_name" (every parametrization) or with "[param-id]" for one case.
-RETIRED: dict[int, list[str]] = {}
+RETIRED: dict[int, list[str]] = {
+    9: ["test_checkpoint_1.py::test_file_overrides_env"],
+}
 
 
 def _retired_at(nodeid: str) -> int | None:

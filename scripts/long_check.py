@@ -72,7 +72,7 @@ def run_pytest(problem: Path, solution: Path, files: list[str], checkpoint: int,
         proc = subprocess.run(cmd, cwd=work, capture_output=True, text=True, timeout=timeout)
     passed, failed, slowest = [], [], 0.0
     for line in proc.stdout.splitlines():
-        if m := re.match(r"^(PASSED|FAILED|ERROR) (\S+)", line):
+        if m := re.match(r"^(PASSED|FAILED|ERROR) (.+?)(?: - .*)?$", line):  # ids may contain spaces
             (passed if m.group(1) == "PASSED" else failed).append(m.group(2))
         elif m := _DURATION.match(line):
             slowest = max(slowest, float(m.group(1)))
@@ -92,7 +92,7 @@ def collect(problem: Path, solution: Path, n: int, k: int, entry: str) -> list[s
                                "--confcutdir=tests", f"--entrypoint={sys.executable} {entry}",
                                f"--checkpoint=checkpoint_{k}", "-k", f"checkpoint_{k}", "tests"],
                               cwd=work, capture_output=True, text=True, timeout=300)
-    return [line.strip() for line in proc.stdout.splitlines() if "::" in line and " " not in line.strip()]
+    return [line.strip() for line in proc.stdout.splitlines() if line.startswith("tests/") and "::" in line]
 
 
 def check(problem: Path, n: int, band: tuple[int, int], repeat: int, max_test_seconds: float,

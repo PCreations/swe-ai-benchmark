@@ -4,7 +4,7 @@
 2 arms = 30 trajectories, 150 checkpoints. When the hidden tests reject a delivery, an LLM QA engineer (own sandbox,
 reads the specification, the delivery and the hidden tests up to this checkpoint) writes the bug report; the verdict
 stays the hidden tests'. Leak checks in audit mode (flag, never drop). Run 2026-11-24 with `--workers 3`. Aggregates
-only; raw data on the private `qa-agent-data` branch. Dashboard: the "Étude ingénieur QA" artifact.
+only; raw data on the private `qa-agent-data` branch. Dashboard: the "QA Engineer Study" artifact.
 
 ## 1. Integrity — OK
 

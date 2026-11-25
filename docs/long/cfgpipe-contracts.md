@@ -264,3 +264,14 @@ later contracts must respect:
   representation today, so R18 must state that bounds compare numerically on the parsed value.
 - **Priority** (9): every declared source is still consulted under any order (a failure in a low-ranked source stays
   fatal); monitoring ignores the order.
+- **Flags added at 10–12**: `--optional <path>` / `--require <path>` (path selectors: the parameter with that
+  composed path and every parameter under it), `--prune-empty-groups` (10); `--explain-path <path>` and the entry
+  members `type`, `values`, `keys` in `--explain` (11); an unknown `--flag` before the schema path is a `USAGE`
+  error (12).
+- **Error contract** (12): codes and their exact members are fixed there (`SCHEMA` errors carry no `path`;
+  `STORE` carries `source` only; `CONSTRAINT` carries `constraint`). Later tickets that add error situations must
+  say which code and exit status they use: interpolation reference and cycle errors are `SCHEMA` (exit 3); a
+  reference to a left-out parameter is `UNRESOLVED` (exit 4) with both paths in `paths`; dotenv and other flag
+  problems are `USAGE` (exit 2). R23's `--check` codes are separate from these.
+- **Seed-event order** is not stated by the upstream specifications: tests compare seed events without order.
+  R14 must state the order of the events it adds (trigger first, dependents in schema order).

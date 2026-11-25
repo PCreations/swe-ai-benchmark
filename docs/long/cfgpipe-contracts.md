@@ -335,3 +335,24 @@ fixed exact members per code and left schema and store errors without a path.
   ticket, they would distort its size): an error raised while scanning flags before a later `--error-format json`
   is printed as text (checkpoint 12 §3 says the flag applies wherever it stands); a group containing an entry
   named `type` whose value is an object is rejected.
+- **Deleted secondary keys** (22): a secondary value is current from the moment the secondary store wins at seed
+  time, or a runtime observation is applied, until the key is reported `missing`. The parameter then falls back to
+  its base value: the last applied primary update, else the seed-time value of the highest other source, else none.
+  Primary updates arriving meanwhile are applied silently to the base value. A required parameter with no base
+  value keeps its value and writes one warning line; an optional one is left out, with its optional dependents.
+  Retires the upstream test `test_checkpoint_4.py::test_secondary_missing_no_event`.
+- **Lists and maps** (23): whitespace is space, tab, CR, LF; a value that is one JSON array (list) or object (map)
+  is read as JSON; list `choices` apply per element and the error carries `element`; repeated `arg` occurrences are
+  parsed one by one, then concatenated or merged; `--legacy-lists` restores the earlier parsing.
+- **`--check`** (24): the report has one error object per faulty field, with exactly `path`, `code`, `field`,
+  `message`, ordered by entry in document order; an invalid schema exits 3 with the report on stdout and an empty
+  stderr. The reference's cycle detection changed to reachability; which cycle a normal run reports stays free.
+- **Store traffic** (25): two or more distinct secondary keys are fetched in batch requests of 100 keys, in order
+  of first declaration; one key keeps the single lookup. `--store-timeout` (h/m/s units) and `--store-retries`
+  (seed-time requests only). The primary watch request timeout follows `--store-timeout` (default 5 s, it was an
+  internal 1 s). Test helpers `ScriptedStore`, `scripted_store`, `batch_items` are in `tests/utils_long.py`.
+- **Known deviations, continued** (untested, left alone): a declaration with an object-valued field (e.g.
+  `"choices": {}`) is reported as a group defining `type`; an entry whose `type` is not a string is reported on the
+  entry with `field` `type`. Element representations of JSON-form lists are lossy when an element contains a comma.
+- **Coverage gaps accepted**: after checkpoint 19 retired them, the `list` case of `--explain` (11) and the
+  non-float values of `--format flat` (7) are no longer asserted by any test.

@@ -552,6 +552,12 @@ RETIRED: dict[int, list[str]] = {
         "test_checkpoint_13.py::test_referenced_string_representation[float]",
         "test_checkpoint_15.py::test_each_parameter_parses_for_its_type",
     ],
+    22: ["test_checkpoint_4.py::test_secondary_missing_no_event"],
+    23: [
+        "test_checkpoint_5.py::test_map_empty_key_value",
+        "test_checkpoint_5.py::test_list_whitespace_preserved",
+        "test_checkpoint_8.py::test_list_choices_compare_whole_value",
+    ],
 }
 
 

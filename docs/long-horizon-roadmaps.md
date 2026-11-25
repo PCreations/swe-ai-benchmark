@@ -1,8 +1,8 @@
 # Long-horizon roadmaps (draft for product-owner review, 2026-11-25)
 
-Six SCBench problems, each extended to 24 tickets (see `long-horizon-design.md`). The first tickets are the upstream
-checkpoints, unchanged. This file lists the **new** tickets: 112 in all. Nothing here is written yet (no
-specification, test or reference code); the roadmaps are what gets reviewed first.
+Six SCBench problems, each extended to about 24 tickets (see `long-horizon-design.md`). The first tickets are the
+upstream checkpoints, unchanged. This file lists the **new** tickets: 113 in all. cfgpipe is fully written
+(specifications, hidden tests, reference solutions; 25 tickets); the other five are roadmaps only.
 
 Ticket types: **F** feature, **CR** change request (rewrites an earlier behaviour; the hidden tests of the old
 behaviour are retired), **INC** incident (edge case crossing several earlier features), **NF** non-functional
@@ -10,18 +10,19 @@ behaviour are retired), **INC** incident (edge case crossing several earlier fea
 
 | problem | new tickets | F | CR | INC | NF |
 |---|---|---|---|---|---|
-| cfgpipe | 7–24 (18) | 9 | 4 | 2 | 3 |
+| cfgpipe | 7–25 (19) | 9 | 5 | 2 | 3 |
 | execution_server | 7–24 (18) | 9 | 4 | 2 | 3 |
 | mvvault | 7–24 (18) | 9 | 4 | 2 | 3 |
 | log_query | 6–24 (19) | 10 | 4 | 2 | 3 |
 | etl_pipeline | 6–24 (19) | 10 | 4 | 2 | 3 |
 | file_backup | 5–24 (20) | 11 | 4 | 2 | 3 |
-| **total** | **112** | **58 (52 %)** | **24 (21 %)** | **12 (11 %)** | **18 (16 %)** |
+| **total** | **113** | **58 (51 %)** | **25 (22 %)** | **12 (11 %)** | **18 (16 %)** |
 
 Rules applied to every roadmap:
 
-- Each ticket should change 40–200 lines of the reference solution; a ticket that turns out larger at authoring time
-  is split, a smaller one is merged with its neighbour (the roadmap is then updated before the freeze).
+- Each ticket changes 70–150 lines of the reference solution (non-blank, non-comment; target about 100). A ticket
+  that turns out larger at authoring time is split; a smaller one receives related capabilities, never padding (the
+  roadmap is then updated before the freeze). See `long/authoring-guide.md`.
 - Types are interleaved; the first change request comes within three tickets of the upstream ones, and no two
   change requests are adjacent.
 - Every behaviour is checked through the program's public interface, deterministically. Scale tickets use input
@@ -38,24 +39,30 @@ nested groups, watch mode with change events, extended types, store prefixes.
 
 | # | type | ticket | summary |
 |---|---|---|---|
-| 7 | F | `--format env` | Besides JSON, print the resolved configuration as sorted `KEY=value` lines (dotted path upper-cased, `.` → `_`), using each type's string representation. |
-| 8 | F | `choices` constraint | A parameter may list allowed values; a resolved value outside the list is a fatal error naming the path, the source and the value. |
-| 9 | CR | Environment beats file | Priority becomes `default`, `file`, `env`, stores, `arg` (operators expect an env var to override a config file). *Rewrites 1.* |
-| 10 | F | Optional parameters | `"required": false`: an unresolved optional parameter is omitted from the output and from seed events instead of failing. |
-| 11 | F | `--explain` | Print, per parameter, which source won and which sources were consulted (JSON, full dotted paths). |
-| 12 | NF | Structured errors and exit codes | `--error-format json` puts one JSON error line on stderr (`code`, `path`, `source`, `message`); distinct exit codes for schema, resolution and store failures. |
-| 13 | F | Value interpolation | A string value may reference other parameters as `${group.name}`; resolved after sources, with cycle and unknown-reference errors. |
-| 14 | INC | Redacted values leak | A `redacted` value must stay masked everywhere it can surface: interpolated strings, `--explain`, `--format env`, error messages, change events. |
-| 15 | CR | Shared primary-store keys | Several parameters may now declare the same `primary-store` key (it was a schema error); a watch update fans out to each, in schema order. *Rewrites 2, 3.* |
-| 16 | F | Types `size` and `url` | `size` parses `10KiB`/`5MB` to bytes (JSON number); `url` validates scheme and host and normalizes the host's case. |
-| 17 | F | Richer arg matching | Accept `--name value` and, for booleans, `--name` / `--no-name`; nested parameters match by dotted path. |
-| 18 | CR | Float rendering | Floats print in their shortest exact decimal form (`0.75`), no longer with six fixed decimals, in output and in change events. *Rewrites 4, 5.* |
-| 19 | NF | Schema format 2 | Sources move under a `sources` object and constraints under `constraints`; format 1 is still read; `migrate-schema` rewrites a file to format 2. |
-| 20 | F | `--env-prefix` and `--env-file` | A prefix is prepended to every declared env name; a dotenv file supplies variables that the process environment does not define. |
-| 21 | INC | Store key collisions under prefixes | Declared keys that compose to the same store key (`/port` and `port`, prefix with trailing `/`) must be detected, and watch updates mapped back to the right parameters. |
-| 22 | CR | List and map trimming | `list` and `map` segments are trimmed and empty segments dropped (lists were split with no trimming). *Rewrites 5.* |
-| 23 | F | `--check` | Validate a schema without resolving it and report **every** schema error as a JSON array. |
-| 24 | NF | Large schemas | 5,000 parameters and 200 levels of nesting resolve correctly (no recursion limit, no quadratic duplicate checks). |
+| 7 | F | Output formats | `--format env\|flat` prints sorted `KEY=value` / `path=value` lines; `--output <file>`, `--env-export`. |
+| 8 | F | Constraints | `choices`, `min`, `max`: a resolved value outside them is a fatal error naming the path, the source and the value. |
+| 9 | CR | Environment beats file | Priority becomes `default`, `file`, `env`, stores, `arg`; `--priority`, a per-parameter `priority`, `--legacy-priority`, `--print-priority`. *Rewrites 1.* |
+| 10 | F | Optional parameters | `"required": false`, `--allow-unresolved`, `--optional` / `--require`, `--prune-empty-groups`, `deprecated`. |
+| 11 | F | `--explain` | Per parameter: which source won, which were consulted, type, constraint data; `--explain-path`. |
+| 12 | NF | Structured errors and exit codes | `--error-format json` writes one JSON error line on stderr; exit codes 2 (usage), 3 (schema), 4 (resolution), 5 (store). |
+| 13 | F | Value interpolation | A default may reference other parameters as `${group.name}`; cycle and unknown-reference errors. |
+| 14 | INC | Stale derived values in watch mode | A parameter derived from another must be recomputed, and its event written, when the referenced value changes. *Rewrites 13.* |
+| 15 | CR | Shared store keys | Several parameters may declare the same store key (it was a schema error); a watch update fans out in schema order. *Rewrites 2, 3, 4.* |
+| 16 | CR | Complete error reports | Every error carries all the members that identify it (path, field, key, flag, value). Added on the product owner's request. *Rewrites 12.* |
+| 17 | F | Types `size`, `url`, `hostport` | New types with normalisation, and a `schemes` constraint for `url`. *Rewrites 3.* |
+| 18 | F | Richer arg matching | `--name value`, `--name` / `--no-name` for booleans, dotted paths, `--strict-args`, `arg-aliases`. *Rewrites 1.* |
+| 19 | CR | Number and boolean literals | Floats print in shortest form (no longer six decimals), eight boolean literals; `--float-precision`, `precision`. *Rewrites 1, 4, 5, 18.* |
+| 20 | NF | Schema format 2 | Sources move under `sources`, constraints under `constraints`; format 1 is still read; `--migrate-schema`. |
+| 21 | F | Environment sources | `--env-prefix`, `--env-file`, `--env NAME=value`, `--ignore-environment`, `--env-fallback`. |
+| 22 | INC | Deleted secondary keys | A secondary key reported `missing` no longer keeps its last value: the parameter falls back to its base value. *Rewrites 4, 14.* |
+| 23 | CR | List and map parsing | Segments are trimmed, a JSON form is accepted, list `choices` apply per element; `--legacy-lists`. *Rewrites 5, 8, 18.* |
+| 24 | F | `--check` | Validate a schema without resolving it and report every schema error as a JSON report. |
+| 25 | NF | Store traffic | Secondary keys are fetched in batches of 100; `--store-timeout`, `--store-retries`. *Rewrites 4, 15.* |
+
+As written (2026-11-25): 19 tickets instead of 18. Three roadmap tickets were replaced because they had no reference
+change or could not occur (redaction leak → stale derived values; prefix collisions → deleted secondary keys; large
+schemas → store traffic), and "Complete error reports" was added. Tickets below the size band received related
+capabilities. Contracts and decisions: `docs/long/cfgpipe-contracts.md`.
 
 ## 2. execution_server — HTTP job execution service (upstream tickets 1–6)
 
@@ -195,11 +202,11 @@ Today: a YAML schedule (daily, weekly, once) simulated over a time window, exclu
 
 ## Points to decide during the review
 
-1. **Change requests are 21 % of the new tickets**, a little under the 25 % of the design. Raising it means turning
+1. **Change requests are 22 % of the new tickets**, a little under the 25 % of the design. Raising it means turning
    one feature per problem into a change request.
 2. **Tickets likely to be split or merged** when their reference change is written: cfgpipe 13 and 19,
    execution_server 19 and 22, mvvault 15, log_query 11, etl_pipeline 14, file_backup 13–14 and 17. The size band
-   (40–200 lines) is checked on the reference solution; the roadmap is corrected before the freeze.
+   (70–150 lines) is checked on the reference solution; the roadmap is corrected before the freeze.
 3. **Tickets that need care to stay deterministic**: execution_server 19 (asynchronous runs, polled) and 22 (server
    restart inside a test), cfgpipe 15 and 21 (watch mode against mock stores), file_backup 10 (time zones). Each is
    feasible with the upstream test fixtures, but they are the first to drop if calibration shows flakiness.

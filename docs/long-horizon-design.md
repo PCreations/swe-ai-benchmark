@@ -157,15 +157,15 @@ without a significance claim.
 2. A `retired(at=N)` marker in a shared conftest, with calibration checks (a retired test fails on the new reference).
 3. Ticket metadata in every record (type, the three size measures, cumulative reference LOC).
 4. Statistics for the preregistered outcomes, and per-ticket curves in the report and token breakdown.
-5. Configuration `configs/long-horizon.yaml` (protocol 0.8.0), with a dry-run giving the call plan.
+5. Configuration `configs/long-horizon-pilot.yaml` (protocol 0.8.0), with a dry-run giving the call plan.
 
 ## 6. Steps and approvals
 
 | step | model calls | approval |
 |---|---|---|
 | 1. Roadmaps for the 6 problems | none | user review |
-| 2. Full authoring of **cfgpipe** to 24 tickets, plus harness changes | none | — |
-| 3. Pilot: cfgpipe, 1 repetition per arm (48 checkpoints, about 160 calls, about $150) | yes | **explicit** |
+| 2. Full authoring of **cfgpipe** (25 tickets as written), plus harness changes — done 2026-11-25 | none | — |
+| 3. Pilot: cfgpipe, 1 repetition per arm (50 checkpoints, about 165 calls, about $155) | yes | **explicit** |
 | 4. Go / no-go: budgets, determinism, ticket costs, protocol adjustments (all before the main study) | none | user |
 | 5. Authoring of the other 5 problems, calibration, freeze | none | — |
 | 6. Main study (2,000–2,400 calls) | yes | **explicit** |

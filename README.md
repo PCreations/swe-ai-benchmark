@@ -45,10 +45,11 @@ Then pin the CLI version and model in `configs/pilot.yaml` (`claude.cli_version`
 | `uv run scb-atdd run --yes [--workers N]` | **Yes.** Requires `--yes` **and** `safeguards.max_total_calls` > 0. Only after your approval. `--workers N` runs N trajectories at once in separate, mutually protected workspaces. |
 | `uv run scb-atdd resume --yes [--workers N]` | **Yes.** Continues a started study; completed checkpoints are never re-run. |
 | `uv run scb-atdd calibrate [--workers N]` | No. Runs each reference solution twice in the evaluator; `run` refuses non-deterministic or uncalibrated problems. |
+| `uv run scb-atdd lock-problems --config <cfg>` | No. Pins the in-repository problem root (`paths.problems_dir`) by content; preflight refuses a tree that differs from the lock. |
 | `uv run scb-atdd eval` | No. Official evaluation of submitted-but-unevaluated snapshots. |
 | `uv run scb-atdd report` | No. Production-only scb-check, problem-paired statistics, `report.md`/CSV/SVG in `runs/<study>/report/`. |
 | `uv run scb-atdd tokens` | No. Where tokens, cost and time go, per activity (Read, Write, Edit, thinking, Bash split into test/run/edit/explore/install...), per phase and per checkpoint: `token_breakdown.csv`, `token_summary.json`, `tokens.md` in `runs/<study>/report/` (also produced by `report`). Per-call totals are exact; the split is an estimate. |
-| `uv run pytest` | No. 359 model-free tests (fake `claude`; integration tests use the **real** official evaluator). |
+| `uv run pytest` | No.  model-free tests (fake `claude`; integration tests use the **real** official evaluator). |
 
 The probes run only if every offline check passes. They use a separate ledger (`runs/_probes/ledger.json`, max 5 per day).
 
@@ -61,6 +62,11 @@ configs/qa.yaml               QA study: protocol 0.4.0, hidden tests as QA with 
 configs/qa-mini.yaml          QA mini study: protocol 0.6.0 (expected/obtained lines in bug reports), 4 problems
 configs/qa-agent-mini.yaml    QA agent mini study: protocol 0.7.1 (LLM QA engineer writes the bug reports, leak checks in audit mode), 5 problems
 configs/upstream.lock.yaml    pinned runner/problems commits
+configs/long-horizon-pilot.yaml  long-horizon pilot: protocol 0.8.0, cfgpipe extended to 25 chained tickets (max_total_calls: 0 by default)
+configs/long.lock.yaml        content pin of problems/long (written by `scb-atdd lock-problems`)
+problems/long/                extended problems: specifications, HIDDEN tests and reference solutions (keep the repository private)
+scripts/long_check.py         per-ticket checks of an extended problem: size band, green, red, retired tests (no model call)
+docs/long/                    authoring guide and per-problem ticket contracts
 configs/prompts/              preregistered templates + prompts.lock.json
 src/scb_atdd/prompts.py       upstream-faithful spec preparation, rendering, hash lock
 src/scb_atdd/auth.py          subscription-only guard (env allowlist, settings scan, auth status)

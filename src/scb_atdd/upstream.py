@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
@@ -70,6 +70,34 @@ def verify_pins(upstream_dir: Path, lock_path: Path) -> list[str]:
     return problems
 
 
+def tree_sha256(root: Path) -> str:
+    """Content hash of a problem root: every file's relative path and bytes, in sorted order."""
+    import hashlib
+    h = hashlib.sha256()
+    for f in sorted(p for p in root.rglob("*") if p.is_file() and "__pycache__" not in p.parts):
+        h.update(f.relative_to(root).as_posix().encode() + b"\0")
+        h.update(hashlib.sha256(f.read_bytes()).digest())
+    return h.hexdigest()
+
+
+def problems_lock_data(problems_dir: Path) -> dict:
+    problems = list_problems(problems_dir)
+    return {"tree_sha256": tree_sha256(problems_dir), "problem_count": len(problems),
+            "checkpoint_count": sum(len(p.checkpoints) for p in problems),
+            "problems": {p.name: len(p.checkpoints) for p in problems}}
+
+
+def verify_problems_lock(problems_dir: Path, lock_path: Path) -> list[str]:
+    """Problems with an in-repository problem root (empty list = matches its lock)."""
+    if not problems_dir.is_dir():
+        return [f"problems dir missing: {problems_dir}"]
+    if not lock_path.is_file():
+        return [f"problems lock missing: {lock_path} (run `scb-atdd lock-problems`)"]
+    locked = (yaml.safe_load(lock_path.read_text()) or {}).get("tree_sha256")
+    actual = tree_sha256(problems_dir)
+    return [] if locked == actual else [f"{problems_dir.name}: content {actual[:12]} != locked {str(locked)[:12]}"]
+
+
 @dataclass(frozen=True)
 class ProblemInfo:
     name: str
@@ -79,6 +107,8 @@ class ProblemInfo:
     checkpoints: tuple[str, ...]  # ordered
     # name -> (absolute source path, workspace-relative save path)
     static_assets: dict[str, tuple[Path, Path]]
+    # checkpoint name -> ticket metadata (long-horizon problems: tickets.yaml); empty otherwise
+    tickets: dict[str, dict] = field(default_factory=dict)
 
 
 def _checkpoint_order(item: tuple[str, dict]) -> tuple[int, str]:
@@ -101,7 +131,13 @@ def load_problem(problem_dir: Path) -> ProblemInfo:
         if save.is_absolute() or ".." in save.parts or ".." in rel.parts:
             raise ValueError(f"{problem_dir.name}: static asset {name!r} escapes the problem/workspace")
         assets[name] = (problem_dir / rel, save)
+    tickets = {}
+    if (problem_dir / "tickets.yaml").is_file():
+        for t in yaml.safe_load((problem_dir / "tickets.yaml").read_text()) or []:
+            tickets[f"checkpoint_{t['checkpoint']}"] = {"id": str(t.get("id")), "type": t.get("type"),
+                                                        "rewrites": list(t.get("rewrites") or [])}
     return ProblemInfo(
+        tickets=tickets,
         name=cfg.get("name", problem_dir.name),
         path=problem_dir,
         entry_file=str(cfg.get("entry_file", "")),

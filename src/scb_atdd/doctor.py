@@ -249,6 +249,11 @@ def check_repository(cfg: StudyConfig) -> list[Check]:
     out = []
     pins = verify_pins(cfg.upstream_dir, cfg.upstream_lock)
     out.append(Check(FAIL if pins else PASS, "upstream.pins", "; ".join(pins) or "runner + problems at pinned commits"))
+    if cfg.problems_lock:
+        from scb_atdd.upstream import verify_problems_lock
+        issues = verify_problems_lock(cfg.problems_dir, cfg.problems_lock)
+        out.append(Check(FAIL if issues else PASS, "problems.lock",
+                         "; ".join(issues) or f"{cfg.problems_dir.name}: content matches {cfg.problems_lock.name}"))
     root = cfg.project_root
     prompt_issues = verify_prompt_lock(root / "configs" / "prompts")
     out.append(Check(FAIL if prompt_issues else PASS, "prompts.lock",

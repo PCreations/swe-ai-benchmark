@@ -63,12 +63,29 @@ def cmd_inspect(args: argparse.Namespace) -> int:
         if issues:
             return 1
     if args.problems:
-        problems = list_problems(cfg.upstream_dir / "scb-problems")
+        problems = list_problems(cfg.problems_dir)
         total = 0
         for p in problems:
             total += len(p.checkpoints)
             print(f"{p.name:<30} {len(p.checkpoints):>2} checkpoints  {p.difficulty or '-':<7} entry={p.entry_file}")
         print(f"{len(problems)} problems, {total} checkpoints")
+    return 0
+
+
+def cmd_lock_problems(args: argparse.Namespace) -> int:
+    """Pin an in-repository problem root (paths.problems_dir) by content. No model call."""
+    import yaml
+    from scb_atdd.upstream import problems_lock_data
+    cfg = _load(args.config)
+    if not cfg.problems_lock:
+        print("paths.problems_dir / paths.problems_lock are not set in this config", file=sys.stderr)
+        return 2
+    data = problems_lock_data(cfg.problems_dir)
+    cfg.problems_lock.write_text("# Content pin of the long-horizon problem root. Written by `scb-atdd lock-problems`.\n"
+                                 "# Do NOT change the problems after the first call of a study: new study id instead.\n"
+                                 + yaml.safe_dump(data, sort_keys=True))
+    print(f"{cfg.problems_lock}: {data['problem_count']} problem(s), {data['checkpoint_count']} checkpoints, "
+          f"tree {data['tree_sha256'][:12]}")
     return 0
 
 
@@ -236,6 +253,9 @@ def build_parser() -> argparse.ArgumentParser:
                        help="trajectories run at once (default 1). N workers use the subscription about N "
                             "times faster; agent-test runs and evaluations then share the machine")
         p.set_defaults(func=cmd_run)
+    lp = sub.add_parser("lock-problems", help="pin the in-repository problem root by content (no model call)")
+    lp.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    lp.set_defaults(func=cmd_lock_problems)
     stt = sub.add_parser("status", help="progress of a running or stopped study (no model call)")
     stt.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     stt.set_defaults(func=cmd_status)

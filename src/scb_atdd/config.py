@@ -110,6 +110,10 @@ class Paths:
     # from a workspace leads to upstream/ or runs/.
     workspaces_dir: Path = Path("~/scb-atdd-work")
     upstream_lock: Path = Path("configs/upstream.lock.yaml")
+    # Long-horizon studies (protocol 0.8.0): a problem root kept in this repository (extended problems)
+    # instead of upstream/scb-problems, pinned by a content hash in `problems_lock`. Both or neither.
+    problems_dir: str | None = None
+    problems_lock: str | None = None
 
 
 ARMS = ("baseline", "atdd")
@@ -278,7 +282,13 @@ class StudyConfig:
 
     @property
     def problems_dir(self) -> Path:
+        if self.paths.problems_dir:
+            return self.resolve(Path(self.paths.problems_dir))
         return self.upstream_dir / "scb-problems"
+
+    @property
+    def problems_lock(self) -> Path | None:
+        return self.resolve(Path(self.paths.problems_lock)) if self.paths.problems_lock else None
 
     @property
     def runner_dir(self) -> Path:
@@ -379,6 +389,12 @@ def validate(cfg: StudyConfig) -> None:
         raise ConfigError("atdd.isolation must be auto, bwrap, sandbox-exec or none")
     if a.acceptance_dir.startswith("/") or ".." in Path(a.acceptance_dir).parts:
         raise ConfigError("atdd.acceptance_dir must be a relative path inside the workspace")
+    if bool(cfg.paths.problems_dir) != bool(cfg.paths.problems_lock):
+        raise ConfigError("paths.problems_dir and paths.problems_lock must be set together")
+    if cfg.paths.problems_dir:
+        root, pd = cfg.project_root.resolve(), cfg.problems_dir.resolve()
+        if root != pd and root not in pd.parents:
+            raise ConfigError("paths.problems_dir must be inside the project tree (which agents cannot read)")
     if not cfg.sandbox.enabled:
         raise ConfigError("sandbox.enabled=false is not supported (hidden tests must stay unreadable)")
 

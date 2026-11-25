@@ -27,6 +27,7 @@ from scb_atdd.trajectory import (
     StopRun, TrajectoryRunner, active_workspace, export_results, other_workspace_paths, slot_dir, study_dir,
     trajectory_dir,
 )
+from scb_atdd import upstream as upstream_mod
 from scb_atdd.upstream import ProblemInfo, load_lock, load_problem_by_name, verify_pins
 
 CALLS_PER_CHECKPOINT = {"baseline": 1, "atdd": 2}
@@ -63,6 +64,8 @@ def invariants(cfg: StudyConfig) -> dict:
         "protocol_version": cfg.protocol_version,
         "runner_git_sha": lock["runner"].commit,
         "problems_git_sha": lock["problems"].commit,
+        # Long-horizon studies: the in-repository problem root, by content (None = upstream problems).
+        "problems_tree_sha256": upstream_mod.tree_sha256(cfg.problems_dir) if cfg.problems_lock else None,
         "model": cfg.claude.model,
         "claude_cli_version": cfg.claude.cli_version,
         "effort": cfg.claude.effort,
@@ -161,6 +164,8 @@ def format_plan(p: dict) -> str:
 def preflight(cfg: StudyConfig) -> list[str]:
     """Study-level blockers (no model call). Complements `scb-atdd doctor`."""
     issues = list(verify_pins(cfg.upstream_dir, cfg.upstream_lock))
+    if cfg.problems_lock:
+        issues += upstream_mod.verify_problems_lock(cfg.problems_dir, cfg.problems_lock)
     issues += [f"prompts: {x}" for x in prompts.verify_lock(cfg.prompts_dir)]
     if not cfg.claude.model or not cfg.claude.cli_version:
         issues.append("claude.model and claude.cli_version must be pinned")

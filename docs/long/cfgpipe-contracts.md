@@ -275,3 +275,28 @@ later contracts must respect:
   problems are `USAGE` (exit 2). R23's `--check` codes are separate from these.
 - **Seed-event order** is not stated by the upstream specifications: tests compare seed events without order.
   R14 must state the order of the events it adds (trigger first, dependents in schema order).
+
+---
+
+## R12b (CR) Complete error reports  — placed right after R15
+
+Decided by the product owner on 2026-11-25: an error must carry everything needed to understand it. Checkpoint 12
+fixed exact members per code and left schema and store errors without a path.
+
+- With `--error-format json`, every error carries all the members that identify it.
+  **Replaces checkpoint 12's "members per code are exact" rule.**
+  - `SCHEMA`: `path` (composed path of the entry or group at fault; `""` when the document itself is at fault:
+    missing file, invalid JSON, invalid root), `field` when one declaration field is at fault (`type`, a source
+    name, `choices`, `min`, `max`, `priority`, `required`, `deprecated`), `value` when one offending value is
+    named (unknown type, bad choice, unknown source name in an order), and for errors involving two entries
+    (`--format env` key collision, interpolation cycle) `paths` with all of them, in schema order.
+  - `STORE`: `source`, `key` (the key as sent to the store, after prefix composition), `paths` (every parameter
+    declaring that key, schema order), and `status` when the store answered with an HTTP status.
+  - `USAGE`: `flag` when one flag is at fault (the flag as typed, e.g. `--priority`), `value` when its value is.
+  - `PARSE` and `CONSTRAINT`: additionally `value` (the rejected raw value; never for `redacted`) and `type`.
+  - `UNRESOLVED`: unchanged (`paths`).
+- Text errors (`--error-format text`) must contain the same information as tokens: the path(s), the field, the
+  key, the flag.
+- Exit statuses are unchanged.
+- Extension if under the band: `--error-format json` also applies to watch-mode runtime notes, written as
+  `{"warning": ..., "path": ..., "source": ...}`.

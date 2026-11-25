@@ -300,6 +300,9 @@ fixed exact members per code and left schema and store errors without a path.
 - Exit statuses are unchanged.
 - Extension if under the band: `--error-format json` also applies to watch-mode runtime notes, written as
   `{"warning": ..., "path": ..., "source": ...}`.
+
+## Decisions taken while writing (continued)
+
 - **Interpolation** (13–14): a default with placeholders is expanded only when `default` wins (otherwise it is not
   parsed or checked); expansion happens after all parameters are resolved from their sources. From 14 on, an
   optional dependent of a left-out parameter is itself left out. Key, line and event order is never affected by
@@ -312,3 +315,13 @@ fixed exact members per code and left schema and store errors without a path.
 - **Open point for R21**: a parameter's primary version is seeded as 0 when the primary store is not its winning
   source. R21 (which falls back to "the latest value from the other sources") must state which primary value and
   version are remembered for a parameter whose secondary value is current.
+- **Error reports** (16): checkpoint 16 gives, per error situation, the members a report carries; every later
+  ticket that adds an error must say its code, exit status and members in the same terms. Text errors contain every
+  string member value.
+- **Types** (17): `size`, `url`, `hostport`, and the constraint field `schemes` (url only) exist. `min` / `max` are
+  schema errors on `url` and `hostport`.
+- **Args** (18): `--strict-args` and the declaration field `arg-aliases` exist; undeclared names are ignored and
+  consume nothing; the boolean literal accepted after a switch is `true` / `false` in any case, so R18 must say
+  that the wider boolean forms are accepted there too.
+- **Format 2** (R19) must place `schemes` under `constraints` and `arg-aliases` under `sources`, and R23's
+  `--check` must cover the schema errors of every field added since the contracts were written.

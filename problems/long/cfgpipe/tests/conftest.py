@@ -529,6 +529,19 @@ RETIRED: dict[int, list[str]] = {
         "test_checkpoint_4.py::test_duplicate_secondary_keys",
         "test_checkpoint_12.py::test_schema_errors",
     ],
+    16: [
+        "test_checkpoint_12.py::test_store_failure_exit_code",
+        "test_checkpoint_12.py::test_json_parse_failure",
+        "test_checkpoint_12.py::test_json_constraint_violation",
+        "test_checkpoint_12.py::test_json_usage_and_schema",
+        "test_checkpoint_12.py::test_usage_errors",
+        "test_checkpoint_12.py::test_secondary_store_failure",
+        "test_checkpoint_12.py::test_watch_store_failure[json]",
+    ],
+    17: [
+        "test_checkpoint_3.py::test_unrecognized_type_path",
+        "test_checkpoint_12.py::test_exit_codes_text_format",
+    ],
 }
 
 

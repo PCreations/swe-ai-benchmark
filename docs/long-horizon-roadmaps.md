@@ -76,8 +76,8 @@ result cache, persistent environments with concurrency modes; `GET /v1/stats/exe
 | 16 | F | Environment files API | `PATCH /v1/environment/{name}` (add, replace, delete files) and `GET /v1/environment/{name}/files?glob=`. |
 | 17 | INC | Stale cache hits on environments | A cached result must not be returned when the environment's state has changed since; cache key and commit rules per concurrency mode. |
 | 18 | CR | CSV/TSV column order | Structured CSV/TSV files keep first-seen column order (columns were sorted lexicographically). *Rewrites 3.* |
-| 19 | CR | Stats count cached runs | `ran` now counts every 201 response and a new `executed` counts real runs (cached runs were excluded). *Rewrites 5.* |
-| 20 | F | Asynchronous executions | `"async": true` returns 202 with an id; `GET /v1/executions/{id}` gives the state and the result; `DELETE` cancels. |
+| 19 | F | Asynchronous executions | `"async": true` returns 202 with an id; `GET /v1/executions/{id}` gives the state and the result; `DELETE` cancels. |
+| 20 | CR | Stats count cached runs | `ran` now counts every 201 response and a new `executed` counts real runs (cached runs were excluded). *Rewrites 5.* |
 | 21 | F | Bearer-token authentication | `--auth-token`: every endpoint except `GET /healthz` requires the token (401 otherwise). |
 | 22 | NF | `--state-dir` persistence | Environments, history and stats survive a server restart; state written by the previous layout is still loaded. |
 | 23 | F | Binary tracked files | Tracked files that are not valid UTF-8 are returned base64-encoded with an `encoding` marker; `track_max_bytes` per file. |
@@ -129,8 +129,8 @@ nested and correlated subqueries (`POCKET`, `BEHOLDS`, `AMONGST`, `UPTREE`).
 | 16 | F | `DISTINCT` | `SELECT DISTINCT` and `COUNT(DISTINCT x)`, with deep equality. |
 | 17 | NF | Error positions | `E_PARSE` and `E_SEMANTIC` errors carry `position` (line, column) and the offending token. |
 | 18 | CR | `SELECT *` with joins | A bare `*` with `CONFLATE` now expands every alias (it was `E_SEMANTIC`). *Rewrites 3.* |
-| 19 | CR | Nulls do not join | In `UPON`, `null = null` no longer matches (it did, unlike SQL); `PRESERVING` flavours keep such rows as unmatched. *Rewrites 3, 4.* |
-| 20 | F | Output formats | `--format json|ndjson|csv` (CSV with a deterministic header and quoting). |
+| 19 | F | Output formats | `--format json|ndjson|csv` (CSV with a deterministic header and quoting). |
+| 20 | CR | Nulls do not join | In `UPON`, `null = null` no longer matches (it did, unlike SQL); `PRESERVING` flavours keep such rows as unmatched. *Rewrites 3, 4.* |
 | 21 | INC | Field names that are keywords | Fields or aliases named `from`, `select`, `CANON`, `UPTREE`… must be usable through back-quoted identifiers, in every clause. |
 | 22 | F | Query parameters | `--param name=value` and `:name` placeholders, typed as JSON literals. |
 | 23 | NF | Compressed and piped inputs | A `.gz` source is read transparently and `-` reads standard input; I/O errors keep the `E_IO` contract. |
@@ -198,9 +198,9 @@ Today: a YAML schedule (daily, weekly, once) simulated over a time window, exclu
 1. **Change requests are 21 % of the new tickets**, a little under the 25 % of the design. Raising it means turning
    one feature per problem into a change request.
 2. **Tickets likely to be split or merged** when their reference change is written: cfgpipe 13 and 19,
-   execution_server 20 and 22, mvvault 15, log_query 11, etl_pipeline 14, file_backup 13–14 and 17. The size band
+   execution_server 19 and 22, mvvault 15, log_query 11, etl_pipeline 14, file_backup 13–14 and 17. The size band
    (40–200 lines) is checked on the reference solution; the roadmap is corrected before the freeze.
-3. **Tickets that need care to stay deterministic**: execution_server 20 (asynchronous runs, polled) and 22 (server
+3. **Tickets that need care to stay deterministic**: execution_server 19 (asynchronous runs, polled) and 22 (server
    restart inside a test), cfgpipe 15 and 21 (watch mode against mock stores), file_backup 10 (time zones). Each is
    feasible with the upstream test fixtures, but they are the first to drop if calibration shows flakiness.
 4. **Retired tests**: each change request retires the hidden tests of the old behaviour only. If a change request

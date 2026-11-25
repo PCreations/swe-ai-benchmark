@@ -555,3 +555,7 @@ pour à terme réduire potentiellement le périmètre de l'expérience »).
   `cfg-net-h`, sous la CLI épinglée et sous le nom `bench-conduct`, banc
   inchangé. Sa première session est T rep5 P1. Relance volontaire, non
   comptée comme reprise.
+- 25/11/2026, 00:35 UTC, redémarrage du conteneur pendant T rep5 : reprise
+  par `recover-exp.sh` à 00:37 UTC (douzième reprise), services relevés,
+  CLI épinglée vérifiée, manifeste réduit à T et H conservé ; la conduite
+  reprend au dernier tour persisté de T rep5.

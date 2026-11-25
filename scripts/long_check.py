@@ -61,7 +61,11 @@ def run_pytest(problem: Path, solution: Path, files: list[str], checkpoint: int,
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp) / "ws"
         shutil.copytree(solution, work)
-        shutil.copytree(problem / "tests", work / "tests", ignore=shutil.ignore_patterns("__pycache__"))
+        # As the official evaluator does: only the test files of checkpoints 1..N are present
+        # (the conftest reads the evaluated checkpoint from them).
+        later = [f.name for f in (problem / "tests").glob("test_checkpoint_*.py")
+                 if int(f.stem.rsplit("_", 1)[1]) > checkpoint]
+        shutil.copytree(problem / "tests", work / "tests", ignore=shutil.ignore_patterns("__pycache__", *later))
         cmd = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q", "-rA", "--durations=5",
                f"--entrypoint={sys.executable} {entry}", f"--checkpoint=checkpoint_{checkpoint}",
                *(extra or []), *[f"tests/{f}" for f in files]]
@@ -74,6 +78,21 @@ def run_pytest(problem: Path, solution: Path, files: list[str], checkpoint: int,
             slowest = max(slowest, float(m.group(1)))
     return {"passed": sorted(set(passed)), "failed": sorted(set(failed)), "slowest": slowest,
             "exit": proc.returncode, "tail": "\n".join(proc.stdout.splitlines()[-15:])}
+
+
+def collect(problem: Path, solution: Path, n: int, k: int, entry: str) -> list[str]:
+    """Test ids listed the way the official evaluator lists checkpoint k's tests while evaluating n."""
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp) / "ws"
+        shutil.copytree(solution, work)
+        later = [f.name for f in (problem / "tests").glob("test_checkpoint_*.py")
+                 if int(f.stem.rsplit("_", 1)[1]) > n]
+        shutil.copytree(problem / "tests", work / "tests", ignore=shutil.ignore_patterns("__pycache__", *later))
+        proc = subprocess.run([sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "--collect-only", "-q",
+                               "--confcutdir=tests", f"--entrypoint={sys.executable} {entry}",
+                               f"--checkpoint=checkpoint_{k}", "-k", f"checkpoint_{k}", "tests"],
+                              cwd=work, capture_output=True, text=True, timeout=300)
+    return [line.strip() for line in proc.stdout.splitlines() if "::" in line and " " not in line.strip()]
 
 
 def check(problem: Path, n: int, band: tuple[int, int], repeat: int, max_test_seconds: float,
@@ -124,6 +143,20 @@ def check(problem: Path, n: int, band: tuple[int, int], repeat: int, max_test_se
     log(f"[retired] {len(retired['failed'])} test(s) retired at {n}, {len(retired['passed'])} still passing")
 
     spec = (problem / f"checkpoint_{n}.md").read_text()
+    # The official evaluator lists the earlier tests with `--checkpoint=<their checkpoint> -k <it>`,
+    # then runs with `--checkpoint=<N>`: both must give the same set, or it reports missing tests.
+    listed = set()
+    for k in range(1, n + 1):
+        listed |= set(collect(problem, sol, n, k, entry))
+    ran = {t for t in green["passed"] + green["failed"]}
+    if listed != ran:
+        problems.append(f"collection: {len(listed - ran)} test(s) listed but not run, {len(ran - listed)} run but "
+                        f"not listed, e.g. {sorted(listed ^ ran)[:4]}")
+    if "deselected" in green["tail"]:
+        problems.append("collection: the run reports deselected tests; the official evaluator counts a "
+                        "deselected test as missing (retired tests must not be collected at all)")
+    log(f"[collection] {len(listed)} listed per checkpoint, {len(ran)} run")
+
     return {"checkpoint": n, "ok": not problems, "problems": problems, "ref_churn": size,
             "spec_words": len(spec.split()), "new_tests": len(new_tests), "retired_tests": len(retired["failed"]),
             "tests_total": len(green["passed"]), "red_share": round(share, 3), "slowest_test_s": green["slowest"]}

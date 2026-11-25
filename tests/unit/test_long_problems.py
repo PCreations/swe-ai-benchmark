@@ -84,7 +84,7 @@ def test_upstream_studies_record_no_tree_hash(study):
 def run_tests(tmp_path: Path, checkpoint: int, *extra: str) -> str:
     """Collect cfgpipe's hidden tests with a patched RETIRED registry."""
     work = tmp_path / "ws"
-    work.mkdir(parents=True)
+    work.mkdir(parents=True, exist_ok=True)
     conftest = (CFGPIPE / "tests" / "conftest.py").read_text()
     conftest = conftest.replace("RETIRED: dict[int, list[str]] = {", "RETIRED: dict[int, list[str]] = {\n"
                                 "    990: ['test_x.py::test_old', 'test_x.py::test_param[b]'],", 1)
@@ -107,6 +107,16 @@ def test_retired_tests_are_deselected_from_their_checkpoint_on(tmp_path):
     assert "test_old" not in after and "test_param[b]" not in after
     only = run_tests(tmp_path / "c", 989, "--only-retired-at=990")
     assert "test_old" in only and "test_param[b]" in only and "test_kept" not in only
+
+
+@pytest.mark.skipif(not CFGPIPE.is_dir(), reason="long problems not present")
+def test_retired_tests_stay_deselected_when_an_earlier_checkpoint_is_listed(tmp_path):
+    """The official evaluator lists earlier tests with --checkpoint set to the EARLIER checkpoint; the
+    conftest must still see, from the test files present, that checkpoint 990 is being evaluated."""
+    (tmp_path / "ws").mkdir()
+    (tmp_path / "ws" / "test_checkpoint_990.py").write_text("def test_new():\n    pass\n")
+    listed = run_tests(tmp_path, 3)
+    assert "test_kept" in listed and "test_old" not in listed and "test_param[b]" not in listed
 
 
 def test_checker_measures_churn(tmp_path):

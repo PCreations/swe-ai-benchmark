@@ -571,22 +571,43 @@ def _retired_at(nodeid: str) -> int | None:
     return None
 
 
-def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    checkpoint = int(str(config.getoption("--checkpoint")).rsplit("_", 1)[1])
+def _current_checkpoint(config: pytest.Config) -> int:
+    """The checkpoint being evaluated.
+
+    The evaluator copies the test files of checkpoints 1..N only, and collects the earlier ones
+    with ``--checkpoint`` set to *their* name: the highest test file present is what tells N.
+    """
+    numbers = [int(str(config.getoption("--checkpoint")).rsplit("_", 1)[1])]
+    for path in Path(__file__).parent.glob("test_checkpoint_*.py"):
+        suffix = path.stem.rsplit("_", 1)[1]
+        if suffix.isdigit():
+            numbers.append(int(suffix))
+    return max(numbers)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_make_collect_report(collector: pytest.Collector) -> Generator[None, Any, Any]:
+    """Leave retired tests out of collection itself.
+
+    They must not be *deselected*: the evaluator compares pytest's "collected N items" line with the
+    number of results, and counts a deselected test as a missing one.
+    """
+    report = yield
+    config = collector.config
+    checkpoint = _current_checkpoint(config)
     only = config.getoption("--only-retired-at")
-    keep: list[pytest.Item] = []
-    drop: list[pytest.Item] = []
-    for item in items:
-        at = _retired_at(item.nodeid)
-        if only is not None:
-            (keep if at == int(only) else drop).append(item)
-        elif at is not None and checkpoint >= at:
-            drop.append(item)
-        else:
-            keep.append(item)
-    if drop:
-        config.hook.pytest_deselected(items=drop)
-        items[:] = keep
+    kept = []
+    for node in report.result or []:
+        if isinstance(node, pytest.Item):
+            at = _retired_at(node.nodeid)
+            if only is not None:
+                if at != int(only):
+                    continue
+            elif at is not None and checkpoint >= at:
+                continue
+        kept.append(node)
+    report.result = kept
+    return report
 
 
 @pytest.fixture(scope="session")

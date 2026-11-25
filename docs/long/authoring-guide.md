@@ -60,6 +60,10 @@ New helpers go to `tests/utils_long.py`.
 - **Retired tests**: only tests whose expectation contradicts the new specification. Add their ids to `RETIRED[N]`
   in `tests/conftest.py` (`"test_checkpoint_K.py::test_name"`, or with `[param-id]` for one case). Every other
   earlier test must still pass.
+  The conftest leaves retired tests out of collection (never *deselects* them: the official evaluator compares
+  pytest's collected count with the results and reports a deselected test as an infrastructure failure), and
+  reads the evaluated checkpoint from the test files present, because the evaluator lists earlier tests with
+  `--checkpoint` set to their own checkpoint.
 
 ## Checks before a ticket is done
 
@@ -68,5 +72,6 @@ New helpers go to `tests/utils_long.py`.
 ```
 
 must end with `"ok": true`: size in the band; the reference passes every applicable test of checkpoints 1..N, twice;
-at least 60 % of the new tests fail on the previous reference; every retired test fails on the new reference.
+at least 60 % of the new tests fail on the previous reference; every retired test fails on the new reference; the
+tests listed the way the official evaluator lists them are exactly the tests run.
 Then re-read the specification once against the tests for derivability.

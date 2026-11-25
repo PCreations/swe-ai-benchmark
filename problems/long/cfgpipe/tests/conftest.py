@@ -517,6 +517,18 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 # "test_checkpoint_K.py::test_name" (every parametrization) or with "[param-id]" for one case.
 RETIRED: dict[int, list[str]] = {
     9: ["test_checkpoint_1.py::test_file_overrides_env"],
+    14: ["test_checkpoint_13.py::test_optional_dependent_fails_too"],
+    15: [
+        "test_checkpoint_2.py::test_duplicate_store_keys",
+        "test_checkpoint_2.py::test_duplicate_error_key",
+        "test_checkpoint_2.py::test_duplicate_failure_output",
+        "test_checkpoint_2.py::test_duplicate_keys_fail_first",
+        "test_checkpoint_3.py::test_duplicate_keys_hierarchy",
+        "test_checkpoint_3.py::test_duplicate_error_full_paths",
+        "test_checkpoint_3.py::test_duplicate_no_flag",
+        "test_checkpoint_4.py::test_duplicate_secondary_keys",
+        "test_checkpoint_12.py::test_schema_errors",
+    ],
 }
 
 

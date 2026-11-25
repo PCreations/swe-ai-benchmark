@@ -300,3 +300,15 @@ fixed exact members per code and left schema and store errors without a path.
 - Exit statuses are unchanged.
 - Extension if under the band: `--error-format json` also applies to watch-mode runtime notes, written as
   `{"warning": ..., "path": ..., "source": ...}`.
+- **Interpolation** (13–14): a default with placeholders is expanded only when `default` wins (otherwise it is not
+  parsed or checked); expansion happens after all parameters are resolved from their sources. From 14 on, an
+  optional dependent of a left-out parameter is itself left out. Key, line and event order is never affected by
+  references. A skipped recomputation in watch mode writes one warning line.
+- **Shared keys** (15): "same key" means the key actually sent to the store. In watch mode, all lines caused by one
+  parameter (its event, then its dependents') come before the next parameter's.
+- **Tests that loop over many cases** in one function are retired as a whole when one case becomes obsolete; avoid
+  them in new tickets: one case per test or `pytest.mark.parametrize`, so a later change request retires only what
+  it contradicts.
+- **Open point for R21**: a parameter's primary version is seeded as 0 when the primary store is not its winning
+  source. R21 (which falls back to "the latest value from the other sources") must state which primary value and
+  version are remembered for a parameter whose secondary value is current.

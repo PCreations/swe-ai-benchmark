@@ -74,3 +74,28 @@ Does not support launching the main study as designed: the hypothesis needs arm 
 ages, and on this problem it does not within 25 tickets. Five more problems of the same kind and size would most
 likely measure the same flat ratio with a proper interval, for about $1,000 API-equivalent (the pilot's cost × 12)
 plus the authoring of about 95 tickets. Limits of this reading: one problem, one repetition per arm, a small single-file CLI.
+
+## 6. Where arm A does slow down (existing data, no new call)
+
+Re-analysis of the main study (`scb-atdd-main-01`, 35 problems, 188 matched checkpoints, separate TEST and IMPLEMENT
+sessions, no QA loop), by the size of A's code base after the checkpoint:
+
+| A's code base (lines) | checkpoints | A cost | B cost | B/A (geometric mean) |
+|---|---|---|---|---|
+| under 500 | 54 | $0.36 | $0.92 | 2.58 |
+| 500–1,000 | 59 | $0.62 | $1.30 | 2.15 |
+| 1,000–2,000 | 51 | $1.06 | $1.71 | 1.77 |
+| 2,000–3,500 | 17 | $1.46 | $1.78 | 1.43 |
+| over 3,500 | 7 | $1.73 | $2.49 | 1.47 |
+
+- Within a problem, A's cost rises faster with code size than B's: elasticity 0.53 [0.42, 0.64] against 0.40
+  [0.35, 0.45]; the ratio's elasticity is −0.13 [−0.21, −0.03] (problem bootstrap).
+- The ratio is at or below 1 only where a checkpoint costs A $2–5: dynamic_buffer (0.72–0.88 on all 4 checkpoints) and
+  sith (0.67–1.34). These upstream checkpoints change 900–2,000 reference lines each.
+- The pilot's tickets change 70–150 reference lines (cfgpipe's upstream ones: 94–464) and cost A $0.60. B's overhead
+  is roughly fixed per ticket, so on such small tickets it dominates whatever the horizon. **The size band chosen for
+  the pilot's tickets, not the horizon, is the most likely reason for the flat ratio of 4.**
+- Confounded: code size, ticket size and problem type move together across problems; and the pilot's protocol
+  (resumed session) makes B dearer than in the main study.
+- Candidates for a harder terrain: sith (clean calibration, 5,700-line reference, but its reference relies on the
+  `jedi` library); dynamic_buffer is excluded (its reference fails 50 hidden tests at checkpoint 4).

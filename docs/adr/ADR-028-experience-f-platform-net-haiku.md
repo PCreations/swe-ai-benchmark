@@ -1,6 +1,7 @@
 # ADR-028 — F-PLATFORM-NET : bras Haiku 5.5, tarif par requête et garde-fou par période
 
-    statut : PROPOSÉ — en attente d'acceptation par le mandant
+    statut : ACCEPTÉ — par le mandant le 26/11/2026 (« J'accepte
+             l'ADR-028, effort high »)
     ouvert : 26/11/2026
     porte  : deux bras sur Claude Haiku 5.5 (HK-T et HK-H) comparés au
              témoin T de F-PLATFORM-NET, le tarif de Haiku 5.5 avec son
@@ -46,7 +47,7 @@ Il ne sait pas :
   tests de H, à l'identique.
 - Aucune consigne de « réflexion par étape » : Haiku 5.5 raisonne nativement
   (raisonnement adaptatif actif par défaut).
-- Effort : `high` pour les deux bras (proposition, voir questions ouvertes),
+- Effort : `high` pour les deux bras (tranché par le mandant),
   porté par `arms[i].model` ; T reste à `medium`. Le bras Haiku est donc
   « modèle + effort », et c'est ainsi qu'il sera nommé dans le rapport.
 - Même scénario, même porte, mêmes graines que T rep1 à rep5 : HK-T rep k et
@@ -135,12 +136,12 @@ pour 5 répétitions de chaque bras. Le garde-fou borne le pire cas à
 1,5 × le coût de T par période, soit environ 15 $ par trajectoire. La durée
 d'une trajectoire Haiku est inconnue.
 
-## Questions ouvertes
+## Questions tranchées
 
-1. Effort des bras Haiku : `high` (proposé) ou `xhigh` ? `xhigh` donne plus
-   de chances de converger mais consomme plus et approche le garde-fou.
-2. Nombre de répétitions : 5 par bras (proposé), étendu à 10 si les effets
-   sont du même ordre que leur bruit.
+1. Effort des bras Haiku : `high`, tranché par le mandant à l'acceptation
+   (`xhigh` écarté).
+2. Nombre de répétitions : 5 par bras, comme proposé par cet ADR accepté ;
+   une extension à 10 demanderait une nouvelle décision du mandant.
 
 ## Hors champ
 

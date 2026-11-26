@@ -1,0 +1,1698 @@
+"""cfgpipe - command-line configuration resolver."""
+import json
+import os
+import re
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+TYPES = ("string", "integer", "float", "boolean", "port", "duration", "pattern",
+         "map", "list", "redacted")
+SOURCE_FIELDS = ("default", "env", "file", "primary-store", "secondary-store", "arg")
+# Consultation order: lowest priority first. Every source that provides a
+# value is parsed; a later valid value overrides an earlier one, and the
+# first parse failure halts resolution.
+PRIORITY = ("default", "file", "env", "primary-store", "secondary-store", "arg")
+LEGACY_PRIORITY = ("default", "env", "file", "primary-store", "secondary-store", "arg")
+STORE_TIMEOUT = 10
+WATCH_TIMEOUT = 300
+DEFAULT_POLL_INTERVAL = 1.0
+USAGE = (
+    "usage: python cfgpipe.py [--primary-store <base-url>] "
+    "[--secondary-store <base-url>] [--secondary-store-poll-interval <duration>] "
+    "[--primary-store-prefix <path>] [--secondary-store-key-prefix <prefix> "
+    "--secondary-store-key-separator <separator>] "
+    "[--format json|env|flat] [--env-export] [--output <path>] "
+    "[--priority <order> | --legacy-priority] [--print-priority] "
+    "[--error-format text|json] [--allow-unresolved] [--optional <path>]... [--require <path>]... "
+    "[--prune-empty-groups] [--explain [--explain-path <path>]...] [--watch] <schema-file> [arg-candidates...]"
+)
+
+_INT_RE = re.compile(r"[+-]?[0-9]+\Z")
+_FLOAT_RE = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)\Z")
+_TRUE = {"true", "t", "1", "yes", "y", "on"}
+_FALSE = {"false", "f", "0", "no", "n", "off"}
+
+
+EXIT_CODES = {"USAGE": 2, "SCHEMA": 3, "UNRESOLVED": 4, "PARSE": 4,
+              "CONSTRAINT": 4, "STORE": 5}
+
+
+class CfgError(Exception):
+    """An error with a class (code) and optional structured members."""
+
+    def __init__(self, message, code="USAGE", **extra):
+        super().__init__(message)
+        self.code = code
+        self.extra = extra
+
+
+def as_code(exc, code, **extra):
+    """Return a copy of exc reclassified as code."""
+    merged = dict(getattr(exc, "extra", {}))
+    merged.update(extra)
+    return CfgError(str(exc), code, **merged)
+
+
+class ParseError(Exception):
+    pass
+
+
+# ------------------------------------------------------------------ types
+
+def parse_string(raw):
+    return raw
+
+
+def parse_integer(raw):
+    if not _INT_RE.match(raw):
+        raise ParseError(f"invalid integer {raw!r}")
+    return int(raw)
+
+
+def parse_float(raw):
+    if not _FLOAT_RE.match(raw):
+        raise ParseError(f"invalid float {raw!r}")
+    return float(raw)
+
+
+def parse_boolean(raw):
+    low = raw.lower()
+    if low in _TRUE:
+        return True
+    if low in _FALSE:
+        return False
+    raise ParseError(f"invalid boolean {raw!r}")
+
+
+_PORT_RE = re.compile(r"[0-9]+\Z")
+
+
+def parse_port(raw):
+    if not _PORT_RE.match(raw):
+        raise ParseError(f"invalid port {raw!r}: expected a base-10 integer")
+    value = int(raw)
+    if value > 65535:
+        raise ParseError(f"invalid port {raw!r}: out of range 0-65535")
+    return str(value)
+
+
+_DUR_FULL_RE = re.compile(r"(?:[0-9]+[hms])+\Z")
+_DUR_PART_RE = re.compile(r"([0-9]+)([hms])")
+_DUR_MULT = {"h": 3600, "m": 60, "s": 1}
+
+
+def parse_duration_value(raw):
+    """Duration type: integer-unit pairs (h, m, s); value in seconds."""
+    if not _DUR_FULL_RE.match(raw):
+        raise ParseError(f"invalid duration {raw!r}: expected integer-unit "
+                         "pairs with units h, m, s (e.g. 1m30s)")
+    return sum(int(n) * _DUR_MULT[u] for n, u in _DUR_PART_RE.findall(raw))
+
+
+def format_duration(seconds):
+    h, rem = divmod(seconds, 3600)
+    m, s = divmod(rem, 60)
+    out = ""
+    if h:
+        out += f"{h}h"
+    if m:
+        out += f"{m}m"
+    if s:
+        out += f"{s}s"
+    return out or "0s"
+
+
+def parse_pattern(raw):
+    try:
+        re.compile(raw)
+    except (re.error, OverflowError, RecursionError) as exc:
+        raise ParseError(f"invalid pattern '{raw}': {exc}")
+    return raw
+
+
+def parse_map(raw):
+    result = {}
+    if raw == "":
+        return result
+    for segment in raw.split(","):
+        key, sep, value = segment.partition(":")
+        if not sep:
+            raise ParseError(f"invalid map entry {segment!r} in {raw!r}: "
+                             "expected key:value")
+        result[key] = value
+    return result
+
+
+def parse_list(raw):
+    return [] if raw == "" else raw.split(",")
+
+
+class Secret:
+    """Wraps a redacted value so it can never be rendered by accident."""
+    __slots__ = ("_value",)
+
+    def __init__(self, value):
+        self._value = value
+
+    def __eq__(self, other):
+        return isinstance(other, Secret) and other._value == self._value
+
+    def __hash__(self):
+        return hash(self._value)
+
+    def __repr__(self):
+        return "Secret(<masked>)"
+
+    __str__ = __repr__
+
+
+MASK = "<masked>"
+
+
+PARSERS = {
+    "duration": parse_duration_value,
+    "pattern": parse_pattern,
+    "map": parse_map,
+    "list": parse_list,
+    "redacted": Secret,
+    "port": parse_port,
+    "string": parse_string,
+    "integer": parse_integer,
+    "float": parse_float,
+    "boolean": parse_boolean,
+}
+
+
+# ------------------------------------------------------------------ schema
+
+def _no_duplicates(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise CfgError(f"duplicate key {key!r} in schema")
+        obj[key] = value
+    return obj
+
+
+def load_schema(path):
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            text = fh.read()
+    except OSError as exc:
+        raise CfgError(f"cannot read schema file {path!r}: {exc.strerror or exc}",
+                       path="")
+    except UnicodeDecodeError as exc:
+        raise CfgError(f"schema file {path!r} is not valid UTF-8: {exc}", path="")
+    try:
+        doc = json.loads(text, object_pairs_hook=_no_duplicates)
+    except json.JSONDecodeError as exc:
+        raise CfgError(f"invalid JSON in schema file {path!r}: {exc}", path="")
+    except CfgError as exc:
+        raise as_code(exc, "SCHEMA", path="")
+    if not isinstance(doc, dict):
+        raise CfgError("schema root must be a JSON object", path="")
+    if not doc:
+        raise CfgError("schema root must be a non-empty JSON object", path="")
+    params = Schema()
+    _collect(doc, (), params)
+    check_interpolation(params)
+    return params
+
+
+# ------------------------------------------------------------------ interpolation
+
+def lex_default(text):
+    """Split a default into tokens: ("lit", text) / ("ref", reference).
+    Raises ValueError on a '${' without a closing '}'."""
+    tokens = []
+    buf = []
+    i, n = 0, len(text)
+    while i < n:
+        if text.startswith("$${", i):
+            buf.append("${")
+            i += 3
+        elif text.startswith("${", i):
+            j = text.find("}", i + 2)
+            if j < 0:
+                raise ValueError("unterminated placeholder")
+            if buf:
+                tokens.append(("lit", "".join(buf)))
+                buf = []
+            tokens.append(("ref", text[i + 2:j]))
+            i = j + 1
+        else:
+            buf.append(text[i])
+            i += 1
+    if buf:
+        tokens.append(("lit", "".join(buf)))
+    return tokens
+
+
+def unescape_default(text):
+    return "".join(v for _, v in lex_default(text))
+
+
+class Pending:
+    """An interpolated default that has not been expanded."""
+    __slots__ = ("text",)
+
+    def __init__(self, text):
+        self.text = text
+
+
+def check_interpolation(params):
+    """Validate placeholders in defaults; record interpolated defaults in
+    params.interp (name -> tokens)."""
+    names = {dotted(path) for path, _ in params}
+    interp = {}
+    for path, decl in params:
+        if "default" not in decl:
+            continue
+        name = dotted(path)
+        try:
+            tokens = lex_default(decl["default"])
+        except ValueError:
+            raise CfgError(
+                f"parameter {name!r}: default {decl['default']!r} contains "
+                f"'${{' without a closing '}}'", path=name, field="default")
+        refs = [v for k, v in tokens if k == "ref"]
+        if not refs:
+            continue
+        for ref in refs:
+            if ref not in names:
+                raise CfgError(
+                    f"parameter {name!r}: default references {ref!r}, which "
+                    f"is not a parameter", path=name, field="default", value=ref)
+        interp[name] = tokens
+    params.interp = interp
+    graph = {n: [v for k, v in t if k == "ref"] for n, t in interp.items()}
+    state = {}
+    for start in graph:
+        if state.get(start):
+            continue
+        stack = [(start, iter(graph[start]))]
+        trail = [start]
+        state[start] = 1
+        while stack:
+            node, it = stack[-1]
+            nxt = next(it, None)
+            if nxt is None:
+                stack.pop()
+                trail.pop()
+                state[node] = 2
+                continue
+            if nxt not in graph:
+                continue
+            st = state.get(nxt)
+            if st == 1:
+                cycle = trail[trail.index(nxt):]
+                members = set(cycle)
+                raise CfgError(
+                    "interpolation cycle among defaults: "
+                    + " -> ".join(repr(c) for c in cycle + [nxt]),
+                    paths=[dotted(p) for p, _ in params if dotted(p) in members],
+                    field="default")
+            if st is None:
+                state[nxt] = 1
+                trail.append(nxt)
+                stack.append((nxt, iter(graph[nxt])))
+
+
+def check_order(value):
+    """Validate an order (sequence of source names); return it as a tuple.
+    Raises ValueError with a message naming every offending source."""
+    problems = []
+    seen = []
+    for item in value:
+        if not isinstance(item, str):
+            problems.append(f"unknown source name {json.dumps(item)} "
+                            "(must be a string)")
+        elif item not in PRIORITY:
+            problems.append(f"unknown source name {item!r}")
+        elif item in seen:
+            problems.append(f"source name {item!r} listed more than once")
+        else:
+            seen.append(item)
+    for name in PRIORITY:
+        if name not in seen:
+            problems.append(f"source name {name!r} is missing")
+    if problems:
+        raise ValueError("; ".join(problems))
+    return tuple(seen)
+
+
+def dotted(path):
+    return ".".join(path)
+
+
+def is_param(obj):
+    return isinstance(obj.get("type"), str)
+
+
+def has_object_children(obj):
+    return any(isinstance(v, dict) for v in obj.values())
+
+
+class Schema(list):
+    """List of (path, decl) parameters, plus the paths of all groups."""
+
+    def __init__(self):
+        super().__init__()
+        self.groups = []
+        self.interp = {}
+        self.entries = []  # ("group"|"param", path) in declaration order
+
+
+def _check_param(path, decl):
+    name = dotted(path)
+    ptype = decl["type"]
+    if ptype not in TYPES:
+        raise CfgError(
+            f"parameter {name!r}: unrecognized type {ptype!r} "
+            f"(expected one of {', '.join(TYPES)})",
+            path=name, field="type", value=ptype,
+        )
+    for field in SOURCE_FIELDS:
+        if field in decl and not isinstance(decl[field], str):
+            raise CfgError(
+                f"parameter {name!r}: source field {field!r} must be a string",
+                path=name, field=field,
+            )
+    if "priority" in decl:
+        order = decl["priority"]
+        if not isinstance(order, list):
+            raise CfgError(
+                f"parameter {name!r}: field 'priority' must be a JSON array "
+                f"of source names", path=name, field="priority",
+            )
+        try:
+            check_order(order)
+        except ValueError as exc:
+            extra = {}
+            unknown = [o for o in order if isinstance(o, str) and o not in PRIORITY]
+            if unknown:
+                extra["value"] = unknown[0]
+            raise CfgError(f"parameter {name!r}: invalid 'priority': {exc}",
+                           path=name, field="priority", **extra)
+    if "required" in decl and not isinstance(decl["required"], bool):
+        raise CfgError(f"parameter {name!r}: field 'required' must be a boolean",
+                       path=name, field="required")
+    if "deprecated" in decl and not isinstance(decl["deprecated"], str):
+        raise CfgError(f"parameter {name!r}: field 'deprecated' must be a string",
+                       path=name, field="deprecated")
+    compile_constraints(name, ptype, decl)
+
+
+CONSTRAINT_FIELDS = ("choices", "min", "max")
+BOUNDED_TYPES = ("integer", "float", "duration", "port")
+
+
+def _numeric(ptype, value):
+    """Numeric key of a parsed bounded-type value."""
+    if ptype == "port":
+        return int(value)
+    return value
+
+
+class Constraints:
+    __slots__ = ("choices", "min", "max")
+
+    def __init__(self, choices=None, lo=None, hi=None):
+        self.choices = choices  # set of string representations, or None
+        self.min = lo
+        self.max = hi
+
+    def violation(self, ptype, value):
+        """Return the name of the first failing constraint, or None."""
+        if self.choices is not None and render(ptype, value) not in self.choices:
+            return "choices"
+        if self.min is not None and _numeric(ptype, value) < self.min:
+            return "min"
+        if self.max is not None and _numeric(ptype, value) > self.max:
+            return "max"
+        return None
+
+
+def compile_constraints(name, ptype, decl):
+    """Validate the constraint fields of a declaration; return Constraints."""
+    present = [f for f in CONSTRAINT_FIELDS if f in decl]
+    if not present:
+        return Constraints()
+    if ptype == "redacted":
+        raise CfgError(
+            f"parameter {name!r}: a redacted parameter must not declare "
+            f"{', '.join(repr(f) for f in present)}",
+            path=name, field=present[0],
+        )
+    parser = PARSERS[ptype]
+    choices = None
+    if "choices" in decl:
+        raw = decl["choices"]
+        if not isinstance(raw, list) or not raw:
+            raise CfgError(
+                f"parameter {name!r}: 'choices' must be a non-empty array of strings",
+                path=name, field="choices",
+            )
+        choices = set()
+        for item in raw:
+            if not isinstance(item, str):
+                raise CfgError(
+                    f"parameter {name!r}: 'choices' entries must be strings "
+                    f"(got {json.dumps(item)})",
+                    path=name, field="choices", value=json.dumps(item),
+                )
+            try:
+                choices.add(render(ptype, parser(item)))
+            except ParseError as exc:
+                raise CfgError(
+                    f"parameter {name!r}: choice {item!r} is not a valid "
+                    f"{ptype}: {exc}", path=name, field="choices", value=item,
+                )
+    bounds = {}
+    for field in ("min", "max"):
+        if field not in decl:
+            continue
+        if ptype not in BOUNDED_TYPES:
+            raise CfgError(
+                f"parameter {name!r}: {field!r} is only allowed on "
+                f"{', '.join(BOUNDED_TYPES)} parameters (type is {ptype!r})",
+                path=name, field=field,
+            )
+        raw = decl[field]
+        if not isinstance(raw, str):
+            raise CfgError(f"parameter {name!r}: {field!r} must be a string",
+                           path=name, field=field)
+        try:
+            bounds[field] = _numeric(ptype, parser(raw))
+        except ParseError as exc:
+            raise CfgError(
+                f"parameter {name!r}: {field!r} value {raw!r} is not a valid "
+                f"{ptype}: {exc}", path=name, field=field,
+            )
+    lo, hi = bounds.get("min"), bounds.get("max")
+    if lo is not None and hi is not None and lo > hi:
+        raise CfgError(
+            f"parameter {name!r}: 'min' ({decl['min']}) is greater than "
+            f"'max' ({decl['max']})", path=name, field="min",
+        )
+    return Constraints(choices, lo, hi)
+
+
+GROUP_ANNOTATIONS = SOURCE_FIELDS + CONSTRAINT_FIELDS + (
+    "priority", "required", "deprecated")
+
+
+def _collect(group, prefix, out):
+    """Validate a group and append (path, decl) for every parameter."""
+    gname = dotted(prefix)
+    if prefix:
+        groups = getattr(out, "groups", None)
+        if groups is not None:
+            groups.append(prefix)
+            out.entries.append(("group", prefix))
+        if "type" in group:
+            raise CfgError(
+                f"group {gname!r}: a group must not define a 'type' field",
+                path=gname, field="type")
+        for field in GROUP_ANNOTATIONS:
+            if field in group and not isinstance(group[field], dict):
+                raise CfgError(
+                    f"group {gname!r}: annotation {field!r} is not allowed "
+                    f"on a group", path=gname, field=field)
+    for key, value in group.items():
+        path = prefix + (key,)
+        if not isinstance(value, dict):
+            raise CfgError(
+                f"entry {dotted(path)!r}: declaration must be an object",
+                path=dotted(path))
+        if is_param(value) and has_object_children(value):
+            raise CfgError(
+                f"group {dotted(path)!r}: a group must not define its own "
+                f"'type' field (type {value['type']!r} given on an object "
+                f"containing nested entries)", path=dotted(path), field="type")
+        if is_param(value):
+            _check_param(path, value)
+            out.append((path, value))
+            if hasattr(out, "entries"):
+                out.entries.append(("param", path))
+        else:
+            _collect(value, path, out)
+
+
+# ------------------------------------------------------------------ sources
+
+def parse_cli_args(argv):
+    values = {}
+    for item in argv:
+        if item.startswith("--"):
+            body = item[2:]
+        elif item.startswith("-"):
+            body = item[1:]
+        else:
+            continue
+        if "=" not in body:
+            continue
+        key, value = body.split("=", 1)
+        if key:
+            values[key] = value  # last wins
+    return values
+
+
+def read_file_source(path):
+    try:
+        if not os.path.isfile(path):
+            return None
+        with open(path, "r", encoding="utf-8") as fh:
+            content = fh.read()
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    content = content.strip()
+    return content if content else None
+
+
+def _opener(base_url):
+    host = urllib.parse.urlsplit(base_url).hostname or ""
+    handlers = []
+    if host in ("localhost", "127.0.0.1", "::1"):
+        handlers.append(urllib.request.ProxyHandler({}))
+    return urllib.request.build_opener(*handlers)
+
+
+def _http(opener, url, what, data=None, timeout=STORE_TIMEOUT):
+    """Perform a request; return (status, body bytes). Raises CfgError on
+    transport failures."""
+    req = urllib.request.Request(url, data=data)
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            return resp.status, resp.read()
+    except urllib.error.HTTPError as exc:
+        try:
+            body = exc.read()
+        except Exception:
+            body = b""
+        return exc.code, body
+    except Exception as exc:
+        raise CfgError(f"{what} failed: {exc}")
+
+
+def _json(body):
+    try:
+        return json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise ValueError("body is not valid JSON")
+
+
+def _is_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+class PrimaryStore:
+    def __init__(self, base_url, prefix=None):
+        self.base_url = base_url.rstrip("/")
+        self.opener = _opener(self.base_url)
+        self.prefix = None if prefix is None else prefix.strip("/")
+
+    def compose(self, key):
+        """Apply the optional folder prefix to a declared key."""
+        if self.prefix is None:
+            return key
+        key = key.lstrip("/")
+        return f"{self.prefix}/{key}" if self.prefix else key
+
+    def get(self, key, param=None):
+        """Return (value, version) for key, or None if the key is missing."""
+        who = f"parameter {param!r}: " if param is not None else ""
+        malformed = (
+            f"{who}primary-store returned a malformed response for key {key!r}"
+        )
+        url = (
+            f"{self.base_url}/v1/primary/kv?key="
+            + urllib.parse.quote(key, safe="")
+        )
+        status, body = _http(
+            self.opener, url, f"{who}primary-store request for key {key!r}"
+        )
+        if status not in (200, 404):
+            raise CfgError(
+                f"{who}primary-store request for key {key!r} failed: "
+                f"HTTP status {status}", status=status,
+            )
+        try:
+            doc = _json(body)
+        except ValueError as exc:
+            raise CfgError(f"{malformed}: {exc}")
+        if not isinstance(doc, dict):
+            raise CfgError(malformed + ": body is not a JSON object")
+        if status == 404:
+            if doc.get("found") is False:
+                return None
+            raise CfgError(malformed + ": 404 body must be {\"found\": false}")
+        if doc.get("found") is not True:
+            raise CfgError(malformed + ": 'found' must be true")
+        if not isinstance(doc.get("value"), str):
+            raise CfgError(malformed + ": 'value' must be a string")
+        version = doc.get("version")
+        if not _is_int(version):
+            raise CfgError(malformed + ": 'version' must be an integer")
+        return doc["value"], version
+
+    def watch(self, cursor, keys):
+        """Return (next_cursor, events). Raises CfgError on any failure."""
+        query = [("cursor", str(cursor))] + [("key", k) for k in keys]
+        url = (
+            f"{self.base_url}/v1/primary/watch?"
+            + urllib.parse.urlencode(query, quote_via=urllib.parse.quote, safe="")
+        )
+        what = "primary-store watch request"
+        status, body = _http(self.opener, url, what, timeout=WATCH_TIMEOUT)
+        if status != 200:
+            raise CfgError(f"{what} failed: HTTP status {status}", status=status)
+        bad = "primary-store watch returned a malformed response"
+        try:
+            doc = _json(body)
+        except ValueError as exc:
+            raise CfgError(f"{bad}: {exc}")
+        if not isinstance(doc, dict):
+            raise CfgError(bad + ": body is not a JSON object")
+        if not _is_int(doc.get("cursor")):
+            raise CfgError(bad + ": 'cursor' must be an integer")
+        events = doc.get("events")
+        if not isinstance(events, list):
+            raise CfgError(bad + ": 'events' must be an array")
+        for item in events:
+            if not isinstance(item, dict):
+                raise CfgError(bad + ": event is not an object")
+            if not isinstance(item.get("key"), str):
+                raise CfgError(bad + ": event 'key' must be a string")
+            if not isinstance(item.get("value"), str):
+                raise CfgError(bad + ": event 'value' must be a string")
+            if not _is_int(item.get("version")):
+                raise CfgError(bad + ": event 'version' must be an integer")
+        return doc["cursor"], events
+
+
+class SecondaryStore:
+    def __init__(self, base_url, prefix=None, separator=None):
+        self.base_url = base_url.rstrip("/")
+        self.opener = _opener(self.base_url)
+        self.prefix = prefix or ""
+        self.separator = separator or ""
+
+    def compose(self, key):
+        """Apply the optional dynamic key prefix to a declared key."""
+        if not self.prefix:
+            return key
+        return f"{self.prefix}{self.separator}{key}"
+
+    def get(self, key, param=None):
+        """Return the value for key, or None if missing."""
+        who = f"parameter {param!r}: " if param is not None else ""
+        malformed = (
+            f"{who}secondary-store returned a malformed response for key {key!r}"
+        )
+        url = (
+            f"{self.base_url}/v1/secondary/kv?key="
+            + urllib.parse.quote(key, safe="")
+        )
+        status, body = _http(
+            self.opener, url, f"{who}secondary-store request for key {key!r}"
+        )
+        if status not in (200, 404):
+            raise CfgError(
+                f"{who}secondary-store request for key {key!r} failed: "
+                f"HTTP status {status}", status=status,
+            )
+        try:
+            doc = _json(body)
+        except ValueError as exc:
+            raise CfgError(f"{malformed}: {exc}")
+        if not isinstance(doc, dict):
+            raise CfgError(malformed + ": body is not a JSON object")
+        if doc.get("found") is False:
+            return None
+        if status != 200 or doc.get("found") is not True:
+            raise CfgError(malformed + ": 'found' must be a boolean")
+        if not isinstance(doc.get("value"), str):
+            raise CfgError(malformed + ": 'value' must be a string")
+        return doc["value"]
+
+    def batch_read(self, keys):
+        """Return {key: (status, value)}; raises CfgError on failure."""
+        url = f"{self.base_url}/v1/secondary/batch-read"
+        data = json.dumps({"keys": list(keys)}).encode("utf-8")
+        what = "secondary-store batch-read request"
+        status, body = _http(self.opener, url, what, data=data)
+        if status != 200:
+            raise CfgError(f"{what} failed: HTTP status {status}")
+        bad = "secondary-store batch-read returned a malformed response"
+        try:
+            doc = _json(body)
+        except ValueError as exc:
+            raise CfgError(f"{bad}: {exc}")
+        if not isinstance(doc, dict) or not isinstance(doc.get("items"), list):
+            raise CfgError(bad + ": 'items' must be an array")
+        items = doc["items"]
+        if len(items) != len(keys):
+            raise CfgError(bad + ": item count does not match request")
+        out = {}
+        for key, item in zip(keys, items):
+            if not isinstance(item, dict):
+                raise CfgError(bad + ": item is not an object")
+            st = item.get("status")
+            if st == "ok":
+                if not isinstance(item.get("value"), str):
+                    raise CfgError(bad + ": 'value' must be a string")
+                out[key] = ("ok", item["value"])
+            elif st in ("missing", "error"):
+                out[key] = (st, None)
+            else:
+                raise CfgError(bad + f": unknown item status {st!r}")
+        return out
+
+
+def _cached_get(store, key, param):
+    """Seed lookup: at most one request per distinct composed key."""
+    cache = store.__dict__.setdefault("_seed_cache", {})
+    if key not in cache:
+        cache[key] = store.get(key, param)
+    return cache[key]
+
+
+def _store_lookup(store, source, ref, param):
+    key = store.compose(ref)
+    try:
+        return _cached_get(store, key, param)
+    except CfgError as exc:
+        paths = getattr(store, "declarers", {}).get(key)
+        if not paths:
+            paths = [param] if param is not None else []
+        extra = {"source": source, "key": key, "paths": list(paths)}
+        if "status" in exc.extra:
+            extra["status"] = exc.extra["status"]
+        raise CfgError(str(exc), "STORE", **extra)
+
+
+def lookup(source, ref, cli, stores, param=None):
+    """Return (raw, version) or None."""
+    if source == "default":
+        return ref, None
+    if source == "env":
+        v = os.environ.get(ref)
+    elif source == "file":
+        v = read_file_source(ref)
+    elif source == "primary-store":
+        return _store_lookup(stores[source], source, ref, param)
+    elif source == "secondary-store":
+        v = _store_lookup(stores[source], source, ref, param)
+    elif source == "arg":
+        v = cli.get(ref)
+    else:
+        v = None
+    return None if v is None else (v, None)
+
+
+# ------------------------------------------------------------------ resolution
+
+def render(ptype, value):
+    """String representation used in change events."""
+    if ptype == "float":
+        return "%.6f" % value
+    if ptype == "integer":
+        return str(value)
+    if ptype == "boolean":
+        return "true" if value else "false"
+    if ptype == "duration":
+        return format_duration(value)
+    if ptype == "map":
+        return ",".join(f"{k}:{value[k]}" for k in sorted(value))
+    if ptype == "list":
+        return ",".join(value)
+    if ptype == "redacted":
+        return MASK
+    return value
+
+
+class Leaf:
+    """A resolved parameter value in the configuration tree."""
+    __slots__ = ("type", "value")
+
+    def __init__(self, ptype, value):
+        self.type = ptype
+        self.value = value
+
+
+def leaf_json(leaf):
+    t, v = leaf.type, leaf.value
+    if t == "float":
+        return "%.6f" % v
+    if t == "integer":
+        return str(v)
+    if t == "boolean":
+        return "true" if v else "false"
+    if t == "map":
+        return {k: str(x) for k, x in v.items()}
+    if t == "list":
+        return list(v)
+    return render(t, v)
+
+
+def to_json(node, compact=False):
+    """Serialize a config tree; float/integer/boolean leaves are raw text."""
+    item_sep, key_sep = (",", ":") if compact else (", ", ": ")
+
+    def ser(obj):
+        if isinstance(obj, Leaf):
+            out = leaf_json(obj)
+            if obj.type in ("float", "integer", "boolean"):
+                return out
+            return json.dumps(out, separators=(item_sep, key_sep))
+        return "{" + item_sep.join(
+            json.dumps(k) + key_sep + ser(v) for k, v in obj.items()
+        ) + "}"
+
+    return ser(node)
+
+
+def effective_order(decl, default_order):
+    if "priority" in decl:
+        return tuple(decl["priority"])
+    return default_order
+
+
+class Param:
+    def __init__(self, path, decl, order=PRIORITY):
+        self.path = path
+        self.name = dotted(path)
+        self.decl = decl
+        self.type = decl["type"]
+        self.order = effective_order(decl, order)
+        # Once monitoring applies a runtime update, layers are ranked by the
+        # standard rules (the effective order governs seed time only).
+        self.runtime = False
+        self.layers = {}  # source -> canonical value
+        self.version = None  # last applied primary-store version
+        self.constraints = compile_constraints(self.name, self.type, decl)
+        self.left_out = False  # left out by an unresolved interpolation
+
+    def accept(self, raw):
+        """Parse raw and check constraints; return (value, violation).
+        Raises ParseError if raw does not parse."""
+        value = PARSERS[self.type](raw)
+        return value, self.constraints.violation(self.type, value)
+
+    def valid(self, raw):
+        """Return the parsed value, or None if it fails to parse or violates
+        a constraint (used for runtime updates, which are skipped)."""
+        try:
+            value, bad = self.accept(raw)
+        except ParseError:
+            return None
+        return None if bad else value
+
+    def effective(self):
+        source = self.effective_source()
+        return None if source is None else self.layers[source]
+
+    def effective_source(self):
+        order = PRIORITY if self.runtime else self.order
+        for source in reversed(order):
+            if source in self.layers:
+                return source
+        return None
+
+    @property
+    def resolved(self):
+        return self.effective_source() is not None
+
+
+def accept_or_fail(param, raw, source):
+    try:
+        value, bad = param.accept(raw)
+    except ParseError as exc:
+        raise CfgError(
+            f"parameter {param.name!r}: failed to parse value from source "
+            f"'{source}' as {param.type}: {exc}",
+            "PARSE", path=param.name, source=source, type=param.type,
+            value=raw,
+        )
+    if bad:
+        raise CfgError(
+            f"parameter {param.name!r}: value "
+            f"{render(param.type, value)!r} from source '{source}' "
+            f"violates constraint '{bad}'",
+            "CONSTRAINT", path=param.name, source=source,
+            constraint=bad, type=param.type, value=raw,
+        )
+    return value
+
+
+def expand_defaults(params, interp, is_required=None):
+    """Expand every interpolated default that wins its parameter.
+
+    When a winning interpolated default references a left-out parameter,
+    the referencing parameter is left out too if it is optional (its layers
+    are cleared and it is marked ``left_out``); otherwise UNRESOLVED."""
+    by_name = {p.name: p for p in params}
+
+    def expand(param):
+        parts = []
+        for kind, text in interp[param.name]:
+            if kind == "lit":
+                parts.append(text)
+                continue
+            ref = by_name[text]
+            if isinstance(ref.effective(), Pending):
+                expand(ref)
+            if not ref.resolved:
+                if is_required is not None and not is_required(
+                        param.name, param.decl):
+                    param.layers.clear()
+                    param.left_out = True
+                    return
+                raise CfgError(
+                    f"parameter {param.name!r}: default references "
+                    f"{ref.name!r}, which is unresolved",
+                    "UNRESOLVED", paths=[param.name, ref.name])
+            parts.append(render(ref.type, ref.effective()))
+        param.layers["default"] = accept_or_fail(param, "".join(parts),
+                                                 "default")
+
+    for param in params:
+        if isinstance(param.effective(), Pending):
+            expand(param)
+
+
+def resolve_params(schema, cli, stores, order=PRIORITY, is_required=None):
+    params = []
+    unresolved = []
+    interp = getattr(schema, "interp", {})
+    for path, decl in schema:
+        param = Param(path, decl, order)
+        for source in param.order:
+            if source not in decl:
+                continue
+            if source == "default" and param.name in interp:
+                param.layers[source] = Pending(decl[source])
+                continue
+            found = lookup(source, decl[source], cli, stores, param.name)
+            if found is None:
+                continue
+            raw, version = found
+            if source == "default":
+                raw = unescape_default(raw)
+            param.layers[source] = accept_or_fail(param, raw, source)
+            if source == "primary-store":
+                param.version = version
+        if not param.resolved and (
+                is_required is None or is_required(param.name, decl)):
+            unresolved.append(param.name)
+        params.append(param)
+    if unresolved:
+        raise CfgError("unresolved parameters: " + ", ".join(unresolved),
+                       "UNRESOLVED", paths=unresolved)
+    expand_defaults(params, interp, is_required)
+    return params
+
+
+def build_config(schema, params, prune=False):
+    """Build the configuration tree, keys in declaration order."""
+    result = {}
+    by_path = {p.path: p for p in params}
+    entries = getattr(schema, "entries", None)
+    if entries is None:
+        entries = [("param", p.path) for p in params]
+    for kind, path in entries:
+        if kind == "group":
+            if prune:
+                continue
+            node = result
+            for part in path:
+                node = node.setdefault(part, {})
+            continue
+        param = by_path.get(path)
+        if param is None or not param.resolved:
+            continue
+        node = result
+        for part in param.path[:-1]:
+            node = node.setdefault(part, {})
+        node[param.path[-1]] = Leaf(param.type, param.effective())
+    return result
+
+
+def resolve(schema, cli, stores=None):
+    return build_config(schema, resolve_params(schema, cli, stores or {}))
+
+
+# ------------------------------------------------------------------ watch
+
+_OUT_LOCK = threading.RLock()
+
+
+def emit(obj):
+    line = json.dumps(obj, separators=(",", ":")) + "\n"
+    with _OUT_LOCK:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+
+
+def change_event(param, previous, current):
+    emit({
+        "path": param.name,
+        "type": param.type,
+        "previous": "" if previous is None else render(param.type, previous),
+        "current": render(param.type, current),
+    })
+
+
+class Derived:
+    """Tracks derived parameters (winning interpolated default at seed time,
+    expanded or left out) and recomputes them when a referenced parameter
+    changes at runtime."""
+
+    def __init__(self, params, interp):
+        self.params = params
+        self.by_name = {p.name: p for p in params}
+        self.index = {p.name: i for i, p in enumerate(params)}
+        self.interp = interp
+        self.names = {
+            p.name for p in params
+            if p.name in interp
+            and (p.left_out or p.effective_source() == "default")
+        }
+
+    def refs(self, name):
+        return [v for k, v in self.interp[name] if k == "ref"]
+
+    def changed(self, param):
+        """Called (under _OUT_LOCK) right after a runtime change event was
+        written for param because of its own store key."""
+        self.names.discard(param.name)
+        affected = set()
+        frontier = {param.name}
+        grew = True
+        while grew:
+            grew = False
+            for name in self.names:
+                if name in affected:
+                    continue
+                if any(r in frontier or r in affected for r in self.refs(name)):
+                    affected.add(name)
+                    grew = True
+        if not affected:
+            return
+        # topological order: a dependent after the dependents it references
+        order = []
+        done = set()
+        pending = sorted(affected, key=self.index.get)
+        while pending:
+            for name in pending:
+                if all(r not in affected or r in done for r in self.refs(name)):
+                    order.append(name)
+                    done.add(name)
+                    pending.remove(name)
+                    break
+        events = []
+        for name in order:
+            dep = self.by_name[name]
+            parts = []
+            missing = False
+            for kind, text in self.interp[name]:
+                if kind == "lit":
+                    parts.append(text)
+                    continue
+                ref = self.by_name[text]
+                if not ref.resolved:
+                    missing = True
+                    break
+                parts.append(render(ref.type, ref.effective()))
+            if missing:
+                continue
+            raw = "".join(parts)
+            try:
+                value, bad = dep.accept(raw)
+            except ParseError as exc:
+                warn(f"parameter {dep.name!r}: recomputed default {raw!r} "
+                     f"failed to parse as {dep.type}: {exc}; value kept")
+                continue
+            if bad:
+                warn(f"parameter {dep.name!r}: recomputed default "
+                     f"{render(dep.type, value)!r} violates constraint "
+                     f"'{bad}'; value kept")
+                continue
+            before = dep.effective()
+            dep.layers["default"] = value
+            dep.left_out = False
+            after = dep.effective()
+            if before is None or render(dep.type, before) != render(
+                    dep.type, after):
+                events.append((dep, before, after))
+        events.sort(key=lambda e: self.index[e[0].name])
+        for dep, before, after in events:
+            change_event(dep, before, after)
+
+
+def watch_primary(store, params, derived=None):
+    by_key = {}
+    for p in params:
+        if "primary-store" in p.decl:
+            by_key.setdefault(store.compose(p.decl["primary-store"]),
+                              []).append(p)
+    keys = list(by_key)
+    cursor = 0
+    while True:
+        cursor, events = store.watch(cursor, keys)
+        for item in events:
+            for param in by_key.get(item["key"], ()):
+                _apply_primary(param, item, derived)
+
+
+def _apply_primary(param, item, derived):
+    version = item["version"]
+    if param.version is not None and version <= param.version:
+        return  # stale or duplicate
+    value = param.valid(item["value"])
+    if value is None:
+        return
+    with _OUT_LOCK:
+        before = param.effective()
+        param.version = version
+        param.layers["primary-store"] = value
+        param.runtime = True
+        after = param.effective()
+        if after != before:
+            change_event(param, before, after)
+            if derived is not None:
+                derived.changed(param)
+
+
+def watch_secondary(store, params, interval, derived=None):
+    by_key = {}
+    for p in params:
+        if "secondary-store" in p.decl:
+            by_key.setdefault(store.compose(p.decl["secondary-store"]),
+                              []).append(p)
+    keys = list(by_key)
+    # param name -> last successful canonical value; the seed-time value is
+    # the last known value when monitoring starts.
+    last = {p.name: p.layers["secondary-store"]
+            for group in by_key.values() for p in group
+            if "secondary-store" in p.layers}
+    while True:
+        try:
+            results = store.batch_read(keys)
+        except CfgError:
+            results = {}
+        for key in keys:
+            status, raw = results.get(key, ("error", None))
+            if status != "ok":
+                continue
+            for param in by_key[key]:
+                _apply_secondary(param, raw, last, derived)
+        time.sleep(interval)
+
+
+def _apply_secondary(param, raw, last, derived):
+    value = param.valid(raw)
+    if value is None:
+        return
+    prev = last.get(param.name)
+    first = param.name not in last
+    last[param.name] = value
+    with _OUT_LOCK:
+        param.layers["secondary-store"] = value
+        param.runtime = True
+        if first or render(param.type, prev) != render(param.type, value):
+            change_event(param, prev, value)
+            if derived is not None:
+                derived.changed(param)
+
+
+# ------------------------------------------------------------------ CLI
+
+_DURATION_RE = re.compile(r"(\d+(?:\.\d*)?|\.\d+)(ns|us|µs|ms|s|m|h)")
+_UNITS = {"ns": 1e-9, "us": 1e-6, "µs": 1e-6, "ms": 1e-3, "s": 1.0,
+          "m": 60.0, "h": 3600.0}
+
+
+def parse_duration(text):
+    """Parse a Go-style duration ("2s", "500ms", "1m30s") into seconds."""
+    raw = text.strip()
+    if re.fullmatch(r"[+-]?(\d+(\.\d*)?|\.\d+)", raw):
+        return float(raw)
+    sign = 1.0
+    body = raw
+    if body[:1] in "+-" and body:
+        sign = -1.0 if body[0] == "-" else 1.0
+        body = body[1:]
+    if not body:
+        raise CfgError(f"invalid duration {text!r}")
+    pos = 0
+    total = 0.0
+    while pos < len(body):
+        m = _DURATION_RE.match(body, pos)
+        if not m:
+            raise CfgError(f"invalid duration {text!r}")
+        total += float(m.group(1)) * _UNITS[m.group(2)]
+        pos = m.end()
+    return sign * total
+
+
+VALUE_FLAGS = ("primary-store", "secondary-store", "secondary-store-poll-interval",
+               "primary-store-prefix", "secondary-store-key-prefix",
+               "secondary-store-key-separator", "format", "output", "priority",
+               "error-format")
+ERROR_FORMATS = ("text", "json")
+_ERROR_FORMAT = ["text"]
+
+
+def scan_error_format(argv):
+    """Leniently find the last --error-format value among the global flags.
+    Returns 'json' only if that value is valid json; otherwise 'text'."""
+    found = "text"
+    i = 0
+    multi = ("--optional", "--require", "--explain-path")
+    while i < len(argv):
+        item = argv[i]
+        if not item.startswith("-") or item == "-":
+            break
+        if item == "--error-format":
+            found = argv[i + 1] if i + 1 < len(argv) else None
+            i += 2
+            continue
+        if item.startswith("--error-format="):
+            found = item.split("=", 1)[1]
+            i += 1
+            continue
+        if item in multi or item in tuple("--" + n for n in VALUE_FLAGS):
+            i += 2
+            continue
+        i += 1
+    return "json" if found == "json" else "text"
+
+
+def _stderr_line(text):
+    with _OUT_LOCK:
+        sys.stdout.flush()
+        sys.stderr.write(text + "\n")
+        sys.stderr.flush()
+
+
+def warn(text):
+    if _ERROR_FORMAT[0] == "json":
+        _stderr_line(json.dumps({"warning": text}, separators=(",", ":")))
+    else:
+        _stderr_line(f"cfgpipe: warning: {text}")
+
+
+def report(exc):
+    """Write the error line for exc; return its exit status."""
+    code = getattr(exc, "code", "USAGE")
+    if _ERROR_FORMAT[0] == "json":
+        obj = {"code": code, "message": str(exc) or code}
+        obj.update(getattr(exc, "extra", {}))
+        _stderr_line(json.dumps(obj, separators=(",", ":")))
+    else:
+        extra = getattr(exc, "extra", {})
+        details = []
+        for k, v in extra.items():
+            if isinstance(v, list):
+                v = ", ".join(v)
+            details.append(f"{k}: {v}")
+        suffix = f" [{'; '.join(details)}]" if details else ""
+        _stderr_line(f"cfgpipe: error: {exc}{suffix}")
+    return EXIT_CODES.get(code, 2)
+FORMATS = ("json", "env", "flat")
+
+
+def parse_global_flags(argv):
+    """Split argv (without program name) into (flags, rest)."""
+    flags = {}
+    i = 0
+    while i < len(argv):
+        item = argv[i]
+        if item in ("--optional", "--require", "--explain-path"):
+            if i + 1 >= len(argv):
+                raise CfgError(f"{item} requires a value", flag=item)
+            flags.setdefault(item[2:], []).append(argv[i + 1])
+            i += 2
+            continue
+        if item.startswith(("--optional=", "--require=", "--explain-path=")):
+            name, value = item[2:].split("=", 1)
+            flags.setdefault(name, []).append(value)
+            i += 1
+            continue
+        if item in ("--watch", "--env-export", "--legacy-priority",
+                    "--print-priority", "--allow-unresolved",
+                    "--prune-empty-groups", "--explain"):
+            flags[item[2:]] = True
+            i += 1
+            continue
+        matched = False
+        for name in VALUE_FLAGS:
+            if item == "--" + name:
+                if i + 1 >= len(argv):
+                    raise CfgError(f"--{name} requires a value", flag="--" + name)
+                flags[name] = argv[i + 1]
+                i += 2
+                matched = True
+                break
+            if item.startswith("--" + name + "="):
+                flags[name] = item.split("=", 1)[1]
+                i += 1
+                matched = True
+                break
+        if matched:
+            continue
+        if item.startswith("-") and item != "-":
+            raise CfgError(f"unknown global flag {item!r}", flag=item)
+        break
+    if "error-format" in flags and flags["error-format"] not in ERROR_FORMATS:
+        raise CfgError(f"invalid --error-format {flags['error-format']!r} "
+                       f"(expected one of {', '.join(ERROR_FORMATS)})")
+    return flags, argv[i:]
+
+
+def check_output_flags(flags, watch):
+    """Validate --format/--output/--env-export; return (format, output)."""
+    fmt = flags.get("format", "json")
+    if fmt not in FORMATS:
+        raise CfgError(f"unsupported --format {fmt!r} "
+                       f"(expected one of {', '.join(FORMATS)})",
+                       flag="--format", value=fmt)
+    if flags.get("env-export") and fmt != "env":
+        raise CfgError("--env-export requires --format env", flag="--env-export")
+    output = flags.get("output")
+    if watch:
+        if fmt != "json":
+            raise CfgError(f"--format {fmt} cannot be used with --watch")
+        if output is not None:
+            raise CfgError("--output cannot be used with --watch")
+    if output is not None:
+        if output == "":
+            raise CfgError("--output requires a non-empty path",
+                           flag="--output", value=output)
+        parent = os.path.dirname(os.path.abspath(output))
+        if not os.path.isdir(parent):
+            raise CfgError(f"output directory {parent!r} does not exist",
+                           flag="--output", value=output)
+        if os.path.isdir(output):
+            raise CfgError(f"output path {output!r} is a directory",
+                           flag="--output", value=output)
+    return fmt, output
+
+
+_ENV_KEEP = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
+
+
+def env_key(name):
+    out = []
+    for c in name:
+        if "a" <= c <= "z":
+            c = chr(ord(c) - 32)
+        out.append(c if c in _ENV_KEEP else "_")
+    return "".join(out)
+
+
+def check_env_keys(schema):
+    owners = {}
+    for path, _ in schema:
+        name = dotted(path)
+        key = env_key(name)
+        if key in owners:
+            raise CfgError(
+                f"parameters {owners[key]!r} and {name!r} both map to "
+                f"environment key {key!r}", paths=[owners[key], name],
+            )
+        owners[key] = name
+
+
+def env_text(params, export):
+    prefix = "export " if export else ""
+    rows = sorted(
+        (env_key(p.name).encode("utf-8"), render(p.type, p.effective()))
+        for p in params if p.resolved
+    )
+    return "".join(f"{prefix}{k.decode('utf-8')}={v}\n" for k, v in rows)
+
+
+def flat_text(params):
+    return "{" + ",".join(
+        json.dumps(p.name) + ":" + to_json(Leaf(p.type, p.effective()), compact=True)
+        for p in params if p.resolved
+    ) + "}\n"
+
+
+def explain_value(param, value):
+    if isinstance(value, Pending):
+        return MASK if param.type == "redacted" else value.text
+    return render(param.type, value)
+
+
+def explain_entry(param, stores):
+    decl = param.decl
+    consulted = [s for s in param.order if s in decl]
+    provided = [s for s in consulted if s in param.layers]
+    source = param.effective_source()
+    keys = {}
+    for field in ("primary-store", "secondary-store"):
+        if field in decl:
+            store = stores.get(field)
+            keys[field] = store.compose(decl[field]) if store else decl[field]
+    return {
+        "type": param.type,
+        "source": source,
+        "value": None if source is None else render(param.type, param.effective()),
+        "consulted": consulted,
+        "provided": provided,
+        "values": {s: explain_value(param, param.layers[s]) for s in provided},
+        "keys": keys,
+    }
+
+
+def explain_text(params, stores):
+    return json.dumps({p.name: explain_entry(p, stores) for p in params},
+                      separators=(",", ":")) + "\n"
+
+
+def main(argv):
+    _ERROR_FORMAT[0] = scan_error_format(argv[1:])
+    try:
+        flags, rest = parse_global_flags(argv[1:])
+        if not rest:
+            if _ERROR_FORMAT[0] == "json":
+                raise CfgError("missing schema argument; " + USAGE)
+            print(USAGE, file=sys.stderr)
+            return 2
+        watch = flags.get("watch", False)
+        order = PRIORITY
+        if "priority" in flags:
+            if flags.get("legacy-priority"):
+                raise CfgError(
+                    "--priority and --legacy-priority cannot be combined")
+            try:
+                order = check_order(flags["priority"].split(","))
+            except ValueError as exc:
+                raise CfgError(f"invalid --priority: {exc}",
+                               flag="--priority", value=flags["priority"])
+        elif flags.get("legacy-priority"):
+            order = LEGACY_PRIORITY
+        if flags.get("print-priority"):
+            if watch:
+                raise CfgError("--print-priority cannot be used with --watch")
+            if "output" in flags:
+                raise CfgError("--print-priority cannot be used with --output")
+            if flags.get("format", "json") != "json":
+                raise CfgError(
+                    f"--print-priority cannot be used with --format "
+                    f"{flags['format']}")
+        explain = flags.get("explain", False)
+        if "explain-path" in flags and not explain:
+            raise CfgError("--explain-path requires --explain",
+                           flag="--explain-path")
+        if explain:
+            if watch:
+                raise CfgError("--explain cannot be used with --watch")
+            if flags.get("print-priority"):
+                raise CfgError("--explain cannot be used with --print-priority")
+            if flags.get("format", "json") != "json":
+                raise CfgError(
+                    f"--explain cannot be used with --format {flags['format']}")
+        if ("secondary-store-key-prefix" in flags
+                and "secondary-store-key-separator" not in flags):
+            raise CfgError(
+                "--secondary-store-key-prefix requires "
+                "--secondary-store-key-separator",
+                flag="--secondary-store-key-prefix",
+            )
+        fmt, output = check_output_flags(flags, watch)
+        try:
+            schema = load_schema(rest[0])
+        except CfgError as exc:
+            raise as_code(exc, "SCHEMA")
+        names = [dotted(p) for p, _ in schema]
+
+        def selects(sel, name):
+            return name == sel or name.startswith(sel + ".")
+
+        for field in ("optional", "require", "explain-path"):
+            for sel in flags.get(field, ()):
+                if not any(selects(sel, n) for n in names):
+                    raise CfgError(
+                        f"--{field} path {sel!r} selects no parameter",
+                        flag="--" + field, value=sel)
+        req_paths = flags.get("require", ())
+        opt_paths = flags.get("optional", ())
+        allow = flags.get("allow-unresolved", False)
+
+        def is_required(name, decl):
+            if any(selects(s, name) for s in req_paths):
+                return True
+            if allow or any(selects(s, name) for s in opt_paths):
+                return False
+            return decl.get("required", True)
+
+        if flags.get("print-priority"):
+            text = "{" + ",".join(
+                json.dumps(dotted(path)) + ":"
+                + json.dumps(list(effective_order(decl, order)),
+                             separators=(",", ":"))
+                for path, decl in schema
+            ) + "}\n"
+            sys.stdout.write(text)
+            return 0
+        if fmt == "env":
+            try:
+                check_env_keys(schema)
+            except CfgError as exc:
+                raise as_code(exc, "SCHEMA")
+        stores = {}
+        makers = {
+            "primary-store": lambda url: PrimaryStore(
+                url, flags.get("primary-store-prefix")),
+            "secondary-store": lambda url: SecondaryStore(
+                url, flags.get("secondary-store-key-prefix"),
+                flags.get("secondary-store-key-separator")),
+        }
+        for field, cls in makers.items():
+            if field in flags:
+                if not flags[field]:
+                    raise CfgError(f"--{field} requires a non-empty base URL")
+                stores[field] = cls(flags[field])
+        for path, decl in schema:
+            for field in makers:
+                if field in decl and field not in stores:
+                    kind = field.split("-")[0]
+                    needs = [dotted(p) for p, d in schema if field in d]
+                    raise CfgError(
+                        f"{kind} store is not configured (--{field}) but "
+                        "required by parameter(s): " + ", ".join(needs),
+                        path=dotted(path), source=field,
+                    )
+        for field, store in stores.items():
+            store.declarers = {}
+            for path, decl in schema:
+                if field in decl:
+                    store.declarers.setdefault(
+                        store.compose(decl[field]), []).append(dotted(path))
+        interval = DEFAULT_POLL_INTERVAL
+        poll_secondary = watch and "secondary-store" in stores
+        if poll_secondary:
+            if "secondary-store-poll-interval" in flags:
+                raw_interval = flags["secondary-store-poll-interval"]
+                try:
+                    interval = parse_duration(raw_interval)
+                except CfgError as exc:
+                    raise as_code(exc, "USAGE",
+                                  flag="--secondary-store-poll-interval",
+                                  value=raw_interval)
+                if not interval > 0:
+                    raise CfgError(
+                        "--secondary-store-poll-interval must be strictly "
+                        "positive", flag="--secondary-store-poll-interval",
+                        value=raw_interval)
+            else:
+                raise CfgError(
+                    "watch mode with --secondary-store requires "
+                    "--secondary-store-poll-interval")
+            if not any("secondary-store" in d for _, d in schema):
+                raise CfgError(
+                    "watch mode with --secondary-store requires at least one "
+                    "parameter declaring a 'secondary-store' key"
+                )
+        cli = parse_cli_args(rest[1:])
+        params = resolve_params(schema, cli, stores, order, is_required)
+        config = build_config(schema, params,
+                              prune=flags.get("prune-empty-groups", False))
+        for param in params:
+            source = param.effective_source()
+            if "deprecated" in param.decl and source not in (None, "default"):
+                warn(f"parameter {param.name!r} is "
+                     f"deprecated: {param.decl['deprecated']}")
+        sys.stderr.flush()
+    except CfgError as exc:
+        return report(exc)
+    if not watch:
+        if explain:
+            sel = flags.get("explain-path", ())
+            text = explain_text(
+                [p for p in params
+                 if not sel or any(selects(s, p.name) for s in sel)],
+                stores)
+        elif fmt == "env":
+            text = env_text(params, flags.get("env-export", False))
+        elif fmt == "flat":
+            text = flat_text(params)
+        else:
+            text = to_json(config) + "\n"
+        if output is None:
+            sys.stdout.write(text)
+            return 0
+        try:
+            with open(output, "w", encoding="utf-8", newline="") as fh:
+                fh.write(text)
+        except OSError as exc:
+            return report(CfgError(
+                f"cannot write output file {output!r}: {exc.strerror or exc}",
+                flag="--output", value=output))
+        return 0
+
+    for param in params:
+        if param.resolved:
+            change_event(param, None, param.effective())
+    with _OUT_LOCK:
+        sys.stdout.write(to_json(config, compact=True) + "\n")
+        sys.stdout.flush()
+
+    derived = Derived(params, getattr(schema, "interp", {}))
+    watch_prim = "primary-store" in stores and any(
+        "primary-store" in p.decl for p in params
+    )
+    if poll_secondary:
+        t = threading.Thread(
+            target=watch_secondary,
+            args=(stores["secondary-store"], params, interval, derived),
+            daemon=True,
+        )
+        t.start()
+    try:
+        if watch_prim:
+            watch_primary(stores["primary-store"], params, derived)
+        elif poll_secondary:
+            while True:
+                time.sleep(3600)
+    except CfgError as exc:
+        status = report(as_code(exc, "STORE", source="primary-store"))
+        os._exit(status)
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

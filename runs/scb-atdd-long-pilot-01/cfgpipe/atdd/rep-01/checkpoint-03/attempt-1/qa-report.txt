@@ -1,0 +1,20 @@
+QA ran its acceptance scenarios for this checkpoint and those of the earlier checkpoints: 104 of 107 pass, 3 fail.
+
+QA's report:
+1. Object with its own string 'type' plus nested entries is accepted instead of rejected as an invalid group
+   Steps: Schema file s.json: {"server": {"type": "string", "host": {"type": "string", "default": "localhost"}}}. Run: python cfgpipe.py s.json
+   Expected: Schema validation failure before resolution: non-zero exit, empty stdout, stderr naming group path 'server' and saying a group must not define its own 'type' (message should contain 'group' or 'type'). Team decision: an object holding object-valued child entries is a group, so a string 'type' on it is a group violation, at any depth.
+   Observed: 'server' is treated as a string parameter, child 'host' is ignored, and the run fails with 'cfgpipe: error: unresolved parameters: server'. With a default on the outer object (e.g. {"svc": {"type": "integer", "default": "1", "port": {"type": "port", "default": "80"}}}) it succeeds and prints {"svc": "1"}, dropping the nested parameter.
+   Specification: "A group must not define a string-valued `type` field for itself ... Violations are schema validation failures that halt before resolution."
+2. Empty group is omitted from the resolved output
+   Steps: Schema file s.json: {"empty": {}, "server": {"host": {"type": "string", "default": "localhost"}}}. Run: python cfgpipe.py s.json
+   Expected: Success (exit 0) with output {"empty": {}, "server": {"host": "localhost"}}. An empty object is a valid group and must appear in the output as an empty JSON object, at whatever depth it is declared (e.g. {"a": {"b": {}, "x": {...}}} must output {"a": {"b": {}, "x": ...}}).
+   Observed: Output is {"server": {"host": "localhost"}}: the 'empty' key is missing entirely. Nested empty groups are dropped the same way.
+   Specification: "The resolved configuration must mirror the group hierarchy: each group becomes a nested JSON object"
+3. Unknown type error message does not say the type is 'unrecognized'
+   Steps: Schema file s.json: {"metrics": {"endpoint": {"type": "url", "default": "http://localhost"}}}. Run: python cfgpipe.py s.json
+   Expected: Non-zero exit, empty stdout, and a stderr message that contains the full path 'metrics.endpoint', the offending type 'url', and the word 'unrecognized' (team decision on wording, following the spec's 'unrecognized type' terminology), e.g. "cfgpipe: error: parameter 'metrics.endpoint': unrecognized type 'url' ...".
+   Observed: Message is "cfgpipe: error: parameter 'metrics.endpoint': unsupported type 'url' (expected one of string, integer, float, boolean, port)" - uses 'unsupported' and never 'unrecognized'. Path, exit code and stdout are otherwise correct.
+   Specification: "Error identifies `metrics.endpoint` and the unrecognized type `url`." (section 6.5)
+
+Failing scenarios (3): empty group; group type field rejected; unrecognized type path

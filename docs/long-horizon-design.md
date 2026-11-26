@@ -139,6 +139,15 @@ Probably more than one account's usage limit: the `repin` procedure exists.
   - code size;
   - QA cost.
 
+Implemented in `src/scb_atdd/longhorizon.py` and written by `scb-atdd report` (section "Long-horizon outcomes",
+`stats.json` → `long_horizon`, `tickets.csv`) whenever the records carry ticket types. Definitions fixed there:
+
+- a ticket is *matched* when both arms have a known cost; each arm's cost is its mean over repetitions;
+- the last third of a problem with n tickets starts at ticket ⌊2n/3⌋ + 1 (17 for 24 or 25 tickets);
+- "B's IMPLEMENT phase" is measured as B's developer cost minus the cost of its TEST phase call;
+- slopes are reported as a relative change per ticket; with a single problem (pilot) no problem-bootstrap
+  interval exists, and a ticket-bootstrap interval is given as descriptive only.
+
 **Decision rule, written before the data:**
 
 | outcome | interpretation |

@@ -217,3 +217,28 @@ def test_metrics_ignore_virtualenvs_of_any_name(tmp_path, fake_scb):
     (snap / "main.py").write_text("x = 1\n")
     q = M.compute_quality(snap, tmp_path / "q.json", command=fake_scb)
     assert q["metrics"]["files_scanned"] == 1 and q["metrics"]["total_loc"] == 1
+
+
+def test_report_adds_long_horizon_outcomes_for_typed_tickets(study, fake_scb):
+    study.cfg.design.arms = ["baseline", "atdd"]
+    make_runner(study, FakeAgent(), FakeEvaluator()).run()
+    make_atdd(study, AtddAgent()).run()
+    out = R.write_report(study.cfg, with_quality=False, n_boot=200)
+    assert "long_horizon" not in json.loads((out / "stats.json").read_text())["stats"]  # upstream problems: no tickets
+    assert not (out / "tickets.csv").exists()
+    for rec in R.study_dir(study.cfg).glob("*/*/rep-*/checkpoint-*/checkpoint-record.json"):
+        row = json.loads(rec.read_text())
+        k = row["checkpoint_index"]
+        row["ticket_type"], row["ticket_id"] = ("CR" if k == 2 else "F"), f"R{k}"
+        row["estimated_api_equivalent_usd"] = 1.0 if row["arm"] == "baseline" else 4.0 / k
+        if row["arm"] == "atdd":
+            row["test_phase_estimated_api_equivalent_usd"] = 1.0 / k
+        rec.write_text(json.dumps(row))
+    out = R.write_report(study.cfg, with_quality=False, n_boot=200)
+    lh = json.loads((out / "stats.json").read_text())["stats"]["long_horizon"]
+    assert lh["tickets_matched"] == 3 and lh["h1_ratio_change_per_ticket"]["estimate"] < 0
+    assert lh["h1_ratio_change_per_ticket"]["ci95_problem_bootstrap"] is None  # one problem
+    assert lh["decision"].startswith("not decidable")
+    header = (out / "tickets.csv").read_text().splitlines()[0]
+    assert "reference_churn" in header and "ratio_outside_test" in header
+    assert "## Long-horizon outcomes" in (out / "report.md").read_text()

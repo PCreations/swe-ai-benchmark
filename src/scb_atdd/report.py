@@ -12,6 +12,7 @@ import io
 import json
 from pathlib import Path
 
+from scb_atdd import longhorizon as L
 from scb_atdd import statistics as S
 from scb_atdd.config import StudyConfig
 from scb_atdd.metrics import QUALITY_FIELDS, compute_quality
@@ -216,6 +217,8 @@ def render_markdown(cfg: StudyConfig, rows, trajs, stats, manifest: dict) -> str
         f"| problem | Δ `{p['metric']}` |", "|---|---|",
     ]
     lines += [f"| {k} | {_fmt(v, pct=rate)} |" for k, v in p["per_problem_delta"].items()]
+    if stats.get("long_horizon"):
+        lines += ["", *_long_horizon_lines(stats["long_horizon"])]
     lines += ["", "## Trajectories", "",
               "| problem | arm | rep | strict ITT | all strict | earlier-test failures | breakages | "
               "est. API-equiv. USD | turns | mean erosion | mean verbosity | RED valid | GREEN | violations | weakened |",
@@ -259,6 +262,52 @@ def render_markdown(cfg: StudyConfig, rows, trajs, stats, manifest: dict) -> str
     return "\n".join(lines)
 
 
+def long_horizon_tickets(cfg: StudyConfig, rows: list[dict], planned: dict) -> list[dict]:
+    """Matched tickets with their reference size; empty for a study on the upstream problems."""
+    if not any(r.get("ticket_type") for r in rows):
+        return []
+    from scb_atdd.study import load_problems
+    problems = load_problems(cfg)
+    sizes = {(name, i): n for name, pb in problems.items()
+             for i, n in L.reference_churn(pb.path, pb.checkpoints).items()}
+    n_planned: dict[str, int] = {}
+    for (problem, _arm, _rep), n in planned.items():
+        n_planned[problem] = max(n_planned.get(problem, 0), n)
+    return L.matched_tickets(rows, n_planned, sizes)
+
+
+def _long_horizon_lines(lh: dict) -> list[str]:
+    def est(e: dict, pct: bool) -> str:
+        if e["estimate"] is None:
+            return "— | — | —"
+        show = (lambda v: f"{v:+.1%}") if pct else (lambda v: f"{v:.2f}")
+        ci = lambda c: f"[{show(c[0])}, {show(c[1])}]" if c else "—"  # noqa: E731
+        return f"{show(e['estimate'])} | {ci(e['ci95_problem_bootstrap'])} | {ci(e['ci95_ticket_bootstrap'])}"
+
+    lines = ["## Long-horizon outcomes (matched tickets, developer cost, QA engineer excluded)", "",
+             f"- Tickets with a cost in both arms: {lh['tickets_matched']} of {lh['tickets_seen']} "
+             f"({lh['tickets_without_cost_in_an_arm']} left out: cost unknown in an arm).",
+             f"- **Decision rule: {lh['decision']}.**",
+             "- The problem-bootstrap interval is the preregistered one (needs at least two problems). The "
+             "ticket-bootstrap interval treats the tickets of a problem as independent: descriptive only.",
+             "- Crossover (ticket where the fitted B/A line reaches 1, extrapolated): "
+             + (f"{lh['crossover_ticket_extrapolated']:.0f}" if lh["crossover_ticket_extrapolated"] is not None
+                else "none (the ratio does not fall)") + ".", "",
+             "| outcome | tickets | estimate | 95 % CI (problems) | 95 % CI (tickets, descriptive) |",
+             "|---|---|---|---|---|"]
+    rows = [("H1 (primary): change of the B/A cost ratio per ticket", lh["h1_ratio_change_per_ticket"], True),
+            ("H2: B/A cost ratio over the last third of the tickets", lh["h2_late_ratio"], False),
+            ("H3: change per ticket of (B outside its TEST phase) / A", lh["h3_outside_test_ratio_change_per_ticket"],
+             True),
+            ("H3 on change requests only", lh["h3_change_requests_only"], True),
+            ("B/A cost ratio, all tickets", lh["overall_ratio"], False),
+            *[(f"B/A cost ratio, tickets of type {ty}", e, False) for ty, e in lh["ratio_by_ticket_type"].items()],
+            *[(f"change per ticket of cost per changed reference line, arm {arm}", e, True)
+              for arm, e in lh["normalized_cost_change_per_ticket"].items()]]
+    lines += [f"| {name} | {e['tickets']} | {est(e, pct)} |" for name, e, pct in rows]
+    return [*lines, ""]
+
+
 def write_report(cfg: StudyConfig, *, with_quality: bool = True, n_boot: int = 10000) -> Path:
     if with_quality:
         quality_pass(cfg)
@@ -267,6 +316,10 @@ def write_report(cfg: StudyConfig, *, with_quality: bool = True, n_boot: int = 1
     stats = S.analyze(trajs, primary=cfg.design.primary_outcome, n_boot=n_boot, seed=cfg.design.run_order_seed)
     out = study_dir(cfg) / "report"
     out.mkdir(parents=True, exist_ok=True)
+    tickets = long_horizon_tickets(cfg, rows, planned)
+    if tickets:  # extended problems only: the long-horizon outcomes of docs/long-horizon-design.md
+        stats["long_horizon"] = L.analyze(tickets, n_boot=n_boot, seed=cfg.design.run_order_seed)
+        atomic_write_text(out / "tickets.csv", _csv(tickets))
     manifest_path = study_dir(cfg) / "study-manifest.json"
     manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
     atomic_write_text(out / "results.jsonl", "".join(json.dumps(r, sort_keys=True) + "\n" for r in rows))

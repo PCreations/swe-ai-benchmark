@@ -49,7 +49,7 @@ Then pin the CLI version and model in `configs/pilot.yaml` (`claude.cli_version`
 | `uv run scb-atdd eval` | No. Official evaluation of submitted-but-unevaluated snapshots. |
 | `uv run scb-atdd report` | No. Production-only scb-check, problem-paired statistics, `report.md`/CSV/SVG in `runs/<study>/report/`. |
 | `uv run scb-atdd tokens` | No. Where tokens, cost and time go, per activity (Read, Write, Edit, thinking, Bash split into test/run/edit/explore/install...), per phase and per checkpoint: `token_breakdown.csv`, `token_summary.json`, `tokens.md` in `runs/<study>/report/` (also produced by `report`). Per-call totals are exact; the split is an estimate. |
-| `uv run pytest` | No. 367 model-free tests (fake `claude`; integration tests use the **real** official evaluator). |
+| `uv run pytest` | No. 378 model-free tests (fake `claude`; integration tests use the **real** official evaluator). |
 
 The probes run only if every offline check passes. They use a separate ledger (`runs/_probes/ledger.json`, max 5 per day).
 
@@ -73,6 +73,7 @@ src/scb_atdd/auth.py          subscription-only guard (env allowlist, settings s
 src/scb_atdd/claude_print.py  ClaudePrintSubscriptionAgent: claude -p wrapper
 src/scb_atdd/sandbox.py       per-call permissions + OS sandbox settings, isolation checks
 src/scb_atdd/telemetry.py     redaction, usage ledger / harness caps
+src/scb_atdd/longhorizon.py   long-horizon outcomes: matched tickets, B/A cost ratio slope with problem fixed effects, decision rule
 src/scb_atdd/upstream.py      pinned clones, problem metadata, hidden-file enumeration
 src/scb_atdd/doctor.py        preflight checks and opt-in probes
 src/scb_atdd/workspace.py     upstream-faithful snapshots, assets, restore

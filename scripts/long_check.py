@@ -17,7 +17,6 @@ Exit code 0 when all checks pass. Prints one JSON summary line last (`--json` pr
 from __future__ import annotations
 
 import argparse
-import difflib
 import json
 import re
 import shutil
@@ -27,28 +26,7 @@ import tempfile
 from pathlib import Path
 
 
-def code_lines(text: str) -> list[str]:
-    return [line for line in text.splitlines() if line.strip() and not line.strip().startswith("#")]
-
-
-def solution_files(sol: Path) -> dict[str, list[str]]:
-    out = {}
-    for f in sorted(sol.rglob("*")) if sol.is_dir() else []:
-        if f.is_file() and "__pycache__" not in f.parts:
-            try:
-                out[f.relative_to(sol).as_posix()] = code_lines(f.read_text())
-            except UnicodeDecodeError:
-                pass
-    return out
-
-
-def churn(prev: Path, cur: Path) -> int:
-    a, b = solution_files(prev), solution_files(cur)
-    total = 0
-    for name in set(a) | set(b):
-        ops = difflib.SequenceMatcher(None, a.get(name, []), b.get(name, []), autojunk=False).get_opcodes()
-        total += sum(max(i2 - i1, j2 - j1) for tag, i1, i2, j1, j2 in ops if tag != "equal")
-    return total
+from scb_atdd.longhorizon import churn  # noqa: E402 — the size measure the report uses too
 
 
 _RESULT = re.compile(r"^(\S+::\S.*?) (PASSED|FAILED|ERROR)\b")

@@ -72,5 +72,5 @@ Works as designed: tickets, retired tests, evaluator, budgets, statistics, cost 
 
 Does not support launching the main study as designed: the hypothesis needs arm A to slow down as the code base
 ages, and on this problem it does not within 25 tickets. Five more problems of the same kind and size would most
-likely measure the same flat ratio with a proper interval, for about $1,000 API-equivalent and 100 authoring hours of
-agent work. Limits of this reading: one problem, one repetition per arm, a small single-file CLI.
+likely measure the same flat ratio with a proper interval, for about $1,000 API-equivalent (the pilot's cost × 12)
+plus the authoring of about 95 tickets. Limits of this reading: one problem, one repetition per arm, a small single-file CLI.

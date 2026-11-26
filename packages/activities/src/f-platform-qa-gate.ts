@@ -42,6 +42,14 @@
 //               (`./f-platform-net-gate.ts`), même graine de QA ; le rapport
 //               est `bench.platform-net.qa_report/1` ; la correction reçoit le
 //               prompt NET, les documents NET, `.env` et le hook.
+//   GARDE-FOU   (T96, ADR-028) avec `guardrail`, apres un contrôle ROUGE (une
+//               session suivante serait lancée) : coût cumulé de la période
+//               (toutes ses sessions jouées, appel par appel au tarif de
+//               `NET_PRICE_TARIFFS`, depuis `bench_token_ledger`) strictement
+//               supérieur au plafond -> arrêt `cost` ; sinon corrections jouées
+//               égales à `max_corrections` -> arrêt `corrections`. Aucune
+//               session n'est interrompue ; la boucle rend l'arrêt sans lancer
+//               de correction (la conduite persiste la marque).
 // ─────────────────────────────────────────────────────────────────────────────
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
@@ -66,6 +74,7 @@ import { readFrozenBackgroundFlows, replayBackgroundFlows, type BackgroundDiverg
 import { fPlatformDeliveryPrompt, runFPlatformCorrectionSession } from './run-period-claude-cli.js'
 import type { TrajectoryService } from './candidate-service.js'
 import { controlPlatformNetPeriod, platformNetQaReportText } from './f-platform-net-gate.js'
+import { ledgerPriceOfSessions } from './f-platform-net-report.js'
 
 type Json = Record<string, unknown>
 
@@ -424,15 +433,64 @@ export interface RunFPlatformQaGateInput {
   readonly resume: boolean
   /** T94 -- trajectoire F-PLATFORM-NET : le service provisionné de la trajectoire. */
   readonly net?: { readonly service: TrajectoryService } | undefined
+  /** T96 -- garde-fou du bras pour CETTE période (absent : boucle jusqu'au vert, inchangée). */
+  readonly guardrail?: { readonly capUsd: number; readonly maxCorrections: number } | undefined
+}
+
+/** T96 : l'arrêt du garde-fou d'une période. */
+export interface QaGateGuardrailStop {
+  readonly cap: 'cost' | 'corrections'
+  /** Coût cumulé de la période à l'arrêt, en dollars. */
+  readonly cost_usd: number
+  /** Corrections jouées dans la période. */
+  readonly corrections: number
+}
+
+/** Les tours persistés de la période, et l'arrêt du garde-fou s'il a eu lieu (sinon le dernier tour est vert). */
+export interface QaGateOutcome {
+  readonly turns: QaGateTurn[]
+  readonly stop: QaGateGuardrailStop | null
+}
+
+/**
+ * T96 : la vérification du garde-fou, après un contrôle rouge. Coût cumulé de
+ * la période = Σ des prix de TOUTES ses sessions jouées (grand livre de T90,
+ * chaque appel à son tarif et à son palier) ; une session sans aucun appel au
+ * grand livre ne peut être chiffrée : erreur, jamais un coût nul.
+ */
+export function qaGateGuardrailCheck(
+  db: string,
+  trajectoryKey: string,
+  periodIndex: number,
+  turns: readonly QaGateTurn[],
+  guardrail: { readonly capUsd: number; readonly maxCorrections: number },
+): QaGateGuardrailStop | null {
+  const ids = turns.map((t) => t.session_id)
+  const prices = ledgerPriceOfSessions(db, ids)
+  let cost = 0
+  for (const t of turns) {
+    const p = prices.get(t.session_id)
+    if (p === undefined) {
+      throw new Error(
+        `bench pilot-conduct : garde-fou — ${trajectoryKey} période ${String(periodIndex)} tour ${String(t.turn)} : session ${t.session_id} sans appel au grand livre (bench_token_ledger), coût non chiffrable`,
+      )
+    }
+    cost += p
+  }
+  const corrections = turns.length === 0 ? 0 : (turns[turns.length - 1] as QaGateTurn).turn
+  if (cost > guardrail.capUsd) return { cap: 'cost', cost_usd: cost, corrections }
+  if (corrections >= guardrail.maxCorrections) return { cap: 'corrections', cost_usd: cost, corrections }
+  return null
 }
 
 /**
  * La porte de QA d'une période : persiste la livraison comme tour 0 (si ce
  * n'est déjà fait), puis contrôle, et tant que c'est rouge écrit le rapport,
  * lance une session de correction et persiste son tour. Rend les tours
- * persistés de la période, le dernier étant celui qui a rendu la porte verte.
+ * persistés de la période, le dernier étant celui qui a rendu la porte verte —
+ * ou, avec un garde-fou (T96), l'arrêt atteint, la porte encore rouge.
  */
-export async function runFPlatformQaGate(input: RunFPlatformQaGateInput): Promise<QaGateTurn[]> {
+export async function runFPlatformQaGate(input: RunFPlatformQaGateInput): Promise<QaGateOutcome> {
   const db = input.postgresDatabase
   const n = input.periodIndex
   ensureTurnsTable(db)
@@ -480,7 +538,15 @@ export async function runFPlatformQaGate(input: RunFPlatformQaGateInput): Promis
           }).then((c) => ({ red: c.red, write: (turn: number): void => writeReport(workspaceDir, n, turn, c) }))
     if (control.red.length === 0) {
       removeReport(workspaceDir)
-      return turns
+      return { turns, stop: null }
+    }
+    // T96 : rouge, une session suivante serait lancée -- le garde-fou d'abord.
+    if (input.guardrail !== undefined) {
+      const stop = qaGateGuardrailCheck(db, input.trajectoryKey, n, turns, input.guardrail)
+      if (stop !== null) {
+        removeReport(workspaceDir)
+        return { turns, stop }
+      }
     }
     const turn = last.turn + 1
     if (turn > QA_GATE_WATCH_THRESHOLD) {

@@ -77,17 +77,21 @@ import { controlFPlatformPilotPeriod, fPlatformPilotReport, hasFPlatformPilotPer
 import {
   armOfConfiguration,
   armSessionModel,
+  loadPilotArmGuardrails,
   parsePilotArms,
   parseStartPeriod,
   PILOT_EFFORT_LEVELS,
   verifyPilotArmBases,
   type PilotArm,
+  type PilotArmGuardrailCaps,
 } from './pilot-arms.js'
 import { assertPlatformSourceCalibrated } from './f-platform-calibration.js'
 import { backgroundFrozenRootDir, readFrozenBackgroundFlows, resolveBackgroundBundle, verifyBackgroundBundle } from './f-platform-background.js'
 import { PSQL_MAX_BUFFER } from './psql-buffer.js'
 import { fPlatformXlReport, parseXlCells, type XlCells } from './f-platform-xl-report.js'
-import { lastQaGateTurnCommit, runFPlatformQaGate, type QaGateDelivery } from './f-platform-qa-gate.js'
+import { lastQaGateTurnCommit, runFPlatformQaGate, type QaGateDelivery, type QaGateGuardrailStop } from './f-platform-qa-gate.js'
+import { GUARDRAIL_STOPS_DDL, GUARDRAIL_STOPS_TABLE } from './f-platform-net-report.js'
+import { repetitionOfTrajectory } from './f-platform-pilot-run.js'
 import { fPlatformQaReport } from './f-platform-qa-report.js'
 import { fPlatformXlQaReport } from './f-platform-xl-qa-report.js'
 import {
@@ -188,6 +192,47 @@ interface QaGateContext {
   readonly candidateWorkspaceRoot: string
   /** T94 : service provisionne de chaque trajectoire F-PLATFORM-NET (null hors `net`). */
   readonly netServices: ReadonlyMap<string, TrajectoryService> | null
+  /** T96 : la campagne (marque d'arret) et les garde-fous charges, par bras (vide : aucun). */
+  readonly campaignId: string
+  readonly guardrails: ReadonlyMap<string, PilotArmGuardrailCaps>
+}
+
+/* ═══════════════════════════════ T96 : marques d'arret du garde-fou ═══ */
+
+/** T96 : la trajectoire porte-t-elle une marque d'arret dans cette campagne ? */
+function hasGuardrailStop(db: string, campaignId: string, trajectoryKey: string): boolean {
+  const present = runPsql(db, `SELECT to_regclass(${sqlLit(GUARDRAIL_STOPS_TABLE)}) IS NOT NULL`).trim()
+  if (present !== 't') return false
+  const n = runPsql(
+    db,
+    `SELECT COUNT(*) FROM ${GUARDRAIL_STOPS_TABLE} WHERE campaign_id = ${sqlLit(campaignId)} AND trajectory_key = ${sqlLit(trajectoryKey)}`,
+  ).trim()
+  return Number(n) > 0
+}
+
+/** T96 : persiste la marque d'arret d'une trajectoire (une par trajectoire, idempotent). */
+function persistGuardrailStop(
+  db: string,
+  campaignId: string,
+  plan: ConductTrajectoryPlan,
+  arm: string,
+  periodIndex: number,
+  stop: QaGateGuardrailStop,
+): void {
+  const repetition = repetitionOfTrajectory(plan.trajectory_key)
+  if (repetition === null) throw new Error(`bench pilot-conduct : garde-fou — répétition introuvable pour ${plan.trajectory_key}`)
+  runPsql(db, GUARDRAIL_STOPS_DDL)
+  runPsql(
+    db,
+    `INSERT INTO ${GUARDRAIL_STOPS_TABLE}(campaign_id, trajectory_key, arm, repetition, period_index, cap, cost_usd, corrections)
+       VALUES (${sqlLit(campaignId)}, ${sqlLit(plan.trajectory_key)}, ${sqlLit(arm)}, ${String(repetition)}, ${String(periodIndex)},
+               ${sqlLit(stop.cap)}, ${String(stop.cost_usd)}, ${String(stop.corrections)})
+     ON CONFLICT (campaign_id, trajectory_key) DO NOTHING`,
+  )
+  process.stderr.write(
+    `bench pilot-conduct : garde-fou — ${plan.trajectory_key} (bras ${arm}) arrêtée à la période ${String(periodIndex)}, plafond ${stop.cap} ` +
+      `(coût de la période ${stop.cost_usd.toFixed(6)} $, ${String(stop.corrections)} correction(s)) ; périodes suivantes non jouées\n`,
+  )
 }
 
 /** T94 : le service F-PLATFORM-NET d'une trajectoire, ou undefined hors `net`. */
@@ -732,6 +777,8 @@ async function scorePersistedUnscoredFPlatformSessions(
 ): Promise<void> {
   for (const plan of plans) {
     if (plan.scenario_id !== F_PLATFORM_SCENARIO_ID) continue
+    // T96 : une trajectoire arretee par le garde-fou n'est plus jouee ni notee.
+    if (qaGate !== null && hasGuardrailStop(db, qaGate.campaignId, plan.trajectory_key)) continue
     for (const session of readPersistedClaudeCliSessions(db, plan.trajectory_key)) {
       if (hasFPlatformPilotPeriod(db, plan.trajectory_key, session.period_index)) continue
       assertResumable(plan.trajectory_key, session.period_index, session.workspace_dir, session.commit_sha)
@@ -740,7 +787,8 @@ async function scorePersistedUnscoredFPlatformSessions(
       // premier tour non persiste (tours persistes gardes, espace remis sur le
       // commit du dernier), puis est notee au vert.
       if (qaGate !== null) {
-        await gateAndScoreFPlatformPeriod(db, plan, arm, session.period_index, session, undefined, true, qaGate, startPeriod, background)
+        const stopped = await gateAndScoreFPlatformPeriod(db, plan, arm, session.period_index, session, undefined, true, qaGate, startPeriod, background)
+        if (stopped) break
         continue
       }
       resetWorkspaceToCommit(session.workspace_dir, session.commit_sha)
@@ -791,6 +839,10 @@ function resetFPlatformWorkspaceToLastSession(db: string, trajectoryKey: string,
  * puis sa notation : la boucle de `runFPlatformQaGate` jusqu'au vert, puis la
  * notation de T76 sur le commit du dernier tour, avec l'usage et les sorties de
  * TOUS les tours (cout de la periode = somme de leurs jetons).
+ *
+ * T96 : un bras a garde-fou passe a la porte le plafond de CETTE periode ;
+ * un arret persiste la marque, la periode n'est pas notee, et `true` est rendu
+ * (la trajectoire ne joue plus aucune periode).
  */
 async function gateAndScoreFPlatformPeriod(
   db: string,
@@ -803,13 +855,19 @@ async function gateAndScoreFPlatformPeriod(
   ctx: QaGateContext,
   startPeriod: number,
   background: ConductBackground | null,
-): Promise<void> {
+): Promise<boolean> {
   // T94 : trajectoire F-PLATFORM-NET -- porte et note en boite noire.
   const netService = netServiceOf(ctx, plan.trajectory_key)
   const net = netService === undefined ? {} : { net: { service: netService } }
   // Extension (bras O) : les corrections sous le modele et l'effort du bras.
   const session = armSessionModel(arm, ctx.model, ctx.effort)
-  const turns = await runFPlatformQaGate({
+  // T96 : le garde-fou du bras, plafond de cout de cette periode.
+  const caps = arm === null ? undefined : ctx.guardrails.get(arm.arm)
+  const capUsd = caps?.periods.get(periodIndex)
+  if (caps !== undefined && capUsd === undefined) {
+    throw new Error(`bench pilot-conduct : garde-fou du bras ${JSON.stringify(caps.arm)} sans plafond pour la période ${String(periodIndex)} (${caps.caps_file})`)
+  }
+  const { turns, stop } = await runFPlatformQaGate({
     ...net,
     postgresDatabase: db,
     trajectoryKey: plan.trajectory_key,
@@ -825,7 +883,12 @@ async function gateAndScoreFPlatformPeriod(
     delivery,
     deliveryWallMs,
     resume,
+    ...(caps !== undefined && capUsd !== undefined ? { guardrail: { capUsd, maxCorrections: caps.max_corrections } } : {}),
   })
+  if (stop !== null) {
+    persistGuardrailStop(db, ctx.campaignId, plan, (arm as PilotArm).arm, periodIndex, stop)
+    return true
+  }
   const green = turns[turns.length - 1]
   if (green === undefined) throw new Error(`bench pilot-conduct : porte de QA sans tour pour ${plan.trajectory_key} période ${String(periodIndex)}`)
   const walls = turns.map((t) => t.wall_ms).filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
@@ -846,6 +909,7 @@ async function gateAndScoreFPlatformPeriod(
     base: baseOfArm(arm, startPeriod),
     ...(background !== null ? { backgroundFlowsRoot: background.flowsRoot } : {}),
   })
+  return false
 }
 
 /**
@@ -870,6 +934,7 @@ async function conductPilotClaudeCli(
   xlCells: XlCells | null,
   qaGateOn: boolean,
   netOn = false,
+  guardrails: ReadonlyMap<string, PilotArmGuardrailCaps> = new Map(),
 ): Promise<Readonly<Json>> {
   if (input.live !== true) {
     throw new Error(
@@ -925,7 +990,7 @@ async function conductPilotClaudeCli(
       netServices.set(p.trajectory_key, await provisionTrajectoryService({ trajectoryId: p.trajectory_key, campaign: { database: db, campaignId } }))
     }
   }
-  const qaGate: QaGateContext | null = qaGateOn ? { model: modelName, effort, candidateWorkspaceRoot, netServices } : null
+  const qaGate: QaGateContext | null = qaGateOn ? { model: modelName, effort, candidateWorkspaceRoot, netServices, campaignId, guardrails } : null
   let interrupted = false
   let totalSoFar = plans.reduce((sum, p) => sum + countClaudeCliPeriods(db, p.trajectory_key), 0)
 
@@ -934,6 +999,8 @@ async function conductPilotClaudeCli(
   await scorePersistedUnscoredFPlatformSessions(db, plans, arms, startPeriod, background, qaGate)
 
   outer: for (const plan of plans) {
+    // T96 : une trajectoire arretee par le garde-fou ne joue plus aucune periode.
+    if (qaGate !== null && hasGuardrailStop(db, campaignId, plan.trajectory_key)) continue
     const already = countClaudeCliPeriods(db, plan.trajectory_key)
     // T82 (ADR-024 decision 1) : une trajectoire a les periodes start_period
     // a periods_per_trajectory ; aucune session avant start_period.
@@ -1012,7 +1079,8 @@ async function conductPilotClaudeCli(
       } else if (outcome.candidate !== undefined && plan.scenario_id === F_PLATFORM_SCENARIO_ID && qaGate !== null) {
         // ── T86 (ADR-025) : la livraison est le tour 0 ; la periode suivante
         // ne demarre qu'au vert de la porte de QA, puis la periode est notee.
-        await gateAndScoreFPlatformPeriod(
+        // T96 : un arret du garde-fou passe a la trajectoire suivante.
+        const stopped = await gateAndScoreFPlatformPeriod(
           db,
           plan,
           arm,
@@ -1024,6 +1092,7 @@ async function conductPilotClaudeCli(
           startPeriod,
           background,
         )
+        if (stopped) continue outer
       } else if (outcome.candidate !== undefined && plan.scenario_id === F_PLATFORM_SCENARIO_ID) {
         // ── T76 (ADR-021 decisions 3 et 5) : le commit de la session est note
         // par les notateurs cible et differentiel de T74 (execution reelle),
@@ -1257,6 +1326,15 @@ export async function conductPilot(input: ConductPilotInput): Promise<Readonly<J
     throw new Error('bench pilot-conduct refusé : qa_gate exige --provider claude-cli')
   }
 
+  // T96 (ADR-028) : le garde-fou de chaque bras exige la porte de QA ; son
+  // fichier de plafonds est lu, son empreinte verifiee et sa couverture des
+  // periodes jouees controlee AVANT toute ecriture et toute session.
+  const avecGardeFou = arms.filter((a) => a.guardrail !== undefined).map((a) => a.arm)
+  if (avecGardeFou.length > 0 && !qaGate) {
+    throw new Error(`bench pilot-conduct refusé : guardrail (bras ${JSON.stringify(avecGardeFou)}) exige qa_gate: true (ADR-028)`)
+  }
+  const guardrails = loadPilotArmGuardrails(arms, startPeriod, manifest.periods_per_trajectory ?? 0)
+
   // T94 (II.1) : `net` valide AVANT toute ecriture et toute session : porte de
   // QA, fournisseur claude-cli, espace VIERGE a P1 (ni base de bras, ni
   // start_period au-dela de 1), et pas de fond (ses flux parlent a candidate.mjs).
@@ -1295,7 +1373,7 @@ export async function conductPilot(input: ConductPilotInput): Promise<Readonly<J
   // reel ci-dessous (voir l'en-tete de ./run-period-claude-cli.ts) — c'est ce
   // qui rend A5 (fournisseur factice inchange) vrai PAR CONSTRUCTION.
   if (input.provider === 'claude-cli') {
-    return conductPilotClaudeCli(input, manifest, plans, effort, arms, startPeriod, background, xlCells, qaGate, net)
+    return conductPilotClaudeCli(input, manifest, plans, effort, arms, startPeriod, background, xlCells, qaGate, net, guardrails)
   }
 
   const dsn = dsnFor(db)

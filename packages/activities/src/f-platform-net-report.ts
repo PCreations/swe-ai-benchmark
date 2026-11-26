@@ -36,6 +36,15 @@
 // ERREUR, jamais un prix nul. H3_r = ln(prix O_r / prix T_r), apparie, t
 // bilateral, famille de Holm PROPRE (un seul test : p_holm = p) ;
 // `H3_sensitivity` : le meme test sur les repetitions >= 3.
+//
+// T96 (ADR-028, bras Haiku) : un tarif peut porter un palier `long_context`
+// { above_prompt_tokens, input, output, cache_write_1h, cache_read } ; il
+// s'applique a un APPEL dont le prompt (input + cache_read + cache_creation de
+// CET appel) depasse strictement `above_prompt_tokens`. Chaque appel est donc
+// chiffre SEUL (jamais le tarif d'une somme d'appels). Le meme chiffrage sert
+// au garde-fou de la conduite (`ledgerPriceOfSessions`). `completion` rend,
+// par bras, le taux d'achevement et les marques d'arret du garde-fou
+// (`bench_guardrail_stops`).
 // ─────────────────────────────────────────────────────────────────────────────
 import { openS3ArtifactStore, putArtifact, s3TestServiceConfig } from '@bench/storage'
 
@@ -68,20 +77,38 @@ export const NET_ARM_O = 'O'
 export const NET_H3_SENSITIVITY_FROM_REPETITION = 3
 
 /** Tarif catalogue d'un modele, en dollars par million de jetons (cache ecrit : cache d'une heure). */
-export interface NetPriceTariff {
+export interface NetPriceRates {
   readonly input: number
   readonly output: number
   readonly cache_write_1h: number
   readonly cache_read: number
 }
 
+/** T96 : palier « long contexte » d'un tarif, applique a un appel dont le prompt depasse strictement le seuil. */
+export interface NetPriceLongContext extends NetPriceRates {
+  readonly above_prompt_tokens: number
+}
+
+export interface NetPriceTariff extends NetPriceRates {
+  /** T96 : absent = un seul palier. */
+  readonly long_context?: NetPriceLongContext
+}
+
 /** La table de tarifs du prix (seule source ; un modele absent est une erreur). */
 export const NET_PRICE_TARIFFS: Readonly<Record<string, NetPriceTariff>> = Object.freeze({
   'claude-sonnet-5-5': Object.freeze({ input: 2, output: 10, cache_write_1h: 4, cache_read: 0.1 }),
   'claude-opus-5-5': Object.freeze({ input: 4, output: 20, cache_write_1h: 8, cache_read: 0.2 }),
+  // T96 (ADR-028) : deux paliers selon le prompt de CHAQUE requete.
+  'claude-haiku-5-5': Object.freeze({
+    input: 0.1,
+    output: 0.5,
+    cache_write_1h: 0.2,
+    cache_read: 0.01,
+    long_context: Object.freeze({ above_prompt_tokens: 100_000, input: 0.5, output: 2.5, cache_write_1h: 1, cache_read: 0.05 }),
+  }),
 })
 
-/** Comptes d'un appel (ou d'une somme d'appels) d'un meme modele. */
+/** Comptes d'UN appel du grand livre (T96 : jamais une somme d'appels, le palier depend de chaque appel). */
 export interface NetPricedCall {
   readonly model: string
   readonly input_tokens: number
@@ -101,14 +128,55 @@ export function netPriceTariffOf(model: string, where = ''): NetPriceTariff {
   return t
 }
 
-/** Prix en dollars d'appels : Σ (entree·in + sortie·out + cache ecrit·cw + cache lu·cr) / 1e6, au tarif de chaque appel. */
+/** T96 : les prix applicables a UN appel — palier `long_context` si son prompt (entree + cache lu + cache ecrit) depasse strictement le seuil. */
+export function netPriceRatesOfCall(c: NetPricedCall, where = ''): NetPriceRates {
+  const t = netPriceTariffOf(c.model, where)
+  const lc = t.long_context
+  if (lc === undefined) return t
+  const prompt = c.input_tokens + c.cache_read_tokens + c.cache_creation_tokens
+  return prompt > lc.above_prompt_tokens ? lc : t
+}
+
+/** Prix en dollars d'appels : Σ (entree·in + sortie·out + cache ecrit·cw + cache lu·cr) / 1e6, chaque appel seul, au tarif (et au palier) de cet appel. */
 export function netPriceUsd(calls: readonly NetPricedCall[], where = ''): number {
   let s = 0
   for (const c of calls) {
-    const t = netPriceTariffOf(c.model, where)
+    const t = netPriceRatesOfCall(c, where)
     s += c.input_tokens * t.input + c.output_tokens * t.output + c.cache_creation_tokens * t.cache_write_1h + c.cache_read_tokens * t.cache_read
   }
   return s / 1e6
+}
+
+/** T96 : les appels du grand livre (T90) de sessions, un par ligne, par session. */
+function ledgerCallsOfSessions(db: string, sessionsSql: string): Map<string, NetPricedCall[]> {
+  const calls = new Map<string, NetPricedCall[]>()
+  for (const r of rowsOf<{ session_id: string; model: string; i: number; o: number; w: number; r: number }>(
+    db,
+    `SELECT row_to_json(x) FROM (
+       SELECT session_id, model, input_tokens AS i, output_tokens AS o, cache_creation_tokens AS w, cache_read_tokens AS r
+         FROM ${TOKEN_LEDGER_TABLE} WHERE session_id IN (${sessionsSql})
+        ORDER BY session_id, rank
+     ) x`,
+  )) {
+    const l = calls.get(r.session_id) ?? []
+    l.push({ model: r.model, input_tokens: Number(r.i), output_tokens: Number(r.o), cache_creation_tokens: Number(r.w), cache_read_tokens: Number(r.r) })
+    calls.set(r.session_id, l)
+  }
+  return calls
+}
+
+/**
+ * T96 (garde-fou) : prix en dollars de chaque session donnee, depuis ses appels
+ * du grand livre, au tarif de `NET_PRICE_TARIFFS` (meme chiffrage que le
+ * rapport). Une session sans aucun appel au grand livre est absente du
+ * resultat ; un modele hors de la table jette.
+ */
+export function ledgerPriceOfSessions(db: string, sessionIds: readonly string[]): Map<string, number> {
+  const out = new Map<string, number>()
+  if (sessionIds.length === 0 || !existingTables(db, [TOKEN_LEDGER_TABLE]).has(TOKEN_LEDGER_TABLE)) return out
+  const list = sessionIds.map((x) => sqlLiteral(x)).join(', ')
+  for (const [sid, l] of ledgerCallsOfSessions(db, `SELECT unnest(ARRAY[${list}]::text[])`)) out.set(sid, netPriceUsd(l, `session ${sid}`))
+  return out
 }
 
 export interface NetReportInput {
@@ -166,6 +234,51 @@ interface CampaignData {
   readonly hook: Map<string, { intercepted: number; chained_lost: number }>
   /** Extension (bras O) : session -> prix en dollars de ses appels du grand livre (absente : aucun appel). */
   readonly prices: Map<string, number>
+  /** T96 : marques d'arret du garde-fou de la campagne. */
+  readonly stops: GuardrailStopRow[]
+  /** T96 : trajectoires de la campagne (`bench_pilot_conduct_trajectories`). */
+  readonly trajectoryKeys: string[]
+}
+
+/** T96 : la table des marques d'arret du garde-fou (ecrite par la conduite). */
+export const GUARDRAIL_STOPS_TABLE = 'bench_guardrail_stops'
+
+/** T96 : une marque d'arret (une par trajectoire arretee). */
+export interface GuardrailStopRow {
+  readonly campaign_id: string
+  readonly trajectory_key: string
+  readonly arm: string
+  readonly repetition: number
+  readonly period_index: number
+  readonly cap: 'cost' | 'corrections'
+  readonly cost_usd: number
+  readonly corrections: number
+}
+
+/** T96 : DDL de `bench_guardrail_stops` (idempotent). */
+export const GUARDRAIL_STOPS_DDL = `CREATE TABLE IF NOT EXISTS ${GUARDRAIL_STOPS_TABLE} (
+  campaign_id text NOT NULL,
+  trajectory_key text NOT NULL,
+  arm text NOT NULL,
+  repetition integer NOT NULL,
+  period_index integer NOT NULL,
+  cap text NOT NULL CHECK (cap IN ('cost', 'corrections')),
+  cost_usd double precision NOT NULL,
+  corrections integer NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (campaign_id, trajectory_key)
+)`
+
+function readGuardrailStops(db: string, campaignId: string, present: boolean): GuardrailStopRow[] {
+  if (!present) return []
+  return rowsOf<GuardrailStopRow>(
+    db,
+    `SELECT row_to_json(x) FROM (
+       SELECT campaign_id, trajectory_key, arm, repetition, period_index, cap, cost_usd, corrections
+         FROM ${GUARDRAIL_STOPS_TABLE} WHERE campaign_id = ${sqlLiteral(campaignId)}
+        ORDER BY repetition, trajectory_key
+     ) x`,
+  ).map((r) => ({ ...r, repetition: Number(r.repetition), period_index: Number(r.period_index), cost_usd: Number(r.cost_usd), corrections: Number(r.corrections) }))
 }
 
 function readCampaign(db: string, campaignId: string): CampaignData {
@@ -178,7 +291,7 @@ function readCampaign(db: string, campaignId: string): CampaignData {
   const T_GENRES = TOKEN_LEDGER_BASH_AUTRE_TABLE
   const T_TARGETS = TOKEN_LEDGER_TARGETS_TABLE
   const T_LEDGER = TOKEN_LEDGER_TABLE
-  const present = existingTables(db, [T_TRAJ, T_ROWS, T_TURNS, T_COSTS, T_TOOLS, T_HOOK, T_GENRES, T_TARGETS, T_LEDGER])
+  const present = existingTables(db, [T_TRAJ, T_ROWS, T_TURNS, T_COSTS, T_TOOLS, T_HOOK, T_GENRES, T_TARGETS, T_LEDGER, GUARDRAIL_STOPS_TABLE])
   const empty: CampaignData = {
     rows: [],
     turns: [],
@@ -188,6 +301,8 @@ function readCampaign(db: string, campaignId: string): CampaignData {
     subagents: new Map(),
     hook: new Map(),
     prices: new Map(),
+    stops: [],
+    trajectoryKeys: [],
   }
   if (!present.has(T_TRAJ) || !present.has(T_ROWS)) return empty
 
@@ -204,7 +319,13 @@ function readCampaign(db: string, campaignId: string): CampaignData {
      ) x`,
   ).map((r) => ({ ...r, regressions: [...(r.regressions ?? [])], targeted: { ...(r.targeted ?? {}) }, background: r.background ?? null }))
 
-  if (!present.has(T_TURNS)) return { ...empty, rows }
+  const stops = readGuardrailStops(db, campaignId, present.has(GUARDRAIL_STOPS_TABLE))
+  const trajectoryKeys = runPlatformPsql(db, `${ofCampaign} ORDER BY trajectory_key`)
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l !== '')
+
+  if (!present.has(T_TURNS)) return { ...empty, rows, stops, trajectoryKeys }
   const turns = rowsOf<QaGateTurn>(
     db,
     `SELECT row_to_json(x) FROM (
@@ -288,27 +409,13 @@ function readCampaign(db: string, campaignId: string): CampaignData {
   }
 
   // Extension (bras O) : prix de chaque session, au tarif du modele de chaque appel.
+  // T96 : chaque appel seul (le palier depend du prompt de l'appel).
   const prices = new Map<string, number>()
   if (present.has(T_LEDGER)) {
-    const calls = new Map<string, NetPricedCall[]>()
-    for (const r of rowsOf<{ session_id: string; model: string; i: number; o: number; w: number; r: number }>(
-      db,
-      `SELECT row_to_json(x) FROM (
-         SELECT session_id, model, SUM(input_tokens)::bigint AS i, SUM(output_tokens)::bigint AS o,
-                SUM(cache_creation_tokens)::bigint AS w, SUM(cache_read_tokens)::bigint AS r
-           FROM ${T_LEDGER} WHERE session_id IN (${sessions})
-          GROUP BY session_id, model
-          ORDER BY session_id, model
-       ) x`,
-    )) {
-      const l = calls.get(r.session_id) ?? []
-      l.push({ model: r.model, input_tokens: Number(r.i), output_tokens: Number(r.o), cache_creation_tokens: Number(r.w), cache_read_tokens: Number(r.r) })
-      calls.set(r.session_id, l)
-    }
-    for (const [sid, l] of calls) prices.set(sid, netPriceUsd(l, `session ${sid}`))
+    for (const [sid, l] of ledgerCallsOfSessions(db, sessions)) prices.set(sid, netPriceUsd(l, `session ${sid}`))
   }
 
-  return { rows, turns, costs, genres, targets, subagents, hook, prices }
+  return { rows, turns, costs, genres, targets, subagents, hook, prices, stops, trajectoryKeys }
 }
 
 /* ═══════════════════════════════════════════ la ventilation ═══ */
@@ -604,6 +711,38 @@ export function fPlatformNetReport(input: NetReportInput): Json {
     }
   }
 
+  /* ── T96 : taux d'achevement et marques d'arret du garde-fou, par bras ── */
+  const metaOf = new Map<string, { arm: string; repetition: number; periods: Set<number> }>()
+  for (const row of data.rows) {
+    if (row.arm === null || row.arm === '') continue
+    const r = row.repetition ?? repetitionOfTrajectory(row.trajectory_key)
+    if (r === null) continue
+    const m = metaOf.get(row.trajectory_key) ?? { arm: row.arm, repetition: r, periods: new Set<number>() }
+    m.periods.add(row.period_index)
+    metaOf.set(row.trajectory_key, m)
+  }
+  const stopOf = new Map(data.stops.map((x) => [x.trajectory_key, x]))
+  for (const x of data.stops) {
+    if (!metaOf.has(x.trajectory_key)) metaOf.set(x.trajectory_key, { arm: x.arm, repetition: x.repetition, periods: new Set<number>() })
+  }
+  const completionArms = [...armNames, ...[...new Set(data.stops.map((x) => x.arm))].filter((a) => !armNames.includes(a)).sort()]
+  const completionOut: Json = {}
+  for (const a of completionArms) {
+    const keys = data.trajectoryKeys.filter((k) => metaOf.get(k)?.arm === a)
+    const stopped = keys.filter((k) => stopOf.has(k))
+    const completed = keys.filter((k) => !stopOf.has(k) && periods.length > 0 && periods.every((n) => metaOf.get(k)?.periods.has(n) === true))
+    completionOut[a] = {
+      trajectories: keys.length,
+      completed: completed.length,
+      stopped: stopped.length,
+      completion_rate: keys.length === 0 ? null : completed.length / keys.length,
+      stops: stopped
+        .map((k) => stopOf.get(k) as GuardrailStopRow)
+        .sort((x, y) => x.repetition - y.repetition || (x.trajectory_key < y.trajectory_key ? -1 : x.trajectory_key > y.trajectory_key ? 1 : 0))
+        .map((x) => ({ repetition: x.repetition, trajectory_key: x.trajectory_key, period: x.period_index, cap: x.cap, cost_usd: x.cost_usd, corrections: x.corrections })),
+    }
+  }
+
   /* ── H1 et H2, apparies par repetition ── */
   const logRatio = (
     num: string,
@@ -677,7 +816,10 @@ export function fPlatformNetReport(input: NetReportInput): Json {
       price: 'prix d une session : Σ de ses appels bench_token_ledger de (input_tokens·input + output_tokens·output + cache_creation_tokens·cache_write_1h + cache_read_tokens·cache_read) / 1e6, au tarif du modele de l appel ; un modele hors de tariffs est une erreur ; prix d une trajectoire (prices.usd) : Σ des sessions de tous les tours, sur les periodes de la campagne (null si une periode manque ou si une session n a aucun appel) ; total_price_usd : Σ du bras',
       H3: 'ln(prix O / prix T) par repetition (apparie) ; t apparie bilateral, ddl n-1, IC a 95 % par Student ; famille de Holm propre (un test : p_holm = p), hors de celle de H1 et H2',
       H3_sensitivity: 'H3 sur les seules repetitions >= from_repetition',
+      long_context: 'palier d un tarif (T96) : un appel dont le prompt (input_tokens + cache_read_tokens + cache_creation_tokens de cet appel) depasse strictement above_prompt_tokens est chiffre aux quatre prix de long_context, sinon aux prix de base ; chaque appel est chiffre seul',
+      completion: 'par bras (T96) : trajectories = trajectoires de la campagne du bras (lignes notees ou marque d arret) ; stopped = celles qui ont une marque de bench_guardrail_stops ; completed = les autres qui ont une ligne notee pour chaque periode de la campagne ; completion_rate = completed / trajectories (null si 0) ; stops = marques du bras par repetition croissante',
     },
+    completion: completionOut,
     costs: costsOut,
     prices: pricesOut,
     H1: { ...h1, p_holm: p1 ?? null, reject: decide(p1) },

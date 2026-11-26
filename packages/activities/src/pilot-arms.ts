@@ -33,6 +33,18 @@
 // du manifeste, T60). Absent : le `model` global du manifeste, comportement
 // inchange. Present : la livraison et les corrections du bras sont lancees sous
 // ce modele et cet effort (`armSessionModel`).
+//
+// T96 (ADR-028, garde-fou des bras Haiku) : chaque bras peut porter un
+// GARDE-FOU par periode,
+//
+//   guardrail: { caps_file: "<chemin, absolu ou relatif au fichier manifeste>",
+//                caps_sha256: "<sha256 hexadecimal des octets du fichier>",
+//                max_corrections: <entier >= 0> }
+//
+// le fichier de plafonds etant `{ schema: "bench.guardrail.caps/1", periods:
+// { "1": <dollars>, ... } }`. Il est lu, son empreinte verifiee et sa
+// couverture des periodes jouees controlee AVANT toute session
+// (`loadPilotArmGuardrails`). Absent : aucun garde-fou, comportement inchange.
 // ─────────────────────────────────────────────────────────────────────────────
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -71,6 +83,26 @@ export interface PilotArm {
   readonly test_hook: boolean
   /** Extension (bras O) : absent = le `model` global du manifeste. */
   readonly model?: PilotArmModel
+  /** T96 : absent = aucun garde-fou. */
+  readonly guardrail?: PilotArmGuardrail
+}
+
+/** T96 : le garde-fou declare d'un bras (fichier resolu en chemin ABSOLU). */
+export interface PilotArmGuardrail {
+  readonly caps_file: string
+  readonly caps_sha256: string
+  readonly max_corrections: number
+}
+
+/** T96 : schema du fichier de plafonds. */
+export const GUARDRAIL_CAPS_SCHEMA = 'bench.guardrail.caps/1'
+
+/** T96 : le garde-fou CHARGE d'un bras : plafond de cout de chaque periode ($) et plafond de corrections. */
+export interface PilotArmGuardrailCaps {
+  readonly arm: string
+  readonly caps_file: string
+  readonly periods: ReadonlyMap<number, number>
+  readonly max_corrections: number
 }
 
 /** T82 : bornes de `start_period` (F-PLATFORM compte 24 periodes). */
@@ -118,6 +150,7 @@ export function parsePilotArms(raw: unknown, configurations: readonly string[], 
     }
     const base = parseArmBase(e['base'], i, arm, manifestDir)
     const model = parseArmModel(e['model'], i, arm)
+    const guardrail = parseArmGuardrail(e['guardrail'], i, arm, manifestDir)
     arms.push({
       arm,
       configuration,
@@ -126,6 +159,7 @@ export function parsePilotArms(raw: unknown, configurations: readonly string[], 
       test_hook: testHook === true,
       ...(base === null ? {} : { base }),
       ...(model === null ? {} : { model }),
+      ...(guardrail === null ? {} : { guardrail }),
     })
   }
   return arms
@@ -174,6 +208,108 @@ export function armSessionModel<E extends string>(
 ): { readonly model: string; readonly effort: E | PilotEffortLevel | undefined } {
   if (arm?.model === undefined) return { model: manifestModel, effort: manifestEffort }
   return { model: arm.model.name, effort: arm.model.effort }
+}
+
+/**
+ * T96 : `arms[i].guardrail` — absent ou null : aucun garde-fou. Sinon
+ * EXACTEMENT { caps_file, caps_sha256, max_corrections } ; tout autre champ,
+ * type ou valeur est refuse, avant toute ecriture et toute session.
+ */
+function parseArmGuardrail(raw: unknown, i: number, arm: string, manifestDir: string | undefined): PilotArmGuardrail | null {
+  if (raw === undefined || raw === null) return null
+  const where = `arms[${String(i)}].guardrail (bras ${JSON.stringify(arm)})`
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error(`bench pilot-conduct refusé : ${where} doit être un objet { caps_file, caps_sha256, max_corrections }`)
+  }
+  const g = raw as Record<string, unknown>
+  const unknownKeys = Object.keys(g).filter((k) => k !== 'caps_file' && k !== 'caps_sha256' && k !== 'max_corrections')
+  if (unknownKeys.length > 0) {
+    throw new Error(`bench pilot-conduct refusé : ${where} : champ(s) inconnu(s) ${JSON.stringify(unknownKeys)} — seuls caps_file, caps_sha256 et max_corrections sont admis`)
+  }
+  const file = g['caps_file']
+  if (typeof file !== 'string' || file.trim() === '') throw new Error(`bench pilot-conduct refusé : ${where}.caps_file absent`)
+  const sha = g['caps_sha256']
+  if (typeof sha !== 'string' || !/^[0-9a-fA-F]{64}$/.test(sha.trim())) {
+    throw new Error(`bench pilot-conduct refusé : ${where}.caps_sha256=${JSON.stringify(sha)} n'est pas une empreinte sha256 hexadécimale`)
+  }
+  const max = g['max_corrections']
+  if (typeof max !== 'number' || !Number.isInteger(max) || max < 0) {
+    throw new Error(`bench pilot-conduct refusé : ${where}.max_corrections=${JSON.stringify(max)} doit être un entier >= 0`)
+  }
+  const resolved = path.isAbsolute(file) ? file : path.resolve(manifestDir ?? process.cwd(), file)
+  return { caps_file: resolved, caps_sha256: sha.trim().toLowerCase(), max_corrections: max }
+}
+
+/**
+ * T96 (ADR-028 A3) : charge, AVANT toute session, le fichier de plafonds de
+ * chaque bras a garde-fou : fichier lisible, empreinte egale a `caps_sha256`,
+ * schema `bench.guardrail.caps/1`, un plafond fini >= 0 pour CHAQUE periode
+ * jouee (`firstPeriod` a `lastPeriod`) ; des periodes en plus sont admises.
+ * Un refus nomme le bras, le fichier et, selon le cas, les deux empreintes ou
+ * la periode manquante. Rend les plafonds charges, par bras.
+ */
+export function loadPilotArmGuardrails(
+  arms: readonly PilotArm[],
+  firstPeriod: number,
+  lastPeriod: number,
+): Map<string, PilotArmGuardrailCaps> {
+  const out = new Map<string, PilotArmGuardrailCaps>()
+  for (const a of arms) {
+    const g = a.guardrail
+    if (g === undefined) continue
+    const who = `bras ${JSON.stringify(a.arm)}`
+    let bytes: Buffer
+    try {
+      bytes = fs.readFileSync(g.caps_file)
+    } catch (e) {
+      throw new Error(
+        `bench pilot-conduct refusé : ${who} : fichier de plafonds ${g.caps_file} illisible (${(e as Error).message}) — aucune session lancée`,
+      )
+    }
+    const actual = createHash('sha256').update(bytes).digest('hex')
+    if (actual !== g.caps_sha256) {
+      throw new Error(
+        `bench pilot-conduct refusé : ${who} : le fichier de plafonds ${g.caps_file} a l'empreinte sha256 ${actual}, ` +
+          `le manifeste déclare ${g.caps_sha256} — aucune session lancée`,
+      )
+    }
+    let doc: unknown
+    try {
+      doc = JSON.parse(bytes.toString('utf8'))
+    } catch (e) {
+      throw new Error(`bench pilot-conduct refusé : ${who} : fichier de plafonds ${g.caps_file} illisible (JSON invalide : ${(e as Error).message})`)
+    }
+    const d = doc !== null && typeof doc === 'object' && !Array.isArray(doc) ? (doc as Record<string, unknown>) : null
+    if (d === null || d['schema'] !== GUARDRAIL_CAPS_SCHEMA) {
+      throw new Error(
+        `bench pilot-conduct refusé : ${who} : fichier de plafonds ${g.caps_file} : schema ${JSON.stringify(d?.['schema'])}, attendu ${GUARDRAIL_CAPS_SCHEMA}`,
+      )
+    }
+    const raw = d['periods']
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new Error(`bench pilot-conduct refusé : ${who} : fichier de plafonds ${g.caps_file} : periods doit être un objet { "<période>": <dollars> }`)
+    }
+    const periods = new Map<number, number>()
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if (!/^[1-9]\d*$/.test(k)) {
+        throw new Error(`bench pilot-conduct refusé : ${who} : fichier de plafonds ${g.caps_file} : clé de période ${JSON.stringify(k)} invalide (texte décimal attendu)`)
+      }
+      if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) {
+        throw new Error(`bench pilot-conduct refusé : ${who} : fichier de plafonds ${g.caps_file} : periods["${k}"]=${JSON.stringify(v)} doit être un montant en dollars >= 0`)
+      }
+      periods.set(Number(k), v)
+    }
+    for (let n = firstPeriod; n <= lastPeriod; n += 1) {
+      if (!periods.has(n)) {
+        throw new Error(
+          `bench pilot-conduct refusé : ${who} : le fichier de plafonds ${g.caps_file} ne couvre pas la période ${String(n)} ` +
+            `(periods["${String(n)}"] absent ; périodes jouées ${String(firstPeriod)} à ${String(lastPeriod)}) — aucune session lancée`,
+        )
+      }
+    }
+    out.set(a.arm, { arm: a.arm, caps_file: g.caps_file, periods, max_corrections: g.max_corrections })
+  }
+  return out
 }
 
 /** T82 : `arms[i].base` — absent ou null : aucune base. */

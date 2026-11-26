@@ -559,3 +559,41 @@ pour à terme réduire potentiellement le périmètre de l'expérience »).
   par `recover-exp.sh` à 00:37 UTC (douzième reprise), services relevés,
   CLI épinglée vérifiée, manifeste réduit à T et H conservé ; la conduite
   reprend au dernier tour persisté de T rep5.
+
+## Arrêt de T et H après T rep8 (26/11/2026)
+
+- **Décision du mandant**, 26/11/2026 vers 22:15 UTC, après lecture des
+  résultats intermédiaires : « Oui on arrête après T8 ». T rep8, en cours,
+  va à son terme ; H rep8, H rep9-10 et T rep9-10 ne sont pas joués.
+  L'arrêt est anticipé et décidé **après avoir vu les données** : c'est un
+  écart au plan (10 paires), consigné comme tel.
+- **Motif.** Le principal constat sur T et H est tranché : H plus cher que
+  T dans les 7 paires jouées, E₅ = 0,432 (prix H ≈ 1,54 × prix T, t
+  indicatif 11,6), stable depuis 5 paires (1,56 → 1,52 → 1,54). Trois paires
+  de plus n'y changeraient presque rien ; le budget est réorienté vers une
+  nouvelle expérience (bras Haiku 5.5, voir plus bas), qui répond à une
+  question que ce montage peut trancher.
+- **Effet sur l'analyse.** E₅ est rendu sur les **7 paires** H/T (rep 1-7).
+  T rep8 reste **sans paire** : elle entre dans les statistiques
+  descriptives de T (prix moyen, coût par période, exposant b) et dans le
+  calibrage du garde-fou de la nouvelle expérience, mais dans aucune
+  comparaison appariée. Le resserrement de l'écart H/T en fin de trajectoire
+  (rapport 1,66 / 1,74 / 1,39 par tiers) reste un constat descriptif et
+  exploratoire, non confirmé.
+- **M et A** restent **reportés** (décision du 24/11), aucune décision de les
+  abandonner n'a été prise ; H1, H2 et H4 restent rendus sur 4, 4 et 3
+  paires, intermédiaires.
+- **Mise en œuvre.** Aucun code du banc ne change. Dès T rep8 notée
+  (24 périodes) et la session suivante entamée (H rep8 P1), la conduite est
+  arrêtée et n'est pas relancée : un fichier témoin (`ARRET_T8`) empêche la
+  reprise automatique de la relancer. Ce que H rep8 aura pu consommer avant
+  l'arrêt (au plus quelques secondes de P1, aucune période persistée) est
+  exclu des analyses. Arrêt volontaire, non compté comme reprise.
+- **Suite annoncée, pré-enregistrée à part avant lancement** : deux bras sur
+  Claude Haiku 5.5, sans consigne supplémentaire de raisonnement (le modèle
+  raisonne nativement) : HK-T (témoin) et HK-H (méthode et hook de H), à
+  comparer à T. Garde-fou par période : coût plafonné à 1,5 × le coût moyen
+  de T sur cette période (T rep1-8, figé avant lancement) et 10 corrections
+  au plus ; le premier atteint arrête la trajectoire, comptée en échec à
+  cette période. Effort, nombre de répétitions et critères seront figés dans
+  ce pré-enregistrement séparé, avant toute session.

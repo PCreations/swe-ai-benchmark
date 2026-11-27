@@ -1,4 +1,4 @@
-# tools/sans-filet — base services and gate timings (work package A)
+# tools/no-net — base services and gate timings (work package A)
 
 Scripts that bring up PostgreSQL and Kafka in this container and prove that the
 existing F-PLATFORM-NET QA gate (`playPlatformNetControl`) runs here. No model
@@ -8,11 +8,11 @@ call anywhere.
 
 ```bash
 pnpm build                                   # once; the scripts import packages/*/dist
-eval "$(tools/sans-filet/up.sh)"             # start PostgreSQL + Kafka, export PGHOST PGUSER KAFKA_BROKERS BENCH_HOME
-node tools/sans-filet/porte-reference.mjs --period P1 --seed 42                      # gate vs reference model
-node tools/sans-filet/porte-reference.mjs --period P12 --seed 42 --candidate fixture # gate vs fast fake candidate
-node tools/sans-filet/mesures.mjs --candidate fixture --periods P12,P12,P12,P12 --out /path/x4.json  # 4 gates in parallel + machine sampling
-tools/sans-filet/down.sh                     # stop Kafka then PostgreSQL (--keep-postgres: Kafka only)
+eval "$(tools/no-net/up.sh)"             # start PostgreSQL + Kafka, export PGHOST PGUSER KAFKA_BROKERS BENCH_HOME
+node tools/no-net/reference-gate.mjs --period P1 --seed 42                      # gate vs reference model
+node tools/no-net/reference-gate.mjs --period P12 --seed 42 --candidate fixture # gate vs fast fake candidate
+node tools/no-net/measurements.mjs --candidate fixture --periods P12,P12,P12,P12 --out /path/x4.json  # 4 gates in parallel + machine sampling
+tools/no-net/down.sh                     # stop Kafka then PostgreSQL (--keep-postgres: Kafka only)
 ```
 
 - `up.sh` is idempotent and safe to re-run after a container restart. It starts
@@ -23,7 +23,7 @@ tools/sans-filet/down.sh                     # stop Kafka then PostgreSQL (--kee
   `$BENCH_HOME/run/kafka` (same layout as `tools/svc.mjs`), starts the broker
   and waits until it answers a metadata request. Logs go to stderr, `export`
   lines to stdout.
-- `porte-reference.mjs` provisions a throwaway trajectory service, builds a
+- `reference-gate.mjs` provisions a throwaway trajectory service, builds a
   workspace whose `npm start` launches the candidate, runs the full gate and
   prints one JSON line: `verdict` (`green`/`red`/`error`), `scenarios`,
   `restarts`, `service_starts`, `requests`, `gate_wall_ms`, `probe_start_ms`,
@@ -39,7 +39,7 @@ tools/sans-filet/down.sh                     # stop Kafka then PostgreSQL (--kee
 ## What was executed, and results
 
 Container: root, 4 CPUs, 16 GB, no Docker. PostgreSQL 16.15, Kafka 4.3.2
-(KRaft, Java 21, heap 1 GB). Seed `42` everywhere. Raw data in `mesures/`.
+(KRaft, Java 21, heap 1 GB). Seed `42` everywhere. Raw data in `measurements/`.
 
 ### The gate runs here and the reference is green
 
@@ -110,7 +110,7 @@ the host `/tmp`.
   `tools/svc.mjs`.
 - **Superuser role for root.** Created by `up.sh` (`CREATE ROLE root LOGIN
   SUPERUSER`), since peer auth maps the system user to a role of the same name.
-- Nothing outside `tools/sans-filet/` was edited. Kafka lives under the
+- Nothing outside `tools/no-net/` was edited. Kafka lives under the
   git-ignored `.bench/home`; `docs/toolchain.json` was not changed (the pinned
   checksum matched).
 
@@ -128,7 +128,7 @@ the host `/tmp`.
 - **`down.sh` was not executed**, because other work packages were using the
   shared PostgreSQL and Kafka. `up.sh` was run several times, including once
   after a container restart with a stale PostgreSQL pidfile.
-- The quiet-machine figures are in `mesures/calm-runs-transcribed.json`,
+- The quiet-machine figures are in `measurements/calm-runs-transcribed.json`,
   transcribed from the runs' output: the original files were overwritten when
   the JSON keys were translated to English.
 - PostgreSQL and Kafka are shared by everything in the container. Trajectories

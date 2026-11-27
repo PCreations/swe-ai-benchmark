@@ -1,6 +1,6 @@
-# no-net conductor (`packages/sans-filet`)
+# no-net conductor (`packages/no-net`)
 
-Conductor of the "no-net" experiment (`PROTOCOLE.md` §4, `docs/sans-filet/conception.md`, work package C). It plays
+Conductor of the "no-net" experiment (`PROTOCOL.md` §4, `docs/no-net/design.md`, work package C). It plays
 trajectories of the F-PLATFORM-NET scenario along a **path of steps**, with no consolidated specification, partial
 and late feedback, a web interface, exploratory QA and debt probes. It reuses the NET bench unchanged (gate, model,
 candidate service, session launcher, token ledger); nothing in `packages/oracle`, `packages/scenario`,
@@ -11,13 +11,13 @@ candidate service, session launcher, token ledger); nothing in `packages/oracle`
 ```
 pnpm build                                          # root packages
 (cd packages/scenario-en && node ../../node_modules/typescript/bin/tsc -p .)   # English overlay
-pnpm exec tsc --build packages/sans-filet           # this package (not in the root tsconfig references)
-eval "$(tools/sans-filet/up.sh)"                   # PostgreSQL + Kafka (work package A)
+pnpm exec tsc --build packages/no-net           # this package (not in the root tsconfig references)
+eval "$(tools/no-net/up.sh)"                   # PostgreSQL + Kafka (work package A)
 
-node packages/sans-filet/dist/cli.js run    --manifest <file>            # conduct, or resume, every trajectory
-node packages/sans-filet/dist/cli.js status --manifest <file> [--json]
-node packages/sans-filet/dist/cli.js report --manifest <file>            # JSON on stdout
-node packages/sans-filet/dist/cli.js backup --manifest <file> [--push] [--remote <url>]
+node packages/no-net/dist/cli.js run    --manifest <file>            # conduct, or resume, every trajectory
+node packages/no-net/dist/cli.js status --manifest <file> [--json]
+node packages/no-net/dist/cli.js report --manifest <file>            # JSON on stdout
+node packages/no-net/dist/cli.js backup --manifest <file> [--push] [--remote <url>]
 ```
 
 `run` is idempotent: after any stop (kill -9, container restart), run the same command again. One worker process per
@@ -26,8 +26,8 @@ trajectory (`parallel` at a time), each under the process name `sf-conduct`; log
 Dry run without any model call (fake `claude`, fake candidate, stubbed UI oracle):
 
 ```
-source packages/sans-filet/dry-run/env.sh
-node packages/sans-filet/dist/cli.js run --manifest packages/sans-filet/dry-run/manifest.json
+source packages/no-net/dry-run/env.sh
+node packages/no-net/dist/cli.js run --manifest packages/no-net/dry-run/manifest.json
 ```
 
 Other dry-run pieces:
@@ -76,7 +76,7 @@ Other dry-run pieces:
   "guard": { "max_turns": 300, "max_usd": 15, "max_minutes": 120 },   // per candidate session
   "session": { "pid_namespace": true, "max_retries": 2 },
   "ui": { "oracle": "auto" },         // auto: packages/ui-oracle/dist/index.js if present, else the stub; "stub"; or a module path
-  "backup": { "minutes": 30, "repo": null, "remote": null, "branch": "sans-filet-data" },
+  "backup": { "minutes": 30, "repo": null, "remote": null, "branch": "no-net-data" },
   "parallel": 3
 }
 ```
@@ -258,7 +258,7 @@ database; `sf_sessions.session_id` joins to it.
 - **Guardrails per session.** `--max-turns` and `--max-budget-usd` appended by the relay; a duration watchdog kills
   the session tree. A session stopped by a guardrail is persisted (`capped` / `timeout`) and the step goes on.
 - **Backup.** `backup` writes a split gzip dump of the database and a git bundle of every repository under
-  `<root>/backup/<manifest id>/`; `--push` commits and pushes that directory to branch `sans-filet-data` of the
+  `<root>/backup/<manifest id>/`; `--push` commits and pushes that directory to branch `no-net-data` of the
   remote. `run` backs up locally every `backup.minutes` and at the end.
 
 ## Interface sampling and capacity

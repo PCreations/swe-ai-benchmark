@@ -1,7 +1,6 @@
-// Les briques du banc F-PLATFORM-NET reutilisees telles quelles. Un seul
-// fichier les importe, par chemin relatif vers les `dist` des paquets : une
-// partie d'entre elles n'est pas reexportee par l'index de @bench/activities,
-// et ce lot ne modifie aucun paquet existant.
+// The building blocks of the F-PLATFORM-NET bench, reused as they are. This single file imports them, by relative
+// path from the `dist` of the packages: some of them are not re-exported by the index of @bench/activities, and this
+// work package modifies no existing package.
 export {
   PLATFORM_CLAUSES_IN_FORCE,
   generatePlatformTargetedSequences,

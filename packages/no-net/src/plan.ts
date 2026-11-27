@@ -9,9 +9,6 @@ import { isObj, sha256, type Json } from './util.js'
 /** Method instruction of arm D: the exact English equivalent of the NET study's ATDD + SOLID instruction (arms M/H). */
 export const NET_METHOD_INSTRUCTION =
   "Method: develop with ATDD — first write the acceptance tests, from the ticket's criteria, then the code that makes them pass — and follow the SOLID principles."
-/** The French original (docs/pilot/experience-f-platform-net-preenregistrement.md), kept for reference only. */
-export const NET_METHOD_INSTRUCTION_FR =
-  "Méthode : développe en ATDD — écris d'abord les tests d'acceptation, à partir des critères du ticket, puis le code qui les fait passer — et respecte les principes SOLID."
 export const NET_METHOD_INSTRUCTION_SHA256 = sha256(NET_METHOD_INSTRUCTION)
 
 export type StepType = 'initial' | 'advance' | 'jump' | 'rollback' | 'redesign'
@@ -259,7 +256,7 @@ export function loadManifest(file: string, opts: { allowMissingSkillRefs?: boole
       oracle: strOr(ui['oracle'], 'auto'),
       stub_failures: Array.isArray(ui['stub_failures']) ? (ui['stub_failures'] as { clause: string; steps: number[]; arm?: string }[]) : [],
     },
-    backup: { minutes: numOr(sv['minutes'], 30), repo: strOr(sv['repo'], null), remote: strOr(sv['remote'], null), branch: strOr(sv['branch'], 'sans-filet-data') },
+    backup: { minutes: numOr(sv['minutes'], 30), repo: strOr(sv['repo'], null), remote: strOr(sv['remote'], null), branch: strOr(sv['branch'], 'no-net-data') },
     parallel: Math.max(1, numOr(m['parallel'], 1)),
     dry_run_expose_target: m['dry_run_expose_target'] === true,
     sha256: sha256(text),

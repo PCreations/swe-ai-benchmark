@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the calibration of the UI oracle against the reference UI and writes one JSON file per run under
 # calibration/results/. Prerequisites: `pnpm build` at the repository root, `./build.sh` here (oracle and
-# reference UI), and for the `net` backend PostgreSQL and Kafka (`eval "$(tools/sans-filet/up.sh)"`).
+# reference UI), and for the `net` backend PostgreSQL and Kafka (`eval "$(tools/no-net/up.sh)"`).
 #
 #   ./calibrate.sh green-r0 [first] [last]   reference green, revision R0, real reference service (default P1..P24)
 #   ./calibrate.sh revisions                 reference green for R1 (P6..P12), R2 (P12..P19), R3 (P19..P24)

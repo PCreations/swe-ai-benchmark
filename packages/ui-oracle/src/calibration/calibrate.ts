@@ -15,7 +15,7 @@
 //   node dist/calibration/calibrate.js determinism --period 8 [--revision 0] [--out file.json]
 //
 // Backends: `net` is the reference service `servePlatformNet` (PostgreSQL and
-// Kafka required: `eval "$(tools/sans-filet/up.sh)"`); `memory` is the same
+// Kafka required: `eval "$(tools/no-net/up.sh)"`); `memory` is the same
 // model served from memory (model-server.ts), the only one that can serve a
 // model deprived of a clause. No model call anywhere.
 // ─────────────────────────────────────────────────────────────────────────────

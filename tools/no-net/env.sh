@@ -16,8 +16,8 @@ export PGUSER="${PGUSER:-$(id -un)}"
 export KAFKA_BROKERS="${KAFKA_BROKERS:-127.0.0.1:9092}"
 SF_KAFKA_PORT="${KAFKA_BROKERS##*:}"
 
-sf_log() { printf '[sans-filet] %s\n' "$*" >&2; }
-sf_die() { printf '[sans-filet] FAILED: %s\n' "$*" >&2; exit 1; }
+sf_log() { printf '[no-net] %s\n' "$*" >&2; }
+sf_die() { printf '[no-net] FAILED: %s\n' "$*" >&2; exit 1; }
 sf_port_open() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
 sf_kafka_pids() { pgrep -f "kafka\.Kafka .*$SF_KAFKA_CFG" 2>/dev/null || true; }
 # Runs a command as the `postgres` system user (PGUSER must not leak into it).

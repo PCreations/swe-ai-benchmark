@@ -1,4 +1,4 @@
-# Environment of the dry run (source it): fake `claude`, fake agents, PostgreSQL and Kafka of tools/sans-filet.
+# Environment of the dry run (source it): fake `claude`, fake agents, PostgreSQL and Kafka of tools/no-net.
 DRY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$DRY/../../.." && pwd)"
 export PGHOST="${PGHOST:-/var/run/postgresql}" PGUSER="${PGUSER:-$(id -un)}" KAFKA_BROKERS="${KAFKA_BROKERS:-127.0.0.1:9092}"

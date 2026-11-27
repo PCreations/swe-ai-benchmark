@@ -1,8 +1,8 @@
 # "No-net" experiment — design and interfaces
 
-Working reference for the build. The protocol is `PROTOCOLE.md` at the root.
+Working reference for the build. The protocol is `PROTOCOL.md` at the root.
 This file fixes what the work packages share; each documents the rest in its
-own directory. Directory names (`sans-filet`) will be renamed at the end.
+own directory.
 
 ## Rules for everyone
 
@@ -76,7 +76,7 @@ forms must not be able to pass the oracle.
 
 ## Interfaces between work packages
 
-### A — foundation and timings (`tools/sans-filet`)
+### A — foundation and timings (`tools/no-net`)
 
 Scripts that bring up PostgreSQL and Kafka in this container and prove the
 existing NET gate runs here against the reference service, with measured
@@ -109,13 +109,13 @@ renderUiDoc(periodIndex: number, revision: number, previous?: {
 Also delivers `acceptance/reference-ui/`: the reference interface in front of
 `servePlatformNet`, and the calibration evidence.
 
-### C — conductor (`packages/sans-filet`)
+### C — conductor (`packages/no-net`)
 
-The trajectory loop of `PROTOCOLE.md` §4: path of steps, request per step,
+The trajectory loop of `PROTOCOL.md` §4: path of steps, request per step,
 splitting session, one delivery session per ticket, tracker, acceptance,
 hidden full measurement, incident draws, parallel exploratory QA, snapshots
 and debt probes. Persistence, exact resume, parallel trajectories, backups to
-a `sans-filet-data` branch.
+a `no-net-data` branch.
 
 ### D — English overlay (`packages/scenario-en`)
 

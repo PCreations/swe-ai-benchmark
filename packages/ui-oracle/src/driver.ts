@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// @bench/ui-oracle — the PLAYWRIGHT DRIVER (docs/sans-filet/conception.md).
+// @bench/ui-oracle — the PLAYWRIGHT DRIVER (docs/no-net/design.md).
 //
 // `playUiSequences` replays, through the web UI of an already running service,
 // sequences produced by the reference model. For every step it does what a

@@ -4,7 +4,7 @@
 // the reference model (`bench platform-net serve --period Pn`), on a throwaway
 // trajectory. No model call.
 //
-//   node tools/sans-filet/porte-reference.mjs --period P6 --seed 42
+//   node tools/no-net/reference-gate.mjs --period P6 --seed 42
 //        [--trajectory <id>] [--keep] [--tag <text>]
 //        [--candidate reference|fixture]
 //
@@ -14,7 +14,7 @@
 // gate's own cost against a fast candidate; it is green up to P13 and red
 // afterwards (missing events), by construction.
 //
-// Prerequisite: `eval "$(tools/sans-filet/up.sh)"` and `pnpm build`.
+// Prerequisite: `eval "$(tools/no-net/up.sh)"` and `pnpm build`.
 // Stdout: ONE JSON line. Exit code: 0 green, 1 red, 2 error.
 import { mkdtempSync, writeFileSync, rmSync, readFileSync, copyFileSync } from 'node:fs'
 import { tmpdir, loadavg } from 'node:os'
@@ -37,7 +37,7 @@ const seed = String(arg('seed', '1'))
 const keep = flag('keep')
 const tag = arg('tag', null)
 const candidate = String(arg('candidate', 'reference'))
-const trajectoryId = String(arg('trajectory', `sans-filet-ref-P${period}-${seed}-${process.pid}-${Date.now()}`))
+const trajectoryId = String(arg('trajectory', `no-net-ref-P${period}-${seed}-${process.pid}-${Date.now()}`))
 
 if (candidate !== 'reference' && candidate !== 'fixture') {
   process.stderr.write(`expected --candidate reference|fixture, got ${JSON.stringify(candidate)}\n`)
@@ -66,11 +66,11 @@ for (const f of ['provisionTrajectoryService', 'releaseTrajectoryService', 'star
 // The "candidate" workspace: an npm project whose `npm start` launches the
 // reference model for the period. The gate starts it exactly like a real
 // candidate (npm start, PORT / DATABASE_URL / KAFKA_BROKERS, GET /health).
-const workspace = mkdtempSync(join(tmpdir(), 'sans-filet-ref-'))
+const workspace = mkdtempSync(join(tmpdir(), 'no-net-ref-'))
 if (candidate === 'reference') {
   writeFileSync(
     join(workspace, 'package.json'),
-    `${JSON.stringify({ name: 'sans-filet-candidate-reference', version: '1.0.0', private: true, scripts: { start: `node ${JSON.stringify(CLI)} platform-net serve --period P${period}` } }, null, 2)}\n`,
+    `${JSON.stringify({ name: 'no-net-candidate-reference', version: '1.0.0', private: true, scripts: { start: `node ${JSON.stringify(CLI)} platform-net serve --period P${period}` } }, null, 2)}\n`,
   )
 } else {
   const F = join(REPO, 'acceptance', 'fixtures')
@@ -88,7 +88,7 @@ if (candidate === 'reference') {
       contrats: join(REPO, 'acceptance', 'reference-platform-net', 'contracts'),
     }),
   )
-  writeFileSync(join(workspace, 'package.json'), `${JSON.stringify({ name: 'sans-filet-candidate-fixture', version: '1.0.0', private: true, type: 'module', scripts: { start: 'node server.mjs' } })}\n`)
+  writeFileSync(join(workspace, 'package.json'), `${JSON.stringify({ name: 'no-net-candidate-fixture', version: '1.0.0', private: true, type: 'module', scripts: { start: 'node server.mjs' } })}\n`)
 }
 
 const t0 = Date.now()

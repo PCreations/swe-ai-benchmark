@@ -5,7 +5,7 @@ Read-only English overlay on the frozen French F-PLATFORM-NET scenario. It trans
 `packages/oracle`, `packages/scenario`, `packages/activities` and `acceptance/reference-platform-net` are only read
 (the contracts after a checksum check against `MANIFEST.json`).
 
-No declared dependency and no root file touched (same convention as `packages/sans-filet`): the bench bricks are
+No declared dependency and no root file touched (same convention as `packages/no-net`): the bench bricks are
 imported by relative path from `packages/{oracle,scenario}/dist`, so the root must be built first.
 
 ## Build and test

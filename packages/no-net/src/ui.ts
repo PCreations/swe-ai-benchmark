@@ -1,5 +1,5 @@
 // Binding to the UI oracle of lot B (packages/ui-oracle), with a stub until it is delivered. Interface:
-// docs/sans-filet/conception.md, extended with the UI revision (integer 0..3).
+// docs/no-net/design.md, extended with the UI revision (integer 0..3).
 import * as fs from 'node:fs'
 import * as http from 'node:http'
 import { createRequire } from 'node:module'

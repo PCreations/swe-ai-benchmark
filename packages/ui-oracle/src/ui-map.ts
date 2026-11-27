@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// @bench/ui-oracle — the UI MAP (docs/sans-filet/conception.md).
+// @bench/ui-oracle — the UI MAP (docs/no-net/design.md).
 //
 // One piece of data, a function of (period 1..24, revision 0..3), from which
 // three things derive: the `docs/ui.md` document (doc.ts), the Playwright
@@ -26,7 +26,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-export const UI_MAP_SCHEMA = 'bench.sans-filet.ui-map/1'
+export const UI_MAP_SCHEMA = 'bench.no-net.ui-map/1'
 export const UI_PERIOD_COUNT = 24
 export const UI_REVISION_COUNT = 4
 export const UI_V2_PERIOD = 24

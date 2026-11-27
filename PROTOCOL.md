@@ -1,4 +1,4 @@
-# "No-net" protocol — v0.3 (draft, not frozen)
+# "No-net" protocol — v0.4 (draft, not frozen)
 
 Status: draft of 27 November 2026. Nothing is frozen until a preregistration
 file carries this document's fingerprint. Deadlines: first trends on
@@ -56,7 +56,7 @@ Besides the API, the candidate builds a single-page application (React,
 TypeScript, Vite) served by the same service. It receives a screen
 specification. An oracle replays the reference model's sequences through a real
 browser and compares what the user sees with the model's expected response.
-Details in `docs/sans-filet/conception.md`.
+Details in `docs/no-net/design.md`.
 
 ### 4.2 Moving specifications
 
@@ -101,12 +101,24 @@ last ticket. Splitting is costed separately.
   changes. At most three repair rounds with the implementing agent, then the
   step is closed as it stands. Nothing checked through the browser ever blocks
   delivery.
-- **Incidents**: the full oracle (HTTP and interface) runs on every delivered
-  version, for measurement only, on a separate deployment and in parallel with
-  the next step. Each failing rule is reported with probability 0.25 per
-  step, drawn from a seed per rule and step, identical across arms. The report
-  gives the rule and the symptom as a user would describe it, with no
-  reproduction sequence. It arrives with the next request.
+- **Hidden measurement**: the oracle runs on every delivered version, for
+  measurement only, on a separate deployment and in parallel with the following
+  steps. Over HTTP it is the full gate, never sampled. Through the interface
+  it replays a sample by default (`measure.ui`): every rule the step changes,
+  and older rules through their shortest sequence, in an order drawn from a
+  seed on repetition and step — identical across arms — within a budget of
+  3,000 interface steps (a full replay takes 13 to 17 minutes from the 18th
+  increment on). A rule not replayed at a step is not measured through the
+  interface at that step.
+- **Incidents**: each rule failing at the hidden measurement is reported with
+  probability 0.25 per step, drawn from a seed per rule and measured step,
+  identical across arms. Findings are grouped into one report per distinct
+  observation: one interface defect that fails many rules with the same
+  symptom is reported once, with the rules concerned. The report gives the
+  symptom as a user would describe it, with no reproduction sequence. It is
+  attached to the first request issued after its measurement completes: in
+  practice two requests later, since the next request is issued as soon as a
+  step closes. The measured step, the issuing step and the delay are recorded.
 - **Exploratory QA, in parallel**: while the candidate works on step n, a QA
   agent explores, through the browser and the API, the version delivered at
   the end of step n−1, deployed separately. It has no access to the oracle or
@@ -117,7 +129,8 @@ last ticket. Splitting is costed separately.
 
 At four fixed steps the repository of each trajectory is copied. On the copy,
 a neutral agent (arm T instruction, fresh session) gets the full blocking
-gate, HTTP and interface, and must bring everything back to green. The price
+HTTP gate and must bring everything back to green; the interface of the probed
+repository is measured apart, without blocking. The price
 of that is the repository's debt at that age. A second copy receives the next
 request with the same gate: the marginal cost of an identical request on the
 repositories of both arms. Copies are discarded.
@@ -145,12 +158,17 @@ Sonnet 5.5 or Opus 5.5 for every role, declared explicitly in the manifest;
 ### 4.8 Measures
 
 - Price of a ticket produced by splitting, per step and per step type.
-- Defect stock per step, by channel (HTTP, interface); age of defects.
+- Defect stock per step, by channel (HTTP, interface); age of defects. For the
+  interface: rules verified, failed, unverified (no screen can check them to
+  the end) and not replayed by the sample are counted apart.
+- Incident reports: measured step, issuing step, delay.
 - Price per step, split into splitting, build, acceptance, incident fixes.
 - Debt and marginal cost at the four snapshots.
 - Manipulation check: number of tests, coverage, file sizes, by arm.
 - Tracker reads; number of tickets per request.
-- QA agent and probe agents are costed apart from the developer.
+- QA agent, product owner and probe agents are costed apart from the developer.
+- The pilot runs three trajectories at a time (4 CPUs); bench time on the
+  critical path of a step is one HTTP gate per acceptance round.
 
 ## 5. Full study (3 to 13 December), to be decided on 2 December
 

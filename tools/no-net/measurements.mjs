@@ -3,7 +3,7 @@
 // machine meanwhile: load, available memory, Kafka RSS, cumulated PostgreSQL
 // RSS, PostgreSQL connections.
 //
-//   node tools/sans-filet/mesures.mjs --periods P6,P6,P6,P6 --seed 42
+//   node tools/no-net/measurements.mjs --periods P6,P6,P6,P6 --seed 42
 //        [--out file.json] [--candidate reference|fixture]
 //   (one gate per element of --periods; a single element = solo measurement)
 //
@@ -75,7 +75,7 @@ const gates = await Promise.all(
   periods.map(
     (p, i) =>
       new Promise((ok) => {
-        const c = spawn(process.execPath, [join(HERE, 'porte-reference.mjs'), '--period', p, '--seed', seed, '--candidate', candidate, '--tag', `${i + 1}/${periods.length}`], { stdio: ['ignore', 'pipe', 'pipe'] })
+        const c = spawn(process.execPath, [join(HERE, 'reference-gate.mjs'), '--period', p, '--seed', seed, '--candidate', candidate, '--tag', `${i + 1}/${periods.length}`], { stdio: ['ignore', 'pipe', 'pipe'] })
         let so = ''
         let se = ''
         c.stdout.on('data', (d) => (so += d))

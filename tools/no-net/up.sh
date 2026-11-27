@@ -2,7 +2,7 @@
 # Starts PostgreSQL and Kafka (KRaft, single node) for the F-PLATFORM-NET gate.
 # Idempotent: can be re-run at any time, including after a container restart
 # (stale pidfiles, stopped cluster). Uses neither Garage nor Temporal.
-# Stdout: the `export` lines to evaluate (`eval "$(tools/sans-filet/up.sh)"`).
+# Stdout: the `export` lines to evaluate (`eval "$(tools/no-net/up.sh)"`).
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 

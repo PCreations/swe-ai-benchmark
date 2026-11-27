@@ -1,4 +1,4 @@
-// @bench/ui-oracle — UI oracle of the sans-filet experiment (docs/sans-filet/conception.md, lot B).
+// @bench/ui-oracle — UI oracle of the no-net experiment (docs/no-net/design.md, lot B).
 export {
   UI_MAP_SCHEMA,
   UI_PERIOD_COUNT,

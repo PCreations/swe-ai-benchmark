@@ -1,7 +1,7 @@
-# @bench/ui-oracle — UI oracle of the sans-filet experiment (lot B)
+# @bench/ui-oracle — UI oracle of the no-net experiment (lot B)
 
 Replays the reference model's sequences through the candidate's web interface with Playwright and compares what the
-user sees with the model's expected response. Design: `docs/sans-filet/conception.md`.
+user sees with the model's expected response. Design: `docs/no-net/design.md`.
 
 | Piece | Where |
 | --- | --- |
@@ -12,7 +12,7 @@ user sees with the model's expected response. Design: `docs/sans-filet/conceptio
 | Reference UI (React + TypeScript + Vite, map-driven) | `acceptance/reference-ui/` (`server.mjs` serves it under `/app/` in front of a service) |
 | Calibration | `src/calibration/` (`calibrate.ts`, `model-server.ts`, `selfcheck.ts`, `summary.ts`), results in `calibration/results/` |
 
-No dependency is declared and no root file is touched (same choice as `packages/sans-filet`): the bench's packages are
+No dependency is declared and no root file is touched (same choice as `packages/no-net`): the bench's packages are
 imported by relative path from `packages/*/dist`, and Playwright (global, 1.63.0) is loaded with `createRequire`. The
 package is therefore not in the root `tsconfig.json`; build it with `./build.sh` after `pnpm build`.
 
@@ -85,7 +85,7 @@ shown iff its list is present, column headers and order are checked). Plus, the 
 Clicks are real mouse clicks. Every wait is bounded (`UI_DEFAULT_TIMEOUTS`); a missing UI fails every sequence in
 well under a second each, and three shell failures in a row fail the rest without retrying.
 
-## Deviations from `conception.md`
+## Deviations from `design.md`
 
 - **English** everywhere (labels, messages, document, symptoms), `en-US` formats — later instruction.
 - **Revisions**: second axis R0..R3, `renderUiDoc(period, revision)`, `playUiSequences({ revision })` — later instruction.
@@ -98,7 +98,7 @@ well under a second each, and three shell failures in a row fail the rest withou
 ```sh
 pnpm build                              # repository root
 packages/ui-oracle/build.sh             # oracle dist/ and reference UI dist/
-eval "$(tools/sans-filet/up.sh)"        # PostgreSQL + Kafka, for the `net` backend
+eval "$(tools/no-net/up.sh)"        # PostgreSQL + Kafka, for the `net` backend
 cd packages/ui-oracle
 node dist/calibration/selfcheck.js      # static checks of the 96 maps and of the formats
 ./calibrate.sh green-r0                 # (a) R0, P1..P24, reference service servePlatformNet

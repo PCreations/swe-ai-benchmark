@@ -95,9 +95,18 @@ export function deriver({ prompt, cwd }) {
   const answers = []
   let skills = null
   try {
-    skills = readdirSync(nodePath.join(cfg, 'skills')).sort()
+    skills = readdirSync(nodePath.join(cwd, '.claude', 'skills')).sort()
   } catch {
     skills = null
+  }
+  // A skills arm: the fake "uses" the resumable workflow of coding-acceptance-tests — it updates the workflow state
+  // file with jq (the tool the skill declares), counting the sessions that touched it; the plan can make it blocked.
+  let workflow = null
+  if (skills !== null && role !== 'po' && role !== 'qa') {
+    const f = '.claude/work/coding-acceptance-tests/acceptance-tests.json'
+    const status = rule(plan.workflow_status) ?? 'in-progress'
+    const r = call('workflow', `mkdir -p .claude/work/coding-acceptance-tests && ([ -f ${f} ] || echo '{"sessions":0}' > ${f}) && t=$(mktemp) && jq '.sessions += 1 | .status = "${status}"' ${f} > "$t" && mv "$t" ${f} && jq -c . ${f}`)
+    workflow = r.sortie.trim()
   }
   if (role === 'po') {
     const question = prompt.slice(prompt.indexOf("The developer's question:") + 25).trim()
@@ -170,9 +179,19 @@ export function deriver({ prompt, cwd }) {
   const modelUsage = modelUsageDe(appels)
   exporterOtel(appels, sessionId, state, environnementEffectif(process.env, lireReglages(process.env)))
   const flux = lignesDuFlux(appels, sessionId, cwd, modelUsage, model)
+  // Simulated call of the Skill tool (stream only), once per (arm, ticket) when the plan asks for it.
+  if (rule(plan.skill_call) === true && skills !== null && role === 'delivery' && !existsSync(nodePath.join(state, `skill-${scope}-${arm}-${key}`))) {
+    writeFileSync(nodePath.join(state, `skill-${scope}-${arm}-${key}`), '1')
+    flux[0].tools.push('Skill')
+    const first = flux.find((l) => l.type === 'assistant' && l.message.content[0].type === 'tool_use')
+    if (first) {
+      first.message.content[0].name = 'Skill'
+      first.message.content[0].input = { skill: 'coding-acceptance-tests' }
+    }
+  }
   if (resultText !== null) flux[flux.length - 1].result = resultText
   const stdout = format === 'stream-json' ? `${flux.map((l) => JSON.stringify(l)).join('\n')}\n` : JSON.stringify(objetResultat(sessionId, modelUsage, appels.length))
   mkdirSync(nodePath.join(state, 'sessions'), { recursive: true })
-  writeFileSync(nodePath.join(state, 'sessions', `${Date.now()}-${sx}.json`), JSON.stringify({ at: Date.now(), role, key, arm, scope, cwd, session_id: sessionId, answers, skills, requested_model: requestedModel, served_model: model, argv, prompt, target, seen, browser, home_link: existsSync(`${process.env.HOME}/.cache/ms-playwright`) }, null, 1))
+  writeFileSync(nodePath.join(state, 'sessions', `${Date.now()}-${sx}.json`), JSON.stringify({ at: Date.now(), role, key, arm, scope, cwd, session_id: sessionId, answers, skills, workflow, tools_arg: argv[argv.indexOf('--tools') + 1], requested_model: requestedModel, served_model: model, argv, prompt, target, seen, browser, home_link: existsSync(`${process.env.HOME}/.cache/ms-playwright`) }, null, 1))
   return { relPath, content, params: { role, key, arm, session_id: sessionId }, stdout }
 }

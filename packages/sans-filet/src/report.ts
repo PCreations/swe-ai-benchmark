@@ -19,6 +19,8 @@ interface SessionRow {
   effort: string | null
   served_models: string[]
   skill_calls: unknown[]
+  skills_arm: boolean
+  workflow_status: Record<string, string>
 }
 
 const sum = (xs: readonly (number | null)[]): number => xs.reduce<number>((a, x) => a + (x ?? 0), 0)
@@ -36,7 +38,7 @@ export function buildReport(db: string, m: Manifest): unknown {
       db,
       `SELECT step, key, step_type, period, revision, final_commit, tickets, fix_turns, acceptance_green, repo_stats FROM sf_steps WHERE trajectory_id = ${id} ORDER BY step`,
     )
-    const sessions = rows<SessionRow>(db, `SELECT step, scope, kind, turn, cost_item, status, price_usd, price_basis, num_turns, duration_ms, tracker_reads, model, effort, served_models, skill_calls FROM sf_sessions WHERE trajectory_id = ${id} ORDER BY step, started_at`)
+    const sessions = rows<SessionRow>(db, `SELECT step, scope, kind, turn, cost_item, status, price_usd, price_basis, num_turns, duration_ms, tracker_reads, model, effort, served_models, skill_calls, skills_arm, workflow_status FROM sf_sessions WHERE trajectory_id = ${id} ORDER BY step, started_at`)
     const backlogs = rows<{ step: number; valid: boolean; fallback_reason: string | null; foreign_changes: string[]; tickets: { title: string; origin: string }[] }>(
       db,
       `SELECT step, valid, fallback_reason, foreign_changes, tickets FROM sf_backlogs WHERE trajectory_id = ${id} AND scope = 'trajectory'`,
@@ -130,11 +132,19 @@ export function buildReport(db: string, m: Manifest): unknown {
           for (const x of qs.filter((y) => !y.discarded)) sessionsAsked.set(`${x.asker_scope}/${x.asker_kind}#${String(x.asker_turn)}`, (sessionsAsked.get(`${x.asker_scope}/${x.asker_kind}#${String(x.asker_turn)}`) ?? 0) + 1)
           return { asked: count((x) => !x.discarded), answered: count((x) => !x.discarded && x.status === 'answered'), over_cap: count((x) => !x.discarded && x.status.startsWith('cap')), unavailable: count((x) => !x.discarded && x.status === 'unavailable'), discarded_with_a_replayed_session: count((x) => x.discarded), per_session: Object.fromEntries(sessionsAsked) }
         })(),
+        // Manipulation check of a skills arm: was the skill really used, and did its workflow stop on a blocker?
+        skills: (() => {
+          const xs = ss.filter((x) => x.skills_arm)
+          if (xs.length === 0) return null
+          const blocked = xs.filter((x) => Object.values(x.workflow_status).includes('blocked'))
+          const unused = xs.filter((x) => x.skill_calls.length === 0)
+          return { sessions: xs.length, sessions_ending_blocked: blocked.length, sessions_without_skill_call: unused.length, blocked: blocked.map((x) => `${x.kind}#${String(x.turn)}`), without_skill_call: unused.map((x) => `${x.kind}#${String(x.turn)}`) }
+        })(),
         qa: qa.find((x) => x.step === s.step) ?? null,
         probes: probes.filter((x) => x.step === s.step),
         repository: s.repo_stats,
         tracker_reads: reads,
-        sessions: ss.map((x) => ({ scope: x.scope, kind: x.kind, turn: x.turn, cost_item: x.cost_item, status: x.status, model: x.model, effort: x.effort, served_models: x.served_models, skill_calls: x.skill_calls.length, price_usd: x.price_usd, price_basis: x.price_basis, num_turns: x.num_turns, duration_ms: x.duration_ms, tracker_reads: x.tracker_reads })),
+        sessions: ss.map((x) => ({ scope: x.scope, kind: x.kind, turn: x.turn, cost_item: x.cost_item, status: x.status, model: x.model, effort: x.effort, served_models: x.served_models, skill_calls: x.skill_calls.length, workflow_status: x.workflow_status, price_usd: x.price_usd, price_basis: x.price_basis, num_turns: x.num_turns, duration_ms: x.duration_ms, tracker_reads: x.tracker_reads })),
         controls: controls.filter((x) => x.step === s.step),
         final_commit: s.final_commit,
       }
@@ -148,6 +158,7 @@ export function buildReport(db: string, m: Manifest): unknown {
       status: t.status,
       closed_steps: steps.length,
       totals_usd: { ...Object.fromEntries(items.map((i) => [i, round(sum(sessions.filter((x) => x.cost_item === i).map((x) => x.price_usd)))])), total: round(sum(sessions.map((x) => x.price_usd))) },
+      skills: sessions.some((x) => x.skills_arm) ? { sessions: sessions.filter((x) => x.skills_arm).length, sessions_ending_blocked: sessions.filter((x) => x.skills_arm && Object.values(x.workflow_status).includes('blocked')).length, sessions_without_skill_call: sessions.filter((x) => x.skills_arm && x.skill_calls.length === 0).length } : null,
       po_questions_asked: questions.filter((x) => !x.discarded).length,
       steps: perStep,
       defects,

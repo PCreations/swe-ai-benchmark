@@ -57,7 +57,7 @@ export interface SessionSpec extends SessionKey {
   readonly commitMessage: string
   /** Source environment of the session (filtered by the allowlist of @bench/agents). */
   readonly env: Record<string, string | undefined>
-  /** Skills installed under $CLAUDE_CONFIG_DIR/skills for this session (absolute directory), or null: none. */
+  /** Skills installed in `<workspace>/.claude/skills/` for this session (absolute source directory), or null: none. */
   readonly skillsDir?: string | null
   /** Tools added to the launcher's fixed list (e.g. `Skill`), through the relay. */
   readonly extraTools?: readonly string[]
@@ -170,12 +170,73 @@ export function trackerReads(raw: string): Record<string, number> {
   return out
 }
 
-/** Restores the skills of the arm under $CLAUDE_CONFIG_DIR/skills (outside the workspace, hence outside the
- *  candidate's repository), before every session; removes them for an arm without skills. */
-export function installSkills(claudeConfigDir: string, skillsDir: string | null): void {
-  const target = path.join(claudeConfigDir, 'skills')
+const SKILLS_REL = path.join('.claude', 'skills')
+/** Where a resumable skill keeps its progress between sessions (README of the provided skills). */
+export const WORK_REL = path.join('.claude', 'work')
+
+/**
+ * Restores the skills of the arm in `<workspace>/.claude/skills/` (per-project location, where `claude` discovers
+ * them) before every session: whatever the candidate did to them is undone. Each `<name>/SKILL.md` directory of
+ * `skillsDir` is copied as is; files at the root of `skillsDir` (a README) are not skills. `.claude/skills/` and
+ * `.claude/work/` are excluded from git, so they are in no commit, hence in no probe copy and no QA deployment.
+ */
+export function installSkills(workspaceDir: string, skillsDir: string | null): void {
+  if (skillsDir === null) return
+  const target = path.join(workspaceDir, SKILLS_REL)
   rmrf(target)
-  if (skillsDir !== null) fs.cpSync(skillsDir, target, { recursive: true })
+  fs.mkdirSync(target, { recursive: true })
+  for (const e of fs.readdirSync(skillsDir, { withFileTypes: true })) {
+    if (e.isDirectory() && fs.existsSync(path.join(skillsDir, e.name, 'SKILL.md'))) fs.cpSync(path.join(skillsDir, e.name), path.join(target, e.name), { recursive: true })
+  }
+  const exclude = path.join(workspaceDir, '.git', 'info', 'exclude')
+  const cur = fs.existsSync(exclude) ? fs.readFileSync(exclude, 'utf8') : ''
+  const missing = ['.claude/skills/', '.claude/work/'].filter((l) => !cur.split('\n').includes(l))
+  if (missing.length > 0) fs.writeFileSync(exclude, `${cur}${cur.endsWith('\n') || cur === '' ? '' : '\n'}${missing.join('\n')}\n`)
+  for (const rel of ['.claude/skills', '.claude/work']) git(workspaceDir, ['rm', '-r', '--cached', '--quiet', '--ignore-unmatch', '--', rel], { allowFail: true })
+}
+
+function readTree(dir: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  const walk = (d: string): void => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const f = path.join(d, e.name)
+      if (e.isDirectory()) walk(f)
+      else if (e.isFile() && fs.statSync(f).size < 2_000_000) out[path.relative(dir, f)] = fs.readFileSync(f, 'utf8')
+    }
+  }
+  if (fs.existsSync(dir)) walk(dir)
+  return out
+}
+
+/**
+ * `.claude/work/` of a skills arm survives from one session to the next of the same workspace, but is in no commit.
+ * It is saved with every persisted session (`sf_work_state`, same transaction) and restored from there before every
+ * session: a session replayed after a hard stop starts from the state the previous persisted session left.
+ */
+function restoreWorkState(db: string, spec: SessionSpec): void {
+  const dir = path.join(spec.workspaceDir, WORK_REL)
+  rmrf(dir)
+  const saved = rows<{ files: Record<string, string> }>(db, `SELECT files FROM sf_work_state WHERE trajectory_id = ${lit(spec.trajectoryId)} AND scope = ${lit(headScope(spec))}`)[0]
+  for (const [rel, text] of Object.entries(saved?.files ?? {})) {
+    const f = path.join(dir, rel)
+    fs.mkdirSync(path.dirname(f), { recursive: true })
+    fs.writeFileSync(f, text)
+  }
+}
+
+/** `status` of the workflow state files (`blocked`, `in-progress`, `complete`), by file; {} when there is none. */
+export function workflowStatuses(files: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const [rel, text] of Object.entries(files)) {
+    if (!rel.endsWith('.json')) continue
+    try {
+      const v = JSON.parse(text) as unknown
+      if (isObj(v) && typeof v['status'] === 'string') out[rel] = v['status']
+    } catch {
+      out[rel] = 'unreadable'
+    }
+  }
+  return out
 }
 
 /** Calls of the arm's extra tools (name and input), from the raw stream. */
@@ -269,7 +330,8 @@ export async function runSession(db: string, spec: SessionSpec): Promise<Session
       git(spec.workspaceDir, ['commit', '--quiet', '--allow-empty', '-m', 'no-net: empty repository'])
     }
     writeGuardFiles(spec.claudeConfigDir, spec.guard, spec.pidNamespace, spec.extraTools ?? [])
-    installSkills(spec.claudeConfigDir, spec.skillsDir ?? null)
+    installSkills(spec.workspaceDir, spec.skillsDir ?? null)
+    if ((spec.skillsDir ?? null) !== null) restoreWorkState(db, spec)
     const tmpRoot = path.resolve(spec.workspaceDir, '.git', 'bench-tmp')
     rmrf(tmpRoot)
     const sessionTmpDir = path.join(tmpRoot, randomUUID())
@@ -368,16 +430,19 @@ export async function runSession(db: string, spec: SessionSpec): Promise<Session
       basis = mu.price === null ? 'unknown' : 'model_usage'
     }
     const sha = commitAll(spec.workspaceDir, spec.commitMessage)
+    const skillsArm = (spec.skillsDir ?? null) !== null
+    const work = skillsArm ? readTree(path.join(spec.workspaceDir, WORK_REL)) : {}
     psql(
       db,
       `BEGIN;
 INSERT INTO sf_sessions(trajectory_id, step, scope, kind, turn, cost_item, session_id, status, failure_reason, model, effort, prompt, commit_sha, usage, price_usd,
-  price_basis, ledger_status, served_models, num_turns, duration_ms, tracker_reads, skill_calls, ledger_campaign, attempts, started_at)
+  price_basis, ledger_status, served_models, num_turns, duration_ms, tracker_reads, skill_calls, skills_arm, work_state, workflow_status, ledger_campaign, attempts, started_at)
 VALUES (${lit(spec.trajectoryId)}, ${String(spec.step)}, ${lit(spec.scope)}, ${lit(spec.kind)}, ${String(spec.turn)}, ${lit(spec.costItem)}, ${lit(sessionId)}, ${lit(status)},
   ${lit(session.ok ? null : `${session.reason}${subtype !== '' ? ` [${subtype}]` : ''}`)}, ${lit(spec.model)}, ${lit(spec.effort)}, ${lit(spec.prompt)}, ${lit(sha)}, ${jlit(mu.usage)}, ${num(price)},
   ${lit(basis)}, ${lit(ledgerStatus)}, ${jlit(served)}, ${num(result !== null && typeof result['num_turns'] === 'number' ? result['num_turns'] : null)}, ${String(Date.now() - startedAt.getTime())},
-  ${jlit(trackerReads(raw))}, ${jlit(extraToolCalls(raw, spec.extraTools ?? []))}, ${lit(spec.ledgerCampaign)}, ${String(attempt)}, ${lit(startedAt.toISOString())});
+  ${jlit(trackerReads(raw))}, ${jlit(extraToolCalls(raw, spec.extraTools ?? []))}, ${skillsArm ? 'true' : 'false'}, ${jlit(work)}, ${jlit(workflowStatuses(work))}, ${lit(spec.ledgerCampaign)}, ${String(attempt)}, ${lit(startedAt.toISOString())});
 ${setHeadSql(spec.trajectoryId, headScope(spec), sha)}
+${skillsArm ? `INSERT INTO sf_work_state(trajectory_id, scope, files) VALUES (${lit(spec.trajectoryId)}, ${lit(headScope(spec))}, ${jlit(work)}) ON CONFLICT (trajectory_id, scope) DO UPDATE SET files = EXCLUDED.files, updated_at = now();` : ''}
 COMMIT;`,
     )
     log(`${label}: ${status}, ${price === null ? 'price unknown' : `$${price.toFixed(4)}`}, commit ${sha.slice(0, 8)}`)

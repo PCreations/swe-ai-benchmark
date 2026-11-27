@@ -97,10 +97,13 @@ last ticket. Splitting is costed separately.
 
 ### 4.5 Partial and late feedback
 
-- **Acceptance**: immediate, only on what the step changes. At most three
-  repair rounds, then the step is closed as it stands.
-- **Incidents**: the full oracle (HTTP and interface) runs at every step, for
-  measurement only. Each failing rule is reported with probability 0.25 per
+- **Acceptance, through the API only**: immediate, only on what the step
+  changes. At most three repair rounds with the implementing agent, then the
+  step is closed as it stands. Nothing checked through the browser ever blocks
+  delivery.
+- **Incidents**: the full oracle (HTTP and interface) runs on every delivered
+  version, for measurement only, on a separate deployment and in parallel with
+  the next step. Each failing rule is reported with probability 0.25 per
   step, drawn from a seed per rule and step, identical across arms. The report
   gives the rule and the symptom as a user would describe it, with no
   reproduction sequence. It arrives with the next request.

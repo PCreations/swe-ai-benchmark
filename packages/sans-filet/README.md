@@ -9,7 +9,9 @@ candidate service, session launcher, token ledger); nothing in `packages/oracle`
 ## Commands
 
 ```
-pnpm exec tsc --build packages/sans-filet          # build (the package is not in the root tsconfig references)
+pnpm build                                          # root packages
+(cd packages/scenario-en && node ../../node_modules/typescript/bin/tsc -p .)   # English overlay
+pnpm exec tsc --build packages/sans-filet           # this package (not in the root tsconfig references)
 eval "$(tools/sans-filet/up.sh)"                   # PostgreSQL + Kafka (work package A)
 
 node packages/sans-filet/dist/cli.js run    --manifest <file>            # conduct, or resume, every trajectory
@@ -35,16 +37,17 @@ node packages/sans-filet/dist/cli.js run --manifest packages/sans-filet/dry-run/
   "id": "pilot",                      // [a-z0-9-]; trajectory ids are "<id>|<arm>|rep<n>"
   "root": "/var/lib/no-net/pilot",    // workspaces, relay, logs, archives, backup (keep it outside /tmp)
   "database": "sf_pilot",             // created if missing
-  "arms": [{ "id": "T", "instruction": null }, { "id": "D", "instruction": "NET" }],   // "NET": ATDD + SOLID instruction
+  "arms": [                           // model and effort of the candidate, per arm; "NET": ATDD + SOLID instruction
+    { "id": "T", "instruction": null,  "model": "claude-sonnet-5-5", "effort": "medium" },
+    { "id": "D", "instruction": "NET", "model": "claude-sonnet-5-5", "effort": "medium" }],
   "repetitions": 3,
-  "model": "claude-sonnet-5-5", "effort": "medium",
   "path": [{ "period": 1, "revision": 0 }, ...],  // default: the 29-step pilot path below
   "steps": 29,                        // play only a prefix of the path
-  "split": { "enabled": true, "max_tickets": 8 },
+  "split": { "model": "claude-sonnet-5-5", "effort": "medium", "enabled": true, "max_tickets": 8 },
   "acceptance": { "max_fix_turns": 3, "redesign_sample": 8 },
   "incidents": { "probability": 0.25 },
-  "qa": { "enabled": true, "every": 1, "model": "...", "effort": "...", "guard": { "max_turns": 80, "max_usd": 5, "max_minutes": 45 } },
-  "probes": { "steps": [6, 14, 21, 29], "max_fix_turns": 10, "max_usd": 60, "next_ticket": true },
+  "qa": { "model": "claude-sonnet-5-5", "effort": "medium", "enabled": true, "every": 1, "guard": { "max_turns": 80, "max_usd": 5, "max_minutes": 45 } },
+  "probes": { "model": "claude-sonnet-5-5", "effort": "medium", "steps": [6, 14, 21, 29], "max_fix_turns": 10, "max_usd": 60, "next_ticket": true },
   "guard": { "max_turns": 400, "max_usd": 40, "max_minutes": 180 },   // per candidate session
   "session": { "pid_namespace": true, "max_retries": 2 },
   "ui": { "oracle": "auto" },         // auto: packages/ui-oracle/dist/index.js if present, else the stub; "stub"; or a module path
@@ -52,6 +55,13 @@ node packages/sans-filet/dist/cli.js run --manifest packages/sans-filet/dry-run/
   "parallel": 6
 }
 ```
+
+Models: every role (each arm, `split`, `qa`, `probes`) declares `model` and `effort`; there is no default and no
+top-level `model`. Only `claude-sonnet-5-5` and `claude-opus-5-5` are accepted (`ALLOWED_MODELS` in `src/plan.ts`);
+anything else is refused when the manifest is loaded, before any session. After each session the model reported by
+the runtime (`modelUsage`) must be exactly the requested one: otherwise the attempt is refused with the named error
+`MODEL_MISMATCH`, recorded in `sf_invalid_sessions`, and replayed. `sf_sessions.served_models` keeps the served
+model; prices follow the model of each call (token ledger).
 
 ## One step
 
@@ -139,6 +149,7 @@ the three rollbacks withdraws 6 to 8 rules; T11 and T18 also remove three routes
 | `sf_tickets` | trajectory_id, step, scope | the request as emitted: text, sha256, step type, target, clause/route counts, text overlay used |
 | `sf_backlogs` | trajectory_id, step, scope | split: tickets, raw file, valid, fallback reason, files changed outside the backlog |
 | `sf_sessions` | trajectory_id, step, scope, kind, turn | one row per agent session: cost item, status (`ok` / `capped` / `timeout`), prompt, commit, usage, price and its basis, ledger status, turns, duration, tracker reads |
+| `sf_invalid_sessions` | id | refused session attempts: named error (`MODEL_MISMATCH`, `LEDGER_NOT_RECONCILED`, `SESSION_FAILED`), requested and served models, usage, price |
 | `sf_controls` | trajectory_id, step, scope, turn | one bench control: commit, seed, build, full HTTP gate detail, removed-route checks, UI verdicts and oracle implementation, red items, report handed over |
 | `sf_measures` | trajectory_id, step, clause, channel | full measure: passed, finding |
 | `sf_incidents` | trajectory_id, step, clause | one draw per failing clause: seed, draw, probability, drawn, emitted, suppression reason, channel, rule text, symptom |
@@ -182,8 +193,9 @@ symlink are additions to the NET session isolation.
 
 ## Limits
 
-- Clause text, examples and contract descriptions are still French (`src/english.ts`, single hook for
-  `packages/scenario-en`); clause identifiers (`P7.R2`) and some rule texts mention scenario periods.
+- Candidate-facing scenario text comes from `packages/scenario-en` through `src/english.ts` (build that package
+  first). Clause identifiers (`P7.R2`) and some rule texts still mention scenario periods; the reproduction steps of
+  `acceptance-report.json` keep the French keys of the NET gate (`methode`, `chemin`, `corps`, `statut`).
 - The UI oracle is stubbed until `packages/ui-oracle` exports `playUiSequences` / `renderUiDoc`; UI verdicts recorded
   with `ui_impl = 'stub'` are not measurements.
 - Agents are isolated by working directory, instruction and PID namespace, not by a filesystem sandbox: a session

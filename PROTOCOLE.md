@@ -61,6 +61,30 @@ est remise à chaque période. Un oracle rejoue par le navigateur les séquences
 du modèle de référence et compare ce que l'utilisateur voit à la réponse
 attendue. Détail dans `docs/sans-filet/conception.md`.
 
+### 4.05 Des spécifications qui bougent
+
+Une trajectoire n'est plus la suite P1 à P24 mais un chemin d'environ
+30 étapes, identique entre bras, fixé avant le premier appel :
+
+- avance d'un ticket ;
+- gros lot : plusieurs périodes du scénario livrées en un seul ticket ;
+- retrait : le client revient sur des fonctionnalités livrées ; des règles
+  sortent, celles qu'elles avaient remplacées reviennent, des routes et des
+  écrans disparaissent ;
+- réintroduction, plus tard, de ce qui avait été retiré ;
+- refonte d'écrans à règles constantes : libellés, navigation, emplacement des
+  actions, formats.
+
+Le modèle de référence n'est pas modifié : il est défini par période et la
+porte part d'un état vide, donc l'état attendu à chaque étape reste calculable
+quel que soit le chemin. Le coût est rapporté par type d'étape et normalisé par
+le nombre de règles qui entrent ou sortent.
+
+Limite : les règles elles-mêmes ne changent pas de contenu en dehors de ce que
+le scénario prévoyait déjà. Une règle livrée fausse puis corrigée par un
+erratum demanderait de modifier le modèle de référence ; c'est une option pour
+l'étude complète.
+
 ### 4.1 Un suivi de tickets à la place de la spécification consolidée
 
 - `docs/spec.md` n'est plus écrit : aucun projet réel ne dispose d'une

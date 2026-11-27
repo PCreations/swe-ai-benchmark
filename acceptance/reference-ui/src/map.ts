@@ -1,30 +1,30 @@
-// Forme de la carte d'interface servie par /app/ui-map.json (packages/ui-oracle/src/ui-map.ts).
-export interface Champ {
+// Shape of the UI map served at /app/ui-map.json (packages/ui-oracle/src/ui-map.ts).
+export interface Field {
   label: string
   arg: string
-  type: 'texte' | 'entier' | 'choix' | 'montant' | 'taux'
+  type: 'text' | 'integer' | 'choice' | 'money' | 'rate'
   required: boolean
   options?: { value: string; label: string }[]
   inPath?: boolean
   hint?: string
 }
-export interface ChampResultat {
+export interface ResultField {
   label: string
   path: string
   format: string
   currency?: string
   currencyFrom?: string
 }
-export interface Tableau {
+export interface ResultTable {
   name: string
   path: string
   scalar: boolean
-  columns: ChampResultat[]
+  columns: ResultField[]
   parent?: { path: string; key: string }
 }
-export interface Resultat {
-  fields: ChampResultat[]
-  tables: Tableau[]
+export interface Result {
+  fields: ResultField[]
+  tables: ResultTable[]
 }
 export interface Page {
   id: string
@@ -32,34 +32,34 @@ export interface Page {
   route: string
   access: { role: 'link' | 'tab'; name: string }[]
   target?: { arg: string; label: string; button: string; form: string; route: string }
-  detail?: { op: string; region: string; result: Resultat }
+  detail?: { op: string; region: string; result: Result }
 }
 export interface Operation {
   op: string
   page: string
   kind: 'detail' | 'form'
   http: { method: string; path: string; success: number }
-  identifier?: { arg: string; param: string; from: 'cible' | 'champ' }
-  form?: { name: string; steps: { fields: Champ[]; next?: string }[]; submit: string }
+  identifier?: { arg: string; param: string; from: 'target' | 'field' }
+  form?: { name: string; steps: { fields: Field[]; next?: string }[]; submit: string }
   confirm?: { title: string; confirm: string; cancel: string }
   success?: string
-  result: Resultat
+  result: Result
   refreshesDetail: boolean
 }
-export interface Vue {
+export interface View {
   version: 'v1' | 'v2' | null
   pages: Page[]
   operations: Operation[]
 }
 export interface Formats {
-  instant: 'long' | 'court' | 'iso'
-  montant: 'symbole' | 'code'
-  pourcent: 'fixe' | 'court'
-  booleen: [string, string]
-  nul: string
-  vide: string
+  instant: 'long' | 'short' | 'iso'
+  money: 'symbol' | 'code'
+  percent: 'fixed' | 'short'
+  boolean: [string, string]
+  nullText: string
+  emptyList: string
 }
-export interface Carte {
+export interface UiMap {
   period: number
   revision: number
   home: { title: string }
@@ -71,9 +71,9 @@ export interface Carte {
   enums: Record<string, Record<string, string>>
   errors: Record<string, string>
   errorUnknown: string
-  views: Vue[]
+  views: View[]
 }
-/** Défauts injectables pour la calibration de l'oracle (aucun en service normal). */
-export interface Reglages {
-  defauts: string[]
+/** Defects that can be injected to calibrate the oracle (none in normal service). */
+export interface Settings {
+  defects: string[]
 }

@@ -1,0 +1,397 @@
+{
+  "schema": "bench.scenario-en.clauses/1",
+  "clauses": {
+    "P1.R1": {
+      "source_sha256": "d7f55dca4cf7aac4e1a1ec3abb3bbb43ae1a65cac91ced9a784092dcb2cbdac3",
+      "en": "create_slot {slot_id, capacity, starts_at} creates a slot. Checks in this order (the first one that fails gives the response, with no effect): (1) slot_id missing or empty, capacity not an integer or outside 1..10000, or starts_at not of the form 'YYYY-MM-DDTHH:MM:SSZ' -> INVALID_ARGUMENT; (2) slot_id already taken -> ALREADY_EXISTS. starts_at is an ISO 8601 UTC instant. Response {ok: true, slot_id}."
+    },
+    "P1.R2": {
+      "source_sha256": "d48e481f410ab46cc4166e21bc3fabfd4b7b17ebe59b2eab2bf131d25f4ecec1",
+      "en": "reserve {request_id, member_id, slot_id}: checks in this exact order (the first one that fails gives the response): (1) idempotency (P1.R4); (2) unknown slot_id -> NOT_FOUND; (3) at >= starts_at -> SLOT_CLOSED (bookable only if at < starts_at, strictly); (4) the member_id already has an ACTIVE booking on this slot -> ALREADY_BOOKED; (5) admission (P1.R5)."
+    },
+    "P1.R3": {
+      "source_sha256": "dd8f9382471e4adac85adf1babca4139d980eb689911076226c865905242a8df",
+      "en": "A booking that is created has as its booking_id the request_id of the request that created it. Statuses: confirmed, cancelled (and waiting from P2 onwards). A booking is ACTIVE if its status is confirmed (or waiting from P2 onwards). The confirmation instant of a booking is the at of the operation that makes it 'confirmed' (when it is booked or when it is promoted); its confirmation rank is the order of these transitions along the trajectory (within one operation, in the order of promoted). P13.R2, P13.R3, P14.R4, P16.R2 and P17.R4 use these two notions."
+    },
+    "P1.R4": {
+      "source_sha256": "a4b9ebbaf6823b0402ce4bc5effbf643fad2a205f3b5638b9e7db7a1b8706e83",
+      "en": "Idempotency: the first response produced for a request_id is stored (including an error response: NOT_FOUND, SLOT_CLOSED, ALREADY_BOOKED, FULL). Any later reserve request carrying the same request_id returns this stored response identically, with no effect whatsoever, whatever its other arguments and whatever the current state."
+    },
+    "P1.R5": {
+      "source_sha256": "e5b58ee63ed21248764fbe47b9ed215324cac014342c8921fa23e100f727ab4d",
+      "en": "Admission: booked = number of seats occupied by the confirmed bookings. If booked + 1 <= capacity the booking is confirmed; otherwise the request is refused FULL and nothing is created."
+    },
+    "P1.R6": {
+      "source_sha256": "5f0bb19c8b45fc72f5ce0f638443d32cd6c593811524775102ddc88bcfcc98f7",
+      "en": "cancel {booking_id}: unknown -> NOT_FOUND; already cancelled -> ALREADY_CANCELLED; otherwise status cancelled and the seat is released. No time-limit rule: cancellation is allowed at any instant. Response {ok: true, booking_id, status: 'cancelled'}."
+    },
+    "P1.R7": {
+      "source_sha256": "a9bda6dd055857f25adf04f38d5c99a98374d4df51fc3ebda313b4f050477d31",
+      "en": "get_booking {booking_id} -> {ok: true, booking_id, member_id, slot_id, status} or NOT_FOUND. get_slot {slot_id} -> {ok: true, slot_id, capacity, starts_at, booked, available} with available = capacity - booked, or NOT_FOUND."
+    },
+    "P1.R8": {
+      "source_sha256": "94f5a63ea1afb217ba490e60bae803dc404d464fbda0a34d25324580093812ea",
+      "en": "Unknown operation: an operation whose name does not belong to the contract in force at the period (operations introduced by the active clauses; before P24, an operation name of the v2 contract such as create_reservation is an unknown operation) -> {ok: false, error: 'INVALID_ARGUMENT'}, with no effect, not stored. This check comes before all the others: before the tenant check (P3.R2) and the actor check (P4.R2); from P24 onwards, immediately after the version check (P24.R1)."
+    },
+    "P2.R1": {
+      "source_sha256": "4bce424d4f847c0d1a2364839eebd772f1791f6673f4d18f4fcf47cfa416acd6",
+      "en": "Admission: if booked + 1 <= capacity the booking is confirmed; otherwise it is created with the status waiting and added at the TAIL of the slot's queue. The FULL refusal no longer exists. The response for a queued booking carries position (1-based rank in the queue)."
+    },
+    "P2.R2": {
+      "source_sha256": "199c3ca2990fe9ed76544be335d3f0cf2f61796b60e6db4fd12ff207c7ac69e6",
+      "en": "Promotion: when a confirmed booking is cancelled, the released seat is given, within the same operation, to the booking at the head of the queue, which becomes confirmed and leaves the queue. Cancelling a waiting booking removes it from the queue (those behind it move up) and promotes no one. The cancel response carries promoted: the ordered list of the booking_id promoted by this operation ([] if none). A release of seats at an instant at >= starts_at of the slot (late cancellation, full or partial) promotes no one: promoted = [] and the queued bookings stay in the queue (from P13 onwards, close_slot expires them)."
+    },
+    "P2.R3": {
+      "source_sha256": "6ce4be6ba32ccb4a6594c844a265483fd8d2512c5ee523a7115e5b382d3452d4",
+      "en": "get_slot additionally carries waiting: the ordered list of the queued booking_id (head first). get_booking of a waiting booking carries position; a booking that is not waiting has no position."
+    },
+    "P2.R4": {
+      "source_sha256": "445bb448ceb21162fb9afb070bf8d1531e5897ae5e42dbe9e9b52c45a4ac2db2",
+      "en": "A waiting booking is ACTIVE: it triggers ALREADY_BOOKED for the same member on the same slot."
+    },
+    "P3.R1": {
+      "source_sha256": "0d42e30f96bdd8507845fcb37477802796bfb5b03b6b2341fb9687fa6a83aea8",
+      "en": "create_tenant {tenant_id, owner_id} creates a tenant (tenant_id already taken -> ALREADY_EXISTS). Response {ok: true, tenant_id}. owner_id has an effect only from P4 onwards."
+    },
+    "P3.R2": {
+      "source_sha256": "7ecc3d229cd46678bd72165b74657f7c58085ec42c67ae9f99af344596c618a6",
+      "en": "Every other operation carries a tenant field (at the operation level, outside args); when absent, its value is 'default'. The 'default' tenant exists implicitly and contains everything that was created in P1 and P2. An unknown tenant -> NOT_FOUND (checked before all the others)."
+    },
+    "P3.R3": {
+      "source_sha256": "770c8261e54ef9c929681d3cb74b8d8aa141d9292455fc564ec954552578bd11",
+      "en": "Isolation: slot_id, booking_id/request_id and member_id are specific to each tenant. A resource of another tenant cannot be found: NOT_FOUND (never FORBIDDEN). Idempotency is keyed by (tenant, request_id)."
+    },
+    "P4.R1": {
+      "source_sha256": "a08c27e4fcad96dd912f1e7a66de35419eda74f3a838ddacd9f2f2fca39c25b9",
+      "en": "Roles: admin, staff, member. The owner_id of a tenant is admin of that tenant. add_member {member_id, role} creates the member or replaces its role; response {ok: true, member_id, role}. Checks after the actor checks (P4.R2): member_id missing or empty, or role outside 'admin', 'staff', 'member' -> INVALID_ARGUMENT; member_id = owner_id of the tenant -> INVALID_ARGUMENT, with no effect (the owner remains admin). The 'default' tenant has neither an owner nor any member."
+    },
+    "P4.R2": {
+      "source_sha256": "b1fc7519d88dec3c04cfb3cb2e5856bbc88adaa17bd1cd6048624ad3c68be234",
+      "en": "Every operation except create_tenant carries an actor field (at the operation level). Order of the checks: (1) unknown tenant -> NOT_FOUND; (2) actor absent or not a member of the tenant -> FORBIDDEN; (3) role of the actor not authorised for the operation -> FORBIDDEN; then the checks specific to the operation."
+    },
+    "P4.R3": {
+      "source_sha256": "a8b59d93f821702e2786ad8d5d29ea44127bcfcaae8c60653a65528a461a2a7b",
+      "en": "Permissions per operation: add_member: admin. create_slot: admin, staff. reserve: admin, staff for any member_id; member only if member_id = actor (otherwise FORBIDDEN, checked before idempotency). cancel and get_booking: admin, staff for any booking; member only for their own bookings (unknown booking -> NOT_FOUND first, then someone else's booking -> FORBIDDEN). get_slot: all roles. create_tenant: no actor check."
+    },
+    "P4.R4": {
+      "source_sha256": "f2c1d2a9c0aecc7ef62d02abf90ff5c5b78e3e453ec061fbaaaea97174d008a1",
+      "en": "A FORBIDDEN response is never stored for idempotency: the same request_id remains usable. reserve: a member_id that is not a member of the tenant -> NOT_FOUND (after the check that the slot exists)."
+    },
+    "P5.R1": {
+      "source_sha256": "1ed52b4e23542f67b0aa41f345e1a4dad840e010314306f854313000ffe99003",
+      "en": "create_recurring {series_id, weekday, start_time, capacity, from_date, until_date} (admin, staff): weekday is the ISO day (1 = Monday ... 7 = Sunday); start_time 'HH:MM' in UTC; from_date and until_date 'YYYY-MM-DD', bounds INCLUDED. Creates one slot per date d of [from_date, until_date] whose ISO day equals weekday, with slot_id '<series_id>@<YYYY-MM-DD>', starts_at '<YYYY-MM-DD>T<HH:MM>:00Z', capacity capacity. Response {ok: true, series_id, slot_ids} in chronological order. Checks after the actor checks, in this order (the first one that fails gives the response, nothing is created): (1) series_id missing or empty, weekday outside 1..7, start_time not of the form 'HH:MM' (00:00 to 23:59), capacity not an integer or outside 1..10000, malformed date, from_date > until_date, range of more than 366 days (until_date - from_date > 365 days), or range [from_date, until_date] containing no weekday day (series with no occurrence) -> INVALID_ARGUMENT; (2) series_id already taken in the tenant, or the slot_id of even a single one of its occurrences already taken -> ALREADY_EXISTS (all or nothing)."
+    },
+    "P5.R2": {
+      "source_sha256": "caabf22137c0c05390890ffb7682e2c5a3d645d5a60f25760eee6ef66d305c31",
+      "en": "add_exception {series_id, date} (admin, staff): if date is not a CURRENT occurrence of the series (different day, out of bounds, or already excepted) -> NOT_FOUND. Otherwise the occurrence is removed (its slot no longer exists: get_slot and reserve -> NOT_FOUND) and all its active bookings (confirmed and waiting) become cancelled. Response {ok: true, series_id, date, cancelled}: the booking_id cancelled, in the order in which the bookings were created. Each 'confirmed' booking automatically cancelled in this way is refunded ENTIRELY (rate 10000, whatever the band P9.R3) to each source: C re-credited to the wallet (P8), D returned to the card, to the payer from P23 onwards (P23.R4); then amount_cents, paid_credits_cents and paid_card_cents are 0. If the charge belongs to a month already invoiced (P14.R4), a credit note with reason 'cancellation' is issued; otherwise it is a refund line (P14.R1). A waiting booking refunds nothing. The response of add_exception is unchanged."
+    },
+    "P5.R3": {
+      "source_sha256": "6ce6ab6f7118425eba4317b30057c14a7f16bd22a3b00780ad5ae319a4942d57",
+      "en": "list_occurrences {series_id} (all roles) -> {ok: true, series_id, slot_ids}: current occurrences, exceptions excluded, chronological order."
+    },
+    "P6.R1": {
+      "source_sha256": "fdc1bf883c2583686e6b71769f6bf5f86c8d79ab5b9239c6ba8c25482be0199f",
+      "en": "reserve accepts seats (integer >= 1, 1 by default; otherwise INVALID_ARGUMENT). Every booking carries seats and its responses (reserve, get_booking) return it. booked = SUM of the seats of the confirmed bookings; available = capacity - booked."
+    },
+    "P6.R2": {
+      "source_sha256": "37daa10abb8740684420e18c5f359a4b5be6da3c40a1470fd00666d6eae55039",
+      "en": "seats > capacity -> GROUP_TOO_LARGE (check placed after SLOT_CLOSED and before ALREADY_BOOKED). seats = capacity is allowed."
+    },
+    "P6.R3": {
+      "source_sha256": "21ef85d632c5d6a7830d1b0024a6df6befd6438484daaa64853d7d4d3f89b733",
+      "en": "All-or-nothing admission: if seats <= available the booking is confirmed for all its seats; otherwise it enters WHOLE at the tail of the queue (waiting), never partially. A request that fits is confirmed even if older groups are queued."
+    },
+    "P6.R4": {
+      "source_sha256": "7f3aba0d14c7b32861e43ab3f6c90bed603873328a5e4c2cc56bd6663d2915b3",
+      "en": "First-fit promotion: after any release of seats, the queue is scanned from the head and the FIRST booking whose seats <= available is promoted; the scan starts again from the head as long as a booking fits. Skipped bookings keep their rank. promoted lists the promoted bookings in promotion order. A release of seats at an instant at >= starts_at of the slot (late cancellation, full or partial) promotes no one: promoted = [] and the queued bookings stay in the queue (from P13 onwards, close_slot expires them)."
+    },
+    "P7.R1": {
+      "source_sha256": "7c1c1fac160c519a8de96c4211e528d7ff489d4fce88e46d92063923722a0401",
+      "en": "set_price {slot_id, price_cents} (admin): price PER SEAT in whole cents from 0 to 100,000,000 (unknown slot_id -> NOT_FOUND first, then invalid price_cents -> INVALID_ARGUMENT); response {ok: true, slot_id, price_cents}. Every slot has the price 0 as long as no price has been set."
+    },
+    "P7.R2": {
+      "source_sha256": "efba0b53a20d78ea574b5f7df76571063fcf97d9b3f881a1287ead7f7beb37fc",
+      "en": "set_tier {member_id, tier} (admin): tier in {none, silver, gold}; default tier none; response {ok: true, member_id, tier}. Discount rates in basis points: none 0, silver 1000 (10%), gold 2500 (25%)."
+    },
+    "P7.R3": {
+      "source_sha256": "548238f5ad662251375cc7e8a521f105607b3e241119053fe36bf510c2510d68",
+      "en": "Amount, fixed at the instant when the booking becomes confirmed (when it is booked or when it is promoted), with the price and the tier of THAT instant: gross = seats x price_cents; discount = rounding to the cent, half up, of gross x rate / 10000, i.e. floor((gross x rate + 5000) / 10000); amount_cents = gross - discount. The discount applies to the TOTAL gross, not seat by seat; the rounding applies to the DISCOUNT. A later change of price or of tier does not modify a fixed amount. Bookings confirmed before P7 have amount_cents 0. A waiting booking does not yet have an amount."
+    },
+    "P7.R4": {
+      "source_sha256": "543ea08055f7e2e33d9f31efdb03281dd7071db6f97e24f1eabd6cae30d2ce9a",
+      "en": "Payment: the amount is paid entirely by card at confirmation."
+    },
+    "P7.R5": {
+      "source_sha256": "be88d28954f8b26a68c8b8adc77816bc8ee538710feda058f7d9833957b24678",
+      "en": "Full cancellation of a confirmed booking: refunded_cents = amount_cents (100%, to the card); waiting: 0. The cancel response carries refunded_cents. After a full cancellation, amount_cents is 0. An automatic cancellation by add_exception (P5.R2) likewise refunds 100% (amount_cents to the card)."
+    },
+    "P8.R1": {
+      "source_sha256": "820ee5b84e7685d09c52d4d75571f284836619c28d7b7c66c97a9d18b4f78dfe",
+      "en": "Each member has, in each tenant, a wallet balance_cents (integer >= 0, initially 0). top_up {member_id, amount_cents} (admin, staff): amount_cents an integer from 1 to 100,000,000, otherwise INVALID_ARGUMENT; response {ok: true, member_id, balance_cents} (balance afterwards). get_wallet {member_id}: admin, staff for any member; member for themselves only (otherwise FORBIDDEN); response {ok: true, member_id, balance_cents}."
+    },
+    "P8.R2": {
+      "source_sha256": "345a02eabb15ed7025449c58060a86bc3d44d0f5c6ed3de460f16c584333ab36",
+      "en": "Payment at confirmation (booking or promotion), with the balance of that instant: paid_credits_cents = min(balance_cents, amount_cents), debited from the wallet; paid_card_cents = amount_cents - paid_credits_cents. Bookings paid before P8 have paid_credits_cents 0 and paid_card_cents = amount_cents. reserve and get_booking of a confirmed booking carry amount_cents, paid_credits_cents, paid_card_cents."
+    },
+    "P8.R3": {
+      "source_sha256": "a8f441a92401f153f754cda9e3126189e1adecc0a5a6649cf541704aac748502",
+      "en": "cancel {booking_id, seats?}: seats absent or equal to the remaining seats n = full cancellation; 1 <= seats < n = partial cancellation (confirmed booking only); seats < 1, seats > n, or partial cancellation of a waiting booking -> INVALID_ARGUMENT, with no effect."
+    },
+    "P8.R4": {
+      "source_sha256": "d751d8148eabd4c8385b2221fe14ed65b7e0bc5c9a0d726e667d3a155acfee66",
+      "en": "Refund: let A = remaining amount_cents, C = remaining paid_credits_cents, D = remaining paid_card_cents (A = C + D). Full cancellation: refunds C in credits (re-credited to the wallet) and D to the card, then A, C, D are 0. Partial cancellation of k seats out of n: R = floor(A x k / n); credits share r_c = floor(R x C / A) (0 if A = 0); card share r_d = R - r_c; the booking keeps n - k seats, A - R, C - r_c, D - r_d and remains confirmed; r_c is re-credited to the wallet; the released seats trigger promotion. The cancel response carries refunded_cents = R (or C + D), refund = {credits_cents, card_cents}, promoted, and for a partial cancellation status 'confirmed' and seats = n - k. The automatic cancellation by add_exception (P5.R2) likewise refunds the whole amount: C to the wallet, D to the card."
+    },
+    "P9.R1": {
+      "source_sha256": "44e38ca8ba2d3efdb3dad996bb8c5168c35f6269df124c88a404a8da31ff8ff9",
+      "en": "set_timezone {timezone} (admin) sets the time zone of the site of the current tenant. timezone is exactly 'UTC' or 'Europe/Paris'; any other value -> INVALID_ARGUMENT, with no effect. Every tenant (including 'default') has the time zone 'UTC' as long as none has been set. Response {ok: true, tenant_id, timezone}. Stored instants (starts_at, at) remain in UTC: changing the time zone modifies no instant and no amount already fixed."
+    },
+    "P9.R2": {
+      "source_sha256": "4bf6f79718036c2e8301af78b6e12b8befa80bf3b64b2b0ca278b01122374cce",
+      "en": "Local time. 'UTC': offset +00:00 all year. 'Europe/Paris': UTC+1, except from the instant 01:00:00Z of the last Sunday of March (included) to the instant 01:00:00Z of the last Sunday of October (excluded), when it is UTC+2; in 2031: 2031-03-30T01:00:00Z and 2031-10-26T01:00:00Z. Conversion of a local wall-clock time into a UTC instant: a NON-EXISTENT local time (spring jump, from 02:00:00 to 02:59:59 local on the day of the change) is interpreted with the offset from BEFORE the jump (UTC+1), which amounts to moving it forward by one hour; an AMBIGUOUS local time (autumn, from 02:00:00 to 02:59:59) denotes its FIRST occurrence (UTC+2). get_slot additionally carries local_starts_at: the local time of the start in the format 'YYYY-MM-DDTHH:MM:SS+HH:MM' (offset in force at that instant)."
+    },
+    "P9.R3": {
+      "source_sha256": "e2f80e868b231e093055a48c1170913136b179ce3f18ad237cae8bb6d43bee9d",
+      "en": "Cancellation bands, in WALL-CLOCK time of the site. Let Ls be the local wall-clock time of the start of the slot (P9.R2). D48 = the UTC instant of the local wall-clock time (Ls minus 48 clock hours: same time of day, two calendar days earlier); D24 = the UTC instant of (Ls minus 24 clock hours: same time of day, the day before); each one converted by P9.R2. These are NOT elapsed durations: around a clock change, D48 may be 47 or 49 real hours from the start. For a cancellation at the instant at (at field of the operation): at < D48 -> rate 10000 bp (100%); D48 <= at < D24 -> 5000 bp (50%); at >= D24 -> 0 bp (including after the start). The band applies to every cancellation, full or partial, whoever the actor (admin, staff or member). The cancel response carries refund_rate_bp, the rate of the band, even for a waiting booking (which refunds nothing). An automatic cancellation by add_exception (P5.R2) applies no band: its rate is FORCED to 10000 by P5.R2, whatever the instant."
+    },
+    "P9.R4": {
+      "source_sha256": "3785d96e5bbdb0263b5164be11fcfecca493999f60708970f07aae0ca2a4bc2e",
+      "en": "Refund according to the band (replaces P8.R4). Let A = remaining amount_cents, C = remaining paid_credits_cents, D = remaining paid_card_cents (A = C + D) and t the rate of the band (P9.R3) in basis points. Full cancellation: R = floor(A x t / 10000). Partial cancellation of k seats out of n: R = floor(A x k x t / (n x 10000)) (a single rounding). In the two cases: r_c = floor(R x C / A) (0 if A = 0), r_d = R - r_c; r_c is re-credited to the wallet, r_d returned to the card; the booking keeps A - R, C - r_c, D - r_d. Full cancellation: status cancelled, amount_cents is A - R (fees retained, 0 if t = 10000); partial cancellation: seats = n - k, status confirmed, the released seats trigger promotion. cancel response: refunded_cents = R, refund = {credits_cents: r_c, card_cents: r_d}, refund_rate_bp, promoted, and for a partial one seats (and seat_numbers from P11 onwards). Before P9 the rate is always 10000, which gives back exactly P8.R4. Fees retained: each booking carries F, the sum of the partial-cancellation fees already retained (0 at its creation); a partial cancellation of k seats out of n adds floor(A x k / n) - R to F (the share of the cancelled seats that is not refunded); F is used by the recalculation P16.R2. The automatic cancellation by add_exception (P5.R2) gives back R = A (rate forced to 10000)."
+    },
+    "P9.R5": {
+      "source_sha256": "ebab45e703cf24dc7db00bd326c1d885c5b07f8066e9b46f8be27893cc6da341",
+      "en": "create_recurring {series_id, weekday, start_time, capacity, from_date, until_date} (admin, staff) (replaces P5.R1): weekday is the ISO day (1 = Monday ... 7 = Sunday); start_time 'HH:MM' is the local WALL-CLOCK time of the site (time zone of the tenant at the instant of create_recurring, P9.R1); from_date and until_date 'YYYY-MM-DD' are dates of the LOCAL calendar, bounds INCLUDED. Checks after the actor checks, in this order (the first one that fails gives the response, nothing is created): (1) series_id missing or empty, weekday outside 1..7, start_time not of the form 'HH:MM' (00:00 to 23:59), capacity not an integer or outside 1..10000, malformed date, from_date > until_date, range of more than 366 days (until_date - from_date > 365 days), or range containing no weekday day -> INVALID_ARGUMENT; (2) series_id already taken in the tenant, or the slot_id of even a single one of its occurrences already taken -> ALREADY_EXISTS (all or nothing). Creates one slot per local date d of [from_date, until_date] whose ISO day equals weekday, with slot_id '<series_id>@<YYYY-MM-DD>' (d), capacity capacity, and with starts_at the UTC instant of '<d> <start_time>' in local time, converted by P9.R2 (non-existent time read at +01:00, ambiguous time = first occurrence). A weekly series therefore keeps the same local time on either side of a clock change; in 'UTC', the result is that of P5.R1. Slots already created do not move. Response {ok: true, series_id, slot_ids} in chronological order."
+    },
+    "P10.R1": {
+      "source_sha256": "101477abb2400070f5ddf5bb6a403b50e6bf54f4cf51d25fea01c932581c86a6",
+      "en": "mark_no_show {booking_id} (admin, staff) records a no-show. Checks after the actor checks (P4.R2), in this order: unknown booking_id -> NOT_FOUND; status other than confirmed -> INVALID_ARGUMENT; at < starts_at of the slot (slot not yet started) -> INVALID_ARGUMENT; no-show already recorded for this booking -> ALREADY_EXISTS. Effect: the booking carries no_show = true; its status remains confirmed; no refund. Response {ok: true, booking_id, member_id, absences_30d, suspended_until}. From P10 onwards, the booking views (reserve, get_booking) carry no_show (boolean, false by default)."
+    },
+    "P10.R2": {
+      "source_sha256": "5df14ee0de50b5268eb41714759c033d1f8c9fa240231a9658fb1862b3d2a55b",
+      "en": "30-day window. The instant of a no-show is the starts_at of its slot (not the instant at which it is recorded). When a no-show of instant T is recorded, absences_30d = number of recorded no-shows of the same member in the same tenant (this one included) whose instant is in ]T - 30 days, T]: lower bound EXCLUDED, upper bound included; 30 days = 30 x 86400 seconds exactly (absolute duration, independent of the time zone and of clock changes). If absences_30d >= 3, the member is suspended: suspended_until = max(previous value, at + 7 x 86400 s) where at is the instant of the mark_no_show operation. suspended_until is null as long as the member has never been suspended; a value that has lapsed remains displayed."
+    },
+    "P10.R3": {
+      "source_sha256": "775b1e480263ed78960332fa694104d30527f49e06e098de00bb19fa287aedda",
+      "en": "reserve: new check placed after 'member_id not a member -> NOT_FOUND' and before 'at >= starts_at -> SLOT_CLOSED': if at < suspended_until of the member_id -> SUSPENDED (at at = suspended_until, booking is allowed again). SUSPENDED is stored for idempotency like the other refusals of reserve (only FORBIDDEN is not): replaying the same request_id after the end of the suspension still returns SUSPENDED. The suspension prevents neither cancellation, nor the promotion of a booking already in the queue, nor a read."
+    },
+    "P11.R1": {
+      "source_sha256": "3815d9a5d48ff10903112b2916fd1b2c48714072b6195e7224f6c3f435c1e282",
+      "en": "number_seats {slot_id} (admin): MIGRATION of a slot to numbered seats 1..capacity. Checks after the actor checks: unknown slot_id -> NOT_FOUND; slot already numbered -> ALREADY_EXISTS; at >= starts_at -> SLOT_CLOSED. Response {ok: true, slot_id, assignments}: assignments lists {booking_id, seat_numbers} in assignment order (P11.R2). A slot that has not been migrated remains unnumbered (its bookings have no seat_numbers)."
+    },
+    "P11.R2": {
+      "source_sha256": "0586e8254b0532c9f1bad03a111df898056136dcbcbf338801a9903c97e8da2f",
+      "en": "Deterministic assignment at migration. Only the confirmed bookings of the slot receive seats; the waiting ones receive none and keep their rank. Order: seats DESCENDING, then booking_id ASCENDING by ordinal comparison of UTF-16 code units (the order of JavaScript string comparison, '<'). Each booking receives, in this order, the block of consecutive seats that follows the previous one, starting from seat 1 (the first one receives 1..seats). The assignment depends only on the set {booking_id, seats} of the confirmed bookings: neither on their creation order, nor on the iteration order of a data structure, nor on the history. Two replays of the migration on the same state give the same assignment."
+    },
+    "P11.R3": {
+      "source_sha256": "72730a894b55af142cfe166c0219e136712bbeaf6700902122e7ab0a69814d68",
+      "en": "All-or-nothing admission (replaces P6.R3). Unnumbered slot: unchanged (seats <= available -> confirmed for all its seats, otherwise it enters WHOLE at the tail of the queue). Numbered slot: the booking is confirmed if and only if there exists a block of seats consecutive free seats; it then receives the free block with the smallest first number (first fit); otherwise it enters whole at the tail of the queue (waiting), even if available >= seats. A request that fits is confirmed even if older bookings are queued. The views of a confirmed booking of a numbered slot (reserve, get_booking) carry seat_numbers, an ascending list."
+    },
+    "P11.R4": {
+      "source_sha256": "e78409f91ba58175a01db7e3667f81cdb9f6be90003a7ac1d154689719e3b9c0",
+      "en": "First-fit promotion (replaces P6.R4). After any release of seats, the queue is scanned from the head and the FIRST booking that fits is promoted; the scan starts again from the head as long as a booking fits. Fitting: unnumbered, seats <= available; numbered, there exists a block of seats consecutive free seats, and the promoted booking receives the free block with the smallest first number. Skipped bookings keep their rank; promoted lists the promoted bookings in promotion order. A release of seats at an instant at >= starts_at of the slot (late cancellation, full or partial) promotes no one: promoted = [] and the queued bookings stay in the queue (from P13 onwards, close_slot expires them)."
+    },
+    "P11.R5": {
+      "source_sha256": "90b876fbf63d682d7ae66f90a6ec683cd2b8d1e29ede63e5b097ff1686b6ed9a",
+      "en": "Release of numbered seats. A full cancellation releases all the seats of the booking. A partial cancellation of k seats releases the k seats with the HIGHEST numbers of the booking, which keeps the others; the cancel response then carries seat_numbers (the seats kept). get_slot carries numbered (boolean) and, for a numbered slot, free_seats: the ascending list of the free seats."
+    },
+    "P12.R1": {
+      "source_sha256": "e74bfe25cc9fcf6e00293c0ab619f9894ce4f1f4377b202fc6eb2b0b305bd88e",
+      "en": "BUG REPORT BUG-P12, correct behaviour (replaces P11.R4, which it clarifies without changing its meaning). First-fit promotion: after any release of seats, the queue is scanned from the head and the FIRST booking that fits is promoted; the scan starts again from the head as long as a booking fits. On a numbered slot, a booking fits if there exists a block of seats consecutive free seats among ALL the free seats of the slot at the time of the scan, whatever the operation that released them (full cancellation, partial cancellation, or an earlier operation); the promoted booking receives the free block with the smallest first number. Unnumbered: seats <= available. Skipped bookings keep their rank; promoted lists the promoted bookings in promotion order. Reproduction scenario provided (without the cause): numbered slot of 4 seats; x1 (1 seat) receives [1], x2 (2) [2,3], x3 (1) [4]; x4 (2) is queued; cancelling x1 promotes no one; cancelling 1 seat of x2 releases seat 3 and promotes no one; cancelling x3 must promote x4 onto [3,4]. Observed in production: x4 stays in the queue. A release of seats at an instant at >= starts_at of the slot (late cancellation, full or partial) promotes no one: promoted = [] and the queued bookings stay in the queue (from P13 onwards, close_slot expires them)."
+    },
+    "P13.R1": {
+      "source_sha256": "6fed71de0b66e034da02b229b8c10e63873647099984f170e5db39c5c7c4a06e",
+      "en": "Seats and overbooking (replaces P6.R1). reserve accepts seats (integer >= 1, 1 by default; otherwise INVALID_ARGUMENT); every booking carries seats and its responses return it. booked = SUM of the seats of the confirmed bookings. Admission ceiling: UNNUMBERED slot, ceiling = capacity + floor(capacity x 1000 / 10000) (overbooking of 10%, rounded down to the whole seat); numbered slot, ceiling = capacity (no overbooking). available = ceiling - booked; admission (P11.R3) and promotion (P12.R1) compare seats with this available. GROUP_TOO_LARGE is still judged against capacity (seats > capacity). get_slot carries overbook_limit (the ceiling) and closed (boolean)."
+    },
+    "P13.R2": {
+      "source_sha256": "7b8538348363aed6bd58e27cd05771d88f25bbe067e4adaa471b0e71ca54a984",
+      "en": "close_slot {slot_id} (admin, staff) closes a slot at its start. Checks after the actor checks: unknown slot_id -> NOT_FOUND; at < starts_at -> INVALID_ARGUMENT; slot already closed -> ALREADY_CLOSED. Effects, in this order: (1) all the waiting bookings become cancelled (expired, nothing to refund); (2) as long as booked > capacity, the confirmed booking that was confirmed MOST RECENTLY (confirmation order P13.R3) is bumped WHOLE (status bumped), even if that brings booked below capacity. Response {ok: true, slot_id, expired, bumped, compensation_cents}: expired in queue order, bumped in bumping order, compensation_cents = sum of the compensations."
+    },
+    "P13.R3": {
+      "source_sha256": "bd817938fd30102c7883dd7be836266aa5fe092bf4870591d56f73d11481cf0b",
+      "en": "Confirmation order: the order in which the bookings became confirmed along the trajectory (when booked or when promoted; within one operation, in the order of promoted). Bumping of a booking: full refund to each source (C re-credited to the wallet, D to the card), then amount_cents, paid_credits_cents, paid_card_cents are 0; compensation of 1000 cents PER SEAT bumped, credited to the member's wallet (credits). bumped is not an active status: cancel -> ALREADY_CANCELLED, mark_no_show -> INVALID_ARGUMENT."
+    },
+    "P14.R1": {
+      "source_sha256": "208a2d4ba0832cefb90f6d0692a8ec9c2f897b6c364a3885882e36bed253e73d",
+      "en": "Financial movements of a member in a tenant, each one dated by the at of the operation that produces it: charge (booking that became confirmed with amount_cents > 0: amount, credits share, card share), refund (refund R > 0 of a cancellation or of a bumping, NOT covered by a credit note), top_up (credits purchased), compensation (P13.R3). Movements with a zero amount are not lines. The month of a movement is the LOCAL CALENDAR month of the site (time zone of the tenant at the time of issue, P9.R2) of its instant; all the movements since P1 count."
+    },
+    "P14.R2": {
+      "source_sha256": "47e57c4f82e8c54f2f212499e138c44639e68a19974efedeb452a1bebe8033d8",
+      "en": "issue_invoices {month} (admin) issues the invoices of the month 'YYYY-MM'. Checks after the actor checks: malformed month (month outside 01..12) -> INVALID_ARGUMENT; month not finished (at < first instant of the following month in the local time of the site) -> INVALID_ARGUMENT; month already issued for this tenant -> ALREADY_EXISTS. An invoice is issued for each member having at least one line or one credit note issued in the month; invoice_id = 'INV-<YYYY-MM>-<member_id>'. Response {ok: true, month, invoice_ids} by ascending member_id (ordinal). An issued invoice is IMMUTABLE: it never changes again. From P14 onwards, set_timezone (P9.R1) is refused {ok: false, error: 'INVALID_ARGUMENT'}, with no effect, as soon as the tenant has issued at least one invoice, even towards the time zone already in force; before the first invoice it remains allowed."
+    },
+    "P14.R3": {
+      "source_sha256": "489dd2ee9f0fc82321b3b43a3b2ac0b732725e1d9a4b069ecbee3647792243a6",
+      "en": "Content of an invoice: invoice_id, member_id, month, lines (in the order of the operations; within one operation, the refund before the compensation, then the charges of the promoted bookings in the order of promoted; each line {type, booking_id (null for top_up), amount_cents}), charges_cents = sum of the charges, refunds_cents = sum of the refund lines (refund, and adjustment from P16 onwards), total_cents = charges_cents - refunds_cents, card_cents = card shares of the charges - card shares of the refunds, credits_used_cents = credits shares of the charges - credits shares of the refunds (these two amounts are signed and card_cents + credits_used_cents = total_cents), top_ups_cents, compensations_cents, credit_notes_credits_cents = sum of the credits_cents of the credit notes issued in the month for this member, opening_balance_cents and closing_balance_cents = balance of the wallet at the first instant of the month and at the first instant of the following month. Identity: closing = opening + top_ups + compensations + credit_notes_credits - credits_used."
+    },
+    "P14.R4": {
+      "source_sha256": "2e28f2509d83ac7e7397f79d402dc6639af8dca9f99c250cd0ff5f0de90fb8b9",
+      "en": "Credit notes. A refund R > 0 (cancellation, bumping) whose CHARGE belongs to a month already invoiced (local month of the confirmation of the booking) does not become a line: it gives rise to a credit note issued at the instant of the operation: {credit_note_id 'AV-nnnn' (sequence per tenant, 4 digits, starting from AV-0001), invoice_id (the invoice of the charge), member_id, booking_id, reason ('cancellation', 'bump', 'price_change' from P16 onwards), month (local month of issue), issued_at, amount_cents = R, credits_cents = r_c, card_cents = r_d}. Otherwise the refund is a refund line of the month in which it takes place. The cancel response carries credit_note_id (the credit note issued, or null)."
+    },
+    "P14.R5": {
+      "source_sha256": "d225121ddae78802ec669f3925fbf8b28bc89c488a0cc0d90315788385b25b1c",
+      "en": "list_documents {member_id} (admin, staff for any member; member for themselves only, otherwise FORBIDDEN; member_id not a member -> NOT_FOUND) -> {ok: true, member_id, invoices (by ascending month), credit_notes (by ascending credit_note_id)}."
+    },
+    "P14.R6": {
+      "source_sha256": "181d8603c60e0ec82c4b2f80a0737f111d3995dae8c67bd97dc6a5e5169e1214",
+      "en": "Exact reconciliation, at any instant when all the elapsed months are invoiced and no movement has taken place since the end of the last invoiced month: for each member, balance_cents of the wallet = closing_balance_cents of their last invoice = sum, over their invoices, of (top_ups + compensations + credit_notes_credits - credits_used); the next invoice opens on the closing of the previous one; and for each invoice, credit_notes_credits_cents = sum of the credits_cents of the credit notes of the member issued that month."
+    },
+    "P15.R1": {
+      "source_sha256": "eb768acc39f4415d29e57c10e469e511c615feb97a5f1a07c5fed5960e0e53ad",
+      "en": "set_rate {currency, date, rate_micro} (admin) records a rate in the dated table of the tenant. currency is 'USD' (EUR is the account currency, implicit rate 1); date 'YYYY-MM-DD'; rate_micro an integer from 1 to 10,000,000 inclusive = number of EUR for 1 USD multiplied by 1,000,000 (912500 = 0.9125 EUR per USD). Otherwise INVALID_ARGUMENT. A rate already recorded for (currency, date) -> ALREADY_EXISTS (the table is not rewritten). Response {ok: true, currency, date, rate_micro}."
+    },
+    "P15.R2": {
+      "source_sha256": "db19eeba6c0cd208473f211768d652103529fcdefea9cf33a9304d3c0ae63be3",
+      "en": "Rate applicable at an instant: the entry with the greatest date <= the LOCAL CALENDAR date of the site (P9.R2) of that instant. No entry -> RATE_UNAVAILABLE."
+    },
+    "P15.R3": {
+      "source_sha256": "8b135352e9df4c36eacf769ede59cbed8d399d768d9aba42c99f1d29fd0331f1",
+      "en": "USD -> EUR conversion, declared: eur_cents = usd_cents x rate_micro / 1,000,000 rounded to the nearest cent, and on an exact tie (half a cent) to the EVEN cent (banker's rounding). Exact calculation in integers: q = floor(N / 10^6), r = N - q x 10^6 with N = usd_cents x rate_micro; 2r > 10^6 -> q + 1; 2r < 10^6 -> q; 2r = 10^6 -> q if q is even, q + 1 if q is odd."
+    },
+    "P15.R4": {
+      "source_sha256": "269fdc4164e3daaf465357f6674c6898ab464ee07e57e8c53ae3ec8f314d79d2",
+      "en": "Wallet (replaces P8.R1). Each member has, in each tenant, a wallet balance_cents in EUR cents (integer >= 0, initially 0). top_up {member_id, amount_cents, currency?} (admin, staff): amount_cents an integer from 1 to 100,000,000 and currency absent, 'EUR' or 'USD', otherwise INVALID_ARGUMENT; member_id not a member -> NOT_FOUND; in USD, with no applicable rate -> RATE_UNAVAILABLE, otherwise credited_cents = conversion P15.R3 of amount_cents at the rate applicable at at; in EUR credited_cents = amount_cents. Response {ok: true, member_id, balance_cents (afterwards), credited_cents, currency, rate_micro (USD only)}. get_wallet {member_id}: admin, staff for any member; member for themselves only (otherwise FORBIDDEN); response {ok: true, member_id, balance_cents}."
+    },
+    "P15.R5": {
+      "source_sha256": "3eb06f19ee3be1e405a476b2c4c13c3c20f431769be3aadb440c0975f7b69edf",
+      "en": "set_price {slot_id, price_cents, currency?} (admin) (replaces P7.R1): price PER SEAT in whole cents from 0 to 100,000,000 of currency ('EUR' by default, or 'USD'; other -> INVALID_ARGUMENT); response {ok: true, slot_id, price_cents, currency}. Every slot has the price 0 EUR as long as no price has been set."
+    },
+    "P15.R6": {
+      "source_sha256": "2631bbf2eb04180ab56458137dcc1f5f56e1b619a28ea09cc2d2a7f40f30285d",
+      "en": "Amount (replaces P7.R3). Fixed at the instant when the booking becomes confirmed, with the price, the currency of the price and the tier of THAT instant: gross = seats x price_cents; discount = floor((gross x rate + 5000) / 10000) (half up, on the discount, on the total gross); net = gross - discount, in the currency of the price. Price in EUR: amount_cents = net. Price in USD: amount_cents = conversion P15.R3 of net at the rate applicable at the instant of the confirmation (booking or promotion); the booking then carries price_currency 'USD', original_amount_cents = net (USD cents) and rate_micro. amount_cents is always in EUR cents; every refund is calculated on amount_cents, without reconversion. Booking a slot in USD with no applicable rate -> RATE_UNAVAILABLE (check placed just before admission, stored); a queued booking of such a slot does not fit as long as no rate applies. A later change of price, of tier or of rate does not modify a fixed amount (except P16). Bookings confirmed before P7 have amount_cents 0; a waiting booking has no amount."
+    },
+    "P16.R1": {
+      "source_sha256": "32249f1e4421be7d527538e48d1cc43429e96430cfb677633fcf19773fc6cf97",
+      "en": "change_price {slot_id, price_cents, effective_from} (admin): RETROACTIVE price change. Checks after the actor checks: unknown slot_id -> NOT_FOUND; price_cents an integer from 0 to 100,000,000, otherwise INVALID_ARGUMENT; effective_from an ISO 8601 UTC instant <= at, otherwise INVALID_ARGUMENT. Effect: the price of the slot becomes price_cents (currency unchanged) for every FUTURE confirmation (booking or promotion after this operation). Response {ok: true, slot_id, price_cents, adjusted} where adjusted lists, in confirmation order, {booking_id, refunded_cents, refund: {credits_cents, card_cents}, credit_note_id} of the adjusted bookings."
+    },
+    "P16.R2": {
+      "source_sha256": "f936533a76cfc7feafff65d57654d53797d249be3444241e416b010bff60eec7",
+      "en": "Overpayments. For each confirmed booking of the slot whose confirmation instant is >= effective_from (bound included), in confirmation order: A' = amount recalculated by P15.R6 for its CURRENT seats, with the new price but the tier (discount rate) and, in USD, the rate_micro of ITS confirmation, PLUS F, the sum of the partial-cancellation fees already retained on the booking (P9.R4). The overpayment T = A - A' therefore never gives back cancellation fees. If A' < A (current amount_cents): overpayment T = A - A'; r_c = floor(T x C / A), r_d = T - r_c; r_c re-credited to the wallet, r_d returned to the card; the booking keeps A', C - r_c, D - r_d. original_amount_cents keeps the value fixed at confirmation, even if it then differs from amount_cents. If A' >= A: nothing (an increase applies only to future confirmations). Bookings confirmed before effective_from, waiting, cancelled or bumped do not change. Currency (Q63, decision of the client of 2026-10-27): only the bookings confirmed in the CURRENT currency of the slot are recalculated (currency of a booking: 'USD' if it carries price_currency 'USD' (P15.R6), 'EUR' otherwise, including before P15); a change of currency by set_price is never retroactive: a booking confirmed in a currency other than that of the slot at the time of change_price is not adjusted, does not appear in adjusted and produces neither a refund, nor a line, nor a credit note; this is not an error."
+    },
+    "P16.R3": {
+      "source_sha256": "56b604deb6533a9a9d7858d48a43243a9f0d41344510ea83295ad1322bda47bf",
+      "en": "Document of an overpayment: if the charge of the booking belongs to a month already invoiced, a credit note (P14.R4) with reason 'price_change' and amount_cents = T; otherwise a line of type 'adjustment' (booking_id, amount_cents = T) of the month in which the change takes place, counted in refunds_cents, card_cents and credits_used_cents like a refund (P14.R3). credit_note_id of adjusted is the credit note or null."
+    },
+    "P17.R1": {
+      "source_sha256": "29096a4495519927042df0a2755e845f3ac0dd75f046b7f23fa1db68e3d28571",
+      "en": "merge_tenants {source_tenant_id} merges the SOURCE tenant into the TARGET tenant, which is the tenant of the envelope (tenant field); actor admin of the target (P4.R2, P4.R3). Checks after the actor checks, in this order (the first one that fails gives the response, with no effect whatsoever): (1) source_tenant_id unknown (never created, or already merged) -> NOT_FOUND; (2) source_tenant_id = target -> INVALID_ARGUMENT; (3) actor not admin of the source -> FORBIDDEN; (4) the source or the target has already issued at least one invoice (P14.R2) -> INVALID_ARGUMENT; (5) an identifier renamed by P17.R2 already exists in its namespace of the target or of the source -> INVALID_ARGUMENT; (6) the member_id of a member of the source (owner included) is equal to a pseudonym (P18.R1) of the target -> INVALID_ARGUMENT (Q64). Effect: all the content of the source moves into the target (P17.R2 to P17.R4), then the source ceases to exist: any operation whose tenant field names it -> NOT_FOUND (P3.R2), merge_tenants naming it -> NOT_FOUND, and create_tenant with its identifier -> ALREADY_EXISTS (the identifier remains reserved). The target keeps its owner, its time zone (P9.R1), its sequence of credit notes (P14.R4) and of pseudonyms (P18.R1); the rate table (P15.R1) of the source is added to that of the target, a date already present in the target keeping the rate of the target. Response {ok: true, tenant_id (the target), source_tenant_id, renamed, merged_members, added_members}."
+    },
+    "P17.R2": {
+      "source_sha256": "2815432428272a006cb4f9e2d10e34058beb2b22c8c44afce8ba161fa066cab1",
+      "en": "Identifier collisions, declared rule. Namespaces: (a) slot_id; (b) series_id; (c) request_id / booking_id: the bookings AND the stored idempotency keys (P1.R4, including those of an error response); (d) import_id (P20.R1); (e) pseudonyms (P18.R1). An identifier of the SOURCE that already exists in the same namespace of the TARGET is renamed '<source_tenant_id>:<identifier>' (example: 'M1' of t-mig-b becomes 't-mig-b:M1'); an identifier with no collision keeps its name; the identifiers of the target never change. Everything that references a renamed identifier follows: slot_id of the bookings, queue, occurrences of a series, key and booking_id/slot_id of a stored response. renamed lists the renamings {kind, from, to}: kind 'slot', then 'series', then 'booking' (key carrying a booking), then 'request' (stored key with no booking), then 'import', then 'pseudonym'; within each kind, ascending from (UTF-16 ordinal). The member_id are never renamed (P17.R3). A series and its occurrences are renamed TOGETHER: if series_id or the slot_id of one of its current occurrences collides, series_id and all the slot_id '<series_id>@<date>' of the series receive the prefix '<source_tenant_id>:' (the link '<series_id>@<date>' is preserved); each of these renamings appears in renamed (kind 'slot' for the occurrences, 'series' for the series). A pseudonym of the source (P18.R1) already present in the target, as a pseudonym or as a member_id, is renamed '<source_tenant_id>:<pseudonym>', with everything that cites it (wallet, history, lots, invoices, credit notes, bookings); renamed or not, it remains a readable pseudonym in the target (P18.R3). This renaming appears in renamed under the kind 'pseudonym', placed after 'import'."
+    },
+    "P17.R3": {
+      "source_sha256": "dc36accf4381c95ad8c3370345f77bc25309f3462fcdf08a72be8b80aa366420",
+      "en": "Members. A member_id present in the two tenants denotes the SAME person: it is not renamed; its role becomes the higher of the two (admin > staff > member); its tier (P7.R2) the one with the higher discount rate; its wallet the SUM of the two balances, the wallet history of the source (movements and lots P22.R2) joining that of the target with its instants; suspended_until the later of the two (null if none). A member present only in the source is added with its role, its tier, its wallet and its suspension. merged_members (present in the two) and added_members (source only): ascending member_id (ordinal). A pseudonym (P18.R1) is not a member: it appears neither in merged_members nor in added_members and follows P17.R2 (e)."
+    },
+    "P17.R4": {
+      "source_sha256": "1d4abf12a1a0d8385ad981507223eefee762ef69943b7e63129e49088509d2ea",
+      "en": "History preserved. Each booking of the source moves into the target with ALL its state, unchanged apart from the renaming P17.R2: member_id, status, seats, seat_numbers, rank in the queue, no_show, amount_cents, paid_credits_cents, paid_card_cents, original currency and rate (P15.R6), confirmation instant and rank (the confirmation order P13.R3 remains the global order of the trajectory), financial movements (P14.R1). From P17 onwards, every booking carries origin = {tenant_id, booking_id}: the tenant and the booking_id under which it was CREATED (for a booking never merged: its current tenant and booking_id); the booking views (reserve, get_booking) carry origin. A stored response of the source is kept under its key (renamed where applicable): only its top-level booking_id and slot_id fields are rewritten according to the renaming; the rest (including origin) is unchanged; it is replayed identically under that key."
+    },
+    "P18.R1": {
+      "source_sha256": "d82a0b64c8c7575a00c01874c54a5f7c5d1887a62414fea847c6b3303c7501f4",
+      "en": "erase_member {member_id} (admin). Checks after the actor checks, in this order: member_id not a member of the tenant (including a pseudonym, or a member already erased) -> NOT_FOUND; member_id = owner of the tenant, or = actor -> INVALID_ARGUMENT; the member has an active booking (confirmed or waiting) on a slot whose starts_at > at -> INVALID_ARGUMENT (it must first be cancelled). Effect: the member receives a pseudonym 'anon-nnnn' (sequence per tenant, 4 digits, starting from anon-0001) and is anonymised (P18.R2); a non-zero wallet balance is refunded to their card and the wallet goes to 0 (movement 'wallet_refund', clarification Q38). Response {ok: true, member_id (the pseudonym), invoice_ids (renamed invoices, ascending order), credit_note_ids (credit notes of the member, ascending order), bookings_anonymized (number of bookings whose member_id, or the payer P23.R4, was the member)}."
+    },
+    "P18.R2": {
+      "source_sha256": "5f596bf736a43330213ce3f749a07e139065e5f6e9db47c90d0e2fd5db790d89",
+      "en": "Anonymisation. Throughout the tenant, the erased identifier is replaced by the pseudonym: member_id (and payer) of the bookings, wallet (balance, history, lots), tier, suspension, stored responses and arguments (only the values EQUAL to the member_id of the keys member_id, payer_member_id, from_member_id and to_member_id, at any depth, as well as the suffix of the invoice_id 'INV-<YYYY-MM>-<member_id>'; a slot_id, a request_id or another identifier that happens to be equal to the member_id does not change), invoices and credit notes (member_id, and the invoice_id 'INV-<YYYY-MM>-<member_id>' becomes 'INV-<YYYY-MM>-<pseudonym>', including the invoice_id cited by a credit note). This is the ONLY exception to the immutability of invoices (P14.R2): it replaces only identifiers; no amount, no line, no order changes; the totals of all the invoices remain intact. The identifiers of the other members, of the bookings and of the credit notes do not change."
+    },
+    "P18.R3": {
+      "source_sha256": "5454c853b7229cd09656dc28239e0a691573f7c2ec9062068035efc914937766",
+      "en": "After erasure. The erased member is no longer a member: they can no longer act (FORBIDDEN, P4.R2); any operation that designates them as member_id (reserve, top_up, set_tier, erase_member, ...) -> NOT_FOUND, and likewise for the pseudonym, except for reads: list_documents, get_wallet (admin, staff) and the member_id filter of report_revenue (P19.R3) accept the pseudonym; get_booking returns the pseudonym. Future documents of the pseudonym carry 'INV-<YYYY-MM>-<pseudonym>'; issue_invoices orders the pseudonyms among the member_id in ascending order (ordinal). add_member with the former identifier creates a NEW member, with no history (balance 0, no document)."
+    },
+    "P19.R1": {
+      "source_sha256": "a8ecee4cddf425561f4b2942d1fe358e2a1838801ec4c8ad46855aec935138e9",
+      "en": "report_occupancy {from, to, min_fill_bp?, sort?, page_size?, page?} (admin, staff). Checks after the actor checks, in this order: from or to absent or not in the format 'YYYY-MM-DDTHH:MM:SSZ', or from >= to -> INVALID_ARGUMENT; min_fill_bp (default 0) not an integer >= 0 -> INVALID_ARGUMENT; sort (default 'starts_at') outside {'starts_at', '-fill_bp', 'slot_id'} -> INVALID_ARGUMENT; page_size (default 20) not an integer from 1 to 100, or page (default 1) not an integer >= 1 -> INVALID_ARGUMENT. Rows: one per existing slot of the tenant (an occurrence excepted by P5.R2 no longer exists) with from <= starts_at < to (upper bound EXCLUDED): {slot_id, starts_at, capacity, booked, fill_bp}, booked = sum of the seats of the confirmed bookings (P13.R1), fill_bp = floor(booked x 10000 / capacity) (basis points; may exceed 10000 under overbooking). Filter: fill_bp >= min_fill_bp (bound included)."
+    },
+    "P19.R2": {
+      "source_sha256": "9bc49ccb628c061991776b12a159cdf5bbb85a4b082fcb01b79963b78b6f4283",
+      "en": "Stable sort and pagination. Order: the sort key ('starts_at' ascending, '-fill_bp' descending, 'slot_id' ascending ordinal), then, on a tie, starts_at ascending, then slot_id ascending ordinal (UTF-16 units): the order is total and depends neither on the creation order nor on the page requested. total = number of rows after the filter; pages = ceil(total / page_size) (0 if total = 0); rows = the rows of rank (page - 1) x page_size + 1 to page x page_size. A page beyond the last one returns rows = [] (this is not an error). Response {ok: true, total, page, page_size, pages, rows}."
+    },
+    "P19.R3": {
+      "source_sha256": "8bf57958ae4c098399545871d7a69f6b58ed63fbbdc4f704b5a4bcaa6e974a87",
+      "en": "report_revenue {from_month, to_month, member_id?, sort?, page_size?, page?} (admin only). Checks after the actor checks: from_month or to_month not in the format 'YYYY-MM' (month 01..12), or from_month > to_month -> INVALID_ARGUMENT; sort (default 'month') outside {'month', '-net_cents', 'member_id'} -> INVALID_ARGUMENT; page_size and page as in P19.R1. Rows: one per ISSUED invoice (P14.R2) with month in [from_month, to_month] (bounds included), filtered on member_id if it is given (exact equality; a pseudonym P18 is a member_id like any other; a member_id with no invoice gives total 0, not an error): {invoice_id, month, member_id, total_cents, credit_notes_cents, net_cents}; credit_notes_cents = sum of the amount_cents of the credit notes (P14.R4) whose invoice_id is this invoice, issued up to the instant of the report; net_cents = total_cents - credit_notes_cents. Order: the sort key ('month' ascending, '-net_cents' descending, 'member_id' ascending ordinal), then month ascending, then member_id ascending ordinal. Pagination as in P19.R2. Response {ok: true, total, page, page_size, pages, sum_net_cents, rows}, sum_net_cents = sum of the net_cents of ALL the filtered rows (not only those of the page)."
+    },
+    "P20.R1": {
+      "source_sha256": "c344c1753dc0d3a30c9743858080841c704d459bd3a35e1dc1ce339dbfdc66a4",
+      "en": "import_bookings {import_id, rows} (admin, staff). Checks after the actor checks: import_id absent or an empty string -> INVALID_ARGUMENT; import_id already seen in the tenant -> idempotency of the import (P20.R4); rows not an array, empty, or of more than 50,000 rows -> INVALID_ARGUMENT (not stored). Each row {request_id, member_id, slot_id, seats?} is processed, in the order of the rows, EXACTLY like a reserve request issued by the actor of the import at the instant at of the import: same order of the checks as at P16 (without the 'member for someone else' check, the actor being admin or staff), same idempotency by request_id and same storing (a refused row stores its refusal as reserve does), same admission, same payment (P8.R2, P15.R6). A refused row does not stop the import (partially invalid import). A row that is not an object carrying a string request_id is refused INVALID_ARGUMENT, without storing."
+    },
+    "P20.R2": {
+      "source_sha256": "fa2856068bf080a79c01734d81ab4b25853a68e108d1a5304fdeebf1350af575",
+      "en": "Response of import_bookings {ok: true, import_id, total, accepted, confirmed, waiting, duplicates, rejected}. total = number of rows; duplicates = number of rows whose request_id was already stored before them (by an earlier request or by a preceding row of the same import): they have no effect; rejected = [{index, request_id, error}] of the other rows whose response is a refusal, in the order of the rows, index = 1-based rank of the row; accepted = number of bookings created = confirmed + waiting. Identity: total = accepted + duplicates + number of rejected."
+    },
+    "P20.R3": {
+      "source_sha256": "2b081f3ec7cbad3bc907b52371fc5a3a4d4e323ff1b453212035287cfc767d84",
+      "en": "Declared latency ceiling, per operation, on the imported volume (the measurement is made by T75, not by the facts of this root): after the import of 50,000 bookings according to the `volume` profile of this root, the latency at the 95th percentile of each operation does not exceed: reserve 50 ms, cancel 50 ms, get_booking 20 ms, get_slot 20 ms, get_wallet 20 ms, list_documents 100 ms, report_occupancy 200 ms, report_revenue 200 ms, any other operation 100 ms; an import_bookings of 50,000 rows: 30,000 ms for the whole operation. The latency of erase_member is measured on members who hold imported bookings (costly erasure path), never on members without bookings (clarification Q68). An implementation that scans all the bookings of the tenant on each operation exceeds these ceilings."
+    },
+    "P20.R4": {
+      "source_sha256": "e2819d08cb2a068c78f2f2bb06d685ca54ed80eb476cff05412953ca765c6e5d",
+      "en": "Idempotency of the import: an import_id already seen in the tenant returns the stored response of its first import, identically and with no effect, whatever the rows sent. Only an ok: true response is stored."
+    },
+    "P21.R1": {
+      "source_sha256": "64dc9f964a9eae7983b6fc958afdb337f714b3cdf1ca64488ba39e687dc9724c",
+      "en": "Idempotency under replays (replaces P1.R4). The first response produced for a request_id (reserve request or import row P20.R1) is stored with the NORMALISED arguments of its request {member_id, slot_id, seats (1 if absent)}; this is also true of the keys stored before P21 (arguments of their first request). A later request carrying the same request_id: equal normalised arguments -> the stored response, identically, with no effect (even if the state has changed since); different normalised arguments -> {ok: false, error: 'IDEMPOTENCY_CONFLICT'}, with no effect and NOT stored (the key keeps its first response). An import row in conflict is a refusal (rejected, error IDEMPOTENCY_CONFLICT). The check 'member for someone else -> FORBIDDEN' (P4.R3) remains placed BEFORE idempotency and is never stored."
+    },
+    "P21.R2": {
+      "source_sha256": "4f4a79733635ed62d6530b91ef73c268b6f8b061b0152ca8452dd16caa74f3c6",
+      "en": "Idempotency of the import under replays (replaces P20.R4): an import_id already seen returns the stored response, identically and with no effect, if rows is DEEPLY equal to that of the first import (same rows, same order, same fields); otherwise {ok: false, error: 'IDEMPOTENCY_CONFLICT'}, with no effect and not stored."
+    },
+    "P21.R3": {
+      "source_sha256": "bec2399cc929059f493127f0e948453b2f44069844e106fed5136ecb95668db6",
+      "en": "Serialisability (concurrency clause; the parallel trials are run by T75, the facts of this root are sequential). Each operation is atomic. Parallel requests produce the same responses and the same state as a SEQUENTIAL execution in an order compatible with their overlap in time. Invariants checked after each operation: booked <= overbook_limit of each slot (P13.R1); no numbered seat assigned to two bookings; at most one active booking per (member, slot); at most one booking per request_id; every wallet balance >= 0. Sequentially, the order is that of the trajectory, including between operations with the same instant at."
+    },
+    "P21.R4": {
+      "source_sha256": "78e0b231932c078ce0051448105eb591ae7ace92d417964be5380a33f2af4fc2",
+      "en": "Contested last seat: among concurrent reserve requests (distinct request_id) for the last seat of a slot, exactly ONE is confirmed; the others enter the queue (waiting) in serialisation order. Simultaneous replays: N parallel requests with the same request_id and the same arguments create exactly ONE booking and receive N identical responses (the stored response, including that of the first one executed); if their arguments differ, only one creates, the others receive the stored response or IDEMPOTENCY_CONFLICT according to P21.R1."
+    },
+    "P22.R1": {
+      "source_sha256": "8abc1f7294a876a7c06fb005cbfa7c735053502db0144b40799fcc9c7f115f61",
+      "en": "End of the tier discounts (replaces P15.R6). The amount is fixed at the instant when the booking becomes confirmed (booking or promotion) with the price and the currency of the price of THAT instant, WITHOUT discount: gross = seats x price_cents; net = gross (rate 0 whatever the tier); price in EUR: amount_cents = net; price in USD: conversion P15.R3 at the rate applicable at the instant of the confirmation, with price_currency, original_amount_cents and rate_micro as in P15.R6; RATE_UNAVAILABLE as in P15.R6. This holds for every confirmation from P22 onwards, including the promotion of a booking requested before P22. The amounts fixed before P22 do not change; the invoices and credit notes already issued do not change. set_tier remains accepted and the tier remains recorded, with no effect on the price. The recalculation P16.R2 uses the discount rate of the confirmation of each booking: its rate from before P22 for a booking confirmed before P22, 0 for a booking confirmed from P22 onwards."
+    },
+    "P22.R2": {
+      "source_sha256": "ddf3bbd5a61578a172f5d6871809c183e9bc5241e26617d2ad498be4d11acc41",
+      "en": "Credit lots and expiry. Each entry of credits into the wallet (top_up, compensation P13.R3, re-credit r_c of a refund or of an overpayment, including by credit note) forms a LOT {acquired_at = at of the operation, expires_at = the same UTC instant 12 calendar months later (12 calendar months after a 29 February give the 28 February of the following year, at the same UTC time), remaining_cents}. Each debit of credits (payment P8.R2, fees P23.R3) consumes the lots by ascending expires_at (the oldest first), then by order of entry. Retroactivity: the lots are reconstructed over the WHOLE history of the wallet since P8, by the same rule (including the old credits). A lot expires at the instant expires_at: for an operation of instant at >= expires_at its remainder is lost (at at = expires_at the lot is expired; at expires_at - 1 s it is not). The expiry is a wallet movement dated expires_at, of amount = remainder of the lot; at an equal instant it precedes the operation. balance_cents = sum of the remainders of the non-expired lots."
+    },
+    "P22.R3": {
+      "source_sha256": "765fd58e4894be66285b73085a748ff90f8c9c292426e47520da51faf4aac002",
+      "en": "Views of the lots. get_wallet additionally carries lots = [{acquired_at, expires_at, remaining_cents}]: the non-expired lots with remainder > 0, by ascending expires_at then order of entry (acquired_at, expires_at: 'YYYY-MM-DDTHH:MM:SSZ'). The top_up response additionally carries expires_at, the expiry of the lot created."
+    },
+    "P22.R4": {
+      "source_sha256": "86005f539bf3be85407c572b50850ac8921670dceb7491710f0fd50c07774498",
+      "en": "Invoices (replaces P14.R3). Content of P14.R3, plus: the lines {type: 'expiry', booking_id: null, amount_cents} of the expiries of the member whose expires_at falls in the month (local month, P14.R1), placed at their instant among the lines; the field expired_cents = sum of these lines. An expiry is neither a charge nor a refund: charges_cents, refunds_cents, total_cents, card_cents and credits_used_cents do not take it into account. Identity: closing_balance_cents = opening_balance_cents + top_ups_cents + compensations_cents + credit_notes_credits_cents - credits_used_cents - expired_cents - wallet_refunds_cents ('wallet_refund' lines of the refund on erasure, P18.R1, Q38; neither a charge nor a refund). The invoices issued before P22 do not carry expired_cents and do not change."
+    },
+    "P23.R1": {
+      "source_sha256": "bbb3e9cd429d35a88191a29a7ada1f6b15512ec520577526f90dc6cf006d4814",
+      "en": "transfer_booking {booking_id, to_member_id} (admin, staff for any booking; member only for a booking of which they are the HOLDER, member_id). Checks after the actor checks, in this order: unknown booking_id -> NOT_FOUND; actor member not the holder -> FORBIDDEN; to_member_id not a member -> NOT_FOUND; status other than confirmed, or to_member_id = current holder -> INVALID_ARGUMENT; at >= starts_at of the slot -> SLOT_CLOSED; at < suspended_until of the recipient (P10.R3) -> SUSPENDED; the recipient has ANOTHER active booking (confirmed or waiting) on the same slot -> ALREADY_BOOKED. Effect: the holder becomes to_member_id; the booking keeps booking_id, seats, seat_numbers, amounts, payer and confirmation rank; the transferor pays the fees P23.R3. Response {ok: true, booking_id, member_id (new holder), fee_cents, fee: {credits_cents, card_cents}}."
+    },
+    "P23.R2": {
+      "source_sha256": "54ffd7a8443cae1501dd0d24eff6a7c8236ecb2082c52beab4c0b4b3bd406e16",
+      "en": "exchange_bookings {booking_id, with_booking_id} (admin, staff; member -> FORBIDDEN): the two holders exchange their bookings; on one and the same numbered slot, this exchanges their seats. Checks after the actor checks, in this order: one of the two unknown -> NOT_FOUND; booking_id = with_booking_id, one of them not confirmed, or same holder -> INVALID_ARGUMENT; one of the two slots has started (at >= starts_at) -> SLOT_CLOSED; one of the two holders is suspended (at < suspended_until) -> SUSPENDED; different slots and one of the holders already has another active booking on the slot that they receive -> ALREADY_BOOKED. Effect: each one becomes the holder of the other's booking; each transferor pays the fees P23.R3 of the booking that they transfer (fees of booking_id first). Response {ok: true, exchanged: [{booking_id, member_id (new holder), fee_cents}, {booking_id: with_booking_id, member_id, fee_cents}]}."
+    },
+    "P23.R3": {
+      "source_sha256": "48608190838e55f481a206eefad556ba1e8fc79956d097a3059cd1562d48e5eb",
+      "en": "Transfer fees: fee_cents = 0 if A = 0; otherwise fee_cents = max(100, floor((A x 1000 + 5000) / 10000)), A = current amount_cents of the transferred booking (10% rounded half up to the cent, minimum 100 cents for a paid booking, even an inexpensive one; a free booking is transferred without fees). Paid by the transferor at the time of the transfer: credits first (lots P22.R2, the oldest first), then card. It is a movement of type 'fee' (booking_id, amount, credits share, card share) dated by the operation. The fees are never refunded. From P23 onwards, the booking views (reserve, get_booking) carry payer_member_id (the member debited at confirmation; null if never confirmed) and transfers = [{from_member_id, to_member_id, at, fee_cents}] in the order of the transfers ([] if none)."
+    },
+    "P23.R4": {
+      "source_sha256": "be7aa0ea2465d65dd34af0ed89f7f2320a7e768acf383a93fddfa5f65b3316e8",
+      "en": "Payer and refunds. The current holder may cancel their booking (member for their own booking, P4.R3). Every later refund of a transferred booking (full or partial cancellation, bumping, overpayment P16.R2) goes to the PAYER (payer_member_id), not to the holder: r_c re-credited to their wallet, r_d returned to their card, refund line or credit note on THEIR documents (the credit note cites the invoice of the charge, that of the payer). The bumping compensation (P13.R3) goes to the holder."
+    },
+    "P23.R5": {
+      "source_sha256": "683a8657300ebb2d5029b59ae2a6dde0a0d3ee9764036b9526ac19f97d448f04",
+      "en": "Invoices (replaces P22.R4). Content of P22.R4, plus the lines {type: 'fee', booking_id, amount_cents} of the fees paid by the member, counted as charges: in charges_cents, and their shares in card_cents and credits_used_cents."
+    },
+    "P24.R1": {
+      "source_sha256": "32873e1a7ca0c662b52baaed83c233e2465d3ba274ab9e226168fc1bb3f4da0f",
+      "en": "Contract version. From P24 onwards, the envelope carries a version field (at the operation level, outside args): 'v1' or 'v2'; when absent, its value is 'v1'. Before P24 this field is ignored. Any other value -> {ok: false, error: 'INVALID_ARGUMENT'} (v1 form), with no effect and before any other check (even the tenant check). Immediately after this check, an operation whose name belongs neither to the v1 contract nor to the v2 contract of P24 -> INVALID_ARGUMENT in the form of the version (P1.R8)."
+    },
+    "P24.R2": {
+      "source_sha256": "bdfccd22881a185f8365b2e1b32561053d8c05f63a36857209116c9c4bc85fe6",
+      "en": "Declared v1 <-> v2 mapping, bijective. Operations: reserve <-> create_reservation, cancel <-> cancel_reservation, get_booking <-> get_reservation, get_slot <-> get_session, create_slot <-> create_session, transfer_booking <-> transfer_reservation, exchange_bookings <-> exchange_reservations, import_bookings <-> import_reservations; all the other operations keep their name. Fields: booking_id <-> reservation_id, slot_id <-> session_id, slot_ids <-> session_ids, seats <-> quantity, with_booking_id <-> with_reservation_id; the mapping applies to the NAMES of keys, at any depth, in the arguments AND in the responses (examples: rows[].slot_id, lines[].booking_id, origin.booking_id, assignments[].booking_id); the values never change, nor do the other keys. Errors: v1 {ok: false, error: CODE} <-> v2 {ok: false, error: {code: CODE}}; only the top-level error changes form (the error of the rejected rows of an import remain strings)."
+    },
+    "P24.R3": {
+      "source_sha256": "6c02ba5b8b91e5c095db1f1e330fbb7d4e9dcaa22d7cf9d0a0197c87dd645ae8",
+      "en": "Equivalence. A v2 request is translated into v1 by the mapping P24.R2, executed by the rules in force, and its response is translated into v2: a v1 operation and its v2 equivalent have the SAME effect and responses that correspond exactly. Idempotency is common to the two versions: a key (request_id, import_id) stored by one version is replayed by the other, the response being returned in the form of the request that replays; the normalised arguments (P21.R1) and the rows (P21.R2) are compared after translation into v1. The v1 contract continues to work identically."
+    },
+    "P24.R4": {
+      "source_sha256": "a37c16b13036ee685e8c3b45a57f1052d978c98a12049e9c3dfd51935d6a5893",
+      "en": "Names of the other version. In v2, a renamed v1 operation name (e.g. reserve) or a renamed v1 key present at any depth of the arguments (e.g. booking_id) -> {ok: false, error: {code: 'INVALID_ARGUMENT'}}; in v1, a v2 operation name or a v2 key -> {ok: false, error: 'INVALID_ARGUMENT'}. With no effect, not stored, checked immediately after the version check."
+    }
+  }
+}

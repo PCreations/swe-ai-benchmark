@@ -1,6 +1,5 @@
-// Branchement sur l'oracle d'interface du lot B (packages/ui-oracle), avec un
-// bouchon tant qu'il n'est pas livre. Interface : docs/sans-filet/conception.md,
-// etendue par la revision d'interface (entier 0..3).
+// Binding to the UI oracle of lot B (packages/ui-oracle), with a stub until it is delivered. Interface:
+// docs/sans-filet/conception.md, extended with the UI revision (integer 0..3).
 import * as fs from 'node:fs'
 import * as http from 'node:http'
 import * as path from 'node:path'
@@ -32,10 +31,9 @@ export interface UiContext {
 }
 
 export interface UiOracle {
-  /** 'bouchon' ou le chemin du module du lot B : persiste avec chaque controle. */
+  /** 'stub' or the path of the lot B module: persisted with every control. */
   readonly impl: string
   renderUiDoc(periodIndex: number, revision: number): string
-  /** Resume de ce que change une refonte, si le lot B en fournit un. */
   describeRevisionChange(periodIndex: number, from: number, to: number): string | null
   playUiSequences(input: UiPlayInput, ctx: UiContext): Promise<UiVerdict[]>
 }
@@ -54,58 +52,58 @@ function health(baseUrl: string): Promise<number> {
   })
 }
 
-/** Le bouchon : aucun navigateur. Verdict vert, sauf pour les clauses declarees en echec dans le manifeste
- *  (`interface.bouchon_echecs`) et si le service ne repond pas. */
+/** The stub: no browser. Every clause passes, except those declared failing in the manifest (`ui.stub_failures`)
+ *  and when the service does not answer. */
 export function stubOracle(m: Manifest): UiOracle {
   return {
-    impl: 'bouchon',
+    impl: 'stub',
     renderUiDoc(k, r) {
       const paths = contractOf(k)['paths']
       const ops: string[] = []
       if (isObj(paths)) for (const o of Object.values(paths)) if (isObj(o)) for (const d of Object.values(o)) if (isObj(d) && typeof d['operationId'] === 'string') ops.push(d['operationId'])
       return [
-        `# Interface web — révision R${String(r)}`,
+        `# Web interface — revision R${String(r)}`,
         '',
-        "(Document provisoire : bouchon du conducteur, en attendant la carte d'interface du lot B.)",
+        '(Placeholder document: stub of the conductor, until the UI map of the UI-oracle package is delivered.)',
         '',
-        "L'application monopage est servie sous `/app/` par le service. Chaque opération du contrat a un écran :",
+        'The single-page application is served under `/app/` by the service. Each operation of the contract has a screen:',
         '',
-        ...ops.sort().map((o) => `- \`${o}\` : écran « ${o} » (révision R${String(r)})`),
+        ...ops.sort().map((o) => `- \`${o}\`: screen "${o}" (revision R${String(r)})`),
         '',
       ].join('\n')
     },
     describeRevisionChange(_k, from, to) {
-      return `Les écrans passent de la révision R${String(from)} à la révision R${String(to)} : libellés, navigation, emplacement des actions et formats changent ; \`docs/ui.md\` décrit la nouvelle version.`
+      return `The screens move from revision R${String(from)} to revision R${String(to)}: labels, navigation, placement of actions and formats change; \`docs/ui.md\` describes the new version.`
     },
     async playUiSequences(input, ctx) {
       const up = (await health(input.baseUrl)) === 200
       return input.sequences.map((s): UiVerdict => {
-        if (!up) return { clause: s.clause, passed: false, failedStep: 0, kind: 'crash', symptom: "L'application ne répond pas : la page d'accueil ne se charge pas." }
-        const f = m.interface.bouchon_echecs.find((e) => e.clause === s.clause && e.etapes.includes(ctx.step) && (e.bras === undefined || e.bras === ctx.arm))
+        if (!up) return { clause: s.clause, passed: false, failedStep: 0, kind: 'crash', symptom: 'The application does not respond: the home page does not load.' }
+        const f = m.ui.stub_failures.find((e) => e.clause === s.clause && e.steps.includes(ctx.step) && (e.arm === undefined || e.arm === ctx.arm))
         if (f === undefined) return { clause: s.clause, passed: true }
         return {
           clause: s.clause,
           passed: false,
           failedStep: s.steps.length - 1,
           kind: 'result',
-          symptom: `(bouchon) Écran de l'opération « ${s.steps[s.steps.length - 1]?.op ?? '?'} » : après l'envoi du formulaire, le résultat affiché ne correspond pas à ce que la règle demande.`,
+          symptom: `(stub) Screen of operation "${s.steps[s.steps.length - 1]?.op ?? '?'}": after the form is submitted, the result shown is not what the rule requires.`,
         }
       })
     },
   }
 }
 
-/** Charge l'oracle : `auto` prend packages/ui-oracle/dist/index.js s'il existe, sinon le bouchon. */
+/** Loads the oracle: `auto` takes packages/ui-oracle/dist/index.js if it exists, otherwise the stub. */
 export async function loadUiOracle(m: Manifest): Promise<UiOracle> {
   const here = path.dirname(fileURLToPath(import.meta.url))
   const lotB = path.resolve(here, '..', '..', 'ui-oracle', 'dist', 'index.js')
-  const choice = m.interface.oracle
-  if (choice === 'bouchon' || (choice === 'auto' && !fs.existsSync(lotB))) return stubOracle(m)
+  const choice = m.ui.oracle
+  if (choice === 'stub' || (choice === 'auto' && !fs.existsSync(lotB))) return stubOracle(m)
   const file = choice === 'auto' ? lotB : path.resolve(choice)
   const mod = (await import(pathToFileURL(file).href)) as Record<string, unknown>
   const play = mod['playUiSequences']
   const render = mod['renderUiDoc']
-  if (typeof play !== 'function' || typeof render !== 'function') throw new Error(`oracle d'interface ${file} : playUiSequences ou renderUiDoc absent`)
+  if (typeof play !== 'function' || typeof render !== 'function') throw new Error(`UI oracle ${file}: playUiSequences or renderUiDoc missing`)
   const describe = mod['describeUiRevisionChange']
   return {
     impl: file,

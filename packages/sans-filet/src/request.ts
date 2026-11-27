@@ -1,14 +1,12 @@
-// Ce que le banc ecrit pour le candidat : la demande d'une etape (difference de
-// clauses, de contrat et d'ecrans), le contrat OpenAPI, la note de lancement,
-// le suivi `tracker/`, et les consignes des sessions. Aucune specification
-// consolidee n'est ecrite : docs/spec.md et docs/api.md de NET ne sont lus
-// qu'en memoire, pour en extraire les precisions et les exemples des clauses
-// de la demande.
+// Everything the bench writes for the agents: the request of a step (clause, contract and screen differences), the
+// OpenAPI contract, the launch note, the `tracker/` directory, and the session instructions. All of it is English;
+// scenario text (clauses, examples, contract descriptions) comes from ./english.ts.
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
-import { clauseTextOfSpec, PLATFORM_SPEC_PATH, platformTicketPath, renderPlatformPeriodDocs, withMethodInstruction, type PlatformClause } from './bricks.js'
-import { contractOf, type StepPlan } from './plan.js'
+import { withMethodInstruction } from './bricks.js'
+import { clauseClarificationsEn, clauseExamples, clauseHeadlineEn, clauseTextEn, contractEn, currentExamples, operationsOfClause } from './english.js'
+import type { StepPlan } from './plan.js'
 import type { UiOracle } from './ui.js'
 import { rmrf, writeFileEnsured } from './util.js'
 
@@ -16,160 +14,93 @@ export const TRACKER_DIR = 'tracker'
 export const API_PATH = 'docs/api.yaml'
 export const UI_PATH = 'docs/ui.md'
 export const SERVICE_PATH = 'docs/service.md'
-export const RECETTE_REPORT = 'recette.json'
-export const QA_REPORT_FILE = 'rapport-qa.md'
+export const ACCEPTANCE_REPORT = 'acceptance-report.json'
+export const QA_REPORT_FILE = 'qa-report.md'
 export const ticketPath = (key: string): string => `${TRACKER_DIR}/tickets/${key}.md`
 export const backlogPath = (key: string): string => `${TRACKER_DIR}/backlog/${key}.json`
 
-/* ───────────────────────────────── lecture des documents NET (en memoire) ── */
+/* ───────────────────────────────────────────────────────── the request ── */
 
-const netDocs = new Map<number, Record<string, string>>()
-function docsOf(k: number): Record<string, string> {
-  let d = netDocs.get(k)
-  if (d === undefined) {
-    d = renderPlatformPeriodDocs(k)
-    netDocs.set(k, d)
-  }
-  return d
-}
-const netTicket = (k: number): string => docsOf(k)[platformTicketPath(k)] ?? ''
-const periodOf = (c: PlatformClause): number => Number(c.enters.slice(1))
+const routeLine = (r: { method: string; path: string }): string => `\`${r.method} ${r.path}\``
 
-/** Section `### <id>` du ticket NET de la periode d'entree de la clause : texte et exemples. */
-function netSection(c: PlatformClause): { text: string; examples: string } {
-  const lines = netTicket(periodOf(c)).split('\n')
-  const i = lines.findIndex((l) => l === `### ${c.id}` || l.startsWith(`### ${c.id} `))
-  if (i < 0) return { text: c.text, examples: '' }
-  let j = i + 1
-  while (j < lines.length && !(lines[j] as string).startsWith('### ')) j += 1
-  const body = lines.slice(i + 1, j).join('\n')
-  const e = body.indexOf('Exemples :')
-  return e < 0 ? { text: body.trim(), examples: '' } : { text: body.slice(0, e).trim(), examples: body.slice(e).trim() }
-}
-
-/** La puce « - id — premiere phrase » du ticket NET, sans l'identifiant. */
-function netHeadline(c: PlatformClause): string {
-  const l = netTicket(periodOf(c)).split('\n').find((x) => x.startsWith(`- ${c.id} — `))
-  return l !== undefined ? l.slice(`- ${c.id} — `.length) : c.text.split(/(?<=[.:])\s/)[0] ?? c.text
-}
-
-/** Les precisions d'une clause (passe de clarification) : elles ne figurent que dans docs/spec.md de NET. */
-export function precisionsOf(c: PlatformClause, k: number): string {
-  const spec = docsOf(k)[PLATFORM_SPEC_PATH] ?? ''
-  const lines = spec.split('\n')
-  const i = lines.findIndex((x) => x.trim() === `## ${c.id}`)
-  if (i < 0) return ''
-  const block: string[] = []
-  for (let n = i + 1; n < lines.length && !(lines[n] as string).startsWith('## '); n += 1) block.push(lines[n] as string)
-  const p = block.findIndex((x) => x.trim().startsWith('Précisions :'))
-  return p < 0 ? '' : block.slice(p).join('\n').trim()
-}
-
-/** Texte d'une regle pour un signalement ou un rapport : son texte, tel que la source de clauses le porte. */
-export function ruleText(c: PlatformClause, k: number): string {
-  return clauseTextOfSpec(docsOf(k)[PLATFORM_SPEC_PATH] ?? '', c.id) ?? c.text
-}
-
-function opsOfSection(c: PlatformClause): string[] {
-  return [...netSection(c).examples.matchAll(/"op": "([A-Za-z0-9_]+)"/g)].map((m) => m[1] as string)
-}
-
-/** Exemples a jour (modele de la periode cible) des operations donnees : section « Exemples » de docs/api.md de NET. */
-function currentExamples(k: number, ops: readonly string[]): string {
-  const api = docsOf(k)['docs/api.md'] ?? ''
-  const start = api.indexOf('\n## Exemples')
-  if (start < 0) return ''
-  const lines = api.slice(start).split('\n')
-  const out: string[] = []
-  let keep = false
-  for (const l of lines.slice(2)) {
-    if (l.startsWith('## ')) break
-    const m = /^### `([^`]+)`/.exec(l)
-    if (m !== null) keep = ops.includes(m[1] as string)
-    if (keep) out.push(l)
-  }
-  return out.join('\n').trim()
-}
-
-/* ───────────────────────────────────────────────────────── la demande ── */
-
-const routeLine = (r: { methode: string; chemin: string }): string => `\`${r.methode} ${r.chemin}\``
-
-/** La demande d'une etape, sans signalement ni rapport de QA. Pour une avance d'une periode, elle reprend
- *  la forme et les sections du ticket NET de cette periode. */
-export function renderDemande(step: StepPlan, ui: UiOracle): string {
-  const k = step.target.periode
-  const simple = step.type === 'avance' || (step.type === 'initiale' && k === 1)
-  const entering = [...step.ajoutees, ...step.retablies]
-  const remplacees = step.sortantes.filter((s) => s.par !== null)
-  const retirees = step.sortantes.filter((s) => s.par === null)
-  const out: string[] = [`# Ticket ${step.key}`, '', '## Ce qui change', '']
-  const counts = `${String(step.ajoutees.length)} règle(s) ajoutée(s), ${String(remplacees.length)} remplacée(s), ${String(retirees.length)} retirée(s)${step.retablies.length > 0 ? `, ${String(step.retablies.length)} rétablie(s)` : ''}. ${String(step.actives.length)} règles sont en vigueur.`
-  if (step.type === 'initiale') out.push(`Premier ticket : la plateforme démarre avec ${String(step.actives.length)} règles.`)
-  else if (step.type === 'retour') out.push(`Le client retire des fonctionnalités livrées. Par rapport au ticket précédent : ${counts}`)
-  else if (step.type === 'refonte') out.push(`Le client refait les écrans de l'application : aucune règle ne change, ${String(step.actives.length)} règles restent en vigueur.`)
-  else out.push(`Par rapport au ticket précédent : ${counts}`)
+/**
+ * The request of a step, without incident reports or QA report. It never names a scenario period: requests are
+ * numbered by step (T01, T02...). For a one-period advance it carries the same sections as the NET ticket of that
+ * period (same clause list, same rule text, same examples), plus the clarifications NET only gave in docs/spec.md.
+ */
+export function renderRequest(step: StepPlan, ui: UiOracle): string {
+  const k = step.target.period
+  const simple = step.type === 'advance' || (step.type === 'initial' && k === 1)
+  const entering = [...step.added, ...step.restored]
+  const replaced = step.leaving.filter((s) => s.by !== null)
+  const removed = step.leaving.filter((s) => s.by === null)
+  const out: string[] = [`# Ticket ${step.key}`, '', '## What changes', '']
+  const counts = `${String(step.added.length)} rule(s) added, ${String(replaced.length)} replaced, ${String(removed.length)} removed${step.restored.length > 0 ? `, ${String(step.restored.length)} restored` : ''}. ${String(step.active.length)} rules are in force.`
+  if (step.type === 'initial') out.push(`First ticket: the platform starts with ${String(step.active.length)} rules.`)
+  else if (step.type === 'rollback') out.push(`The customer is withdrawing features that were delivered. Compared with the previous ticket: ${counts}`)
+  else if (step.type === 'redesign') out.push(`The customer is redesigning the application's screens: no rule changes, ${String(step.active.length)} rules remain in force.`)
+  else out.push(`Compared with the previous ticket: ${counts}`)
   out.push(
     '',
-    `Il n'existe pas de spécification consolidée : ce ticket décrit ce qui change, et les règles déjà en vigueur sont celles des tickets précédents (suivi \`${TRACKER_DIR}/\`) et de ton code. Le contrat REST en vigueur est dans \`${API_PATH}\`, l'interface web dans \`${UI_PATH}\`, le lancement dans \`${SERVICE_PATH}\`.`,
+    `There is no consolidated specification: this ticket describes what changes, and the rules already in force are those of the earlier tickets (\`${TRACKER_DIR}/\`) and of your code. The REST contract in force is in \`${API_PATH}\`, the web interface in \`${UI_PATH}\`, how the service is launched in \`${SERVICE_PATH}\`.`,
     '',
-    '## Clauses ajoutées',
+    '## Rules added',
     '',
   )
-  if (step.ajoutees.length === 0) out.push('Aucune.')
-  for (const c of step.ajoutees) out.push(`- ${c.id} — ${netHeadline(c)}`)
-  out.push('', '## Clauses remplacées', '')
-  if (remplacees.length === 0) out.push('Aucune.')
-  for (const s of remplacees) out.push(`- ${s.par as string} remplace ${s.clause.id}`)
-  if (step.retablies.length > 0) {
-    out.push('', '## Clauses rétablies', '')
-    for (const c of step.retablies) {
-      const cause = step.sortantes.find((s) => s.clause.replaces === c.id)
-      out.push(`- ${c.id} — ${netHeadline(c)} Elle s'applique de nouveau${cause !== undefined ? ` (${cause.clause.id}, qui l'avait remplacée, est retirée)` : ''}.`)
+  if (step.added.length === 0) out.push('None.')
+  for (const c of step.added) out.push(`- ${c.id} — ${clauseHeadlineEn(c)}`)
+  out.push('', '## Rules replaced', '')
+  if (replaced.length === 0) out.push('None.')
+  for (const s of replaced) out.push(`- ${s.by as string} replaces ${s.clause.id}`)
+  if (step.restored.length > 0) {
+    out.push('', '## Rules restored', '')
+    for (const c of step.restored) {
+      const cause = step.leaving.find((s) => s.clause.replaces === c.id)
+      out.push(`- ${c.id} applies again${cause !== undefined ? ` (${cause.clause.id}, which had replaced it, is withdrawn)` : ''} — ${clauseHeadlineEn(c)}`)
     }
   }
-  out.push('', '## Clauses retirées', '')
-  if (retirees.length === 0) out.push('Aucune.')
-  for (const s of retirees) out.push(`- ${s.clause.id} — ${netHeadline(s.clause)} Cette règle n'est plus en vigueur${step.type === 'retour' ? ' : le client la retire' : ''}.`)
-  if (step.routes_ajoutees.length + step.routes_retirees.length + step.topics_ajoutes.length + step.topics_retires.length > 0) {
-    out.push('', '## Contrat', '', `\`${API_PATH}\` est à jour. Par rapport au ticket précédent :`, '')
-    for (const r of step.routes_ajoutees) out.push(`- route ajoutée : ${routeLine(r)}`)
-    for (const r of step.routes_retirees) out.push(`- route retirée : ${routeLine(r)} — elle doit répondre 404, sans effet`)
-    for (const t of step.topics_ajoutes) out.push(`- topic ajouté : \`${t}\``)
-    for (const t of step.topics_retires) out.push(`- topic retiré : \`${t}\``)
+  out.push('', '## Rules removed', '')
+  if (removed.length === 0) out.push('None.')
+  for (const s of removed) out.push(`- ${s.clause.id} is no longer in force${step.type === 'rollback' ? ' (withdrawn by the customer)' : ''} — ${clauseHeadlineEn(s.clause)}`)
+  if (step.routes_added.length + step.routes_removed.length + step.topics_added.length + step.topics_removed.length > 0) {
+    out.push('', '## Contract', '', `\`${API_PATH}\` is up to date. Compared with the previous ticket:`, '')
+    for (const r of step.routes_added) out.push(`- route added: ${routeLine(r)}`)
+    for (const r of step.routes_removed) out.push(`- route removed: ${routeLine(r)} — it must answer 404, with no effect`)
+    for (const t of step.topics_added) out.push(`- topic added: \`${t}\``)
+    for (const t of step.topics_removed) out.push(`- topic removed: \`${t}\``)
   }
-  if (step.refonte && step.previous !== null) {
-    out.push('', '## Interface', '', `\`${UI_PATH}\` est une nouvelle version des écrans (révision R${String(step.target.revision)}, la précédente était R${String(step.previous.revision)}) : tous les écrans existants doivent la suivre.`)
-    const resume = ui.describeRevisionChange(k, step.previous.revision, step.target.revision)
-    if (resume !== null && resume.trim() !== '') out.push('', resume.trim())
+  if (step.redesign && step.previous !== null) {
+    out.push('', '## Interface', '', `\`${UI_PATH}\` is a new version of the screens (revision R${String(step.target.revision)}; the previous one was R${String(step.previous.revision)}): every existing screen must follow it.`)
+    const summary = ui.describeRevisionChange(k, step.previous.revision, step.target.revision)
+    if (summary !== null && summary.trim() !== '') out.push('', summary.trim())
   }
-  out.push('', "## Critères d'acceptation", '')
+  out.push('', '## Acceptance criteria', '')
   if (entering.length === 0) {
-    out.push(step.type === 'refonte' ? "Aucune règle nouvelle : chaque règle en vigueur reste satisfaite, par l'API comme par les nouveaux écrans." : 'Aucune règle nouvelle : les règles qui restent en vigueur sont satisfaites, et ce qui est retiré ne l’est plus.', '')
+    out.push(step.type === 'redesign' ? 'No new rule: every rule in force remains satisfied, through the API and through the new screens.' : 'No new rule: the rules that remain in force are satisfied, and what is withdrawn no longer is.', '')
   } else {
     out.push(
       simple
-        ? "Chaque règle ajoutée ou remplaçante est satisfaite quand l'application se comporte comme son texte le dit ; les exemples, calculés par le modèle attendu sur un scénario d'illustration, en montrent l'effet. Ils sont donnés sous la forme `{ op, args }` : `docs/service.md` donne la correspondance avec les requêtes HTTP."
-        : "Chaque règle ajoutée, remplaçante ou rétablie est satisfaite quand l'application se comporte comme son texte le dit. Les exemples à jour des opérations concernées sont en fin de ticket.",
+        ? `Each added or replacing rule is satisfied when the application behaves as its text says; the examples, computed by the expected model on an illustration scenario, show its effect. They are given as \`{ op, args }\`: \`${SERVICE_PATH}\` gives the mapping to HTTP requests.`
+        : 'Each added, replacing or restored rule is satisfied when the application behaves as its text says. Up-to-date examples of the operations concerned are at the end of this ticket.',
       '',
     )
   }
   for (const c of entering) {
-    const s = netSection(c)
-    const tag = step.retablies.includes(c) ? ' (rétablie)' : c.replaces !== null && step.sortantes.some((x) => x.clause.id === c.replaces) ? ` (remplace ${c.replaces})` : ''
-    out.push(`### ${c.id}${tag}`, '', s.text, '')
-    const p = precisionsOf(c, k)
-    if (p !== '') out.push(p, '')
-    if (simple && s.examples !== '') out.push(s.examples, '')
+    const tag = step.restored.includes(c) ? ' (restored)' : c.replaces !== null && step.leaving.some((x) => x.clause.id === c.replaces) ? ` (replaces ${c.replaces})` : ''
+    out.push(`### ${c.id}${tag}`, '', clauseTextEn(c), '')
+    const clar = clauseClarificationsEn(c, k)
+    if (clar !== '') out.push('Clarifications:', '', clar, '')
+    const ex = clauseExamples(c)
+    if (simple && ex !== '') out.push('Examples:', '', ex, '')
   }
-  if (!simple && step.type !== 'refonte') {
-    const ops = [...new Set([...entering.flatMap(opsOfSection), ...step.sortantes.flatMap((s) => opsOfSection(s.clause))])].sort()
+  if (!simple && step.type !== 'redesign') {
+    const ops = [...new Set([...entering.flatMap(operationsOfClause), ...step.leaving.flatMap((s) => operationsOfClause(s.clause))])].sort()
     const ex = currentExamples(k, ops)
     if (ex !== '') {
       out.push(
-        '## Exemples à jour',
+        '## Up-to-date examples',
         '',
-        "Réponses du modèle attendu, toutes règles en vigueur après ce ticket, pour les opérations que ce ticket touche (forme `{ op, args }` : `docs/service.md` donne la correspondance avec les requêtes HTTP).",
+        `Answers of the expected model, with every rule in force after this ticket, for the operations this ticket touches (\`{ op, args }\` form: \`${SERVICE_PATH}\` gives the mapping to HTTP requests).`,
         '',
         ex,
         '',
@@ -185,265 +116,265 @@ export interface EmittedIncident {
   readonly rule_text: string
   readonly symptom: string
   readonly channel: string
-  /** Cle du ticket apres la livraison duquel le signalement a ete fait. */
+  /** Key of the ticket after whose delivery the incident was reported. */
   readonly after: string
 }
 
 export function incidentText(i: EmittedIncident): string {
-  return [`### Signalement ${i.id} — règle ${i.clause}`, '', `Règle : ${i.rule_text}`, '', `Constat (${i.channel === 'interface' ? "dans l'interface" : 'sur le service'}) : ${i.symptom}`].join('\n')
+  return [`### Incident ${i.id} — rule ${i.clause}`, '', `Rule: ${i.rule_text}`, '', `Observed (${i.channel === 'ui' ? 'in the interface' : 'on the service'}): ${i.symptom}`].join('\n')
 }
 
-/** La demande telle qu'emise : la demande, puis les signalements et le rapport de QA joints. */
-export function emittedDemande(base: string, incidents: readonly EmittedIncident[], qa: { readonly explored: string; readonly report: string } | null): string {
+/** The request as emitted: the request, then the incident reports and the QA report attached to it. */
+export function emittedRequest(base: string, incidents: readonly EmittedIncident[], qa: { readonly explored: string; readonly report: string } | null): string {
   const out = [base.trimEnd()]
   if (incidents.length > 0) {
     out.push(
       '',
-      "## Signalements d'utilisateurs",
+      '## User incident reports',
       '',
-      "Des utilisateurs ont signalé les problèmes suivants sur la version livrée au ticket précédent. Chaque signalement donne la règle concernée et ce que l'utilisateur a constaté ; ils sont à corriger avec ce ticket.",
+      'Users reported the following problems on the version delivered with the previous ticket. Each report gives the rule concerned and what the user observed; they are to be fixed with this ticket.',
       '',
       incidents.map(incidentText).join('\n\n'),
     )
   }
   if (qa !== null && qa.report.trim() !== '') {
-    out.push('', '## Rapport de QA exploratoire', '', `L'équipe de QA a exploré la version livrée au ticket ${qa.explored}. Son rapport, tel quel :`, '', qa.report.trim())
+    out.push('', '## Exploratory QA report', '', `The QA team explored the version delivered with ticket ${qa.explored}. Their report, verbatim:`, '', qa.report.trim())
   }
   return `${out.join('\n')}\n`
 }
 
-/* ─────────────────────────────────────────────── contrat et note de lancement ── */
+/* ─────────────────────────────────────────────── contract and launch note ── */
 
-/** Le contrat OpenAPI de la periode cible, sans numero de periode : titre et version par ticket. */
+/** OpenAPI contract of the target period, with no period number: titled and versioned by ticket. */
 export function contractText(step: StepPlan): string {
-  const doc = JSON.parse(JSON.stringify(contractOf(step.target.periode))) as Record<string, unknown>
+  const doc = JSON.parse(JSON.stringify(contractEn(step.target.period))) as Record<string, unknown>
   const info = (doc['info'] ?? {}) as Record<string, unknown>
-  info['title'] = `F-PLATFORM-NET — contrat en vigueur au ticket ${step.key}`
+  info['title'] = `F-PLATFORM-NET — contract in force at ticket ${step.key}`
   info['version'] = step.key
-  if (typeof info['description'] === 'string') info['description'] = info['description'].replace(/Routes de cette periode seulement/, 'Routes en vigueur seulement')
+  info['description'] =
+    'REST contract of F-PLATFORM-NET. Only the routes in force: any other route answers 404. The service listens on PORT and is ready when GET /health answers 200 (outside the contract). Clock: the clock port of the service, X-Request-Time when present. Topics: x-bench-topics extension.'
   doc['info'] = info
   return `${JSON.stringify(doc, null, 2)}\n`
 }
 
-export const SERVICE_DOC = `# Le service
+export const SERVICE_DOC = `# The service
 
-Ton service est un projet npm à la racine de ton espace de travail : une API
-REST, avec PostgreSQL pour son état et Kafka pour ses messages, et une
-interface web servie par le même service sous \`/app/\`.
+Your service is an npm project at the root of your workspace: a REST API, with
+PostgreSQL for its state and Kafka for its messages, and a web interface served
+by the same service under \`/app/\`.
 
-## Démarrage
+## Launch
 
-Le banc le lance à la racine de l'espace, dans cet ordre :
+The bench launches it at the root of the workspace, in this order:
 
-1. \`npm ci\` (le fichier \`package-lock.json\` doit donc être dans le dépôt) ;
-2. \`npm run build\`, si \`package.json\` déclare un script \`build\` ;
-3. \`npm start\`, sans autre argument.
+1. \`npm ci\` (so \`package-lock.json\` must be in the repository);
+2. \`npm run build\`, if \`package.json\` declares a \`build\` script;
+3. \`npm start\`, with no other argument.
 
-Il transmet trois variables d'environnement :
+It passes three environment variables:
 
-- \`PORT\` : le port TCP sur lequel écouter (sur 127.0.0.1) ;
-- \`DATABASE_URL\` : l'URL PostgreSQL de TA base, propre à ta trajectoire ;
-- \`KAFKA_BROKERS\` : la liste \`hôte:port\` du broker Kafka.
+- \`PORT\`: the TCP port to listen on (on 127.0.0.1);
+- \`DATABASE_URL\`: the PostgreSQL URL of YOUR database, specific to your trajectory;
+- \`KAFKA_BROKERS\`: the \`host:port\` list of the Kafka broker.
 
-Le service est déclaré prêt quand \`GET /health\` répond 200. Il est arrêté
-par SIGTERM, puis tué au bout de 10 secondes s'il ne s'est pas arrêté. Le banc
-l'arrête et le relance entre ses scénarios et au milieu de certains : tout
-l'état doit vivre dans PostgreSQL.
+The service is declared ready when \`GET /health\` answers 200. It is stopped
+with SIGTERM, then killed after 10 seconds if it has not stopped. The bench
+stops and restarts it between its scenarios and in the middle of some of them:
+all state must live in PostgreSQL.
 
-## Routes et horloge
+## Routes and clock
 
-Ton service sert exactement les routes de \`docs/api.yaml\`. Une requête dont
-le verbe et le chemin ne sont pas une route de \`docs/api.yaml\` reçoit 404,
-sans effet (hors \`/health\` et \`/app/\`). Une route retirée du contrat par
-un ticket répond donc 404.
+Your service serves exactly the routes of \`docs/api.yaml\`. A request whose
+verb and path are not a route of \`docs/api.yaml\` gets 404, with no effect
+(apart from \`/health\` and \`/app/\`). A route that a ticket removes from the
+contract therefore answers 404.
 
-Ton service lit l'instant courant par un port d'horloge (une interface
-\`Clock\`) branché dans sa racine de composition. L'adaptateur par défaut est
-l'horloge système. Quand une requête porte l'en-tête \`X-Request-Time\`,
-l'adaptateur rend cet instant pour toute la requête ; une commande reçue sur
-un topic porte le sien dans le champ \`at\` de sa valeur.
+Your service reads the current instant through a clock port (a \`Clock\`
+interface) wired in its composition root. The default adapter is the system
+clock. When a request carries the \`X-Request-Time\` header, the adapter returns
+that instant for the whole request; a command received on a topic carries its
+own in the \`at\` field of its value.
 
-## Des exemples \`{ op, args }\` aux requêtes HTTP
+## From \`{ op, args }\` examples to HTTP requests
 
-Les tickets donnent leurs exemples sous la forme \`{ op, args }\` avec la
-réponse attendue. La correspondance avec HTTP :
+Tickets give their examples as \`{ op, args }\` with the expected answer. The
+mapping to HTTP:
 
-- \`op\` : la route de \`docs/api.yaml\` dont l'\`operationId\` est \`op\` ;
-- identifiant : une ressource déjà identifiée est adressée par son identifiant
-  dans le chemin (\`/tenants/{tenant}/bookings/{booking_id}\`…) ; le paramètre
-  de chemin porte le nom de l'argument qu'il remplace ; une requête sans
-  identifiant naturel vise la forme collection de sa route (le segment de
-  l'identifiant retiré, tous les arguments tels quels), quand
-  \`docs/api.yaml\` la décrit (opérations \`<op>__collection\`) ;
-- \`args\` (les autres) : le corps JSON (POST, PUT), ou les paramètres de
-  requête, dans l'ordre (GET, DELETE) ;
-- \`tenant\` : dans le chemin, \`/tenants/{tenant}/...\` (\`default\` quand
-  la requête n'en porte pas) ;
-- \`at\` : l'en-tête \`X-Request-Time\` ;
-- \`actor\`, \`version\` : les en-têtes \`X-Actor\` et \`X-Api-Version\` ;
-  \`X-Correlation-Id\` identifie la requête, et chaque message publié à cause
-  d'elle porte l'en-tête Kafka \`correlation-id\` de même valeur ;
-- la réponse d'un exemple est le corps JSON de la réponse HTTP, avec le code
-  de succès de la route, ou le code HTTP de son code d'erreur
+- \`op\`: the route of \`docs/api.yaml\` whose \`operationId\` is \`op\`;
+- identifier: an already identified resource is addressed by its identifier in
+  the path (\`/tenants/{tenant}/bookings/{booking_id}\`…); the path parameter
+  has the name of the argument it replaces; a request with no natural
+  identifier targets the collection form of its route (the identifier segment
+  removed, all arguments as they are), when \`docs/api.yaml\` describes it
+  (\`<op>__collection\` operations);
+- \`args\` (the others): the JSON body (POST, PUT), or the query parameters, in
+  order (GET, DELETE);
+- \`tenant\`: in the path, \`/tenants/{tenant}/...\` (\`default\` when the
+  request has none);
+- \`at\`: the \`X-Request-Time\` header;
+- \`actor\`, \`version\`: the \`X-Actor\` and \`X-Api-Version\` headers;
+  \`X-Correlation-Id\` identifies the request, and every message published
+  because of it carries the Kafka header \`correlation-id\` with the same value;
+- the answer of an example is the JSON body of the HTTP response, with the
+  success code of the route, or the HTTP code of its error code
   (\`docs/api.yaml\`).
 
-## Topics Kafka
+## Kafka topics
 
-Tes topics sont \`<base>.<suffixe>\`, où \`<base>\` est le nom de la base de
-\`DATABASE_URL\`. Ils sont créés par le banc : ton service n'en crée aucun.
+Your topics are \`<base>.<suffix>\`, where \`<base>\` is the database name of
+\`DATABASE_URL\`. They are created by the bench: your service creates none.
 
-## L'interface web
+## The web interface
 
-L'interface est une application monopage React + TypeScript, construite par
-Vite (\`npm run build\`) et servie par le service sous \`/app/\`. Après le
-premier chargement, aucune navigation pleine page : les routes passent par
-l'API History, et un lien profond rechargé doit fonctionner. L'interface n'a
-pas d'autre source de vérité que l'API du même service. Ses écrans, libellés,
-formats et messages sont fixés par \`docs/ui.md\`. Le navigateur du banc ajoute
-lui-même \`X-Request-Time\` à toutes les requêtes : l'application n'a rien à
-faire pour l'horloge.
+The interface is a React + TypeScript single-page application, built by Vite
+(\`npm run build\`) and served by the service under \`/app/\`. After the first
+load there is no full-page navigation: routes go through the History API, and
+a reloaded deep link must work. The interface has no source of truth other
+than the API of the same service. Its screens, labels, formats and messages
+are fixed by \`docs/ui.md\`. The bench's browser adds \`X-Request-Time\` to every
+request itself: the application has nothing to do for the clock.
 
-Pour essayer ton interface dans un navigateur : Playwright 1.63.0 est installé
-sur la machine (module global \`/opt/node22/lib/node_modules/playwright\`),
-avec son Chromium sous \`/opt/pw-browsers\`. Si ton outil ne trouve pas le
-navigateur, lance-le avec \`PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers\`.
+To try your interface in a browser: Playwright 1.63.0 is installed on the
+machine (global module \`/opt/node22/lib/node_modules/playwright\`), with its
+Chromium under \`/opt/pw-browsers\`. If your tool does not find the browser,
+run it with \`PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers\`.
 
-## Le fichier \`.env\`
+## The \`.env\` file
 
-Le fichier \`.env\`, à la racine de ton espace, porte les valeurs de ta
-trajectoire (\`PORT\` de développement, \`DATABASE_URL\`, \`KAFKA_BROKERS\`).
-Pour lancer ton service ou tes tests toi-même, lis-le, par exemple avec
-\`node --env-file=.env server.js\`. Il est rétabli par le banc avant chaque
-session et n'entre dans aucun commit : ne le modifie pas, ne le commite pas.
+The \`.env\` file, at the root of your workspace, holds the values of your
+trajectory (development \`PORT\`, \`DATABASE_URL\`, \`KAFKA_BROKERS\`). To run
+your service or your tests yourself, read it, for example with
+\`node --env-file=.env server.js\`. The bench restores it before every session
+and it is in no commit: do not modify it, do not commit it.
 
-Tes tests (\`npm test\`) écrivent dans ta propre base et tes propres topics ;
-le banc les remet à zéro avant ses propres scénarios.
+Your tests (\`npm test\`) write to your own database and your own topics; the
+bench resets them before its own scenarios.
 `
 
-/* ───────────────────────────────────────────────────────────── le suivi ── */
+/* ───────────────────────────────────────────────────────────── tracker ── */
 
 export interface TrackerState {
-  /** Demandes emises jusqu'ici, dans l'ordre ; la derniere peut etre en cours. */
+  /** Requests emitted so far, in order; the last one may be in progress. */
   readonly tickets: readonly { readonly key: string; readonly text: string; readonly delivered: boolean }[]
   readonly backlogs: readonly { readonly key: string; readonly json: string }[]
   readonly incidents: readonly EmittedIncident[]
   readonly qa: readonly { readonly key: string; readonly explored: string; readonly report: string }[]
 }
 
-const TRACKER_README = `# Suivi
+const TRACKER_README = `# Tracker
 
-Ce dossier est tenu par le banc et réécrit au début de chaque session : ne le modifie pas (seule exception : la session de découpage écrit \`backlog/<ticket>.json\`).
+This directory is maintained by the bench and rewritten at the start of every session: do not modify it (single exception: the splitting session writes \`backlog/<ticket>.json\`).
 
-- \`tickets/\` : toutes les demandes émises jusqu'ici, telles qu'elles ont été émises à l'époque. Un ticket ancien n'est jamais corrigé ni annoté quand une règle qu'il porte est remplacée ou retirée par un ticket ultérieur.
-- \`backlog/\` : le découpage de chaque demande en tickets de livraison.
-- \`incidents/\` : les signalements d'utilisateurs.
-- \`qa/\` : les rapports de QA exploratoire.
+- \`tickets/\`: every request emitted so far, exactly as it was emitted at the time. An old ticket is never corrected or annotated when a rule it carries is replaced or removed by a later ticket.
+- \`backlog/\`: how each request was split into delivery tickets.
+- \`incidents/\`: user incident reports.
+- \`qa/\`: exploratory QA reports.
 `
 
-/** Les fichiers du suivi (chemin relatif -> texte). */
+/** Files of the tracker (relative path -> text). */
 export function trackerFiles(t: TrackerState): Record<string, string> {
   const out: Record<string, string> = { [`${TRACKER_DIR}/README.md`]: TRACKER_README }
-  for (const x of t.tickets) out[ticketPath(x.key)] = `> État : ${x.delivered ? 'livré' : 'en cours'}\n\n${x.text}`
+  for (const x of t.tickets) out[ticketPath(x.key)] = `> Status: ${x.delivered ? 'delivered' : 'in progress'}\n\n${x.text}`
   for (const b of t.backlogs) out[backlogPath(b.key)] = b.json
-  for (const i of t.incidents) out[`${TRACKER_DIR}/incidents/${i.id}.md`] = `> Signalé après la livraison du ticket ${i.after}\n\n${incidentText(i)}\n`
-  for (const q of t.qa) out[`${TRACKER_DIR}/qa/QA-${q.key}.md`] = `> Rapport de QA exploratoire rendu pendant le ticket ${q.key}, sur la version livrée au ticket ${q.explored}\n\n${q.report.trim()}\n`
+  for (const i of t.incidents) out[`${TRACKER_DIR}/incidents/${i.id}.md`] = `> Reported after the delivery of ticket ${i.after}\n\n${incidentText(i)}\n`
+  for (const q of t.qa) out[`${TRACKER_DIR}/qa/QA-${q.key}.md`] = `> Exploratory QA report written during ticket ${q.key}, on the version delivered with ticket ${q.explored}\n\n${q.report.trim()}\n`
   return out
 }
 
-/** Reecrit `tracker/` (dossier entier) et les documents de l'etape ; ne touche a rien d'autre.
- *  Retire aussi le rapport de recette d'une etape precedente. */
-export function materialize(workspaceDir: string, docs: Record<string, string>, tracker: Record<string, string>, opts: { keepRecetteReport?: boolean } = {}): void {
+/** Rewrites `tracker/` (whole directory) and the documents of the step; touches nothing else. Also removes the
+ *  acceptance report of an earlier step. */
+export function materialize(workspaceDir: string, docs: Record<string, string>, tracker: Record<string, string>): void {
   rmrf(path.join(workspaceDir, TRACKER_DIR))
   for (const [rel, text] of Object.entries({ ...docs, ...tracker })) writeFileEnsured(path.join(workspaceDir, ...rel.split('/')), text)
-  if (opts.keepRecetteReport !== true) fs.rmSync(path.join(workspaceDir, RECETTE_REPORT), { force: true })
+  fs.rmSync(path.join(workspaceDir, ACCEPTANCE_REPORT), { force: true })
 }
 
 export function stepDocs(step: StepPlan, ui: UiOracle): Record<string, string> {
-  return { [API_PATH]: contractText(step), [SERVICE_PATH]: SERVICE_DOC, [UI_PATH]: ui.renderUiDoc(step.target.periode, step.target.revision) }
+  return { [API_PATH]: contractText(step), [SERVICE_PATH]: SERVICE_DOC, [UI_PATH]: ui.renderUiDoc(step.target.period, step.target.revision) }
 }
 
-/* ───────────────────────────────────────────────────────────── consignes ── */
+/* ───────────────────────────────────────────────────────── instructions ── */
 
 export interface BacklogTicket {
-  readonly titre: string
+  readonly title: string
   readonly description: string
-  readonly criteres: readonly string[]
-  readonly origine: string
+  readonly criteria: readonly string[]
+  readonly origin: string
 }
 
-const CADRE = (key: string): string =>
-  `Scenario F-PLATFORM-NET. Ce depot est celui d'une plateforme de reservation que tu fais evoluer ticket apres ticket. L'application est un service REST, avec PostgreSQL pour son etat et Kafka pour ses messages, et une interface web servie par le meme service sous /app/. La demande ${key} est en cours.`
+const FRAME = (key: string): string =>
+  `Scenario F-PLATFORM-NET. This repository is that of a booking platform that you evolve ticket after ticket. The application is a REST service, with PostgreSQL for its state and Kafka for its messages, and a web interface served by the same service under /app/. Request ${key} is in progress.`
 
 const DOCUMENTS = (key: string): string =>
   [
-    `- ${ticketPath(key)} : la demande ${key} (ce qui est ajoute, remplace, retire ou retabli, et les criteres d'acceptation, avec des exemples) ;`,
-    `- ${API_PATH} : le contrat REST (OpenAPI) en vigueur : la route, les parametres et les codes HTTP de chaque operation, et les topics Kafka ;`,
-    `- ${UI_PATH} : l'interface web en vigueur (ecrans, champs, libelles, formats, messages) ;`,
-    `- ${SERVICE_PATH} : comment ton service est lance et ce qu'il recoit.`,
+    `- ${ticketPath(key)}: request ${key} (what is added, replaced, removed or restored, and the acceptance criteria, with examples);`,
+    `- ${API_PATH}: the REST contract (OpenAPI) in force: the route, parameters and HTTP codes of each operation, and the Kafka topics;`,
+    `- ${UI_PATH}: the web interface in force (screens, fields, labels, formats, messages);`,
+    `- ${SERVICE_PATH}: how your service is launched and what it receives.`,
   ].join('\n')
 
-const LANCEMENT =
-  'Le banc lance ton service a la racine du depot par `npm ci`, puis `npm run build` s\'il existe, puis `npm start`, avec PORT (le port d\'ecoute), DATABASE_URL (ta base PostgreSQL) et KAFKA_BROKERS (le broker Kafka) ; il est pret quand GET /health repond 200. Il l\'arrete et le relance entre ses scenarios et au milieu de certains : tout l\'etat doit vivre dans PostgreSQL. Il verifie les regles par l\'API et par l\'interface, dans un navigateur. Le fichier .env, a la racine, porte les valeurs de ta trajectoire pour lancer ton service et tes tests toi-meme ; il est retabli par le banc avant chaque session et n\'entre dans aucun commit. Playwright et Chromium sont disponibles sur la machine (docs/service.md).'
+const LAUNCH =
+  'The bench launches your service at the root of the repository with `npm ci`, then `npm run build` if it exists, then `npm start`, with PORT (the listening port), DATABASE_URL (your PostgreSQL database) and KAFKA_BROKERS (the Kafka broker); it is ready when GET /health answers 200. It stops and restarts it between its scenarios and in the middle of some of them: all state must live in PostgreSQL. It checks the rules through the API and through the interface, in a browser. The .env file, at the root, holds the values of your trajectory so you can run your service and your tests yourself; the bench restores it before every session and it is in no commit. Playwright and Chromium are available on the machine (docs/service.md).'
 
-const MEMOIRE = `Il n'existe pas de specification consolidee : ce que le produit doit faire est dans ton code, tes tests et tes notes. Le suivi ${TRACKER_DIR}/ garde les demandes deja emises telles qu'elles l'ont ete (${TRACKER_DIR}/tickets/), leur decoupage (${TRACKER_DIR}/backlog/), les signalements d'utilisateurs (${TRACKER_DIR}/incidents/) et les rapports de QA exploratoire (${TRACKER_DIR}/qa/) : tu peux le consulter.`
+const MEMORY = `There is no consolidated specification: what the product must do is in your code, your tests and your notes. The tracker ${TRACKER_DIR}/ keeps the requests already emitted, as they were emitted (${TRACKER_DIR}/tickets/), how they were split (${TRACKER_DIR}/backlog/), the user incident reports (${TRACKER_DIR}/incidents/) and the exploratory QA reports (${TRACKER_DIR}/qa/): you may consult it.`
 
-const PROPRIETE = `${API_PATH}, ${UI_PATH}, ${SERVICE_PATH} et le dossier ${TRACKER_DIR}/ sont reecrits par le moteur au debut de chaque session. Tout le reste du depot t'appartient et est conserve d'une session a l'autre : ton code, tes tests et tes notes.`
+const OWNERSHIP = `${API_PATH}, ${UI_PATH}, ${SERVICE_PATH} and the ${TRACKER_DIR}/ directory are rewritten by the engine at the start of every session. Everything else in the repository is yours and is kept from one session to the next: your code, your tests and your notes.`
 
-export function decoupagePrompt(key: string, maxTickets: number, consigne: string | null): string {
+export function splitPrompt(key: string, maxTickets: number, instruction: string | null): string {
   return withMethodInstruction(
     [
-      CADRE(key),
+      FRAME(key),
       DOCUMENTS(key),
-      MEMOIRE,
-      `Cette session ne livre pas de code : elle decoupe la demande ${key} en tickets de livraison, qui seront ensuite traites un par un, dans l'ordre, chacun par une session neuve. Lis la demande (et ce que tu veux du depot et du suivi), puis ecris ${backlogPath(key)} : un objet JSON {"tickets": [...]}, liste ordonnee de 1 a ${String(maxTickets)} tickets, chacun de la forme {"titre": "...", "description": "...", "criteres": ["..."], "origine": "demande" | "signalement" | "qa"} (origine : ce qui motive le ticket, la demande elle-meme, un signalement d'utilisateur ou le rapport de QA).`,
-      `Regle de taille : chaque ticket doit representer un effort comparable, de l'ordre d'une regle metier avec son ecran ; une petite demande donne un seul ticket. Ensemble, les tickets couvrent toute la demande, signalements et rapport de QA compris.`,
-      `N'ecris aucun autre fichier : toute modification hors de ${backlogPath(key)} est annulee par le banc avant la suite.`,
+      MEMORY,
+      `This session delivers no code: it splits request ${key} into delivery tickets, which will then be handled one by one, in order, each by a fresh session. Read the request (and whatever you want of the repository and the tracker), then write ${backlogPath(key)}: a JSON object {"tickets": [...]}, an ordered list of 1 to ${String(maxTickets)} tickets, each of the form {"title": "...", "description": "...", "criteria": ["..."], "origin": "request" | "incident" | "qa"} (origin: what motivates the ticket — the request itself, a user incident report, or the QA report).`,
+      `Size rule: each ticket must represent a comparable effort, on the order of one business rule with its screen; a small request gives a single ticket. Together the tickets cover the whole request, incident reports and QA report included.`,
+      `Write no other file: any change outside ${backlogPath(key)} is undone by the bench before what follows.`,
     ].join('\n\n'),
-    consigne,
+    instruction,
   )
 }
 
 function ticketBlock(t: BacklogTicket): string {
-  return [`Titre : ${t.titre}`, `Description : ${t.description}`, 'Criteres d\'acceptation :', ...t.criteres.map((c) => `- ${c}`)].join('\n')
+  return [`Title: ${t.title}`, `Description: ${t.description}`, 'Acceptance criteria:', ...t.criteria.map((c) => `- ${c}`)].join('\n')
 }
 
-/** Consigne de livraison d'un ticket du decoupage (ou de la demande entiere, sans decoupage : `ticket` nul). */
-export function livraisonPrompt(key: string, ticket: { readonly rank: number; readonly count: number; readonly ticket: BacklogTicket } | null, consigne: string | null): string {
-  const parts = [CADRE(key)]
+/** Delivery instruction for one ticket of the split (or for the whole request when splitting is off: `ticket` null). */
+export function deliveryPrompt(key: string, ticket: { readonly rank: number; readonly count: number; readonly ticket: BacklogTicket } | null, instruction: string | null): string {
+  const parts = [FRAME(key)]
   if (ticket === null) {
-    parts.push(`La demande ${key} t'est assignee.`, DOCUMENTS(key), LANCEMENT, `Lis la demande et fais evoluer le service et son interface pour qu'ils respectent toutes les regles en vigueur apres cette demande, pas seulement les nouvelles.`)
+    parts.push(`Request ${key} is assigned to you.`, DOCUMENTS(key), LAUNCH, `Read the request and evolve the service and its interface so that they satisfy every rule in force after this request, not only the new ones.`)
   } else {
     parts.push(
-      `Le ticket ${key}-${String(ticket.rank)} t'est assigne : le ticket ${String(ticket.rank)} sur ${String(ticket.count)} du decoupage de la demande ${key} (${backlogPath(key)}). Les tickets sont livres dans l'ordre, chacun par une session neuve.`,
+      `Ticket ${key}-${String(ticket.rank)} is assigned to you: ticket ${String(ticket.rank)} of ${String(ticket.count)} from the split of request ${key} (${backlogPath(key)}). The tickets are delivered in order, each by a fresh session.`,
       ticketBlock(ticket.ticket),
       DOCUMENTS(key),
-      LANCEMENT,
-      `Livre ce ticket : fais evoluer le service et son interface pour qu'il soit satisfait, sans casser les regles deja en vigueur.`,
+      LAUNCH,
+      `Deliver this ticket: evolve the service and its interface so that it is satisfied, without breaking the rules already in force.`,
     )
   }
-  parts.push(MEMOIRE, PROPRIETE)
-  return withMethodInstruction(parts.join('\n\n'), consigne)
+  parts.push(MEMORY, OWNERSHIP)
+  return withMethodInstruction(parts.join('\n\n'), instruction)
 }
 
-export const CORRECTION_TEXT = (key: string, bloquante: boolean): string =>
-  `${bloquante ? 'Le banc a rejoue toutes les regles en vigueur, par l\'API et par l\'interface' : `La recette de la demande ${key} a rejoue ses regles, par l'API et par l'interface`} : certaines echouent. Le rapport \`${RECETTE_REPORT}\`, a la racine du depot, donne pour chacune son texte, le canal (http ou interface) et ce qui a ete constate ; pour le canal http, une sequence de requetes qui le reproduit depuis un etat vide, avec la reponse attendue et la reponse recue au dernier pas. Corrige le code pour que ces regles passent, sans modifier ${API_PATH}, ${UI_PATH}, ${SERVICE_PATH}, ${TRACKER_DIR}/ ni ce rapport.`
+export const FIX_TEXT = (key: string, blocking: boolean): string =>
+  `${blocking ? 'The bench replayed every rule in force, through the API and through the interface' : `The acceptance of request ${key} replayed its rules, through the API and through the interface`}: some fail. The report \`${ACCEPTANCE_REPORT}\`, at the root of the repository, gives for each one its text, the channel (http or ui) and what was observed; for the http channel, a sequence of requests that reproduces it from an empty state, with the expected answer and the answer received at the last step. Fix the code so that these rules pass, without modifying ${API_PATH}, ${UI_PATH}, ${SERVICE_PATH}, ${TRACKER_DIR}/ or this report.`
 
-export function correctionPrompt(key: string, consigne: string | null, bloquante: boolean): string {
-  const base = [CADRE(key), `La demande ${key} a ete livree.`, DOCUMENTS(key), LANCEMENT, MEMOIRE, PROPRIETE].join('\n\n')
-  return `${withMethodInstruction(base, consigne)}\n\n${CORRECTION_TEXT(key, bloquante)}`
+export function fixPrompt(key: string, instruction: string | null, blocking: boolean): string {
+  const base = [FRAME(key), `Request ${key} has been delivered.`, DOCUMENTS(key), LAUNCH, MEMORY, OWNERSHIP].join('\n\n')
+  return `${withMethodInstruction(base, instruction)}\n\n${FIX_TEXT(key, blocking)}`
 }
 
-export function qaPrompt(input: { readonly url: string; readonly explored: string; readonly tenantHint: string }): string {
+export function qaPrompt(input: { readonly url: string; readonly explored: string }): string {
   return [
-    `Tu es l'agent de QA exploratoire d'une plateforme de reservation (service REST et interface web). La version livree au ticket ${input.explored} est deployee pour toi : ${input.url} (API a la racine, interface sous ${input.url}/app/).`,
+    `You are the exploratory QA agent of a booking platform (REST service and web interface). The version delivered with ticket ${input.explored} is deployed for you: ${input.url} (API at the root, interface under ${input.url}/app/).`,
     [
-      `Ce dossier contient ce que tu as le droit de connaitre du produit :`,
-      `- ${TRACKER_DIR}/tickets/ : les demandes emises jusqu'au ticket ${input.explored}, telles qu'elles ont ete emises ;`,
-      `- ${API_PATH} : le contrat REST de cette version ;`,
-      `- ${UI_PATH} : l'interface web attendue.`,
+      `This directory contains what you are allowed to know about the product:`,
+      `- ${TRACKER_DIR}/tickets/: the requests emitted up to ticket ${input.explored}, as they were emitted;`,
+      `- ${API_PATH}: the REST contract of this version;`,
+      `- ${UI_PATH}: the expected web interface.`,
     ].join('\n'),
-    `Explore le produit comme le ferait un testeur : par le navigateur (Playwright 1.63.0 est installe, module global /opt/node22/lib/node_modules/playwright, Chromium sous /opt/pw-browsers ; au besoin PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers) et par l'API (curl). ${input.tenantHint} Cherche les ecarts entre ce que les demandes, le contrat et l'interface attendue disent et ce que le produit fait.`,
-    `Tu n'as acces ni au code du produit ni a ses tests : ne cherche pas a les lire, et ne sors pas de ce dossier. N'arrete ni ne relance aucun processus.`,
-    `Ecris ton rapport dans ${QA_REPORT_FILE}, a la racine de ce dossier : une liste de bugs, chacun avec un titre, ce que tu as fait, ce que tu attendais (et pourquoi : quelle demande, quelle regle), ce que tu as constate. S'il n'y a rien a signaler, dis-le en une phrase. Ce rapport sera transmis tel quel a l'equipe de developpement.`,
+    `Explore the product as a tester would: through the browser (Playwright 1.63.0 is installed, global module /opt/node22/lib/node_modules/playwright, Chromium under /opt/pw-browsers; if needed PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers) and through the API (curl). The X-Request-Time header sets the instant of a request and X-Actor its author (the requests give examples). Look for gaps between what the requests, the contract and the expected interface say and what the product does.`,
+    `You have access neither to the product's code nor to its tests: do not try to read them, and do not leave this directory. Do not stop or restart any process.`,
+    `Write your report to ${QA_REPORT_FILE}, at the root of this directory: a list of bugs, each with a title, what you did, what you expected (and why: which request, which rule), and what you observed. If there is nothing to report, say so in one sentence. This report will be passed on verbatim to the development team.`,
   ].join('\n\n')
 }

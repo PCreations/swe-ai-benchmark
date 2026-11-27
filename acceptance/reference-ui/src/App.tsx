@@ -1,137 +1,137 @@
-// Interface de référence : une application monopage entièrement pilotée par la
-// carte d'interface de (période, révision). Routage par l'API History, contexte
-// de session conservé (localStorage), vue de détail rafraîchie après mutation,
-// dialogues de confirmation, validation des champs obligatoires.
+// Reference UI: a single-page application entirely driven by the UI map of
+// (period, revision). History API routing, session context kept across reloads
+// (localStorage), detail view refreshed after a mutation, confirmation
+// dialogs, required-field validation.
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react'
 
-import type { Carte, Champ, Operation, Page, Reglages, Resultat, Tableau, Vue } from './carte'
-import { afficher, lire, saisie, type Rendu } from './formats'
+import { display, read, typed, type Rendering } from './formats'
+import type { Field, Operation, Page, Result, ResultTable, Settings, UiMap, View } from './map'
 
-interface Contexte {
+interface SessionContext {
   tenant: string
   actor: string
   version: string
 }
-const CLE = 'reference-ui.contexte'
+const STORAGE_KEY = 'reference-ui.context'
 
-interface Monde {
-  carte: Carte
-  vue: Vue
-  contexte: Contexte
-  acteurEnvoye: () => string
-  rendu: Rendu
-  defaut: (nom: string) => boolean
-  aller: (chemin: string) => void
+interface World {
+  map: UiMap
+  view: View
+  context: SessionContext
+  actorSent: () => string
+  rendering: Rendering
+  defect: (name: string) => boolean
+  go: (path: string) => void
 }
-const MondeCtx = createContext<Monde | null>(null)
-const useMonde = (): Monde => useContext(MondeCtx) as Monde
+const WorldCtx = createContext<World | null>(null)
+const useWorld = (): World => useContext(WorldCtx) as World
 
-function lireContexte(defauts: string[]): Contexte {
-  const vide = { tenant: '', actor: '', version: 'v1' }
-  if (defauts.includes('contexte-oublie')) return vide
+function loadContext(defects: string[]): SessionContext {
+  const empty = { tenant: '', actor: '', version: 'v1' }
+  if (defects.includes('context-not-kept')) return empty
   try {
-    const brut = JSON.parse(localStorage.getItem(CLE) ?? 'null') as Partial<Contexte> | null
-    return { ...vide, ...(brut ?? {}) }
+    const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null') as Partial<SessionContext> | null
+    return { ...empty, ...(raw ?? {}) }
   } catch {
-    return vide
+    return empty
   }
 }
 
-export function App({ carte, reglages }: { carte: Carte; reglages: Reglages }) {
-  const defauts = reglages.defauts
-  const [contexte, setContexte] = useState<Contexte>(() => lireContexte(defauts))
-  const [chemin, setChemin] = useState(() => window.location.pathname)
-  const acteurInitial = useRef(contexte.actor)
-  const contexteRef = useRef(contexte)
-  contexteRef.current = contexte
+export function App({ map, settings }: { map: UiMap; settings: Settings }) {
+  const defects = settings.defects
+  const [context, setContext] = useState<SessionContext>(() => loadContext(defects))
+  const [path, setPath] = useState(() => window.location.pathname)
+  const initialActor = useRef(context.actor)
+  const contextRef = useRef(context)
+  contextRef.current = context
 
   useEffect(() => {
-    const surRetour = () => setChemin(window.location.pathname)
-    window.addEventListener('popstate', surRetour)
-    return () => window.removeEventListener('popstate', surRetour)
+    const onPop = () => setPath(window.location.pathname)
+    window.addEventListener('popstate', onPop)
+    return () => window.removeEventListener('popstate', onPop)
   }, [])
 
-  const aller = useCallback((vers: string) => {
-    if (window.location.pathname !== vers) window.history.pushState(null, '', vers)
-    setChemin(vers)
+  const go = useCallback((to: string) => {
+    if (window.location.pathname !== to) window.history.pushState(null, '', to)
+    setPath(to)
   }, [])
 
-  const changer = (partiel: Partial<Contexte>) => {
-    const suivant = { ...contexte, ...partiel }
-    setContexte(suivant)
-    if (!defauts.includes('contexte-oublie')) localStorage.setItem(CLE, JSON.stringify(suivant))
-    // Changer de version change le vocabulaire et les routes : retour à l'accueil.
-    if (partiel.version !== undefined && partiel.version !== contexte.version) aller('/app/')
+  const change = (partial: Partial<SessionContext>) => {
+    const next = { ...context, ...partial }
+    setContext(next)
+    if (!defects.includes('context-not-kept')) localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
+    // Switching version switches vocabulary and routes: back to the home page.
+    if (partial.version !== undefined && partial.version !== context.version) go('/app/')
   }
 
-  const vue = useMemo(() => carte.views.find((v) => v.version === contexte.version) ?? carte.views[0], [carte, contexte.version])
-  const monde: Monde = {
-    carte,
-    vue,
-    contexte,
-    acteurEnvoye: () => (defauts.includes('acteur-fixe') ? acteurInitial.current : contexteRef.current.actor),
-    rendu: { formats: carte.formats, enums: carte.enums, defauts },
-    defaut: (nom) => defauts.includes(nom),
-    aller,
+  const view = useMemo(() => map.views.find((v) => v.version === context.version) ?? map.views[0], [map, context.version])
+  const world: World = {
+    map,
+    view,
+    context,
+    actorSent: () => (defects.includes('wrong-actor') ? initialActor.current : contextRef.current.actor),
+    rendering: { formats: map.formats, enums: map.enums, defects },
+    defect: (name) => defects.includes(name),
+    go,
   }
 
-  // Résolution de la route : page, et identifiant de la ressource s'il y en a un.
+  // Route resolution: the page, and the identifier of its resource when there is one.
   let page: Page | undefined
-  let cible: string | null = null
-  for (const p of vue.pages) {
-    if (chemin === p.route || chemin === p.route + '/') page = p
-    else if (p.target && chemin.startsWith(p.route + '/')) {
+  let target: string | null = null
+  for (const p of view.pages) {
+    if (path === p.route || path === p.route + '/') page = p
+    else if (p.target && path.startsWith(p.route + '/')) {
       page = p
       try {
-        cible = decodeURIComponent(chemin.slice(p.route.length + 1))
+        target = decodeURIComponent(path.slice(p.route.length + 1))
       } catch {
-        cible = null
+        target = null
       }
     }
   }
-  const accueil = chemin === '/app/' || chemin === '/app'
+  const home = path === '/app/' || path === '/app'
 
-  const lien = (vers: string, nom: string) => (
+  const link = (to: string, name: string) => (
     <a
-      href={vers}
+      href={to}
       onClick={(e: MouseEvent) => {
-        if (defauts.includes('rechargement')) return
+        if (defects.includes('full-page-navigation')) return
         e.preventDefault()
-        aller(vers)
+        go(to)
       }}
     >
-      {nom}
+      {name}
     </a>
   )
-  // Navigation : un lien par page (à plat) ou par section (onglets).
-  const entrees: { nom: string; route: string }[] = []
-  for (const p of vue.pages) {
-    const nom = p.access[0].name
-    if (!entrees.some((e) => e.nom === nom)) entrees.push({ nom, route: p.route })
+  // Navigation: one link per page (flat) or per section (tabs).
+  const entries: { name: string; route: string }[] = []
+  for (const p of view.pages) {
+    const name = p.access[0].name
+    if (!entries.some((e) => e.name === name)) entries.push({ name, route: p.route })
   }
-  const onglets = page && page.access.length > 1 ? vue.pages.filter((p) => p.access[0].name === page!.access[0].name) : []
+  const tabs = page && page.access.length > 1 ? view.pages.filter((p) => p.access[0].name === page!.access[0].name) : []
 
   return (
-    <MondeCtx.Provider value={monde}>
+    <WorldCtx.Provider value={world}>
       <header>
-        <form aria-label={carte.context.name} onSubmit={(e) => e.preventDefault()}>
-          {carte.context.tenant && (
+        <form aria-label={map.context.name} onSubmit={(e) => e.preventDefault()}>
+          {map.context.tenant && (
             <label>
-              {carte.context.tenant.label}
-              <input type="text" value={contexte.tenant} onChange={(e) => changer({ tenant: e.target.value })} />
+              {map.context.tenant.label}
+              <input type="text" value={context.tenant} onChange={(e) => change({ tenant: e.target.value })} />
             </label>
           )}
-          {carte.context.actor && (
+          {map.context.actor && (
             <label>
-              {carte.context.actor.label}
-              <input type="text" value={contexte.actor} onChange={(e) => changer({ actor: e.target.value })} />
+              {map.context.actor.label}
+              <input type="text" value={context.actor} onChange={(e) => change({ actor: e.target.value })} />
             </label>
           )}
-          {carte.context.version && (
+          {map.context.version && (
             <label>
-              {carte.context.version.label}
-              <select value={contexte.version} onChange={(e) => changer({ version: e.target.value })}>
-                {carte.context.version.options.map((o) => (
+              {map.context.version.label}
+              <select value={context.version} onChange={(e) => change({ version: e.target.value })}>
+                {map.context.version.options.map((o) => (
                   <option key={o} value={o}>
                     {o}
                   </option>
@@ -140,147 +140,141 @@ export function App({ carte, reglages }: { carte: Carte; reglages: Reglages }) {
             </label>
           )}
         </form>
-        <nav aria-label={carte.navigation.name}>
-          {lien('/app/', carte.home.title)}
-          {entrees.map((e) => (
-            <span key={e.nom}> {lien(e.route, e.nom)}</span>
+        <nav aria-label={map.navigation.name}>
+          {link('/app/', map.home.title)}
+          {entries.map((e) => (
+            <span key={e.name}> {link(e.route, e.name)}</span>
           ))}
         </nav>
       </header>
       <main>
-        {onglets.length > 0 && (
-          <div role="tablist" aria-label={carte.navigation.tabs ?? undefined}>
-            {onglets.map((p) => (
-              <button key={p.id} role="tab" type="button" aria-selected={p.id === page!.id} onClick={() => aller(p.route)}>
+        {tabs.length > 0 && (
+          <div role="tablist" aria-label={map.navigation.tabs ?? undefined}>
+            {tabs.map((p) => (
+              <button key={p.id} role="tab" type="button" aria-selected={p.id === page!.id} onClick={() => go(p.route)}>
                 {p.access[1].name}
               </button>
             ))}
           </div>
         )}
-        {accueil ? (
-          <h1>{carte.home.title}</h1>
-        ) : page ? (
-          <VuePage key={`${vue.version ?? ''}/${page.id}`} page={page} cible={cible} />
-        ) : (
-          <h1>{carte.notFound.title}</h1>
-        )}
+        {home ? <h1>{map.home.title}</h1> : page ? <PageView key={`${view.version ?? ''}/${page.id}`} page={page} target={target} /> : <h1>{map.notFound.title}</h1>}
       </main>
-    </MondeCtx.Provider>
+    </WorldCtx.Provider>
   )
 }
 
-/* ─────────────────────────────────────────────────────────── appels */
+/* ─────────────────────────────────────────────────────────── API calls */
 
-interface Reponse {
+interface Reply {
   ok: boolean
-  corps: Record<string, unknown> | null
+  body: Record<string, unknown> | null
   message: string
 }
 
-function useAppel() {
-  const { carte, vue, contexte, acteurEnvoye } = useMonde()
+function useCall() {
+  const { map, view, context, actorSent } = useWorld()
   return useCallback(
-    async (op: Operation, identifiant: string | null, args: Record<string, unknown>): Promise<Reponse> => {
-      let chemin = op.http.path.replace('{tenant}', encodeURIComponent(contexte.tenant === '' ? 'default' : contexte.tenant))
-      if (op.identifier) chemin = chemin.replace(`{${op.identifier.param}}`, encodeURIComponent(identifiant ?? ''))
-      const enTetes: Record<string, string> = {}
-      const acteur = acteurEnvoye()
-      if (carte.context.actor && acteur !== '') enTetes['X-Actor'] = acteur
-      if (vue.version !== null) enTetes['X-Api-Version'] = vue.version
-      const sansCorps = op.http.method === 'GET' || op.http.method === 'DELETE'
-      let url = chemin
+    async (op: Operation, identifier: string | null, args: Record<string, unknown>): Promise<Reply> => {
+      let path = op.http.path.replace('{tenant}', encodeURIComponent(context.tenant === '' ? 'default' : context.tenant))
+      if (op.identifier) path = path.replace(`{${op.identifier.param}}`, encodeURIComponent(identifier ?? ''))
+      const headers: Record<string, string> = {}
+      const actor = actorSent()
+      if (map.context.actor && actor !== '') headers['X-Actor'] = actor
+      if (view.version !== null) headers['X-Api-Version'] = view.version
+      const bodiless = op.http.method === 'GET' || op.http.method === 'DELETE'
+      let url = path
       let body: string | undefined
-      if (sansCorps) {
+      if (bodiless) {
         const q = new URLSearchParams()
         for (const [k, v] of Object.entries(args)) q.append(k, String(v))
         if ([...q].length > 0) url += `?${q.toString()}`
       } else {
-        enTetes['Content-Type'] = 'application/json'
+        headers['Content-Type'] = 'application/json'
         body = JSON.stringify(args)
       }
       try {
-        const r = await fetch(url, { method: op.http.method, headers: enTetes, body })
-        const corps = (await r.json()) as Record<string, unknown>
-        if (corps && corps.ok === true) return { ok: true, corps, message: '' }
-        const e = corps?.error
+        const r = await fetch(url, { method: op.http.method, headers, body })
+        const json = (await r.json()) as Record<string, unknown>
+        if (json && json.ok === true) return { ok: true, body: json, message: '' }
+        const e = json?.error
         const code = typeof e === 'string' ? e : e && typeof e === 'object' ? String((e as { code?: unknown }).code) : ''
-        return { ok: false, corps, message: carte.errors[code] ?? carte.errorUnknown }
+        return { ok: false, body: json, message: map.errors[code] ?? map.errorUnknown }
       } catch {
-        return { ok: false, corps: null, message: carte.errorUnknown }
+        return { ok: false, body: null, message: map.errorUnknown }
       }
     },
-    [carte, vue, contexte.tenant, acteurEnvoye],
+    [map, view, context.tenant, actorSent],
   )
 }
 
 /* ─────────────────────────────────────────────────────────── page */
 
-type Issue = { genre: 'succes'; op: Operation; corps: Record<string, unknown> } | { genre: 'refus'; message: string } | null
-type Fiche = { etat: 'vide' } | { etat: 'attente' } | { etat: 'ok'; corps: Record<string, unknown> } | { etat: 'refus'; message: string }
+type Outcome = { kind: 'success'; op: Operation; body: Record<string, unknown> } | { kind: 'refusal'; message: string } | null
+type Detail = { state: 'empty' } | { state: 'loading' } | { state: 'ok'; body: Record<string, unknown> } | { state: 'refusal'; message: string }
 
-function VuePage({ page, cible }: { page: Page; cible: string | null }) {
-  const { carte, vue, aller, defaut } = useMonde()
-  const appel = useAppel()
-  const operations = vue.operations.filter((o) => o.page === page.id)
-  const opDetail = operations.find((o) => o.kind === 'detail')
-  const [issue, setIssue] = useState<Issue>(null)
-  const [fiche, setFiche] = useState<Fiche>({ etat: 'vide' })
-  const [tour, setTour] = useState(0)
-  const [recherche, setRecherche] = useState(cible ?? '')
-  const dernier = useRef(0)
-  const lienProfondCasse = useRef(defaut('lien-profond') && cible !== null)
+function PageView({ page, target }: { page: Page; target: string | null }) {
+  const { map, view, go, defect } = useWorld()
+  const call = useCall()
+  const operations = view.operations.filter((o) => o.page === page.id)
+  const detailOp = operations.find((o) => o.kind === 'detail')
+  const [outcome, setOutcome] = useState<Outcome>(null)
+  const [detail, setDetail] = useState<Detail>({ state: 'empty' })
+  const [tick, setTick] = useState(0)
+  const [search, setSearch] = useState(target ?? '')
+  const latest = useRef(0)
+  const brokenDeepLink = useRef(defect('broken-deep-link') && target !== null)
 
   useEffect(() => {
-    if (lienProfondCasse.current) {
-      lienProfondCasse.current = false
+    if (brokenDeepLink.current) {
+      brokenDeepLink.current = false
       window.history.replaceState(null, '', page.route)
-      aller(page.route)
+      go(page.route)
     }
-  }, [aller, page.route])
+  }, [go, page.route])
 
-  // Chargement de la fiche : à chaque sélection, et à chaque demande de rafraîchissement.
+  // Detail loading: on every selection, and on every refresh request.
   useEffect(() => {
-    if (!opDetail || cible === null || lienProfondCasse.current) {
-      setFiche({ etat: 'vide' })
+    if (!detailOp || target === null || brokenDeepLink.current) {
+      setDetail({ state: 'empty' })
       return
     }
-    const rang = ++dernier.current
-    void appel(opDetail, cible, {}).then((r) => {
-      if (rang !== dernier.current) return
-      setFiche(r.ok && r.corps ? { etat: 'ok', corps: r.corps } : { etat: 'refus', message: r.message })
+    const rank = ++latest.current
+    void call(detailOp, target, {}).then((r) => {
+      if (rank !== latest.current) return
+      setDetail(r.ok && r.body ? { state: 'ok', body: r.body } : { state: 'refusal', message: r.message })
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cible, tour, opDetail?.op])
+  }, [target, tick, detailOp?.op])
 
-  const choisir = (e: FormEvent) => {
+  const select = (e: FormEvent) => {
     e.preventDefault()
-    if (!page.target || recherche === '') return
-    setIssue(null)
-    setFiche({ etat: 'attente' })
-    aller(page.target.route.replace(`{${page.target.arg}}`, encodeURIComponent(recherche)))
-    setTour((t) => t + 1)
+    if (!page.target || search === '') return
+    setOutcome(null)
+    setDetail({ state: 'loading' })
+    go(page.target.route.replace(`{${page.target.arg}}`, encodeURIComponent(search)))
+    setTick((t) => t + 1)
   }
 
   return (
     <>
       <h1>{page.title}</h1>
       {page.target && (
-        <form aria-label={page.target.form} onSubmit={choisir}>
+        <form aria-label={page.target.form} onSubmit={select}>
           <label>
             {page.target.label}
-            <input type="text" value={recherche} onChange={(e) => setRecherche(e.target.value)} />
+            <input type="text" value={search} onChange={(e) => setSearch(e.target.value)} />
           </label>
-          <button type="submit" disabled={recherche === '' && !defaut('bouton-actif')}>
+          <button type="submit" disabled={search === '' && !defect('button-never-disabled')}>
             {page.target.button}
           </button>
         </form>
       )}
       {page.detail && (
         <section aria-label={page.detail.region}>
-          {fiche.etat === 'ok' && <VueResultat resultat={page.detail.result} corps={fiche.corps} />}
-          {fiche.etat === 'refus' && (
-            <p role="alert" aria-label={carte.outcome.detailAlert}>
-              {fiche.message}
+          {detail.state === 'ok' && <ResultView result={page.detail.result} body={detail.body} />}
+          {detail.state === 'refusal' && (
+            <p role="alert" aria-label={map.outcome.detailAlert}>
+              {detail.message}
             </p>
           )}
         </section>
@@ -288,107 +282,108 @@ function VuePage({ page, cible }: { page: Page; cible: string | null }) {
       {operations
         .filter((o) => o.kind === 'form')
         .map((o) => (
-          <Formulaire
+          <OperationForm
             key={o.op}
             op={o}
-            cible={cible}
-            surDepart={() => setIssue(null)}
-            surIssue={(i) => {
-              setIssue(defaut('erreur-muette') && i?.genre === 'refus' ? null : i)
-              if (i?.genre === 'succes' && o.refreshesDetail && !defaut('detail-perime')) setTour((t) => t + 1)
+            target={target}
+            onStart={() => setOutcome(null)}
+            onOutcome={(x) => {
+              setOutcome(defect('silent-error') && x?.kind === 'refusal' ? null : x)
+              if (x?.kind === 'success' && o.refreshesDetail && !defect('stale-detail')) setTick((t) => t + 1)
             }}
           />
         ))}
-      {issue?.genre === 'succes' && (
-        <section role="status" aria-label={carte.outcome.status}>
-          <h2>{issue.op.success}</h2>
-          <VueResultat resultat={issue.op.result} corps={issue.corps} />
+      {outcome?.kind === 'success' && (
+        <section role="status" aria-label={map.outcome.status}>
+          <h2>{outcome.op.success}</h2>
+          <ResultView result={outcome.op.result} body={outcome.body} />
         </section>
       )}
-      {issue?.genre === 'refus' && (
-        <p role="alert" aria-label={carte.outcome.alert}>
-          {issue.message}
+      {outcome?.kind === 'refusal' && (
+        <p role="alert" aria-label={map.outcome.alert}>
+          {outcome.message}
         </p>
       )}
     </>
   )
 }
 
-/* ─────────────────────────────────────────────────────────── formulaire */
+/* ─────────────────────────────────────────────────────────── form */
 
-function Formulaire({ op, cible, surDepart, surIssue }: { op: Operation; cible: string | null; surDepart: () => void; surIssue: (i: Issue) => void }) {
-  const { defaut } = useMonde()
-  const appel = useAppel()
-  const forme = op.form!
-  const [valeurs, setValeurs] = useState<Record<string, string>>({})
-  const [etape, setEtape] = useState(0)
-  const [dialogue, setDialogue] = useState(false)
-  const [envoi, setEnvoi] = useState(false)
-  const titre = useId()
-  const pas = forme.steps[etape]
+function OperationForm({ op, target, onStart, onOutcome }: { op: Operation; target: string | null; onStart: () => void; onOutcome: (o: Outcome) => void }) {
+  const { defect } = useWorld()
+  const call = useCall()
+  const form = op.form!
+  const [values, setValues] = useState<Record<string, string>>({})
+  const [stepIndex, setStepIndex] = useState(0)
+  const [dialog, setDialog] = useState(false)
+  const [sending, setSending] = useState(false)
+  const titleId = useId()
+  const step = form.steps[stepIndex]
 
-  const complet = (champs: Champ[]) => champs.every((c) => {
-    const texte = valeurs[c.arg] ?? ''
-    if (texte === '') return !c.required
-    return saisie(texte, c.type) !== null
-  })
-  const cibleRequise = op.identifier?.from === 'cible'
-  const pret = defaut('bouton-actif') || (complet(pas.fields) && (!cibleRequise || cible !== null))
+  const complete = (fields: Field[]) =>
+    fields.every((f) => {
+      const text = values[f.arg] ?? ''
+      if (text === '') return !f.required
+      return typed(text, f.type) !== null
+    })
+  const needsTarget = op.identifier?.from === 'target'
+  const ready = defect('button-never-disabled') || (complete(step.fields) && (!needsTarget || target !== null))
 
-  const envoyer = async () => {
+  const send = async () => {
     const args: Record<string, unknown> = {}
-    let identifiant = cibleRequise ? cible : null
-    for (const s of forme.steps) {
-      for (const c of s.fields) {
-        const v = saisie(valeurs[c.arg] ?? '', c.type)
+    let identifier = needsTarget ? target : null
+    for (const s of form.steps) {
+      for (const f of s.fields) {
+        const v = typed(values[f.arg] ?? '', f.type)
         if (v === undefined || v === null) continue
-        if (c.inPath) identifiant = String(v)
-        else args[c.arg] = v
+        if (f.inPath) identifier = String(v)
+        else args[f.arg] = v
       }
     }
-    surDepart()
-    setEnvoi(true)
-    const r = await appel(op, identifiant, args)
-    setEnvoi(false)
-    setEtape(0)
-    surIssue(r.ok && r.corps ? { genre: 'succes', op, corps: r.corps } : { genre: 'refus', message: r.message })
+    onStart()
+    setSending(true)
+    const r = await call(op, identifier, args)
+    setSending(false)
+    setStepIndex(0)
+    onOutcome(r.ok && r.body ? { kind: 'success', op, body: r.body } : { kind: 'refusal', message: r.message })
   }
 
-  const soumettre = (e: FormEvent) => {
+  const submit = (e: FormEvent) => {
     e.preventDefault()
-    if (!pret || envoi) return
-    if (pas.next) {
-      setEtape(etape + 1)
+    if (!ready || sending) return
+    if (step.next) {
+      setStepIndex(stepIndex + 1)
       return
     }
-    if (op.confirm && !defaut('sans-confirmation')) setDialogue(true)
-    else void envoyer()
+    if (op.confirm && !defect('no-confirmation')) setDialog(true)
+    else void send()
   }
 
   return (
     <>
-      <form aria-label={forme.name} onSubmit={soumettre}>
-        <h2>{forme.name}</h2>
-        {pas.fields.map((c) => (
-          <ChampSaisie key={c.arg} champ={c} valeur={valeurs[c.arg] ?? ''} surChange={(v) => setValeurs((x) => ({ ...x, [c.arg]: v }))} />
+      <form aria-label={form.name} onSubmit={submit}>
+        <h2>{form.name}</h2>
+        {step.fields.map((f) => (
+          <FieldInput key={f.arg} field={f} value={values[f.arg] ?? ''} onChange={(v) => setValues((x) => ({ ...x, [f.arg]: v }))} />
         ))}
-        <button type="submit" disabled={!pret || envoi}>
-          {pas.next ?? forme.submit}
+        <button type="submit" disabled={!ready || sending}>
+          {step.next ?? form.submit}
         </button>
       </form>
-      {dialogue && op.confirm && (
-        <div role="dialog" aria-modal="true" aria-labelledby={titre}>
-          <h2 id={titre}>{op.confirm.title}</h2>
+      {dialog && op.confirm && (
+        <div role="dialog" aria-modal="true" aria-labelledby={titleId}>
+          <h2 id={titleId}>{op.confirm.title}</h2>
           <button
             type="button"
             onClick={() => {
-              setDialogue(false)
-              void envoyer()
+              setDialog(false)
+              void send()
             }}
           >
             {op.confirm.confirm}
           </button>
-          <button type="button" onClick={() => setDialogue(false)}>
+          <button type="button" onClick={() => setDialog(false)}>
             {op.confirm.cancel}
           </button>
         </div>
@@ -397,16 +392,16 @@ function Formulaire({ op, cible, surDepart, surIssue }: { op: Operation; cible: 
   )
 }
 
-function ChampSaisie({ champ, valeur, surChange }: { champ: Champ; valeur: string; surChange: (v: string) => void }) {
+function FieldInput({ field, value, onChange }: { field: Field; value: string; onChange: (v: string) => void }) {
   const id = useId()
-  const aide = useId()
+  const hintId = useId()
   return (
     <p>
-      <label htmlFor={id}>{champ.label}</label>
-      {champ.type === 'choix' ? (
-        <select id={id} value={valeur} onChange={(e) => surChange(e.target.value)}>
+      <label htmlFor={id}>{field.label}</label>
+      {field.type === 'choice' ? (
+        <select id={id} value={value} onChange={(e) => onChange(e.target.value)}>
           <option value=""></option>
-          {(champ.options ?? []).map((o) => (
+          {(field.options ?? []).map((o) => (
             <option key={o.value} value={o.value}>
               {o.label}
             </option>
@@ -415,63 +410,62 @@ function ChampSaisie({ champ, valeur, surChange }: { champ: Champ; valeur: strin
       ) : (
         <input
           id={id}
-          type={champ.type === 'entier' ? 'number' : 'text'}
-          step={champ.type === 'entier' ? 1 : undefined}
-          value={valeur}
-          aria-describedby={champ.hint ? aide : undefined}
-          onChange={(e) => surChange(e.target.value)}
+          type={field.type === 'integer' ? 'number' : 'text'}
+          step={field.type === 'integer' ? 1 : undefined}
+          value={value}
+          aria-describedby={field.hint ? hintId : undefined}
+          onChange={(e) => onChange(e.target.value)}
         />
       )}
-      {champ.hint && <small id={aide}> {champ.hint}</small>}
+      {field.hint && <small id={hintId}> {field.hint}</small>}
     </p>
   )
 }
 
-/* ─────────────────────────────────────────────────────────── résultat */
+/* ─────────────────────────────────────────────────────────── result */
 
-function VueResultat({ resultat, corps }: { resultat: Resultat; corps: Record<string, unknown> }) {
-  const { rendu } = useMonde()
-  const champs = resultat.fields.filter((c) => lire(corps, c.path) !== undefined)
-  const tableaux: ReactNode[] = []
-  for (const t of resultat.tables) {
+function ResultView({ result, body }: { result: Result; body: Record<string, unknown> }) {
+  const { rendering } = useWorld()
+  const fields = result.fields.filter((f) => read(body, f.path) !== undefined)
+  const tables: ReactNode[] = []
+  for (const t of result.tables) {
     if (t.parent) {
-      const parents = lire(corps, t.parent.path)
+      const parents = read(body, t.parent.path)
       if (!Array.isArray(parents)) continue
       for (const p of parents as Record<string, unknown>[]) {
-        const lignes = lire(p, t.path)
-        if (Array.isArray(lignes)) tableaux.push(<VueTableau key={`${t.name}/${String(p[t.parent.key])}`} t={t} nom={t.name.replace('{clé}', String(p[t.parent.key]))} lignes={lignes} />)
+        const rows = read(p, t.path)
+        if (Array.isArray(rows)) tables.push(<TableView key={`${t.name}/${String(p[t.parent.key])}`} table={t} name={t.name.replace('{key}', String(p[t.parent.key]))} rows={rows} />)
       }
     } else {
-      const lignes = lire(corps, t.path)
-      if (Array.isArray(lignes)) tableaux.push(<VueTableau key={`${t.name}/${t.path}`} t={t} nom={t.name} lignes={lignes} />)
+      const rows = read(body, t.path)
+      if (Array.isArray(rows)) tables.push(<TableView key={`${t.name}/${t.path}`} table={t} name={t.name} rows={rows} />)
     }
   }
   return (
     <>
       <dl>
-        {champs.map((c) => {
-          const parent = c.path.includes('.') ? lire(corps, c.path.slice(0, c.path.lastIndexOf('.'))) : corps
-          const voisin = c.currencyFrom ? { ...c, currencyFrom: c.currencyFrom } : c
+        {fields.map((f) => {
+          const owner = f.path.includes('.') ? read(body, f.path.slice(0, f.path.lastIndexOf('.'))) : body
           return (
-            <div key={c.path}>
-              <dt>{c.label}</dt>
-              <dd>{afficher(lire(corps, c.path), voisin, parent, rendu)}</dd>
+            <div key={f.path}>
+              <dt>{f.label}</dt>
+              <dd>{display(read(body, f.path), f, owner, rendering)}</dd>
             </div>
           )
         })}
       </dl>
-      {tableaux}
+      {tables}
     </>
   )
 }
 
-function VueTableau({ t, nom, lignes }: { t: Tableau; nom: string; lignes: unknown[] }) {
-  const { rendu } = useMonde()
+function TableView({ table, name, rows }: { table: ResultTable; name: string; rows: unknown[] }) {
+  const { rendering } = useWorld()
   return (
-    <table aria-label={nom}>
+    <table aria-label={name}>
       <thead>
         <tr>
-          {t.columns.map((c) => (
+          {table.columns.map((c) => (
             <th key={c.label} scope="col">
               {c.label}
             </th>
@@ -479,10 +473,10 @@ function VueTableau({ t, nom, lignes }: { t: Tableau; nom: string; lignes: unkno
         </tr>
       </thead>
       <tbody>
-        {lignes.map((l, i) => (
+        {rows.map((row, i) => (
           <tr key={i}>
-            {t.columns.map((c) => (
-              <td key={c.label}>{afficher(t.scalar ? l : lire(l, c.path), c, l, rendu)}</td>
+            {table.columns.map((c) => (
+              <td key={c.label}>{display(table.scalar ? row : read(row, c.path), c, row, rendering)}</td>
             ))}
           </tr>
         ))}

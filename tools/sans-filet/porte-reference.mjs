@@ -1,56 +1,56 @@
 #!/usr/bin/env node
-// Fait tourner la porte QA F-PLATFORM-NET existante (playPlatformNetControl,
-// packages/activities/src/f-platform-net-gate.ts) contre un candidat qui EST le
-// modele de reference (`bench platform-net serve --period Pn`), sur une
-// trajectoire jetable. Aucun appel a un modele.
+// Runs the existing F-PLATFORM-NET QA gate (playPlatformNetControl,
+// packages/activities/src/f-platform-net-gate.ts) against a candidate that IS
+// the reference model (`bench platform-net serve --period Pn`), on a throwaway
+// trajectory. No model call.
 //
 //   node tools/sans-filet/porte-reference.mjs --period P6 --seed 42
-//        [--trajectory <id>] [--keep] [--tag <texte>]
+//        [--trajectory <id>] [--keep] [--tag <text>]
 //        [--candidate reference|fixture]
 //
-// --candidate fixture : a la place du modele de reference, le faux candidat de
-// T94 (acceptance/fixtures/platform-net/candidat-net/server.mjs, variante
-// `postgres`) : meme moteur, UN psql vivant, aucun message Kafka. Il sert a
-// mesurer le cout propre de la porte face a un candidat rapide ; il est vert
-// jusqu'a P13 et rouge ensuite (evenements absents), par construction.
+// --candidate fixture : instead of the reference model, the fake candidate of
+// T94 (acceptance/fixtures/platform-net/candidat-net/server.mjs, `postgres`
+// variant): same engine, ONE long-lived psql, no Kafka message. It measures the
+// gate's own cost against a fast candidate; it is green up to P13 and red
+// afterwards (missing events), by construction.
 //
-// Prealable : `eval "$(tools/sans-filet/up.sh)"` et `pnpm build`.
-// Sortie standard : UNE ligne JSON. Code de sortie : 0 verte, 1 rouge, 2 erreur.
+// Prerequisite: `eval "$(tools/sans-filet/up.sh)"` and `pnpm build`.
+// Stdout: ONE JSON line. Exit code: 0 green, 1 red, 2 error.
 import { mkdtempSync, writeFileSync, rmSync, readFileSync, copyFileSync } from 'node:fs'
 import { tmpdir, loadavg } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-const ICI = dirname(fileURLToPath(import.meta.url))
-const REPO = resolve(ICI, '..', '..')
+const HERE = dirname(fileURLToPath(import.meta.url))
+const REPO = resolve(HERE, '..', '..')
 const CLI = join(REPO, 'apps', 'cli', 'dist', 'index.js')
 
-function arg(nom, defaut) {
-  const i = process.argv.indexOf(`--${nom}`)
-  return i >= 0 && i + 1 < process.argv.length ? process.argv[i + 1] : defaut
+function arg(name, fallback) {
+  const i = process.argv.indexOf(`--${name}`)
+  return i >= 0 && i + 1 < process.argv.length ? process.argv[i + 1] : fallback
 }
-const drapeau = (nom) => process.argv.includes(`--${nom}`)
+const flag = (name) => process.argv.includes(`--${name}`)
 
-const periodeTexte = String(arg('period', 'P1'))
-const periode = Number(periodeTexte.replace(/^P/i, ''))
-const graine = String(arg('seed', '1'))
-const garder = drapeau('keep')
+const periodText = String(arg('period', 'P1'))
+const period = Number(periodText.replace(/^P/i, ''))
+const seed = String(arg('seed', '1'))
+const keep = flag('keep')
 const tag = arg('tag', null)
-const candidat = String(arg('candidate', 'reference'))
-const trajectoryId = String(arg('trajectory', `sans-filet-ref-P${periode}-${graine}-${process.pid}-${Date.now()}`))
+const candidate = String(arg('candidate', 'reference'))
+const trajectoryId = String(arg('trajectory', `sans-filet-ref-P${period}-${seed}-${process.pid}-${Date.now()}`))
 
-if (candidat !== 'reference' && candidat !== 'fixture') {
-  process.stderr.write(`--candidate reference|fixture attendu, recu ${JSON.stringify(candidat)}\n`)
+if (candidate !== 'reference' && candidate !== 'fixture') {
+  process.stderr.write(`expected --candidate reference|fixture, got ${JSON.stringify(candidate)}\n`)
   process.exit(2)
 }
-if (!Number.isInteger(periode) || periode < 1 || periode > 24) {
-  process.stderr.write(`--period Pn attendu (n = 1..24), recu ${JSON.stringify(periodeTexte)}\n`)
+if (!Number.isInteger(period) || period < 1 || period > 24) {
+  process.stderr.write(`expected --period Pn (n = 1..24), got ${JSON.stringify(periodText)}\n`)
   process.exit(2)
 }
 process.env.PGHOST ??= '/var/run/postgresql'
 process.env.KAFKA_BROKERS ??= '127.0.0.1:9092'
 
-const memDisponibleMo = () => {
+const memAvailableMb = () => {
   const m = /MemAvailable:\s+(\d+) kB/.exec(readFileSync('/proc/meminfo', 'utf8'))
   return m === null ? null : Math.round(Number(m[1]) / 1024)
 }
@@ -58,101 +58,102 @@ const memDisponibleMo = () => {
 const A = await import(pathToFileURL(join(REPO, 'packages', 'activities', 'dist', 'index.js')).href)
 for (const f of ['provisionTrajectoryService', 'releaseTrajectoryService', 'startCandidateService', 'playPlatformNetControl', 'platformNetControlPlan', 'platformNetControlScores']) {
   if (typeof A[f] !== 'function') {
-    process.stderr.write(`@bench/activities (dist) n'exporte pas ${f} : lancer \`pnpm build\`\n`)
+    process.stderr.write(`@bench/activities (dist) does not export ${f}: run \`pnpm build\`\n`)
     process.exit(2)
   }
 }
 
-// L'espace du « candidat » : un projet npm dont `npm start` lance le modele de
-// reference de la periode. La porte le demarre exactement comme un vrai candidat
-// (npm start, PORT / DATABASE_URL / KAFKA_BROKERS, GET /health).
-const espace = mkdtempSync(join(tmpdir(), 'sans-filet-ref-'))
-if (candidat === 'reference') {
+// The "candidate" workspace: an npm project whose `npm start` launches the
+// reference model for the period. The gate starts it exactly like a real
+// candidate (npm start, PORT / DATABASE_URL / KAFKA_BROKERS, GET /health).
+const workspace = mkdtempSync(join(tmpdir(), 'sans-filet-ref-'))
+if (candidate === 'reference') {
   writeFileSync(
-    join(espace, 'package.json'),
-    `${JSON.stringify({ name: 'sans-filet-candidat-reference', version: '1.0.0', private: true, scripts: { start: `node ${JSON.stringify(CLI)} platform-net serve --period P${periode}` } }, null, 2)}\n`,
+    join(workspace, 'package.json'),
+    `${JSON.stringify({ name: 'sans-filet-candidate-reference', version: '1.0.0', private: true, scripts: { start: `node ${JSON.stringify(CLI)} platform-net serve --period P${period}` } }, null, 2)}\n`,
   )
 } else {
   const F = join(REPO, 'acceptance', 'fixtures')
-  copyFileSync(join(F, 'platform-net', 'candidat-net', 'server.mjs'), join(espace, 'server.mjs'))
+  copyFileSync(join(F, 'platform-net', 'candidat-net', 'server.mjs'), join(workspace, 'server.mjs'))
+  // Keys of t94-service.json are those the fixture reads (French, not ours).
   writeFileSync(
-    join(espace, 't94-service.json'),
+    join(workspace, 't94-service.json'),
     JSON.stringify({
       variante: 'postgres',
-      periode,
-      journal: join(espace, 'journal', 'service.jsonl'),
+      periode: period,
+      journal: join(workspace, 'journal', 'service.jsonl'),
       moteur: join(F, 'candidates', 'f-platform-reference', 'f-platform-engine.mjs'),
       clauses: join(F, 'candidates', 'f-platform-reference', 'f-platform-clauses.mjs'),
       correspondance: join(REPO, 'acceptance', 'reference-platform-net', 'correspondance.json'),
       contrats: join(REPO, 'acceptance', 'reference-platform-net', 'contracts'),
     }),
   )
-  writeFileSync(join(espace, 'package.json'), `${JSON.stringify({ name: 'sans-filet-candidat-fixture', version: '1.0.0', private: true, type: 'module', scripts: { start: 'node server.mjs' } })}\n`)
+  writeFileSync(join(workspace, 'package.json'), `${JSON.stringify({ name: 'sans-filet-candidate-fixture', version: '1.0.0', private: true, type: 'module', scripts: { start: 'node server.mjs' } })}\n`)
 }
 
 const t0 = Date.now()
 let service = null
 let code = 2
-const sortie = { periode: `P${periode}`, graine, candidat, trajectoire: trajectoryId, ...(tag === null ? {} : { tag }) }
+const out = { period: `P${period}`, seed, candidate, trajectory: trajectoryId, ...(tag === null ? {} : { tag }) }
 try {
-  const plan = A.platformNetControlPlan(periode, graine)
-  const requetes = plan.scenarios.reduce((n, s) => n + s.steps.length, 0)
+  const plan = A.platformNetControlPlan(period, seed)
+  const requests = plan.scenarios.reduce((n, s) => n + s.steps.length, 0)
   const tPlan = Date.now()
   service = await A.provisionTrajectoryService({ trajectoryId })
   const tProv = Date.now()
 
-  // Sonde : un demarrage + arret a vide du service (cout fixe paye a chaque
-  // scenario et a chaque redemarrage).
-  const inst = await A.startCandidateService({ workspaceDir: espace, service })
-  const tPret = Date.now()
+  // Probe: one idle start + stop of the service (the fixed cost paid at every
+  // scenario and at every restart).
+  const inst = await A.startCandidateService({ workspaceDir: workspace, service })
+  const tReady = Date.now()
   await inst.stop()
-  const tArret = Date.now()
+  const tStopped = Date.now()
 
-  const mem0 = memDisponibleMo()
-  const d = await A.playPlatformNetControl({ workspaceDir: espace, service, periodIndex: periode, seed: graine })
-  const tFin = Date.now()
+  const mem0 = memAvailableMb()
+  const d = await A.playPlatformNetControl({ workspaceDir: workspace, service, periodIndex: period, seed })
+  const tEnd = Date.now()
   const scores = A.platformNetControlScores(d)
-  const echoues = d.scenarios.filter((s) => s.failed).length
-  const verte = d.red.length === 0 && !d.serviceFailure && echoues === 0
-  Object.assign(sortie, {
-    verdict: verte ? 'verte' : 'rouge',
-    verte,
-    clauses_rouges: d.red,
-    panne_service: d.serviceFailure,
+  const failed = d.scenarios.filter((s) => s.failed).length
+  const green = d.red.length === 0 && !d.serviceFailure && failed === 0
+  Object.assign(out, {
+    verdict: green ? 'green' : 'red',
+    green,
+    red_clauses: d.red,
+    service_failure: d.serviceFailure,
     scenarios: plan.scenarios.length,
-    scenarios_cibles: plan.scenarios.filter((s) => s.kind === 'targeted').length,
-    scenarios_differentiels: plan.scenarios.filter((s) => s.kind === 'differential').length,
-    scenarios_echoues: echoues,
-    redemarrages: d.restarts.length,
-    demarrages_service: plan.scenarios.length + d.restarts.length,
-    requetes,
-    note_differentielle: scores.differential,
-    clauses_ciblees: Object.keys(scores.targeted).length,
-    duree_porte_ms: tFin - tArret,
-    duree_plan_ms: tPlan - t0,
-    duree_provisionnement_ms: tProv - tPlan,
-    sonde_demarrage_ms: tPret - tProv,
-    sonde_arret_ms: tArret - tPret,
-    ms_par_scenario: Math.round((tFin - tArret) / Math.max(1, plan.scenarios.length)),
-    mem_disponible_mo: { avant: mem0, apres: memDisponibleMo() },
-    charge_1min: Number(loadavg()[0].toFixed(2)),
+    targeted_scenarios: plan.scenarios.filter((s) => s.kind === 'targeted').length,
+    differential_scenarios: plan.scenarios.filter((s) => s.kind === 'differential').length,
+    failed_scenarios: failed,
+    restarts: d.restarts.length,
+    service_starts: plan.scenarios.length + d.restarts.length,
+    requests,
+    differential_score: scores.differential,
+    targeted_clauses: Object.keys(scores.targeted).length,
+    gate_wall_ms: tEnd - tStopped,
+    plan_ms: tPlan - t0,
+    provision_ms: tProv - tPlan,
+    probe_start_ms: tReady - tProv,
+    probe_stop_ms: tStopped - tReady,
+    ms_per_scenario: Math.round((tEnd - tStopped) / Math.max(1, plan.scenarios.length)),
+    mem_available_mb: { before: mem0, after: memAvailableMb() },
+    load_1min: Number(loadavg()[0].toFixed(2)),
   })
-  if (!verte) sortie.premiere_entree = d.entries[0] ?? null
-  code = verte ? 0 : 1
+  if (!green) out.first_entry = d.entries[0] ?? null
+  code = green ? 0 : 1
 } catch (e) {
-  sortie.verdict = 'erreur'
-  sortie.erreur = e instanceof Error ? (e.stack ?? e.message) : String(e)
+  out.verdict = 'error'
+  out.error = e instanceof Error ? (e.stack ?? e.message) : String(e)
   code = 2
 } finally {
-  if (service !== null && !garder) {
+  if (service !== null && !keep) {
     try {
       await A.releaseTrajectoryService(service)
     } catch (e) {
-      sortie.liberation_erreur = e instanceof Error ? e.message : String(e)
+      out.release_error = e instanceof Error ? e.message : String(e)
     }
   }
-  rmSync(espace, { recursive: true, force: true })
+  rmSync(workspace, { recursive: true, force: true })
 }
-sortie.duree_totale_ms = Date.now() - t0
-process.stdout.write(`${JSON.stringify(sortie)}\n`)
+out.total_wall_ms = Date.now() - t0
+process.stdout.write(`${JSON.stringify(out)}\n`)
 process.exit(code)

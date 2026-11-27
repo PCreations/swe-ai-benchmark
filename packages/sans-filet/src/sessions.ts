@@ -1,12 +1,12 @@
-// Une session d'agent (`claude -p`), lancee par `launchClaudeCliPeriod` de @bench/agents sans le modifier :
-// meme argv, meme liste blanche d'environnement, meme /tmp prive, meme telemetrie et meme grand livre par
-// appel que les sessions de F-PLATFORM-NET (`launchCandidateSessionWithLedger`, prive dans @bench/activities,
-// recompose ici a partir des memes fonctions). Ce que ce fichier ajoute :
-//   - les garde-fous : nombre de tours et prix (arguments ajoutes par le relais `bin/claude`, en tete du PATH),
-//     duree (chien de garde qui tue l'arbre de processus de la session) ;
-//   - l'espace de noms de processus de la session (relais, `unshare --pid`) ;
-//   - la persistance dans `sf_sessions`, y compris d'une session arretee par un garde-fou ;
-//   - le compte des lectures du suivi `tracker/`.
+// One agent session (`claude -p`), launched by `launchClaudeCliPeriod` of @bench/agents, unmodified: same argv, same
+// environment allowlist, same private /tmp, same telemetry and same per-call token ledger as F-PLATFORM-NET sessions
+// (`launchCandidateSessionWithLedger`, private to @bench/activities, is recomposed here from the same functions).
+// What this file adds:
+//   - guardrails: turn count and price (arguments appended by the `bin/claude` relay, first in PATH) and duration
+//     (a watchdog that kills the process tree of the session);
+//   - the PID namespace of the session (relay, `unshare --pid`);
+//   - persistence in `sf_sessions`, including for a session stopped by a guardrail;
+//   - the count of reads of the `tracker/` directory.
 import { randomUUID } from 'node:crypto'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
@@ -26,24 +26,27 @@ import {
 } from './bricks.js'
 import { event, setHeadSql } from './db.js'
 import type { Guard } from './plan.js'
-import { bool, childrenWithCwd, git, isObj, jlit, killTree, lit, log, num, psql, rmrf, rows, type Json } from './util.js'
+import { childrenWithCwd, git, isObj, jlit, killTree, lit, log, num, psql, rmrf, rows, type Json } from './util.js'
 
-export type SessionStatus = 'ok' | 'plafonnee' | 'duree'
+/** ok: ended normally; capped: stopped by the turn or price guardrail; timeout: killed by the duration watchdog. */
+export type SessionStatus = 'ok' | 'capped' | 'timeout'
 
 export interface SessionKey {
   readonly trajectoryId: string
   readonly step: number
-  /** 'trajectoire', 'qa', 'sonde-vert', 'sonde-ticket'. */
+  /** 'trajectory', 'qa', 'probe-green', 'probe-next'. */
   readonly scope: string
+  /** 'split', 'delivery', 'fix', 'qa'. */
   readonly kind: string
   readonly turn: number
 }
 
 export interface SessionSpec extends SessionKey {
-  readonly poste: string
+  /** Cost item of the report: split, build, acceptance, qa, probes. */
+  readonly costItem: string
   readonly workspaceDir: string
   readonly claudeConfigDir: string
-  /** Identifiant sous lequel le grand livre range la session (`campaign_id`). */
+  /** Identifier under which the token ledger files the session (`campaign_id`). */
   readonly ledgerCampaign: string
   readonly model: string
   readonly effort: string | null
@@ -52,9 +55,9 @@ export interface SessionSpec extends SessionKey {
   readonly pidNamespace: boolean
   readonly retries: number
   readonly commitMessage: string
-  /** Environnement source de la session (filtre par la liste blanche de @bench/agents). */
+  /** Source environment of the session (filtered by the allowlist of @bench/agents). */
   readonly env: Record<string, string | undefined>
-  /** Avant chaque tentative : ramener l'espace a sa tete et y ecrire les documents du banc. */
+  /** Before every attempt: bring the workspace back to its head and write the bench's documents into it. */
   readonly prepare: () => void
 }
 
@@ -76,7 +79,7 @@ export function readSession(db: string, k: SessionKey): SessionRow | null {
   return rows<SessionRow>(db, `SELECT session_id, status, commit_sha, price_usd, kind, turn FROM sf_sessions WHERE ${keySql(k)}`)[0] ?? null
 }
 
-/** L'objet `result` d'un flux stream-json (derniere ligne de type result), ou null. */
+/** The `result` object of a stream-json output (last line of type result), or null. */
 function resultOf(raw: string): Json | null {
   let found: Json | null = null
   for (const line of raw.split('\n')) {
@@ -85,13 +88,13 @@ function resultOf(raw: string): Json | null {
       const v = JSON.parse(line) as unknown
       if (isObj(v) && v['type'] === 'result') found = v
     } catch {
-      /* ligne tronquee */
+      /* truncated line */
     }
   }
   return found
 }
 
-/** Prix au tarif NET depuis `modelUsage` (sans palier par appel) : repli quand le grand livre n'est pas reconcilie. */
+/** Price at NET tariffs from `modelUsage` (no per-call tier): fallback when the ledger is not reconciled. */
 function priceFromModelUsage(result: Json | null): { price: number | null; usage: Json } {
   const mu = result !== null && isObj(result['modelUsage']) ? result['modelUsage'] : {}
   let price: number | null = 0
@@ -107,9 +110,9 @@ function priceFromModelUsage(result: Json | null): { price: number | null; usage
   return { price, usage: mu }
 }
 
-/** Lectures du suivi pendant la session : appels d'outils dont la cible est sous `tracker/`. */
+/** Reads of the tracker during a session: tool calls whose target is under `tracker/`, per tool, and distinct files. */
 export function trackerReads(raw: string): Record<string, number> {
-  const out: Record<string, number> = { Read: 0, Grep: 0, Glob: 0, Bash: 0, fichiers: 0 }
+  const out: Record<string, number> = { Read: 0, Grep: 0, Glob: 0, Bash: 0, files: 0 }
   const files = new Set<string>()
   for (const line of raw.split('\n')) {
     if (!line.includes('tool_use')) continue
@@ -130,7 +133,7 @@ export function trackerReads(raw: string): Record<string, number> {
       for (const m of target.matchAll(/tracker\/[A-Za-z0-9_./-]+/g)) files.add(m[0])
     }
   }
-  out['fichiers'] = files.size
+  out['files'] = files.size
   return out
 }
 
@@ -140,24 +143,25 @@ function commitAll(dir: string, message: string): string {
   return git(dir, ['rev-parse', 'HEAD'])
 }
 
-/** Arguments que le relais `claude` ajoute a la session (un par ligne), et drapeau d'espace de noms. */
+/** Arguments the `claude` relay appends to the session (one per line), and the PID-namespace flag. */
 function writeGuardFiles(claudeConfigDir: string, guard: Guard, pidNamespace: boolean): void {
   fs.mkdirSync(claudeConfigDir, { recursive: true })
-  fs.writeFileSync(path.join(claudeConfigDir, 'sf-session.args'), `--max-turns\n${String(guard.max_tours)}\n--max-budget-usd\n${String(guard.max_usd)}\n`)
+  fs.writeFileSync(path.join(claudeConfigDir, 'sf-session.args'), `--max-turns\n${String(guard.max_turns)}\n--max-budget-usd\n${String(guard.max_usd)}\n`)
   const flag = path.join(claudeConfigDir, 'sf-session.pidns')
   if (pidNamespace) fs.writeFileSync(flag, '1\n')
   else fs.rmSync(flag, { force: true })
 }
 
 /**
- * Joue la session si elle n'est pas deja persistee ; rend sa ligne. Une session persistee n'est jamais rejouee.
- * Une session arretee par un garde-fou (tours, prix, duree) est persistee avec ce que l'agent a laisse : le
- * travail est commis et l'etape continue. Tout autre echec (authentification, sortie illisible, grand livre non
- * reconcilie...) n'est pas persiste : l'espace est ramene a sa tete et la session rejouee, `retries` fois au plus.
+ * Plays the session unless it is already persisted; returns its row. A persisted session is never replayed.
+ * A session stopped by a guardrail (turns, price, duration) is persisted with whatever the agent left: the work is
+ * committed and the step goes on. Any other failure (authentication, unreadable output, unreconciled ledger...) is
+ * not persisted: the workspace is brought back to its head and the session replayed, at most `retries` times.
  */
 export async function runSession(db: string, spec: SessionSpec): Promise<SessionRow> {
   const done = readSession(db, spec)
   if (done !== null) return done
+  const label = `${spec.trajectoryId} step ${String(spec.step)} ${spec.scope}/${spec.kind}#${String(spec.turn)}`
   let lastReason = ''
   for (let attempt = 1; attempt <= spec.retries + 1; attempt += 1) {
     spec.prepare()
@@ -174,7 +178,7 @@ export async function runSession(db: string, spec: SessionSpec): Promise<Session
     const watchdog = setTimeout(() => {
       timedOut = true
       const pids = childrenWithCwd(spec.workspaceDir)
-      log(`${spec.trajectoryId} ${spec.scope}/${spec.kind}#${String(spec.turn)} : duree maximale atteinte, arret de la session (pids ${pids.join(',')})`)
+      log(`${label}: maximum duration reached, stopping the session (pids ${pids.join(',')})`)
       killTree(pids)
     }, spec.guard.max_minutes * 60_000)
     try {
@@ -208,49 +212,47 @@ export async function runSession(db: string, spec: SessionSpec): Promise<Session
     const capped = /^error_max_(turns|budget)/.test(subtype)
     let status: SessionStatus | null = null
     if (session.ok && ledgerStatus === TOKEN_LEDGER_STATUS_RECONCILED) status = 'ok'
-    else if (timedOut) status = 'duree'
-    else if (capped) status = 'plafonnee'
+    else if (timedOut) status = 'timeout'
+    else if (capped) status = 'capped'
     if (status === null) {
-      lastReason = session.ok ? `grand livre non reconcilie (${String(ledgerStatus)})` : session.reason
-      event(db, spec.trajectoryId, 'session_echec', { step: spec.step, scope: spec.scope, kind: spec.kind, turn: spec.turn, attempt, reason: lastReason })
-      log(`${spec.trajectoryId} ${spec.scope}/${spec.kind}#${String(spec.turn)} etape ${String(spec.step)} : echec (${lastReason}), tentative ${String(attempt)}`)
+      lastReason = session.ok ? `token ledger not reconciled (${String(ledgerStatus)})` : session.reason
+      event(db, spec.trajectoryId, 'session_failed', { step: spec.step, scope: spec.scope, kind: spec.kind, turn: spec.turn, attempt, reason: lastReason })
+      log(`${label}: failed (${lastReason}), attempt ${String(attempt)}`)
       continue
     }
-    const sessionId = (session.ok ? session.sessionId : result !== null && typeof result['session_id'] === 'string' ? result['session_id'] : '') || `sans-id-${randomUUID()}`
+    const sessionId = (session.ok ? session.sessionId : result !== null && typeof result['session_id'] === 'string' ? result['session_id'] : '') || `no-id-${randomUUID()}`
     let price: number | null = null
-    let basis = 'grand_livre'
+    let basis = 'ledger'
     if (ledgerStatus === TOKEN_LEDGER_STATUS_RECONCILED) {
       try {
         price = ledgerPriceOfSessions(db, [sessionId]).get(sessionId) ?? null
       } catch (e) {
-        basis = `inconnu (${(e as Error).message.slice(0, 120)})`
+        basis = `unknown (${(e as Error).message.slice(0, 120)})`
       }
     }
     const mu = priceFromModelUsage(result)
-    if (price === null && basis === 'grand_livre') {
+    if (price === null && basis === 'ledger') {
       price = mu.price
-      basis = mu.price === null ? 'inconnu' : 'model_usage'
+      basis = mu.price === null ? 'unknown' : 'model_usage'
     }
     const sha = commitAll(spec.workspaceDir, spec.commitMessage)
     psql(
       db,
       `BEGIN;
-INSERT INTO sf_sessions(trajectory_id, step, scope, kind, turn, poste, session_id, status, failure_reason, model, effort, prompt, commit_sha, usage, price_usd,
+INSERT INTO sf_sessions(trajectory_id, step, scope, kind, turn, cost_item, session_id, status, failure_reason, model, effort, prompt, commit_sha, usage, price_usd,
   price_basis, ledger_status, num_turns, duration_ms, tracker_reads, ledger_campaign, attempts, started_at)
-VALUES (${lit(spec.trajectoryId)}, ${String(spec.step)}, ${lit(spec.scope)}, ${lit(spec.kind)}, ${String(spec.turn)}, ${lit(spec.poste)}, ${lit(sessionId)}, ${lit(status)},
+VALUES (${lit(spec.trajectoryId)}, ${String(spec.step)}, ${lit(spec.scope)}, ${lit(spec.kind)}, ${String(spec.turn)}, ${lit(spec.costItem)}, ${lit(sessionId)}, ${lit(status)},
   ${lit(session.ok ? null : `${session.reason}${subtype !== '' ? ` [${subtype}]` : ''}`)}, ${lit(spec.model)}, ${lit(spec.effort)}, ${lit(spec.prompt)}, ${lit(sha)}, ${jlit(mu.usage)}, ${num(price)},
   ${lit(basis)}, ${lit(ledgerStatus)}, ${num(result !== null && typeof result['num_turns'] === 'number' ? result['num_turns'] : null)}, ${String(Date.now() - startedAt.getTime())},
   ${jlit(trackerReads(raw))}, ${lit(spec.ledgerCampaign)}, ${String(attempt)}, ${lit(startedAt.toISOString())});
 ${setHeadSql(spec.trajectoryId, headScope(spec), sha)}
 COMMIT;`,
     )
-    log(`${spec.trajectoryId} etape ${String(spec.step)} ${spec.scope}/${spec.kind}#${String(spec.turn)} : ${status}, ${price === null ? 'prix inconnu' : `${price.toFixed(4)} $`}, commit ${sha.slice(0, 8)}`)
+    log(`${label}: ${status}, ${price === null ? 'price unknown' : `$${price.toFixed(4)}`}, commit ${sha.slice(0, 8)}`)
     return { session_id: sessionId, status, commit_sha: sha, price_usd: price, kind: spec.kind, turn: spec.turn }
   }
-  throw new SessionFailure(`${spec.trajectoryId} etape ${String(spec.step)} ${spec.scope}/${spec.kind}#${String(spec.turn)} : session en echec apres ${String(spec.retries + 1)} tentative(s) — ${lastReason}`)
+  throw new SessionFailure(`${label}: session failed after ${String(spec.retries + 1)} attempt(s) — ${lastReason}`)
 }
 
-/** Portee de la tete d'un espace : celui de la trajectoire, ou celui d'une sonde / de la QA d'une etape. */
-export const headScope = (k: { scope: string; step: number }): string => (k.scope === 'trajectoire' ? 'trajectoire' : `${k.scope}|${String(k.step)}`)
-
-export { bool }
+/** Head scope of a workspace: the trajectory's, or that of a probe / of the QA of one step. */
+export const headScope = (k: { scope: string; step: number }): string => (k.scope === 'trajectory' ? 'trajectory' : `${k.scope}|${String(k.step)}`)

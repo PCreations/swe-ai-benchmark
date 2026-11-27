@@ -2,22 +2,24 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 
 import { App } from './App'
-import type { Carte, Reglages } from './carte'
+import type { Settings, UiMap } from './map'
 
-async function demarrer(): Promise<void> {
-  const racine = createRoot(document.getElementById('root') as HTMLElement)
+async function start(): Promise<void> {
+  const root = createRoot(document.getElementById('root') as HTMLElement)
   try {
-    const [carte, reglages] = await Promise.all([
-      fetch('/app/ui-map.json').then((r) => r.json() as Promise<Carte>),
-      fetch('/app/config.json').then((r) => r.json() as Promise<Reglages>).catch(() => ({ defauts: [] })),
+    const [map, settings] = await Promise.all([
+      fetch('/app/ui-map.json').then((r) => r.json() as Promise<UiMap>),
+      fetch('/app/config.json')
+        .then((r) => r.json() as Promise<Settings>)
+        .catch(() => ({ defects: [] })),
     ])
-    racine.render(
+    root.render(
       <StrictMode>
-        <App carte={carte} reglages={reglages} />
+        <App map={map} settings={settings} />
       </StrictMode>,
     )
   } catch {
-    racine.render(<p role="alert">Application indisponible.</p>)
+    root.render(<p role="alert">Application unavailable.</p>)
   }
 }
-void demarrer()
+void start()

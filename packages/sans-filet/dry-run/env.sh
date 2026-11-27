@@ -1,0 +1,10 @@
+# Environment of the dry run (source it): fake `claude`, fake agents, PostgreSQL and Kafka of tools/sans-filet.
+DRY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "$DRY/../../.." && pwd)"
+export PGHOST="${PGHOST:-/var/run/postgresql}" PGUSER="${PGUSER:-$(id -un)}" KAFKA_BROKERS="${KAFKA_BROKERS:-127.0.0.1:9092}"
+export PATH="$REPO/acceptance/fixtures/claude-cli/bin:$PATH"
+export BENCH_FAKE_CLAUDE_WORKSPACE_DERIVE_MODULE="$DRY/fake-agent.mjs"
+export BENCH_FAKE_CLAUDE_SF_PLAN="${BENCH_FAKE_CLAUDE_SF_PLAN:-$DRY/plan.json}"
+export BENCH_FAKE_CLAUDE_SF_STATE_DIR="${BENCH_FAKE_CLAUDE_SF_STATE_DIR:-$REPO/.bench/no-net-dry-run/fake-state}"
+export BENCH_FAKE_CLAUDE_WORKSPACE_DERIVE_LOG_DIR="$BENCH_FAKE_CLAUDE_SF_STATE_DIR/derive-log"
+mkdir -p "$BENCH_FAKE_CLAUDE_SF_STATE_DIR"

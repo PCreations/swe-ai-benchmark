@@ -1,7 +1,7 @@
-// La boucle d'une trajectoire : pour chaque etape du chemin — demande, QA exploratoire en parallele, decoupage,
-// une livraison par ticket, recette (3 corrections au plus), mesure complete non transmise, tirage des incidents,
-// cloture, puis instantane et sondes de dette. Chaque sous-etape est persistee avant la suivante et n'est jamais
-// rejouee : relancer la meme commande reprend la ou l'arret a eu lieu.
+// The loop of one trajectory. For each step of the path: request, exploratory QA in parallel, split, one delivery
+// session per ticket, acceptance (at most 3 fix turns), full measure (never passed on), incident draw, closing, then
+// snapshot and debt probes. Every sub-step is persisted before the next one and is never replayed: re-running the
+// same command resumes where the stop happened.
 import { execFileSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as http from 'node:http'
@@ -18,19 +18,22 @@ import {
   type TrajectoryService,
 } from './bricks.js'
 import { event, head, lockTrajectory, setHeadSql } from './db.js'
+import { OVERLAY, ruleTextEn } from './english.js'
+import { buildWorkspace, controlSeed, httpSymptom, reportText, runControl, sampleClauses, saveReport, type ControlRow, type ControlSpec } from './gate.js'
+import { pairingKey, planSteps, stepKey, trajectoryId, type Arm, type Manifest, type StepPlan } from './plan.js'
 import {
+  ACCEPTANCE_REPORT,
   API_PATH,
   backlogPath,
-  correctionPrompt,
-  decoupagePrompt,
-  emittedDemande,
-  livraisonPrompt,
+  deliveryPrompt,
+  emittedRequest,
+  fixPrompt,
   materialize,
   QA_REPORT_FILE,
   qaPrompt,
-  RECETTE_REPORT,
-  renderDemande,
-  ruleText,
+  renderRequest,
+  SERVICE_PATH,
+  splitPrompt,
   stepDocs,
   TRACKER_DIR,
   trackerFiles,
@@ -38,9 +41,7 @@ import {
   type BacklogTicket,
   type EmittedIncident,
   type TrackerState,
-} from './demande.js'
-import { buildWorkspace, controlSeed, httpSymptom, reportText, runControl, sampleClauses, saveReport, type ControlRow, type ControlSpec } from './gate.js'
-import { pairingKey, planSteps, trajectoryId, type Arm, type Manifest, type StepPlan } from './plan.js'
+} from './request.js'
 import { headScope, runSession, SessionFailure, type SessionSpec } from './sessions.js'
 import type { UiOracle } from './ui.js'
 import { bool, descendantsOf, git, isObj, jlit, lit, log, num, pause, psql, rmrf, rows, sha256, uniform, writeFileEnsured } from './util.js'
@@ -50,37 +51,39 @@ export interface Ctx {
   readonly db: string
   readonly oracle: UiOracle
   readonly steps: readonly StepPlan[]
-  /** Environnement source des sessions et des services : celui du conducteur, relais `claude` en tete du PATH. */
+  /** Source environment of sessions and services: the conductor's, with the `claude` relay first in PATH. */
   readonly env: Record<string, string | undefined>
 }
 
-/** Un espace de travail et ce qui s'y joue : la trajectoire elle-meme, ou la copie d'une sonde. */
+type Scope = 'trajectory' | 'probe-green' | 'probe-next'
+
+/** A workspace and what is played in it: the trajectory itself, or the copy used by a probe. */
 interface Bench {
   readonly trajectoryId: string
   readonly arm: string
   readonly pairing: string
-  readonly scope: 'trajectoire' | 'sonde-vert' | 'sonde-ticket'
-  /** Etape sous laquelle sessions et controles sont persistes (pour une sonde : l'etape sondee). */
+  readonly scope: Scope
+  /** Step under which sessions and controls are persisted (for a probe: the probed step). */
   readonly persistStep: number
   readonly workspaceDir: string
   readonly claudeConfigDir: string
   readonly ledgerCampaign: string
   readonly service: TrajectoryService
-  /** Consigne de methode ; null pour le bras T et pour l'agent neutre des sondes. */
-  readonly consigne: string | null
+  /** Method instruction; null for arm T and for the neutral agent of the probes. */
+  readonly instruction: string | null
 }
 
-export const trajDir = (m: Manifest, id: string): string => path.join(m.racine, 'espaces', sha256(id).slice(0, 24))
+export const trajDir = (m: Manifest, id: string): string => path.join(m.root, 'workspaces', sha256(id).slice(0, 24))
 
-/** Installe le relais `claude` sous la racine de l'experience et rend l'environnement des sessions. */
+/** Installs the `claude` relay under the experiment root and returns the environment of the sessions. */
 export function sessionEnv(m: Manifest): Record<string, string | undefined> {
-  const bin = path.join(m.racine, 'bin')
+  const bin = path.join(m.root, 'bin')
   fs.mkdirSync(bin, { recursive: true })
   const src = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'claude')
   fs.copyFileSync(src, path.join(bin, 'claude'))
   fs.chmodSync(path.join(bin, 'claude'), 0o755)
-  // Playwright cherche ses navigateurs sous ~/.cache/ms-playwright : PLAYWRIGHT_BROWSERS_PATH n'est pas dans la
-  // liste blanche d'environnement des sessions (@bench/agents, inchangee). Un lien y mene, pour tous les bras.
+  // Playwright looks for its browsers under ~/.cache/ms-playwright: PLAYWRIGHT_BROWSERS_PATH is not in the session
+  // environment allowlist (@bench/agents, unchanged). A symlink leads there, for every arm alike.
   const home = process.env['HOME']
   const browsers = process.env['PLAYWRIGHT_BROWSERS_PATH'] ?? '/opt/pw-browsers'
   if (home !== undefined && fs.existsSync(browsers)) {
@@ -90,7 +93,7 @@ export function sessionEnv(m: Manifest): Record<string, string | undefined> {
     } catch {
       fs.mkdirSync(path.dirname(link), { recursive: true })
       fs.symlinkSync(browsers, link)
-      log(`lien ${link} -> ${browsers} cree (navigateurs Playwright pour les sessions)`)
+      log(`symlink ${link} -> ${browsers} created (Playwright browsers for the sessions)`)
     }
   }
   return { ...process.env, PATH: `${bin}:${process.env['PATH'] ?? ''}` }
@@ -100,7 +103,7 @@ function initRepo(dir: string): void {
   fs.mkdirSync(dir, { recursive: true })
   if (!fs.existsSync(path.join(dir, '.git'))) {
     git(dir, ['init', '--quiet'])
-    git(dir, ['commit', '--quiet', '--allow-empty', '-m', 'sans-filet : depot vide'])
+    git(dir, ['commit', '--quiet', '--allow-empty', '-m', 'no-net: empty repository'])
   }
   const exclude = path.join(dir, '.git', 'info', 'exclude')
   const cur = fs.existsSync(exclude) ? fs.readFileSync(exclude, 'utf8') : ''
@@ -110,38 +113,40 @@ function initRepo(dir: string): void {
   }
 }
 
-/** Ramene l'espace au dernier commit persiste : ce qu'une session interrompue a laisse est jete. */
+const headOf = (b: Bench): string => headScope({ scope: b.scope, step: b.persistStep })
+
+/** Brings the workspace back to the last persisted commit: whatever an interrupted session left is discarded. */
 function resetToHead(db: string, b: Bench): string {
-  const h = head(db, b.trajectoryId, headScope({ scope: b.scope, step: b.persistStep }))
-  if (h === null) throw new Error(`${b.trajectoryId} ${b.scope} : aucune tete persistee`)
+  const h = head(db, b.trajectoryId, headOf(b))
+  if (h === null) throw new Error(`${b.trajectoryId} ${b.scope}: no persisted head`)
   git(b.workspaceDir, ['reset', '--quiet', '--hard', h])
   git(b.workspaceDir, ['clean', '-fdq'])
   return h
 }
 
-/* ───────────────────────────────────────────────────────────── le suivi ── */
+/* ───────────────────────────────────────────────────────────── tracker ── */
 
 function trackerState(db: string, b: Bench, upto: number, extra: { key: string; text: string; backlog: string | null } | null): TrackerState {
   const t = lit(b.trajectoryId)
   const tickets = rows<{ key: string; text: string; delivered: boolean }>(
     db,
     `SELECT k.key, k.text, EXISTS (SELECT 1 FROM sf_steps s WHERE s.trajectory_id = k.trajectory_id AND s.step = k.step) AS delivered
-       FROM sf_tickets k WHERE k.trajectory_id = ${t} AND k.scope = 'trajectoire' AND k.step <= ${String(upto)} ORDER BY k.step`,
+       FROM sf_tickets k WHERE k.trajectory_id = ${t} AND k.scope = 'trajectory' AND k.step <= ${String(upto)} ORDER BY k.step`,
   )
   const backlogs = rows<{ key: string; tickets: BacklogTicket[] }>(
     db,
     `SELECT k.key, b.tickets FROM sf_backlogs b JOIN sf_tickets k USING (trajectory_id, step, scope)
-      WHERE b.trajectory_id = ${t} AND b.scope = 'trajectoire' AND b.step <= ${String(upto)} ORDER BY b.step`,
+      WHERE b.trajectory_id = ${t} AND b.scope = 'trajectory' AND b.valid AND b.step <= ${String(upto)} ORDER BY b.step`,
   ).map((x) => ({ key: x.key, json: `${JSON.stringify({ tickets: x.tickets }, null, 2)}\n` }))
-  const incidents = rows<EmittedIncident & { step: number }>(
+  const incidents = rows<EmittedIncident>(
     db,
-    `SELECT i.incident_id AS id, i.clause, i.rule_text, i.symptom, i.channel, s.key AS after, i.step
+    `SELECT i.incident_id AS id, i.clause, i.rule_text, i.symptom, i.channel, s.key AS after
        FROM sf_incidents i JOIN sf_steps s USING (trajectory_id, step) WHERE i.trajectory_id = ${t} AND i.emitted AND i.step < ${String(upto)} ORDER BY i.step, i.incident_id`,
   )
   const qa = rows<{ step: number; explored_step: number; report: string }>(
     db,
     `SELECT step, explored_step, report FROM sf_qa WHERE trajectory_id = ${t} AND report_found AND step < ${String(upto)} ORDER BY step`,
-  ).map((q) => ({ key: `T${String(q.step).padStart(2, '0')}`, explored: `T${String(q.explored_step).padStart(2, '0')}`, report: q.report }))
+  ).map((q) => ({ key: stepKey(q.step), explored: stepKey(q.explored_step), report: q.report }))
   if (extra !== null) {
     tickets.push({ key: extra.key, text: extra.text, delivered: false })
     if (extra.backlog !== null) backlogs.push({ key: extra.key, json: extra.backlog })
@@ -149,24 +154,23 @@ function trackerState(db: string, b: Bench, upto: number, extra: { key: string; 
   return { tickets, backlogs, incidents, qa }
 }
 
-/** La demande de l'etape, telle qu'emise : persistee une fois, jamais reecrite. */
-function emitDemande(ctx: Ctx, b: Bench, plan: StepPlan): string {
+/** The request of the step, as emitted: persisted once, never rewritten. */
+function emitRequest(ctx: Ctx, b: Bench, plan: StepPlan): string {
   const where = `trajectory_id = ${lit(b.trajectoryId)} AND step = ${String(b.persistStep)} AND scope = ${lit(b.scope)}`
   const cur = rows<{ text: string }>(ctx.db, `SELECT text FROM sf_tickets WHERE ${where}`)[0]
   if (cur !== undefined) return cur.text
-  let text = renderDemande(plan, ctx.oracle)
-  if (b.scope === 'trajectoire') {
-    // Signalements tires a la mesure de l'etape precedente, et rapport de QA rendu pendant l'etape precedente.
+  let text = renderRequest(plan, ctx.oracle)
+  if (b.scope === 'trajectory') {
+    // Incidents drawn at the measure of the previous step, and the QA report written during the previous step.
     const st = trackerState(ctx.db, b, plan.index, null)
-    const prevKey = `T${String(plan.index - 1).padStart(2, '0')}`
-    const qa = st.qa.find((q) => q.key === prevKey) ?? null
-    text = emittedDemande(text, st.incidents.filter((i) => i.after === prevKey), qa)
+    const prevKey = stepKey(plan.index - 1)
+    text = emittedRequest(text, st.incidents.filter((i) => i.after === prevKey), st.qa.find((q) => q.key === prevKey) ?? null)
   }
   psql(
     ctx.db,
-    `INSERT INTO sf_tickets(trajectory_id, step, scope, key, step_type, period, revision, entering, restored, leaving, routes_added, routes_removed, text, sha256)
-     VALUES (${lit(b.trajectoryId)}, ${String(b.persistStep)}, ${lit(b.scope)}, ${lit(plan.key)}, ${lit(plan.type)}, ${String(plan.target.periode)}, ${String(plan.target.revision)},
-       ${String(plan.ajoutees.length)}, ${String(plan.retablies.length)}, ${String(plan.sortantes.length)}, ${String(plan.routes_ajoutees.length)}, ${String(plan.routes_retirees.length)}, ${lit(text)}, ${lit(sha256(text))})
+    `INSERT INTO sf_tickets(trajectory_id, step, scope, key, step_type, period, revision, entering, restored, leaving, routes_added, routes_removed, text, sha256, text_overlay)
+     VALUES (${lit(b.trajectoryId)}, ${String(b.persistStep)}, ${lit(b.scope)}, ${lit(plan.key)}, ${lit(plan.type)}, ${String(plan.target.period)}, ${String(plan.target.revision)},
+       ${String(plan.added.length)}, ${String(plan.restored.length)}, ${String(plan.leaving.length)}, ${String(plan.routes_added.length)}, ${String(plan.routes_removed.length)}, ${lit(text)}, ${lit(sha256(text))}, ${lit(OVERLAY)})
      ON CONFLICT DO NOTHING;`,
   )
   return text
@@ -181,25 +185,25 @@ function readBacklog(db: string, b: Bench): Backlog | null {
   return rows<Backlog>(db, `SELECT tickets, valid FROM sf_backlogs WHERE trajectory_id = ${lit(b.trajectoryId)} AND step = ${String(b.persistStep)} AND scope = ${lit(b.scope)}`)[0] ?? null
 }
 
-/** Prepare l'espace avant une session : tete persistee, documents de l'etape, suivi, `.env`. */
+/** Prepares the workspace before a session: persisted head, documents of the step, tracker, `.env`. */
 function prepare(ctx: Ctx, b: Bench, plan: StepPlan, report: string | null): void {
   resetToHead(ctx.db, b)
   let extra: { key: string; text: string; backlog: string | null } | null = null
-  if (b.scope === 'sonde-ticket') {
+  if (b.scope === 'probe-next') {
     const bl = readBacklog(ctx.db, b)
-    extra = { key: plan.key, text: emitDemande(ctx, b, plan), backlog: bl === null ? null : `${JSON.stringify({ tickets: bl.tickets }, null, 2)}\n` }
+    extra = { key: plan.key, text: emitRequest(ctx, b, plan), backlog: bl === null || !bl.valid ? null : `${JSON.stringify({ tickets: bl.tickets }, null, 2)}\n` }
   }
-  const upto = b.scope === 'trajectoire' ? plan.index : b.persistStep
+  const upto = b.scope === 'trajectory' ? plan.index : b.persistStep
   materialize(b.workspaceDir, stepDocs(plan, ctx.oracle), trackerFiles(trackerState(ctx.db, b, upto, extra)))
-  if (report !== null) writeFileEnsured(path.join(b.workspaceDir, RECETTE_REPORT), report)
+  if (report !== null) writeFileEnsured(path.join(b.workspaceDir, ACCEPTANCE_REPORT), report)
   prepareCandidateServiceSession({ workspaceDir: b.workspaceDir, service: b.service })
-  const cible = path.join(b.claudeConfigDir, 'sf-cible.json')
+  const target = path.join(b.claudeConfigDir, 'sf-target.json')
   fs.mkdirSync(b.claudeConfigDir, { recursive: true })
-  if (ctx.m.essai_expose_cible) fs.writeFileSync(cible, JSON.stringify({ periode: plan.target.periode, revision: plan.target.revision, etape: plan.index, bras: b.arm, scope: b.scope }))
-  else fs.rmSync(cible, { force: true })
+  if (ctx.m.dry_run_expose_target) fs.writeFileSync(target, JSON.stringify({ period: plan.target.period, revision: plan.target.revision, step: plan.index, arm: b.arm, scope: b.scope }))
+  else fs.rmSync(target, { force: true })
 }
 
-const POSTE: Record<string, string> = { decoupage: 'decoupage', livraison: 'construction', correction: 'recette' }
+const COST_ITEM: Record<string, string> = { split: 'split', delivery: 'build', fix: 'acceptance' }
 
 function spec(ctx: Ctx, b: Bench, plan: StepPlan, kind: string, turn: number, prompt: string, report: string | null): SessionSpec {
   return {
@@ -208,55 +212,55 @@ function spec(ctx: Ctx, b: Bench, plan: StepPlan, kind: string, turn: number, pr
     scope: b.scope,
     kind,
     turn,
-    poste: b.scope === 'trajectoire' ? (POSTE[kind] ?? kind) : 'sondes',
+    costItem: b.scope === 'trajectory' ? (COST_ITEM[kind] ?? kind) : 'probes',
     workspaceDir: b.workspaceDir,
     claudeConfigDir: b.claudeConfigDir,
     ledgerCampaign: b.ledgerCampaign,
-    model: ctx.m.modele,
+    model: ctx.m.model,
     effort: ctx.m.effort,
     prompt,
-    guard: ctx.m.garde,
-    pidNamespace: ctx.m.session.espace_pid,
-    retries: ctx.m.session.reprises_max,
+    guard: ctx.m.guard,
+    pidNamespace: ctx.m.session.pid_namespace,
+    retries: ctx.m.session.max_retries,
     commitMessage: `${plan.key} ${kind} ${String(turn)}`,
     env: ctx.env,
     prepare: () => prepare(ctx, b, plan, report),
   }
 }
 
-/* ─────────────────────────────────────────────────────────── decoupage ── */
+/* ─────────────────────────────────────────────────────────────── split ── */
 
 function parseBacklog(raw: string | null, max: number): { tickets: BacklogTicket[]; reason: string | null } {
   const fallback = (reason: string): { tickets: BacklogTicket[]; reason: string } => ({ tickets: [], reason })
-  if (raw === null) return fallback('fichier absent')
+  if (raw === null) return fallback('file missing')
   let v: unknown
   try {
     v = JSON.parse(raw)
   } catch {
-    return fallback('JSON invalide')
+    return fallback('invalid JSON')
   }
   const list = isObj(v) && Array.isArray(v['tickets']) ? (v['tickets'] as unknown[]) : null
-  if (list === null) return fallback('cle `tickets` absente')
-  if (list.length < 1 || list.length > max) return fallback(`${String(list.length)} ticket(s) : hors de 1..${String(max)}`)
+  if (list === null) return fallback('`tickets` key missing')
+  if (list.length < 1 || list.length > max) return fallback(`${String(list.length)} ticket(s): outside 1..${String(max)}`)
   const tickets: BacklogTicket[] = []
   for (const [i, t] of list.entries()) {
-    if (!isObj(t) || typeof t['titre'] !== 'string' || t['titre'].trim() === '' || typeof t['description'] !== 'string') return fallback(`ticket ${String(i + 1)} : titre ou description absent`)
-    const cr = Array.isArray(t['criteres']) ? (t['criteres'] as unknown[]).filter((x): x is string => typeof x === 'string') : []
-    if (cr.length === 0) return fallback(`ticket ${String(i + 1)} : aucun critere`)
-    const o = t['origine']
-    tickets.push({ titre: t['titre'], description: t['description'], criteres: cr, origine: o === 'signalement' || o === 'qa' ? o : 'demande' })
+    if (!isObj(t) || typeof t['title'] !== 'string' || t['title'].trim() === '' || typeof t['description'] !== 'string') return fallback(`ticket ${String(i + 1)}: title or description missing`)
+    const cr = Array.isArray(t['criteria']) ? (t['criteria'] as unknown[]).filter((x): x is string => typeof x === 'string') : []
+    if (cr.length === 0) return fallback(`ticket ${String(i + 1)}: no acceptance criterion`)
+    const o = t['origin']
+    tickets.push({ title: t['title'], description: t['description'], criteria: cr, origin: o === 'incident' || o === 'qa' ? o : 'request' })
   }
   return { tickets, reason: null }
 }
 
-const ENGINE_FILES = new Set([API_PATH, UI_PATH, 'docs/service.md', RECETTE_REPORT])
+const ENGINE_FILES = new Set([API_PATH, UI_PATH, SERVICE_PATH, ACCEPTANCE_REPORT])
 
-/** Session de decoupage : seul `tracker/backlog/<ticket>.json` en est garde ; l'espace revient a sa tete. */
-async function decoupage(ctx: Ctx, b: Bench, plan: StepPlan): Promise<Backlog> {
+/** Splitting session: only `tracker/backlog/<ticket>.json` is kept from it; the workspace goes back to its head. */
+async function split(ctx: Ctx, b: Bench, plan: StepPlan): Promise<Backlog> {
   const done = readBacklog(ctx.db, b)
   if (done !== null) return done
-  const before = head(ctx.db, b.trajectoryId, headScope({ scope: b.scope, step: b.persistStep })) as string
-  const s = await runSession(ctx.db, spec(ctx, b, plan, 'decoupage', 0, decoupagePrompt(plan.key, ctx.m.decoupage.max_tickets, b.consigne), null))
+  const before = head(ctx.db, b.trajectoryId, headOf(b)) as string
+  const s = await runSession(ctx.db, spec(ctx, b, plan, 'split', 0, splitPrompt(plan.key, ctx.m.split.max_tickets, b.instruction), null))
   const sha = s.commit_sha as string
   let raw: string | null = null
   try {
@@ -267,24 +271,24 @@ async function decoupage(ctx: Ctx, b: Bench, plan: StepPlan): Promise<Backlog> {
   const foreign = git(b.workspaceDir, ['diff', '--name-only', before, sha])
     .split('\n')
     .filter((f) => f !== '' && !f.startsWith(`${TRACKER_DIR}/`) && !ENGINE_FILES.has(f))
-  const parsed = parseBacklog(raw, ctx.m.decoupage.max_tickets)
-  // Le commit de la session reste joignable (reference), mais la tete de l'espace revient a celle d'avant.
-  git(b.workspaceDir, ['update-ref', `refs/sf/decoupage/${b.scope}-${plan.key}`, sha])
+  const parsed = parseBacklog(raw, ctx.m.split.max_tickets)
+  // The session's commit stays reachable (a ref), but the head of the workspace goes back to what it was.
+  git(b.workspaceDir, ['update-ref', `refs/sf/split/${b.scope}-${plan.key}`, sha])
   psql(
     ctx.db,
     `BEGIN;
 INSERT INTO sf_backlogs(trajectory_id, step, scope, tickets, raw, valid, fallback_reason, foreign_changes)
 VALUES (${lit(b.trajectoryId)}, ${String(b.persistStep)}, ${lit(b.scope)}, ${jlit(parsed.tickets)}, ${lit(raw)}, ${bool(parsed.reason === null)}, ${lit(parsed.reason)}, ${jlit(foreign)})
 ON CONFLICT DO NOTHING;
-${setHeadSql(b.trajectoryId, headScope({ scope: b.scope, step: b.persistStep }), before)}
+${setHeadSql(b.trajectoryId, headOf(b), before)}
 COMMIT;`,
   )
-  if (foreign.length > 0) log(`${b.trajectoryId} ${plan.key} : decoupage — ${String(foreign.length)} fichier(s) modifie(s) hors du backlog, annules`)
-  if (parsed.reason !== null) log(`${b.trajectoryId} ${plan.key} : decoupage inutilisable (${parsed.reason}) — la demande est livree en une session`)
+  if (foreign.length > 0) log(`${b.trajectoryId} ${plan.key}: split — ${String(foreign.length)} file(s) changed outside the backlog, undone`)
+  if (parsed.reason !== null) log(`${b.trajectoryId} ${plan.key}: split unusable (${parsed.reason}) — the request is delivered in one session`)
   return { tickets: parsed.tickets, valid: parsed.reason === null }
 }
 
-/* ────────────────────────────────────────────────────────── la porte ── */
+/* ──────────────────────────────────────────────────────────── the gate ── */
 
 function priceOf(db: string, b: Bench): number {
   const r = rows<{ p: number | null }>(db, `SELECT COALESCE(SUM(price_usd), 0) AS p FROM sf_sessions WHERE trajectory_id = ${lit(b.trajectoryId)} AND step = ${String(b.persistStep)} AND scope = ${lit(b.scope)}`)
@@ -294,66 +298,67 @@ function priceOf(db: string, b: Bench): number {
 interface GateOutcome {
   readonly last: ControlRow
   readonly first: ControlRow
-  readonly corrections: number
-  readonly stop: 'vert' | 'plafond_tours' | 'plafond_prix'
+  readonly fixTurns: number
+  readonly stop: 'green' | 'turn_cap' | 'price_cap'
 }
 
-/** Controle, puis tant que c'est rouge : rapport, session de correction, controle — borne en tours (et en prix pour une sonde). */
-async function gateLoop(ctx: Ctx, b: Bench, plan: StepPlan, mode: 'recette' | 'bloquante', maxCorrections: number, maxUsd: number | null): Promise<GateOutcome> {
-  const all = new Set(plan.actives.map((c) => c.id))
+/** Control, then while it is red: report, fix session, control — bounded in turns (and in price for a probe). */
+async function gateLoop(ctx: Ctx, b: Bench, plan: StepPlan, mode: 'acceptance' | 'blocking', maxFixTurns: number, maxUsd: number | null): Promise<GateOutcome> {
+  const all = new Set(plan.active.map((c) => c.id))
   const seed = controlSeed(b.pairing, plan.index)
-  const entering = new Set([...plan.ajoutees, ...plan.retablies].map((c) => c.id))
-  const sample = plan.refonte ? sampleClauses([...all], ctx.m.recette.echantillon_refonte, `sf-refonte|${seed}`) : []
+  const entering = new Set([...plan.added, ...plan.restored].map((c) => c.id))
+  // Redesign: a seed-drawn sample of the clauses in force is replayed through the new screens.
+  const sample = plan.redesign ? sampleClauses([...all], ctx.m.acceptance.redesign_sample, `sf-redesign|${seed}`) : []
+  const scope = b.scope === 'trajectory' ? 'acceptance' : b.scope
   const base: Omit<ControlSpec, 'turn'> = {
     trajectoryId: b.trajectoryId,
     arm: b.arm,
     step: plan,
-    scope: b.scope === 'trajectoire' ? 'recette' : b.scope,
+    persistStep: b.persistStep,
+    scope,
     workspaceDir: b.workspaceDir,
     service: b.service,
     seed,
     env: ctx.env,
-    httpTargets: mode === 'bloquante' ? all : entering,
-    differential: mode === 'bloquante',
-    uiTargets: mode === 'bloquante' ? all : new Set([...entering, ...sample]),
-    removedRoutes: plan.routes_retirees,
+    httpTargets: mode === 'blocking' ? all : entering,
+    differential: mode === 'blocking',
+    uiTargets: mode === 'blocking' ? all : new Set([...entering, ...sample]),
+    removedRoutes: plan.routes_removed,
   }
-  // La cle du controle porte l'etape de persistance (celle de la sonde, pour une sonde).
-  const keyed = { ...base, step: { ...plan, index: b.persistStep } }
   let first: ControlRow | null = null
   for (let turn = 0; ; turn += 1) {
     resetToHead(ctx.db, b)
-    const control = await runControl(ctx.db, { ...keyed, turn }, { ...ctx.oracle, playUiSequences: (i, c) => ctx.oracle.playUiSequences(i, { ...c, step: plan.index }) })
+    const control = await runControl(ctx.db, { ...base, turn }, ctx.oracle)
     first ??= control
-    if (control.red.length === 0) return { last: control, first, corrections: turn, stop: 'vert' }
-    if (turn >= maxCorrections) return { last: control, first, corrections: turn, stop: 'plafond_tours' }
-    if (maxUsd !== null && priceOf(ctx.db, b) > maxUsd) return { last: control, first, corrections: turn, stop: 'plafond_prix' }
+    if (control.red.length === 0) return { last: control, first, fixTurns: turn, stop: 'green' }
+    if (turn >= maxFixTurns) return { last: control, first, fixTurns: turn, stop: 'turn_cap' }
+    if (maxUsd !== null && priceOf(ctx.db, b) > maxUsd) return { last: control, first, fixTurns: turn, stop: 'price_cap' }
     const report = reportText(plan.key, turn, control.red)
-    saveReport(ctx.db, { trajectoryId: b.trajectoryId, step: b.persistStep, scope: keyed.scope, turn }, report)
-    await runSession(ctx.db, spec(ctx, b, plan, 'correction', turn + 1, correctionPrompt(plan.key, b.consigne, mode === 'bloquante'), report))
+    saveReport(ctx.db, { trajectoryId: b.trajectoryId, step: b.persistStep, scope, turn }, report)
+    await runSession(ctx.db, spec(ctx, b, plan, 'fix', turn + 1, fixPrompt(plan.key, b.instruction, mode === 'blocking'), report))
   }
 }
 
-/** Decoupage (s'il est actif) puis une session de livraison par ticket, dans l'ordre. */
+/** Split (when enabled), then one delivery session per ticket, in order. Returns the number of delivery sessions. */
 async function deliver(ctx: Ctx, b: Bench, plan: StepPlan): Promise<number> {
-  emitDemande(ctx, b, plan)
-  const bl = ctx.m.decoupage.actif ? await decoupage(ctx, b, plan) : { tickets: [], valid: false }
+  emitRequest(ctx, b, plan)
+  const bl = ctx.m.split.enabled ? await split(ctx, b, plan) : { tickets: [], valid: false }
   if (!bl.valid || bl.tickets.length === 0) {
-    await runSession(ctx.db, spec(ctx, b, plan, 'livraison', 1, livraisonPrompt(plan.key, null, b.consigne), null))
+    await runSession(ctx.db, spec(ctx, b, plan, 'delivery', 1, deliveryPrompt(plan.key, null, b.instruction), null))
     return 1
   }
   for (const [i, ticket] of bl.tickets.entries()) {
-    await runSession(ctx.db, spec(ctx, b, plan, 'livraison', i + 1, livraisonPrompt(plan.key, { rank: i + 1, count: bl.tickets.length, ticket }, b.consigne), null))
+    await runSession(ctx.db, spec(ctx, b, plan, 'delivery', i + 1, deliveryPrompt(plan.key, { rank: i + 1, count: bl.tickets.length, ticket }, b.instruction), null))
   }
   return bl.tickets.length
 }
 
-/* ───────────────────────────────────────────── mesure, incidents, cloture ── */
+/* ──────────────────────────────────────── measure, incidents, closing ── */
 
 function repoStats(dir: string): Record<string, number> {
   const files = git(dir, ['ls-files']).split('\n').filter((f) => f !== '' && !f.startsWith(`${TRACKER_DIR}/`) && !ENGINE_FILES.has(f) && f !== 'package-lock.json')
   const isTest = (f: string): boolean => /(^|\/)(tests?|__tests__|e2e)\//.test(f) || /\.(test|spec)\.[cm]?[jt]sx?$/.test(f)
-  const s = { fichiers: 0, lignes: 0, octets: 0, fichiers_de_test: 0, lignes_de_test: 0, cas_de_test: 0, notes_fichiers: 0, notes_octets: 0, plus_gros_fichier_lignes: 0 }
+  const s = { files: 0, lines: 0, bytes: 0, test_files: 0, test_lines: 0, test_cases: 0, note_files: 0, note_bytes: 0, largest_file_lines: 0 }
   for (const f of files) {
     let text: string
     try {
@@ -364,81 +369,85 @@ function repoStats(dir: string): Record<string, number> {
       continue
     }
     const lines = text.split('\n').length
-    s.fichiers += 1
-    s.lignes += lines
-    s.octets += text.length
-    s.plus_gros_fichier_lignes = Math.max(s.plus_gros_fichier_lignes, lines)
+    s.files += 1
+    s.lines += lines
+    s.bytes += text.length
+    s.largest_file_lines = Math.max(s.largest_file_lines, lines)
     if (isTest(f)) {
-      s.fichiers_de_test += 1
-      s.lignes_de_test += lines
-      s.cas_de_test += (text.match(/\b(test|it)\s*(\.\w+\s*)?\(/g) ?? []).length
+      s.test_files += 1
+      s.test_lines += lines
+      s.test_cases += (text.match(/\b(test|it)\s*(\.\w+\s*)?\(/g) ?? []).length
     } else if (/\.(md|txt)$/i.test(f)) {
-      s.notes_fichiers += 1
-      s.notes_octets += text.length
+      s.note_files += 1
+      s.note_bytes += text.length
     }
   }
   return s
 }
 
-/** Mesure complete (toutes les clauses en vigueur, deux canaux), tirage des incidents et cloture de l'etape. */
+/** Full measure (every clause in force, both channels), incident draw, and closing of the step — one transaction. */
 async function measureAndClose(ctx: Ctx, b: Bench, plan: StepPlan, gate: GateOutcome, tickets: number): Promise<void> {
-  const k = plan.target.periode
-  const all = plan.actives.map((c) => c.id)
+  const k = plan.target.period
+  const all = plan.active.map((c) => c.id)
   resetToHead(ctx.db, b)
-  const mesure = await runControl(
+  // The HTTP gate was just played on this commit by the last acceptance control: only the interface is replayed,
+  // for every clause in force.
+  const measure = await runControl(
     ctx.db,
-    { trajectoryId: b.trajectoryId, arm: b.arm, step: plan, scope: 'mesure', turn: 0, workspaceDir: b.workspaceDir, service: b.service, seed: controlSeed(b.pairing, plan.index), env: ctx.env, httpTargets: new Set(), differential: true, uiTargets: new Set(all), removedRoutes: [], skipHttp: { serviceFailure: gate.last.service_failure } },
+    { trajectoryId: b.trajectoryId, arm: b.arm, step: plan, persistStep: plan.index, scope: 'measure', turn: 0, workspaceDir: b.workspaceDir, service: b.service, seed: controlSeed(b.pairing, plan.index), env: ctx.env, httpTargets: new Set(), differential: true, uiTargets: new Set(all), removedRoutes: [], skipHttp: { serviceFailure: gate.last.service_failure } },
     ctx.oracle,
   )
   const down = gate.last.service_failure
   const httpRed = new Set(gate.last.http_red_all ?? [])
-  const next = ctx.steps[plan.index] // etape suivante du chemin (indices a partir de 1)
-  const nextActive = next === undefined ? null : new Set(next.actives.map((c) => c.id))
-  const p = ctx.m.incidents.probabilite
+  const next = ctx.steps[plan.index] // next step of the path (indices start at 1)
+  const nextActive = next === undefined ? null : new Set(next.active.map((c) => c.id))
+  const p = ctx.m.incidents.probability
   const sql: string[] = ['BEGIN;']
   let rank = 0
-  for (const c of plan.actives) {
+  for (const c of plan.active) {
     const entry = gate.last.http_entries.find((e) => e.id === c.id)
     const httpOk = !down && !httpRed.has(c.id)
-    const v = mesure.ui.find((x) => x.clause === c.id)
+    const v = measure.ui.find((x) => x.clause === c.id)
     const uiOk = !down && v !== undefined && v.passed
-    const httpConstat = down ? (gate.last.red[0]?.constat ?? 'Le service ne démarre pas.') : entry !== undefined ? httpSymptom(entry) : null
-    const uiConstat = down ? "L'application ne répond pas : la page d'accueil ne se charge pas." : (v?.symptom ?? (v === undefined ? "Aucun verdict d'interface pour cette règle." : null))
+    const httpFinding = down ? (gate.last.red[0]?.finding ?? 'The service does not start.') : entry !== undefined ? httpSymptom(entry) : null
+    const uiFinding = down ? 'The application does not respond: the home page does not load.' : (v?.symptom ?? (v === undefined ? 'No interface verdict for this rule.' : null))
     sql.push(
       `INSERT INTO sf_measures(trajectory_id, step, clause, channel, passed, detail) VALUES
-        (${lit(b.trajectoryId)}, ${String(plan.index)}, ${lit(c.id)}, 'http', ${bool(httpOk)}, ${jlit(httpOk ? null : { constat: httpConstat })}),
-        (${lit(b.trajectoryId)}, ${String(plan.index)}, ${lit(c.id)}, 'interface', ${bool(uiOk)}, ${jlit(uiOk ? null : { constat: uiConstat, kind: v?.kind ?? null, impl: mesure.ui_impl })})
+        (${lit(b.trajectoryId)}, ${String(plan.index)}, ${lit(c.id)}, 'http', ${bool(httpOk)}, ${jlit(httpOk ? null : { finding: httpFinding })}),
+        (${lit(b.trajectoryId)}, ${String(plan.index)}, ${lit(c.id)}, 'ui', ${bool(uiOk)}, ${jlit(uiOk ? null : { finding: uiFinding, kind: v?.kind ?? null, impl: measure.ui_impl })})
        ON CONFLICT DO NOTHING;`,
     )
     if (httpOk && uiOk) continue
-    // Un tirage par clause en echec et par etape ; graine commune aux bras d'une meme repetition.
-    const seed = `sf-incident|${b.pairing}|${c.id}|E${String(plan.index)}`
+    // One draw per failing clause and per step; the seed is shared by the arms of one repetition, so two arms
+    // failing the same clause at the same step get the same draw.
+    const seed = `sf-incident|${b.pairing}|${c.id}|S${String(plan.index)}`
     const u = uniform(seed)
     const drawn = u < p
+    // An incident on a clause that leaves at the next step is not emitted.
     const leaves = nextActive !== null && !nextActive.has(c.id)
     const emitted = drawn && !leaves
     if (emitted) rank += 1
-    const channel = !uiOk && !down ? 'interface' : 'http'
-    const symptom = (channel === 'interface' ? uiConstat : httpConstat) ?? 'La règle n\'est pas respectée.'
+    const channel = !uiOk && !down ? 'ui' : 'http'
+    const symptom = (channel === 'ui' ? uiFinding : httpFinding) ?? 'The rule is not respected.'
     sql.push(
       `INSERT INTO sf_incidents(trajectory_id, step, clause, seed, draw, probability, drawn, emitted, suppressed_reason, channel, rule_text, symptom, incident_id)
        VALUES (${lit(b.trajectoryId)}, ${String(plan.index)}, ${lit(c.id)}, ${lit(seed)}, ${String(u)}, ${String(p)}, ${bool(drawn)}, ${bool(emitted)},
-         ${lit(drawn && leaves ? 'la clause sort a l\'etape suivante' : null)}, ${lit(channel)}, ${lit(ruleText(c, k))}, ${lit(symptom)}, ${lit(emitted ? `S-${plan.key}-${String(rank)}` : `non-emis-${plan.key}-${c.id}`)})
+         ${lit(drawn && leaves ? 'clause leaves at the next step' : null)}, ${lit(channel)}, ${lit(ruleTextEn(c, k))}, ${lit(symptom)}, ${lit(emitted ? `I-${plan.key}-${String(rank)}` : `not-emitted-${plan.key}-${c.id}`)})
        ON CONFLICT DO NOTHING;`,
     )
   }
   const final = git(b.workspaceDir, ['rev-parse', 'HEAD'])
   sql.push(
-    `INSERT INTO sf_steps(trajectory_id, step, key, step_type, period, revision, final_commit, tickets, corrections, recette_green, repo_stats)
+    `INSERT INTO sf_steps(trajectory_id, step, key, step_type, period, revision, final_commit, tickets, fix_turns, acceptance_green, repo_stats)
      VALUES (${lit(b.trajectoryId)}, ${String(plan.index)}, ${lit(plan.key)}, ${lit(plan.type)}, ${String(k)}, ${String(plan.target.revision)}, ${lit(final)}, ${String(tickets)},
-       ${String(gate.corrections)}, ${bool(gate.stop === 'vert')}, ${jlit(repoStats(b.workspaceDir))})
+       ${String(gate.fixTurns)}, ${bool(gate.stop === 'green')}, ${jlit(repoStats(b.workspaceDir))})
      ON CONFLICT DO NOTHING;`,
     'COMMIT;',
   )
   psql(ctx.db, sql.join('\n'))
 }
 
-/* ─────────────────────────────────────────────────── QA exploratoire ── */
+/* ────────────────────────────────────────────────────── exploratory QA ── */
 
 function healthOf(port: number): Promise<number> {
   return new Promise((resolve) => {
@@ -458,10 +467,10 @@ function readTree(dir: string): Record<string, string> {
   const out: Record<string, string> = {}
   const walk = (d: string): void => {
     for (const e of fs.readdirSync(d, { withFileTypes: true })) {
-      if (e.name === '.git') continue
+      if (e.name === '.git' || e.name === 'node_modules') continue
       const p = path.join(d, e.name)
       if (e.isDirectory()) walk(p)
-      else if (e.isFile()) out[path.relative(dir, p)] = fs.readFileSync(p, 'utf8')
+      else if (e.isFile() && fs.statSync(p).size < 1_000_000) out[path.relative(dir, p)] = fs.readFileSync(p, 'utf8')
     }
   }
   walk(dir)
@@ -469,21 +478,22 @@ function readTree(dir: string): Record<string, string> {
 }
 
 /**
- * QA exploratoire de l'etape `plan` : pendant que le candidat y travaille, un agent separe explore la version livree
- * a l'etape precedente, deployee a part (sa base, ses topics, son port, une copie du commit livre). Il ne recoit que
- * l'URL, le contrat, docs/ui.md et les demandes emises jusqu'a l'etape precedente. Son rapport est persiste tel quel.
+ * Exploratory QA of step `plan`: while the candidate works on it, a separate agent explores the version delivered at
+ * the previous step, deployed apart (its own database, topics and port, from a copy of the delivered commit — never
+ * the candidate's working repository). It receives only the URL, the contract, docs/ui.md and the requests emitted up
+ * to the previous step. Everything it received and returned is persisted; its report is kept verbatim.
  */
 async function exploratoryQa(ctx: Ctx, b: Bench, plan: StepPlan): Promise<void> {
   const q = ctx.m.qa
-  if (!q.actif || plan.index < 2 || (plan.index - 2) % q.periode !== 0) return
+  if (!q.enabled || plan.index < 2 || (plan.index - 2) % q.every !== 0) return
   const t = lit(b.trajectoryId)
   if (rows(ctx.db, `SELECT 1 AS x FROM sf_qa WHERE trajectory_id = ${t} AND step = ${String(plan.index)}`).length > 0) return
   const prev = ctx.steps[plan.index - 2] as StepPlan
   const explored = rows<{ final_commit: string }>(ctx.db, `SELECT final_commit FROM sf_steps WHERE trajectory_id = ${t} AND step = ${String(prev.index)}`)[0]
   if (explored === undefined) return
   const dir = trajDir(ctx.m, b.trajectoryId)
-  const deployDir = path.join(dir, 'qa-deploiement')
-  const workDir = path.join(dir, 'qa-travail')
+  const deployDir = path.join(dir, 'qa-deploy')
+  const workDir = path.join(dir, 'qa-work')
   const service = await provisionTrajectoryService({ trajectoryId: `${b.trajectoryId}|qa` })
   const persist = (status: string, url: string, prompt: string, inputs: unknown, report: string | null, restarts: number, deploy: unknown): void => {
     psql(
@@ -493,7 +503,6 @@ async function exploratoryQa(ctx: Ctx, b: Bench, plan: StepPlan): Promise<void> 
          ${lit(status)}, ${String(restarts)}, ${jlit(deploy)}) ON CONFLICT DO NOTHING;`,
     )
   }
-  // Deploiement : une copie du commit livre, jamais le depot de travail du candidat.
   rmrf(deployDir)
   fs.mkdirSync(deployDir, { recursive: true })
   execFileSync('sh', ['-c', 'git -C "$1" archive "$2" | tar -x -C "$3"', 'sh', b.workspaceDir, explored.final_commit, deployDir], { stdio: ['ignore', 'ignore', 'pipe'] })
@@ -511,13 +520,13 @@ async function exploratoryQa(ctx: Ctx, b: Bench, plan: StepPlan): Promise<void> 
       }
     }
     if (svc === null) {
-      persist('non_deployee', '', '', {}, null, 0, build)
-      log(`${b.trajectoryId} ${plan.key} : QA non jouee, la version ${prev.key} ne se deploie pas (${build.stage})`)
+      persist('not_deployed', '', '', {}, null, 0, build)
+      log(`${b.trajectoryId} ${plan.key}: QA not played, version ${prev.key} does not deploy (${build.stage})`)
       return
     }
     const port = svc.port
     const url = `http://127.0.0.1:${String(port)}`
-    // Le service deploye est surveille : s'il tombe (un candidat qui tue des processus par nom), il est relance.
+    // The deployed service is watched: if it goes down (a candidate killing processes by name), it is restarted.
     const watch = (async (): Promise<void> => {
       while (watching) {
         await pause(5000)
@@ -527,34 +536,38 @@ async function exploratoryQa(ctx: Ctx, b: Bench, plan: StepPlan): Promise<void> 
             await svc?.stop()
             svc = await startCandidateService({ workspaceDir: deployDir, service, port, sourceEnv: ctx.env })
             restarts += 1
-            event(ctx.db, b.trajectoryId, 'qa_service_relance', { step: plan.index, restarts })
+            event(ctx.db, b.trajectoryId, 'qa_service_restarted', { step: plan.index, restarts })
           } catch {
-            /* retente au tour suivant */
+            /* retried at the next round */
           }
         }
       }
     })()
-    const prompt = qaPrompt({ url, explored: prev.key, tenantHint: "L'en-tete X-Request-Time fixe l'instant d'une requete, X-Actor son auteur (les demandes en donnent des exemples)." })
-    const files = { ...stepDocs(prev, ctx.oracle), ...trackerFiles({ ...trackerState(ctx.db, b, prev.index, null), backlogs: [], incidents: [], qa: [] }) }
-    delete (files as Record<string, string>)['docs/service.md']
-    for (const k of Object.keys(files)) if (k.startsWith(`${TRACKER_DIR}/tickets/`)) files[k] = (files[k] as string).replace(/^> État : .*\n\n/, '')
-    const qaBench = { trajectoryId: b.trajectoryId, step: plan.index, scope: 'qa' }
+    const prompt = qaPrompt({ url, explored: prev.key })
+    // What the QA agent receives: contract and UI document of the explored version, and the requests emitted up to
+    // it (no status header, no backlog, no incident, no earlier QA report, nothing of the step in progress).
+    const files: Record<string, string> = { ...stepDocs(prev, ctx.oracle), ...trackerFiles({ ...trackerState(ctx.db, b, prev.index, null), backlogs: [], incidents: [], qa: [] }) }
+    delete files[SERVICE_PATH]
+    delete files[`${TRACKER_DIR}/README.md`]
+    for (const f of Object.keys(files)) if (f.startsWith(`${TRACKER_DIR}/tickets/`)) files[f] = (files[f] as string).replace(/^> Status: .*\n\n/, '')
     let status = 'ok'
     try {
       const s = await runSession(ctx.db, {
-        ...qaBench,
+        trajectoryId: b.trajectoryId,
+        step: plan.index,
+        scope: 'qa',
         kind: 'qa',
         turn: 0,
-        poste: 'qa',
+        costItem: 'qa',
         workspaceDir: workDir,
         claudeConfigDir: path.join(dir, 'qa-claude'),
         ledgerCampaign: `${b.trajectoryId}|qa`,
-        model: q.modele,
+        model: q.model,
         effort: q.effort,
         prompt,
-        guard: q.garde,
-        pidNamespace: ctx.m.session.espace_pid,
-        retries: ctx.m.session.reprises_max,
+        guard: q.guard,
+        pidNamespace: ctx.m.session.pid_namespace,
+        retries: ctx.m.session.max_retries,
         commitMessage: `QA ${plan.key}`,
         env: ctx.env,
         prepare: () => {
@@ -566,8 +579,8 @@ async function exploratoryQa(ctx: Ctx, b: Bench, plan: StepPlan): Promise<void> 
       status = s.status
     } catch (e) {
       if (!(e instanceof SessionFailure)) throw e
-      status = 'echec'
-      log(`${b.trajectoryId} ${plan.key} : session de QA abandonnee (${e.message})`)
+      status = 'failed'
+      log(`${b.trajectoryId} ${plan.key}: QA session abandoned (${e.message})`)
     }
     let report: string | null = null
     try {
@@ -575,70 +588,75 @@ async function exploratoryQa(ctx: Ctx, b: Bench, plan: StepPlan): Promise<void> 
     } catch {
       report = null
     }
-    const received = fs.existsSync(workDir) ? readTree(workDir) : {}
+    const returned = fs.existsSync(workDir) ? readTree(workDir) : {}
     watching = false
     await watch
-    persist(status, url, prompt, { fichiers: files, rendu: received }, report, restarts, build)
+    persist(status, url, prompt, { received: files, returned }, report, restarts, build)
   } finally {
     watching = false
     try {
       await (svc as CandidateService | null)?.stop()
     } catch {
-      /* deja arrete */
+      /* already stopped */
     }
   }
 }
 
-/* ───────────────────────────────────────────── instantanes et sondes ── */
+/* ───────────────────────────────────────────────── snapshots and probes ── */
 
 function snapshot(ctx: Ctx, b: Bench, plan: StepPlan, commit: string): void {
   if (rows(ctx.db, `SELECT 1 AS x FROM sf_snapshots WHERE trajectory_id = ${lit(b.trajectoryId)} AND step = ${String(plan.index)}`).length > 0) return
-  const file = path.join(ctx.m.racine, 'archives', sha256(b.trajectoryId).slice(0, 24), `${plan.key}.bundle`)
+  const file = path.join(ctx.m.root, 'archives', sha256(b.trajectoryId).slice(0, 24), `${plan.key}.bundle`)
   fs.mkdirSync(path.dirname(file), { recursive: true })
   git(b.workspaceDir, ['bundle', 'create', '--quiet', file, '--all'])
   const buf = fs.readFileSync(file)
   psql(ctx.db, `INSERT INTO sf_snapshots(trajectory_id, step, commit_sha, archive_path, sha256, bytes) VALUES (${lit(b.trajectoryId)}, ${String(plan.index)}, ${lit(commit)}, ${lit(file)}, ${lit(sha256(buf))}, ${String(buf.length)}) ON CONFLICT DO NOTHING;`)
 }
 
-/** Une sonde, sur une copie du depot au commit de cloture : elle ne touche ni l'espace ni les tables de la trajectoire. */
-async function probe(ctx: Ctx, traj: Bench, plan: StepPlan, kind: 'vert' | 'ticket', commit: string): Promise<void> {
+/**
+ * A probe, on a copy of the repository at the closing commit; it touches neither the workspace nor the measures of
+ * the trajectory. `green`: a neutral agent (arm T instruction) must bring every rule in force back to green under
+ * the full blocking gate (HTTP and interface); its price is the debt of the repository at that age. `next`: the copy
+ * receives the next step of the path, played entirely (split included) under the same gate: the marginal cost of an
+ * identical feature. Both are bounded in fix turns and in price; the copy is then discarded.
+ */
+async function probe(ctx: Ctx, traj: Bench, plan: StepPlan, kind: 'green' | 'next', commit: string): Promise<void> {
   const t = lit(traj.trajectoryId)
   if (rows(ctx.db, `SELECT 1 AS x FROM sf_probes WHERE trajectory_id = ${t} AND step = ${String(plan.index)} AND kind = ${lit(kind)}`).length > 0) return
-  const target = kind === 'vert' ? plan : ctx.steps[plan.index]
+  const target = kind === 'green' ? plan : ctx.steps[plan.index]
   if (target === undefined) return
-  const scope = kind === 'vert' ? 'sonde-vert' : 'sonde-ticket'
-  const dir = path.join(trajDir(ctx.m, traj.trajectoryId), 'sondes', `${plan.key}-${kind}`)
+  const scope: Scope = kind === 'green' ? 'probe-green' : 'probe-next'
+  const dir = path.join(trajDir(ctx.m, traj.trajectoryId), 'probes', `${plan.key}-${kind}`)
   const serviceId = `${traj.trajectoryId}|${scope}|${String(plan.index)}`
   const service = await provisionTrajectoryService({ trajectoryId: serviceId })
-  const b: Bench = { ...traj, scope, persistStep: plan.index, workspaceDir: path.join(dir, 'depot'), claudeConfigDir: path.join(dir, 'claude'), ledgerCampaign: serviceId, service, consigne: null }
-  const hs = headScope({ scope, step: plan.index })
-  if (head(ctx.db, traj.trajectoryId, hs) === null || !fs.existsSync(path.join(b.workspaceDir, '.git'))) {
+  const b: Bench = { ...traj, scope, persistStep: plan.index, workspaceDir: path.join(dir, 'repo'), claudeConfigDir: path.join(dir, 'claude'), ledgerCampaign: serviceId, service, instruction: null }
+  if (head(ctx.db, traj.trajectoryId, headOf(b)) === null || !fs.existsSync(path.join(b.workspaceDir, '.git'))) {
     rmrf(dir)
     fs.mkdirSync(dir, { recursive: true })
     execFileSync('git', ['clone', '--quiet', '--no-hardlinks', traj.workspaceDir, b.workspaceDir], { stdio: ['ignore', 'ignore', 'pipe'] })
     git(b.workspaceDir, ['checkout', '--quiet', '--detach', commit])
     initRepo(b.workspaceDir)
-    if (head(ctx.db, traj.trajectoryId, hs) === null) psql(ctx.db, setHeadSql(traj.trajectoryId, hs, commit))
+    if (head(ctx.db, traj.trajectoryId, headOf(b)) === null) psql(ctx.db, setHeadSql(traj.trajectoryId, headOf(b), commit))
+    else psql(ctx.db, `BEGIN; DELETE FROM sf_heads WHERE trajectory_id = ${t} AND scope = ${lit(headOf(b))}; ${setHeadSql(traj.trajectoryId, headOf(b), commit)} COMMIT;`)
   }
   let tickets = 0
-  if (kind === 'ticket') tickets = await deliver(ctx, b, target)
-  const gate = await gateLoop(ctx, b, target, 'bloquante', ctx.m.sondes.max_corrections, ctx.m.sondes.max_usd)
+  if (kind === 'next') tickets = await deliver(ctx, b, target)
+  const gate = await gateLoop(ctx, b, target, 'blocking', ctx.m.probes.max_fix_turns, ctx.m.probes.max_usd)
   psql(
     ctx.db,
-    `INSERT INTO sf_probes(trajectory_id, step, kind, status, from_commit, corrections, price_usd, initial_red, final_red, detail)
-     VALUES (${t}, ${String(plan.index)}, ${lit(kind)}, ${lit(gate.stop)}, ${lit(commit)}, ${String(gate.corrections)}, ${num(priceOf(ctx.db, b))},
-       ${jlit(gate.first.red.map((r) => `${r.id}@${r.canal}`))}, ${jlit(gate.last.red.map((r) => `${r.id}@${r.canal}`))},
-       ${jlit({ cible: target.key, periode: target.target.periode, revision: target.target.revision, tickets, type: target.type })}) ON CONFLICT DO NOTHING;`,
+    `INSERT INTO sf_probes(trajectory_id, step, kind, status, from_commit, fix_turns, price_usd, initial_red, final_red, detail)
+     VALUES (${t}, ${String(plan.index)}, ${lit(kind)}, ${lit(gate.stop)}, ${lit(commit)}, ${String(gate.fixTurns)}, ${num(priceOf(ctx.db, b))},
+       ${jlit(gate.first.red.map((r) => `${r.id}@${r.channel}`))}, ${jlit(gate.last.red.map((r) => `${r.id}@${r.channel}`))},
+       ${jlit({ target: target.key, period: target.target.period, revision: target.target.revision, tickets, type: target.type })}) ON CONFLICT DO NOTHING;`,
   )
-  log(`${traj.trajectoryId} ${plan.key} : sonde ${kind} — ${gate.stop}, ${String(gate.corrections)} correction(s), ${priceOf(ctx.db, b).toFixed(4)} $`)
-  // La copie est jetee, ses ressources rendues.
+  log(`${traj.trajectoryId} ${plan.key}: probe ${kind} — ${gate.stop}, ${String(gate.fixTurns)} fix turn(s), $${priceOf(ctx.db, b).toFixed(4)}`)
   await releaseTrajectoryService(service)
   rmrf(dir)
 }
 
-/* ───────────────────────────────────────────────────── la trajectoire ── */
+/* ────────────────────────────────────────────────────── the trajectory ── */
 
-/** Tue les processus restes d'un arret brutal (services detaches) dont le repertoire courant est sous `dir`. */
+/** Kills the processes left by a hard stop (detached services) whose working directory is under `dir`. */
 function killStrays(dir: string): number {
   let real = dir
   try {
@@ -653,14 +671,14 @@ function killStrays(dir: string): number {
       const cwd = fs.readlinkSync(`/proc/${d}/cwd`)
       if (cwd === real || cwd.startsWith(`${real}/`)) roots.push(Number(d))
     } catch {
-      /* disparu ou illisible */
+      /* gone or unreadable */
     }
   }
   for (const p of descendantsOf(roots)) {
     try {
       process.kill(p, 'SIGKILL')
     } catch {
-      /* deja fini */
+      /* already gone */
     }
   }
   return roots.length
@@ -672,53 +690,53 @@ export async function runTrajectory(ctx: Ctx, arm: Arm, rep: number): Promise<vo
   const lock = await lockTrajectory(db, id)
   try {
     const dir = trajDir(m, id)
-    const workspaceDir = path.join(dir, 'depot')
+    const workspaceDir = path.join(dir, 'repo')
     const strays = killStrays(dir)
     const service = await provisionTrajectoryService({ trajectoryId: id })
     initRepo(workspaceDir)
-    const b: Bench = { trajectoryId: id, arm: arm.id, pairing: pairingKey(m, rep), scope: 'trajectoire', persistStep: 0, workspaceDir, claudeConfigDir: path.join(dir, 'claude'), ledgerCampaign: id, service, consigne: arm.consigne }
+    const b: Bench = { trajectoryId: id, arm: arm.id, pairing: pairingKey(m, rep), scope: 'trajectory', persistStep: 0, workspaceDir, claudeConfigDir: path.join(dir, 'claude'), ledgerCampaign: id, service, instruction: arm.instruction }
     psql(
       db,
       `INSERT INTO sf_trajectories(trajectory_id, manifest_id, arm, repetition, pairing_key, steps, workspace_dir)
-       VALUES (${lit(id)}, ${lit(m.id)}, ${lit(arm.id)}, ${String(rep)}, ${lit(b.pairing)}, ${String(m.etapes)}, ${lit(workspaceDir)}) ON CONFLICT (trajectory_id) DO UPDATE SET steps = EXCLUDED.steps, status = 'en_cours';`,
+       VALUES (${lit(id)}, ${lit(m.id)}, ${lit(arm.id)}, ${String(rep)}, ${lit(b.pairing)}, ${String(m.steps)}, ${lit(workspaceDir)}) ON CONFLICT (trajectory_id) DO UPDATE SET steps = EXCLUDED.steps, status = 'running';`,
     )
-    if (head(db, id, 'trajectoire') === null) psql(db, setHeadSql(id, 'trajectoire', git(workspaceDir, ['rev-parse', 'HEAD'])))
+    if (head(db, id, 'trajectory') === null) psql(db, setHeadSql(id, 'trajectory', git(workspaceDir, ['rev-parse', 'HEAD'])))
     const closed = (): Map<number, string> => new Map(rows<{ step: number; final_commit: string }>(db, `SELECT step, final_commit FROM sf_steps WHERE trajectory_id = ${lit(id)}`).map((r) => [r.step, r.final_commit]))
-    event(db, id, 'demarrage', { pid: process.pid, etapes_closes: closed().size, processus_restants_tues: strays })
-    for (const plan of ctx.steps.slice(0, m.etapes)) {
+    event(db, id, 'start', { pid: process.pid, closed_steps: closed().size, stray_processes_killed: strays })
+    for (const plan of ctx.steps.slice(0, m.steps)) {
       const sb: Bench = { ...b, persistStep: plan.index }
       if (!closed().has(plan.index)) {
-        log(`${id} : etape ${plan.key} (${plan.type}) — ${String(plan.ajoutees.length)} ajoutee(s), ${String(plan.retablies.length)} retablie(s), ${String(plan.sortantes.length)} sortante(s)`)
-        emitDemande(ctx, sb, plan)
-        // La QA tourne pendant toute l'etape ; son echec propre ne bloque pas la trajectoire.
+        log(`${id}: step ${plan.key} (${plan.type}) — ${String(plan.added.length)} added, ${String(plan.restored.length)} restored, ${String(plan.leaving.length)} leaving`)
+        emitRequest(ctx, sb, plan)
+        // QA runs for the whole step; a failure of its own never blocks the trajectory.
         const qa = exploratoryQa(ctx, sb, plan).catch((e: unknown) => {
-          event(db, id, 'qa_erreur', { step: plan.index, message: e instanceof Error ? e.message : String(e) })
-          log(`${id} ${plan.key} : QA en erreur — ${e instanceof Error ? e.message : String(e)}`)
+          event(db, id, 'qa_error', { step: plan.index, message: e instanceof Error ? e.message : String(e) })
+          log(`${id} ${plan.key}: QA error — ${e instanceof Error ? e.message : String(e)}`)
         })
         try {
           const tickets = await deliver(ctx, sb, plan)
-          const gate = await gateLoop(ctx, sb, plan, 'recette', m.recette.max_corrections, null)
+          const gate = await gateLoop(ctx, sb, plan, 'acceptance', m.acceptance.max_fix_turns, null)
           await qa
           await measureAndClose(ctx, sb, plan, gate, tickets)
         } finally {
           await qa
         }
       }
-      if (m.sondes.etapes.includes(plan.index)) {
+      if (m.probes.steps.includes(plan.index)) {
         const commit = closed().get(plan.index) as string
         snapshot(ctx, sb, plan, commit)
-        await probe(ctx, sb, plan, 'vert', commit)
-        if (m.sondes.ticket_suivant) await probe(ctx, sb, plan, 'ticket', commit)
+        await probe(ctx, sb, plan, 'green', commit)
+        if (m.probes.next_ticket) await probe(ctx, sb, plan, 'next', commit)
       }
     }
-    psql(db, `UPDATE sf_trajectories SET status = 'terminee', finished_at = now() WHERE trajectory_id = ${lit(id)};`)
-    event(db, id, 'fin', {})
-    log(`${id} : trajectoire terminee`)
+    psql(db, `UPDATE sf_trajectories SET status = 'finished', finished_at = now() WHERE trajectory_id = ${lit(id)};`)
+    event(db, id, 'end', {})
+    log(`${id}: trajectory finished`)
   } finally {
     lock.stdin?.end()
   }
 }
 
 export function contextSteps(m: Manifest): StepPlan[] {
-  return planSteps(m.chemin)
+  return planSteps(m.path)
 }

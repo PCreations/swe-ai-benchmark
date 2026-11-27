@@ -115,4 +115,187 @@ Backends: `net` is `servePlatformNet` on its own database and topics, emptied be
 (`model-server.ts`) is the same engine and the same HTTP translation without PostgreSQL or Kafka. It exists because
 `servePlatformNet` cannot serve a model deprived of a clause.
 
-RESULTS
+## Calibration results
+
+Run on 2026-11-27 in this container (4 cores shared with the two other lots, which were running at the same time),
+seed `s1`, code as delivered. Raw results: `calibration/results/*.json` (`./calibrate.sh summary` prints the tables).
+
+### (a) Reference green
+
+Targeted sequences of every active clause (`generatePlatformTargetedSequences`, all sequences), replayed through the
+reference UI. R0: P1..P24 in front of the reference service `servePlatformNet` (PostgreSQL + Kafka, topic operations
+sent on their Kafka topic). R1 (P6..P12), R2 (P12..P19), R3 (P19..P24): same sequences, model served from memory.
+
+**45 runs, 45 green, 0 failing verdict.** R0: 1,965 sequences, 166,588 steps. R1: 449 sequences, 31,763 steps.
+R2: 781 sequences, 65,704 steps. R3: 788 sequences, 80,480 steps.
+
+"Played" = steps done through a screen; "Skipped" = steps no screen can play (see Limits); "Incomplete" = sequences
+stopped before their end; the last column lists the clauses of which no sequence had its last step verified through a
+screen.
+
+| Revision | Period | Backend | Clauses | Sequences | Steps | Played | Skipped | Green | Failed | Incomplete | Clauses not verified by a screen | Duration (s) | ms/step |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| R0 | P1 | net | 8 | 16 | 381 | 378 | 3 | yes | 0 | 0 | P1.R8 | 82 | 214 |
+| R0 | P2 | net | 11 | 22 | 366 | 363 | 3 | yes | 0 | 0 | P1.R8 | 86 | 234 |
+| R0 | P3 | net | 14 | 27 | 2486 | 2477 | 9 | yes | 0 | 0 | P1.R8 | 474 | 191 |
+| R0 | P4 | net | 18 | 36 | 1362 | 1356 | 6 | yes | 0 | 0 | P1.R8 | 268 | 197 |
+| R0 | P5 | net | 21 | 42 | 1583 | 1575 | 8 | yes | 0 | 0 | P1.R8 | 307 | 194 |
+| R0 | P6 | net | 23 | 46 | 4050 | 4011 | 39 | yes | 0 | 0 | P1.R8 | 1026 | 253 |
+| R0 | P7 | net | 28 | 55 | 3187 | 3159 | 21 | yes | 0 | 1 | P1.R8 | 821 | 258 |
+| R0 | P8 | net | 30 | 60 | 4184 | 4155 | 29 | yes | 0 | 0 | P1.R8 | 750 | 179 |
+| R0 | P9 | net | 33 | 65 | 4030 | 4001 | 29 | yes | 0 | 0 | P1.R8 | 622 | 154 |
+| R0 | P10 | net | 36 | 71 | 6153 | 6054 | 61 | yes | 0 | 1 | P1.R8 | 1361 | 221 |
+| R0 | P11 | net | 39 | 76 | 5179 | 5148 | 31 | yes | 0 | 0 | P1.R8 | 1192 | 230 |
+| R0 | P12 | net | 39 | 76 | 4980 | 4934 | 46 | yes | 0 | 0 | P1.R8 | 917 | 184 |
+| R0 | P13 | net | 41 | 79 | 6327 | 5983 | 52 | yes | 0 | 1 | P1.R8 | 1193 | 188 |
+| R0 | P14 | net | 47 | 89 | 6879 | 6779 | 67 | yes | 0 | 1 | P1.R8 | 1370 | 199 |
+| R0 | P15 | net | 50 | 95 | 7412 | 7358 | 54 | yes | 0 | 0 | P1.R8 | 1498 | 202 |
+| R0 | P16 | net | 53 | 101 | 7355 | 7232 | 50 | yes | 0 | 1 | P1.R8 | 1481 | 201 |
+| R0 | P17 | net | 57 | 108 | 8003 | 7752 | 64 | yes | 0 | 1 | P1.R8 | 1734 | 217 |
+| R0 | P18 | net | 60 | 113 | 12191 | 11893 | 117 | yes | 0 | 3 | P1.R8 | 2538 | 208 |
+| R0 | P19 | net | 63 | 120 | 12557 | 12451 | 106 | yes | 0 | 0 | P1.R8 | 2773 | 221 |
+| R0 | P20 | net | 67 | 127 | 12896 | 11229 | 281 | yes | 0 | 4 | P1.R8 P20.R1 P20.R2 P20.R4 | 2552 | 198 |
+| R0 | P21 | net | 69 | 128 | 14820 | 14308 | 370 | yes | 0 | 3 | P1.R8 P20.R1 P20.R2 P21.R2 | 3193 | 215 |
+| R0 | P22 | net | 71 | 131 | 13777 | 12660 | 369 | yes | 0 | 3 | P1.R8 P20.R1 P20.R2 P21.R2 | 2906 | 211 |
+| R0 | P23 | net | 75 | 139 | 13206 | 12629 | 311 | yes | 0 | 2 | P1.R8 P20.R1 P20.R2 P21.R2 | 2902 | 220 |
+| R0 | P24 | net | 79 | 143 | 13224 | 11950 | 763 | yes | 0 | 5 | P1.R8 P6.R2 P9.R5 P20.R1 P20.R2 P21.R2 P24.R4 | 2883 | 218 |
+| R1 | P6 | memory | 23 | 46 | 4050 | 4011 | 39 | yes | 0 | 0 | P1.R8 | 320 | 79 |
+| R1 | P7 | memory | 28 | 55 | 3187 | 3159 | 21 | yes | 0 | 1 | P1.R8 | 249 | 78 |
+| R1 | P8 | memory | 30 | 60 | 4184 | 4155 | 29 | yes | 0 | 0 | P1.R8 | 350 | 84 |
+| R1 | P9 | memory | 33 | 65 | 4030 | 4001 | 29 | yes | 0 | 0 | P1.R8 | 346 | 86 |
+| R1 | P10 | memory | 36 | 71 | 6153 | 6054 | 61 | yes | 0 | 1 | P1.R8 | 610 | 99 |
+| R1 | P11 | memory | 39 | 76 | 5179 | 5148 | 31 | yes | 0 | 0 | P1.R8 | 471 | 91 |
+| R1 | P12 | memory | 39 | 76 | 4980 | 4934 | 46 | yes | 0 | 0 | P1.R8 | 451 | 90 |
+| R2 | P12 | memory | 39 | 76 | 4980 | 4934 | 46 | yes | 0 | 0 | P1.R8 | 584 | 117 |
+| R2 | P13 | memory | 41 | 79 | 6327 | 5983 | 52 | yes | 0 | 1 | P1.R8 | 673 | 106 |
+| R2 | P14 | memory | 47 | 89 | 6879 | 6779 | 67 | yes | 0 | 1 | P1.R8 | 748 | 109 |
+| R2 | P15 | memory | 50 | 95 | 7412 | 7358 | 54 | yes | 0 | 0 | P1.R8 | 794 | 107 |
+| R2 | P16 | memory | 53 | 101 | 7355 | 7232 | 50 | yes | 0 | 1 | P1.R8 | 866 | 118 |
+| R2 | P17 | memory | 57 | 108 | 8003 | 7752 | 64 | yes | 0 | 1 | P1.R8 | 1015 | 127 |
+| R2 | P18 | memory | 60 | 113 | 12191 | 11893 | 117 | yes | 0 | 3 | P1.R8 | 1463 | 120 |
+| R2 | P19 | memory | 63 | 120 | 12557 | 12451 | 106 | yes | 0 | 0 | P1.R8 | 1627 | 130 |
+| R3 | P19 | memory | 63 | 120 | 12557 | 12451 | 106 | yes | 0 | 0 | P1.R8 | 1299 | 103 |
+| R3 | P20 | memory | 67 | 127 | 12896 | 11229 | 281 | yes | 0 | 4 | P1.R8 P20.R1 P20.R2 P20.R4 | 1358 | 105 |
+| R3 | P21 | memory | 69 | 128 | 14820 | 14308 | 370 | yes | 0 | 3 | P1.R8 P20.R1 P20.R2 P21.R2 | 1635 | 110 |
+| R3 | P22 | memory | 71 | 131 | 13777 | 12660 | 369 | yes | 0 | 3 | P1.R8 P20.R1 P20.R2 P21.R2 | 1250 | 91 |
+| R3 | P23 | memory | 75 | 139 | 13206 | 12629 | 311 | yes | 0 | 2 | P1.R8 P20.R1 P20.R2 P21.R2 | 1437 | 109 |
+| R3 | P24 | memory | 79 | 143 | 13224 | 11950 | 763 | yes | 0 | 5 | P1.R8 P6.R2 P9.R5 P20.R1 P20.R2 P21.R2 P24.R4 | 1670 | 126 |
+
+
+Durations are wall-clock per period with 3 to 5 calibration processes running at once on a loaded machine:
+82 s (P1) to 3,193 s (P21) on the `net` backend, 210 ms per step on average (9.7 h of process time for R0). Alone on
+the machine, P1 takes 46 s on `net` (121 ms per step) and the `memory` backend runs at about 65 ms per step; under
+load `memory` ran at 88 to 118 ms per step. The sequences are long (up to 1,852 steps, 85 steps on average): a full
+period from P18 on is 12,000 to 15,000 UI steps, 40 to 55 minutes per period under load.
+
+### (b) Sensitivity to the model: one clause removed
+
+For 48 clauses (two per period P1..P24: the first two that enter at the period, or older ones), the service behind
+the reference UI is the model deprived of that clause (`platformClausesWithout`), and the UI oracle replays the
+clause's sequences computed from the full model. **Detected: 43 of 48.** Not detected:
+
+| Period | Clause | Why |
+| --- | --- | --- |
+| P12 | P12.R1 | the generator found no sequence on which removing the clause changes a response (`discriminating: false`): the HTTP gate cannot see it either |
+| P17 | P17.R2 | the generator found no sequence on which removing the clause changes a response (`discriminating: false`): the HTTP gate cannot see it either |
+| P20 | P20.R1 | its sequences end on a topic operation (`import_bookings`): no screen |
+| P20 | P20.R2 | its sequences end on a topic operation (`import_bookings`): no screen |
+| P21 | P21.R2 | its sequences end on a topic operation (`import_bookings`): no screen |
+
+All 43 detections are of kind `result` (the screen shows another outcome than the model's). R1..R3 were not run in
+this mode: the comparison code is the same, only labels and formats differ.
+
+### (c) Sensitivity to the interface: injected defects
+
+Each defect is switched on in the reference UI and the period's sequences are replayed until the first failing
+verdict. **10 defects, each detected in all four revisions (40 of 40).**
+
+| Defect injected in the reference UI | R0 at P12 | R1 at P9 | R2 at P16 | R3 at P22 |
+| --- | --- | --- | --- | --- |
+| `stale-detail` | yes (detail) | yes (detail) | yes (detail) | yes (detail) |
+| `wrong-money-format` | yes (result) | yes (result) | yes (result) | yes (result) |
+| `silent-error` | yes (result) | yes (result) | yes (result) | yes (result) |
+| `no-confirmation` | yes (action) | yes (action) | yes (action) | yes (action) |
+| `button-never-disabled` | yes (action) | yes (action) | yes (action) | yes (action) |
+| `full-page-navigation` | yes (navigation) | yes (navigation) | yes (navigation) | yes (navigation) |
+| `broken-deep-link` | yes (navigation) | yes (navigation) | yes (navigation) | yes (navigation) |
+| `wrong-actor` | yes (result) | yes (result) | yes (result) | yes (result) |
+| `context-not-kept` | yes (navigation) | yes (navigation) | yes (navigation) | yes (navigation) |
+| `retired-screen-kept` | yes (navigation) | yes (navigation) | yes (navigation) | yes (navigation) |
+
+`retired-screen-kept` serves the screens of period P+4 in front of the service of period P (what happens when the
+path goes back in time and screens are not removed). Symptoms reported at R0:
+
+- `stale-detail`: On the "Members" page, in the "Top-up" form, after pressing "Top up", the "Member wallet" panel of "m-c" should be up to date without reloading the page: the field "Balance" should show €13.50; the screen shows €0.00.
+- `wrong-money-format`: On the "Members" page, in the "Top-up" form, after pressing "Top up", the field "Balance" should show €13.50; the screen shows 13.5 EUR.
+- `silent-error`: On the "Bookings" page, in the "New booking" form, after pressing "Book", the outcome should show the error message "Group too large."; the screen shows no error message.
+- `no-confirmation`: On the "Bookings" page, in the "Cancellation" form, after pressing "Cancel booking", the confirmation dialog "Cancel this booking?" should open before anything is sent; no such dialog appears.
+- `button-never-disabled`: On the "Tenants" page, in the "New tenant" form, with the required field "Tenant" left empty, the "Create tenant" button should be disabled; it can be pressed.
+- `full-page-navigation`: While going to the "Tenants" page, the browser loaded a whole new page: after the first load the application must change screens without a full-page navigation.
+- `broken-deep-link`: Reloading the browser on /app/members/m-c ("Members" page) leads to /app/members: a deep link must stay on the same address and show the same record after a reload.
+- `wrong-actor`: On the "Members" page, in the "New member" form, after pressing "Add member", the outcome should show the result "Member saved"; the screen shows the error message "Action not allowed.".
+- `context-not-kept`: After reloading the browser on /app/members/m-c ("Members" page), the "Member wallet" panel should show the same record as before the reload; the screen shows something else: a deep link must show the same record after a reload.
+- `retired-screen-kept`: The "Slots" page (/app/slots) still offers the "Close slot" button, but its operation is not in this period's contract: the screen must not offer it.
+
+### (d) Determinism
+
+The full period (reference green), one model deprived of a clause and one UI defect, played twice: same verdicts,
+byte for byte (clause, pass/fail, failing step, kind, symptom, counts).
+
+| Revision | Period | Verdicts compared | Of which failing | Identical |
+| --- | --- | --- | --- | --- |
+| R0 | P8 | 74 | 11 | yes |
+| R2 | P14 | 103 | 12 | yes |
+
+### What was run, and with which code
+
+- R0 P13..P24, R1, R2, R3, the defects and the determinism runs were made with the code as delivered.
+- R0 P1..P12 was first run green with the driver as it was before the deep-link check also compared the browser's
+  address (the only later change to the driver's logic), then run again with the delivered code. During that second
+  run a faulty wait loop of mine exhausted the process table of the container for about 7 minutes; P8 and P9 each
+  got one failing verdict whose symptom was the service answering "Service unavailable" (`calibration/first-pass/
+  storm-*.json`). Both were run again afterwards and are green; the table shows those runs.
+- The first pass of the injected defects missed `broken-deep-link` at R1 and R2 (and caught it only indirectly at R0
+  and R3): the reload check compared the panel but not the address. The address comparison was added for that; the
+  table above is the second pass (`calibration/first-pass/defects-*.json` keeps the first).
+- The 48 clause removals were run with the driver before the address comparison was added. That check can only add
+  failures; they were not run again.
+
+## Limits
+
+What the UI oracle does not verify, and why:
+
+- **Topic operations** (`import_bookings`, `import_reservations`) have no screen. Clauses whose sequences end on an
+  import are not verified by a screen: P20.R1, P20.R2, P20.R4 (at P20), P21.R2 (from P21). With `sendTopicCommand`
+  the imports are still executed so that later screen steps see the right state, and an import answered differently
+  from the model stops the sequence as `incomplete`, not as a failure.
+- **Unknown operations and names of the other contract version** have no screen: P1.R8 (unknown operation) at every
+  period, P24.R4 (v1 names under v2 and the reverse) and the invalid-version part of P24.R1 at P24. Such steps are
+  skipped; they are refusals without effect.
+- **Arguments a form cannot carry**: a string where a number is expected (`seats: "2"`), a value outside a choice
+  list (`role: "owner"`, `tier: "platinum"`, `timezone: "Mars/Olympus"`), an argument under the other version's name.
+  Skipped when the model refuses the step; when the model accepts it (seen at P17: a string accepted as a number) the sequence stops
+  there as `incomplete`.
+- **Empty required argument**: not sent; the driver checks instead that the submit button is disabled.
+- Over the 166,588 steps of the R0 calibration, 2,851 are not playable through a screen: 1,193 topic steps, 787
+  arguments, 593 without screen, 243 invalid versions, 35 without identifier; 164 more are the disabled-button case.
+  26 of 1,965 sequences are incomplete. At P24, P6.R2 and P9.R5 are in that case for both of their sequences.
+- **Skipped booking requests and idempotency**: a refused `reserve` that no screen could send may still have been
+  recorded by the model under its request reference. A later step that reuses that reference stops the sequence
+  (`incomplete`) rather than risk a false failure.
+- **The v1/v2 form of an error** (`error: CODE` or `error: { code }`) is not visible: the screen shows the message of
+  the code in both cases.
+- **Events on Kafka topics** (`invoices.issued`, `members.erased`), latency and concurrency clauses are outside the
+  UI oracle; the HTTP gate covers the events.
+- **Detail freshness is checked against the service's own answer**, not against the model: a service whose `GET` is
+  wrong is caught on the read steps, not by this check. The check costs one extra `GET` per successful action; these
+  reads, the lookups and the reload change no later answer of the reference model (verified on every calibrated
+  sequence, since the reference stays green).
+- **Field entry periods** (which response fields exist from which period) come from the responses observed on the
+  targeted sequences and differential streams of seeds `s1` and `7`. A response field that the map does not know
+  fails the step with `kind: 'crash'` and a symptom naming the field: it is a defect of the map, not of the
+  candidate. None occurred in calibration; another seed could reveal one.
+- **One seed** (`s1`) was calibrated. The first destructive action of each sequence is dismissed once before being
+  confirmed, and one deep link per sequence is reloaded: a UI that breaks only on later occurrences is not caught by
+  those two checks.
+- A step that fails costs up to the timeouts (5 s per action, 8 s per result); a sequence stops at its first failure.

@@ -149,7 +149,7 @@ the tracker, costed apart, and counted per ticket and per arm.
 | Arm | Content |
 |---|---|
 | **T** | Delivery instruction only |
-| **D** | ATDD with the owner's `acceptance-testing` and `coding-acceptance-tests` skills installed in the session |
+| **D** | ATDD with the owner's `acceptance-testing` and `coding-acceptance-tests` skills installed in the session; invoking both skills and following the workflow is mandatory (smoke test: with a mere "use the skills" sentence, no session invoked them) |
 | **V** | Verify in a real browser before delivering; no obligation to write or keep automated tests |
 
 Sonnet 5.5 or Opus 5.5 for every role, declared explicitly in the manifest;

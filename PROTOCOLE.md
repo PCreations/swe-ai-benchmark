@@ -85,6 +85,17 @@ le scénario prévoyait déjà. Une règle livrée fausse puis corrigée par un
 erratum demanderait de modifier le modèle de référence ; c'est une option pour
 l'étude complète.
 
+### 4.07 Des tickets d'effort comparable
+
+Ce qu'une étape apporte est une demande, de taille variable. L'agent
+implémenteur la découpe d'abord, dans une session qui ne livre pas de code, en
+1 à 8 tickets d'effort comparable (de l'ordre d'une règle métier avec son
+écran). Chaque ticket est ensuite livré dans sa propre session. La recette
+porte sur l'étape entière, après le dernier ticket.
+
+Le découpage est compté à part. L'unité de suivi du coût dans le temps devient
+le prix d'un ticket issu du découpage, par type d'étape.
+
 ### 4.1 Un suivi de tickets à la place de la spécification consolidée
 
 - `docs/spec.md` n'est plus écrit : aucun projet réel ne dispose d'une

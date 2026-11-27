@@ -686,3 +686,11 @@ Pré-enregistré le 27/11/2026, avant toute session Haiku.
   échouée (comme pour les deux reprises Sonnet citées) ; les jetons de la
   tentative échouée manquent au grand livre, si bien que le prix de HK-T
   rep1 en est sous-estimé (de l'ordre de quelques centimes).
+- 27/11/2026, 02:32 UTC : HK-T rep1 arrêtée par le garde-fou à P14,
+  plafond `cost` (coût de P14 après la livraison : 1,15 $ pour un plafond
+  de 1,00 $, porte rouge, 0 correction) ; 13 périodes notées, 1 correction
+  en tout, 6,73 $ jusqu'à l'arrêt, contre 3,99 $ pour T en moyenne sur P1-P14
+  (borne basse, non comparée à un prix complet). Contexte : dès P2, 40 à
+  67 % des requêtes de Haiku dépassent 100 000 jetons de prompt (palier
+  haut), et ses jetons par période atteignent 3 à 26 fois ceux de T. La
+  conduite enchaîne sur HK-H rep1, comme prévu.

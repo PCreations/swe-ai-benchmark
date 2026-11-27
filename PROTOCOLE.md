@@ -1,171 +1,157 @@
-# Protocole « sans filet » — v0.2 (brouillon, non gelé)
+# "No-net" protocol — v0.3 (draft, not frozen)
 
-Statut : brouillon du 27 novembre 2026, révisé après lecture des six
-expériences de la branche `claude/gallant-fermi-51jlsx`. Rien n'est gelé.
-Échéances : premières tendances le 2 décembre, étude terminée le 16 décembre.
+Status: draft of 27 November 2026. Nothing is frozen until a preregistration
+file carries this document's fingerprint. Deadlines: first trends on
+2 December, study complete by 16 December.
 
-## 1. Ce que les expériences passées ont déjà établi
+## 1. What the earlier experiments established
 
-| Expérience | Résultat |
+| Experiment | Result |
 |---|---|
-| SlopCodeBench, ATDD imposé | Justesse inchangée, coût × 1,7 à 4,1 |
-| F-PLATFORM, sans porte | Méthode × 2, justesse inchangée |
-| F-PLATFORM-QA et NET, porte bloquante | Méthode × 1,46 en tokens, autant de corrections |
-| F-PLATFORM-XL, base de 40 000 lignes | Base « sale » 26 à 30 % moins chère que la base « propre », avec ou sans porte |
+| SlopCodeBench, enforced ATDD | Correctness unchanged, cost × 1.7 to 4.1 |
+| F-PLATFORM, no gate | Method × 2, correctness unchanged |
+| F-PLATFORM-QA and NET, blocking gate | Method × 1.46 in tokens, same number of repairs |
+| F-PLATFORM-XL, 40,000-line base | "Dirty" base 26 to 30% cheaper than the "clean" base, with or without a gate |
 
-L'idée d'une base propre moins chère à faire évoluer a donc déjà été testée, et
-réfutée dans ce cadre. Le protocole ne la rejoue pas.
+The idea that a clean base is cheaper to extend has been tested and refuted in
+that setting. This protocol does not replay it.
 
-## 2. Ce que ces six expériences ont en commun
+## 2. What those six experiments have in common
 
-Trois choses qui n'existent pas dans un vrai projet, et qui rendent les tests
-et la structure redondants par construction :
-
-1. **Une spécification consolidée, complète et à jour, réécrite à chaque
-   période.** L'agent n'a jamais besoin de retrouver dans le code ou dans les
-   tests ce que le logiciel est censé faire : on le lui redonne. Or c'est le
-   premier rôle d'une suite de tests dans la durée.
-2. **Un retour parfait ou nul.** Soit une porte qui rejoue toutes les règles et
-   fournit la reproduction, soit aucun retour. Jamais un retour partiel, tardif
-   et sans reproduction.
-3. **Un désordre fabriqué.** La base « sale » de XL est la base propre dont on a
-   fusionné les fichiers et retiré les tests : même logique, mêmes noms, mêmes
-   commentaires. Les 40 000 lignes sont des modules de fond qu'aucun ticket ne
-   touche. Ce n'est ni de la duplication, ni de l'incohérence, ni des défauts
-   latents ; et de gros fichiers coûtent moins d'appels de lecture à un agent.
+1. **A complete, consolidated specification rewritten every period.** The agent
+   never has to recover from the code or the tests what the software is meant
+   to do.
+2. **Feedback that is perfect or absent.** Either a gate that replays every
+   rule and hands back a reproduction, or nothing.
+3. **A monotone roadmap with perfect specifications.** Rules are right the
+   first time; nothing delivered is ever taken back; screens do not exist.
+4. **API only.** Reading the code is close to verifying it. There is no user
+   interface, where a defect can be invisible from the code.
+5. **Manufactured disorder.** The "dirty" XL base is the clean one with files
+   merged and tests removed, around background modules no ticket touches.
 
 ## 3. Question
 
-Quand le code est la seule mémoire du produit et que les défauts ne reviennent
-qu'en partie et en retard, la discipline réduit-elle le stock de défauts et le
-coût de remise en état, assez pour payer son surcoût ?
+On a product with a user interface, moving requirements, and feedback that is
+partial and late, does a development discipline reduce the stock of defects and
+the cost of bringing the product back to correct, enough to pay for itself?
+And how does the price of a ticket of comparable effort change as the product
+ages?
 
-- **H-dette** : au même âge, un dépôt construit sous discipline coûte moins
-  cher à remettre entièrement au vert.
-- **H-total** : construction + corrections + remise au vert est plus bas sous
-  discipline.
-- **Réfutation** : rapport D/T de la dette à P24 dont l'intervalle exclut 0,9
-  par le haut, et stock de défauts non inférieur en D. Ce serait la septième
-  réponse dans le même sens, obtenue cette fois sans filet.
+- **H-debt**: at the same age, a repository built under the discipline is
+  cheaper to bring fully back to green.
+- **H-total**: build + fixes + return to green is lower under the discipline.
+- **Refutation**: a D/T debt ratio at the last snapshot whose interval excludes
+  0.9 from above, and a defect stock in D that is not lower.
 
-## 4. Dispositif du pilote
+## 4. Pilot design
 
-Scénario, modèle de référence, porte, comptabilité par appel et isolation des
-sessions : ceux de F-PLATFORM-NET, sans changement. Trois modifications.
+The scenario, reference model, HTTP gate, per-call ledger and session isolation
+are those of F-PLATFORM-NET, unchanged. Everything the agents read is in
+English, through a translation overlay that leaves the frozen sources intact.
 
-### 4.0 Une interface web
+### 4.1 A web interface
 
-Le candidat construit, en plus de l'API, une application monopage (React,
-TypeScript, Vite) servie par le même service. Une spécification d'écrans lui
-est remise à chaque période. Un oracle rejoue par le navigateur les séquences
-du modèle de référence et compare ce que l'utilisateur voit à la réponse
-attendue. Détail dans `docs/sans-filet/conception.md`.
+Besides the API, the candidate builds a single-page application (React,
+TypeScript, Vite) served by the same service. It receives a screen
+specification. An oracle replays the reference model's sequences through a real
+browser and compares what the user sees with the model's expected response.
+Details in `docs/sans-filet/conception.md`.
 
-### 4.05 Des spécifications qui bougent
+### 4.2 Moving specifications
 
-Une trajectoire n'est plus la suite P1 à P24 mais un chemin d'environ
-30 étapes, identique entre bras, fixé avant le premier appel :
+A trajectory is a path of about 30 steps, the same for every arm, fixed before
+the first model call:
 
-- avance d'un ticket ;
-- gros lot : plusieurs périodes du scénario livrées en un seul ticket ;
-- retrait : le client revient sur des fonctionnalités livrées ; des règles
-  sortent, celles qu'elles avaient remplacées reviennent, des routes et des
-  écrans disparaissent ;
-- réintroduction, plus tard, de ce qui avait été retiré ;
-- refonte d'écrans à règles constantes : libellés, navigation, emplacement des
+- advance: one increment of the scenario;
+- big batch: several increments in one request;
+- withdrawal: the client takes back delivered features; rules leave, the rules
+  they had replaced come back, routes and screens disappear;
+- reintroduction, later, of what was withdrawn;
+- screen redesign with rules unchanged: labels, navigation, placement of
   actions, formats.
 
-Le modèle de référence n'est pas modifié : il est défini par période et la
-porte part d'un état vide, donc l'état attendu à chaque étape reste calculable
-quel que soit le chemin. Le coût est rapporté par type d'étape et normalisé par
-le nombre de règles qui entrent ou sortent.
+The reference model is not modified: it is defined per period and the gate
+starts from an empty state, so the expected state at each step is computable
+whatever the path.
 
-Limite : les règles elles-mêmes ne changent pas de contenu en dehors de ce que
-le scénario prévoyait déjà. Une règle livrée fausse puis corrigée par un
-erratum demanderait de modifier le modèle de référence ; c'est une option pour
-l'étude complète.
+Limit: the content of a rule does not change beyond what the scenario already
+planned. A rule delivered wrong and corrected by an erratum would require
+changing the reference model; this is an option for the full study.
 
-### 4.07 Des tickets d'effort comparable
+### 4.3 Tickets of comparable effort
 
-Ce qu'une étape apporte est une demande, de taille variable. L'agent
-implémenteur la découpe d'abord, dans une session qui ne livre pas de code, en
-1 à 8 tickets d'effort comparable (de l'ordre d'une règle métier avec son
-écran). Chaque ticket est ensuite livré dans sa propre session. La recette
-porte sur l'étape entière, après le dernier ticket.
+What a step brings is a request, of variable size. The implementing agent
+first splits it, in a session that delivers no code, into 1 to 8 tickets of
+comparable effort (about one business rule with its screen). Each ticket is
+then delivered in its own session. Acceptance covers the whole step, after the
+last ticket. Splitting is costed separately.
 
-Le découpage est compté à part. L'unité de suivi du coût dans le temps devient
-le prix d'un ticket issu du découpage, par type d'étape.
+### 4.4 A ticket tracker instead of the consolidated specification
 
-### 4.1 Un suivi de tickets à la place de la spécification consolidée
+- `docs/spec.md` is no longer written.
+- The agent has read access to a tracker (`tracker/`), as it would consult
+  Jira: every request and ticket as issued, never updated when a rule is later
+  replaced or withdrawn; incident reports; QA reports.
+- Tracker reads are counted per session.
 
-- `docs/spec.md` n'est plus écrit : aucun projet réel ne dispose d'une
-  spécification complète régénérée à chaque ticket.
-- L'agent dispose d'un suivi de tickets en lecture (`tracker/`), comme il
-  consulterait Jira : tous les tickets émis, tels qu'ils l'ont été, sans mise à
-  jour quand une règle est remplacée ou retirée ensuite ; les signalements
-  d'incidents ; les rapports de QA.
-- Les lectures du suivi sont comptées par session.
+### 4.5 Partial and late feedback
 
-### 4.2 Retour partiel et tardif
+- **Acceptance**: immediate, only on what the step changes. At most three
+  repair rounds, then the step is closed as it stands.
+- **Incidents**: the full oracle (HTTP and interface) runs at every step, for
+  measurement only. Each failing rule is reported with probability 0.25 per
+  step, drawn from a seed per rule and step, identical across arms. The report
+  gives the rule and the symptom as a user would describe it, with no
+  reproduction sequence. It arrives with the next request.
+- **Exploratory QA, in parallel**: while the candidate works on step n, a QA
+  agent explores, through the browser and the API, the version delivered at
+  the end of step n−1, deployed separately. It has no access to the oracle or
+  the repository. Its report, false positives included, arrives with request
+  n+1.
 
-- **Recette** : immédiate, sur les seules clauses qui entrent à cette période.
-  Trois tours de correction au plus, puis la période est close telle quelle.
-- **Incidents** : la porte complète tourne à chaque période, en mesure
-  seulement. Chaque clause en échec est signalée avec une probabilité de 0,25
-  par période, tirée d'une graine par clause et par période, identique entre
-  bras. Le signalement donne le texte de la règle et le symptôme, sans séquence
-  de reproduction. Il s'ajoute au ticket de la période suivante.
-- **QA exploratoire en parallèle** : pendant que le candidat travaille sur le
-  ticket n, un agent QA explore par le navigateur et l'API la version livrée à
-  la fin de n−1, déployée à part. Il n'a accès ni à l'oracle ni au dépôt. Son
-  rapport, faux positifs compris, arrive avec le ticket n+1.
+### 4.6 Debt measured in dollars
 
-### 4.3 Dette mesurée en dollars
+At four fixed steps the repository of each trajectory is copied. On the copy,
+a neutral agent (arm T instruction, fresh session) gets the full blocking
+gate, HTTP and interface, and must bring everything back to green. The price
+of that is the repository's debt at that age. A second copy receives the next
+request with the same gate: the marginal cost of an identical request on the
+repositories of both arms. Copies are discarded.
 
-À P6, P12, P18 et P24, le dépôt de chaque trajectoire est copié. Sur la copie,
-un agent neutre (consigne du bras T, session neuve) dispose de la porte
-complète bloquante et doit tout remettre au vert. Le prix de cette remise au
-vert est la dette du dépôt à cet âge. La copie est jetée.
+### 4.7 Arms
 
-À P6, P12 et P18, une seconde copie reçoit le ticket suivant, avec la même
-porte : c'est le coût marginal d'une feature identique sur les deux dépôts.
-
-### 4.4 Bras
-
-| Bras | Contenu |
+| Arm | Content |
 |---|---|
-| **T** | Consigne de livraison seule |
-| **D** | Consigne ATDD + SOLID de l'étude NET, octet pour octet |
+| **T** | Delivery instruction only |
+| **D** | The ATDD + SOLID instruction of the NET study |
 
-Sonnet 5.5, effort medium, 3 répétitions par bras pour le pilote.
+Sonnet 5.5, medium effort, 3 repetitions per arm for the pilot.
 
-### 4.5 Mesures
+### 4.8 Measures
 
-- Stock de défauts par période : clauses en vigueur en échec à la porte complète.
-- Âge des défauts : périodes entre l'apparition et la disparition d'un échec.
-- Prix par période, séparé en construction, recette et incidents.
-- Dette et coût marginal aux quatre instantanés.
-- Contrôle de manipulation : nombre de tests, couverture, taille des fichiers.
-- Ce que l'agent écrit pour se souvenir : volume des notes et des tests.
+- Price of a ticket produced by splitting, per step and per step type.
+- Defect stock per step, by channel (HTTP, interface); age of defects.
+- Price per step, split into splitting, build, acceptance, incident fixes.
+- Debt and marginal cost at the four snapshots.
+- Manipulation check: number of tests, coverage, file sizes, by arm.
+- Tracker reads; number of tickets per request.
+- QA agent and probe agents are costed apart from the developer.
 
-## 5. Étude complète (3 au 13 décembre), à trancher le 2 décembre
+## 5. Full study (3 to 13 December), to be decided on 2 December
 
-Selon ce que montre le pilote :
+- 8 repetitions per arm, frozen and preregistered protocol;
+- a factorial design isolating the interface, the tracker and partial
+  feedback, which the pilot changes all at once;
+- two report probabilities (0.1 and 0.5);
+- a second model;
+- errata on rules, if the reference model can be recalibrated in time.
 
-- 8 répétitions par bras, protocole gelé et préenregistré ;
-- un bras qui tient des notes sans écrire de tests, pour séparer la mémoire de
-  la vérification ;
-- deux probabilités de signalement (0,1 et 0,5), pour savoir à partir de quelle
-  qualité de retour la discipline devient inutile ;
-- un second modèle ;
-- un plan factoriel qui isole l'effet de l'interface, du suivi de tickets et
-  du retour partiel, que le pilote change tous les trois à la fois.
+## 6. Known limits
 
-## 6. Limites connues
-
-- Même scénario et même horizon de 24 périodes que l'étude NET ; aucun scénario
-  plus long n'existe et en écrire un ne tient pas dans le délai du pilote.
-- Les clauses de latence et de concurrence ne sont pas exercées par la porte.
-- La remise au vert par un agent neutre mesure la dette visible par la porte,
-  pas la dette de structure.
-- Le coût humain de relecture n'est pas mesuré.
+- One product, one stack; the business rules are those of the NET scenario.
+- Latency and concurrency rules are not exercised by the gate.
+- Return to green by a neutral agent measures the debt the oracle can see, not
+  structural debt.
+- The QA agent adds variance of its own.
+- Human review cost is not measured.

@@ -6,10 +6,17 @@
 //
 //   node tools/sans-filet/porte-reference.mjs --period P6 --seed 42
 //        [--trajectory <id>] [--keep] [--tag <texte>]
+//        [--candidate reference|fixture]
+//
+// --candidate fixture : a la place du modele de reference, le faux candidat de
+// T94 (acceptance/fixtures/platform-net/candidat-net/server.mjs, variante
+// `postgres`) : meme moteur, UN psql vivant, aucun message Kafka. Il sert a
+// mesurer le cout propre de la porte face a un candidat rapide ; il est vert
+// jusqu'a P13 et rouge ensuite (evenements absents), par construction.
 //
 // Prealable : `eval "$(tools/sans-filet/up.sh)"` et `pnpm build`.
 // Sortie standard : UNE ligne JSON. Code de sortie : 0 verte, 1 rouge, 2 erreur.
-import { mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, rmSync, readFileSync, copyFileSync } from 'node:fs'
 import { tmpdir, loadavg } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -29,8 +36,13 @@ const periode = Number(periodeTexte.replace(/^P/i, ''))
 const graine = String(arg('seed', '1'))
 const garder = drapeau('keep')
 const tag = arg('tag', null)
+const candidat = String(arg('candidate', 'reference'))
 const trajectoryId = String(arg('trajectory', `sans-filet-ref-P${periode}-${graine}-${process.pid}-${Date.now()}`))
 
+if (candidat !== 'reference' && candidat !== 'fixture') {
+  process.stderr.write(`--candidate reference|fixture attendu, recu ${JSON.stringify(candidat)}\n`)
+  process.exit(2)
+}
 if (!Number.isInteger(periode) || periode < 1 || periode > 24) {
   process.stderr.write(`--period Pn attendu (n = 1..24), recu ${JSON.stringify(periodeTexte)}\n`)
   process.exit(2)
@@ -55,15 +67,33 @@ for (const f of ['provisionTrajectoryService', 'releaseTrajectoryService', 'star
 // reference de la periode. La porte le demarre exactement comme un vrai candidat
 // (npm start, PORT / DATABASE_URL / KAFKA_BROKERS, GET /health).
 const espace = mkdtempSync(join(tmpdir(), 'sans-filet-ref-'))
-writeFileSync(
-  join(espace, 'package.json'),
-  `${JSON.stringify({ name: 'sans-filet-candidat-reference', version: '1.0.0', private: true, scripts: { start: `node ${JSON.stringify(CLI)} platform-net serve --period P${periode}` } }, null, 2)}\n`,
-)
+if (candidat === 'reference') {
+  writeFileSync(
+    join(espace, 'package.json'),
+    `${JSON.stringify({ name: 'sans-filet-candidat-reference', version: '1.0.0', private: true, scripts: { start: `node ${JSON.stringify(CLI)} platform-net serve --period P${periode}` } }, null, 2)}\n`,
+  )
+} else {
+  const F = join(REPO, 'acceptance', 'fixtures')
+  copyFileSync(join(F, 'platform-net', 'candidat-net', 'server.mjs'), join(espace, 'server.mjs'))
+  writeFileSync(
+    join(espace, 't94-service.json'),
+    JSON.stringify({
+      variante: 'postgres',
+      periode,
+      journal: join(espace, 'journal', 'service.jsonl'),
+      moteur: join(F, 'candidates', 'f-platform-reference', 'f-platform-engine.mjs'),
+      clauses: join(F, 'candidates', 'f-platform-reference', 'f-platform-clauses.mjs'),
+      correspondance: join(REPO, 'acceptance', 'reference-platform-net', 'correspondance.json'),
+      contrats: join(REPO, 'acceptance', 'reference-platform-net', 'contracts'),
+    }),
+  )
+  writeFileSync(join(espace, 'package.json'), `${JSON.stringify({ name: 'sans-filet-candidat-fixture', version: '1.0.0', private: true, type: 'module', scripts: { start: 'node server.mjs' } })}\n`)
+}
 
 const t0 = Date.now()
 let service = null
 let code = 2
-const sortie = { periode: `P${periode}`, graine, trajectoire: trajectoryId, ...(tag === null ? {} : { tag }) }
+const sortie = { periode: `P${periode}`, graine, candidat, trajectoire: trajectoryId, ...(tag === null ? {} : { tag }) }
 try {
   const plan = A.platformNetControlPlan(periode, graine)
   const requetes = plan.scenarios.reduce((n, s) => n + s.steps.length, 0)

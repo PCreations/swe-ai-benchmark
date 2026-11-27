@@ -1,122 +1,124 @@
-# Expérience « sans filet » — conception et interfaces
+# "No-net" experiment — design and interfaces
 
-Référence de travail pour la construction. Le protocole est dans
-`PROTOCOLE.md` à la racine. Ce fichier fixe ce que les trois lots doivent
-partager ; chaque lot documente le reste dans son propre dossier.
+Working reference for the build. The protocol is `PROTOCOLE.md` at the root.
+This file fixes what the work packages share; each documents the rest in its
+own directory. Directory names (`sans-filet`) will be renamed at the end.
 
-## Règles pour tout le monde
+## Rules for everyone
 
-- Cette expérience s'ajoute au banc F-PLATFORM-NET sans le modifier. Ne pas
-  toucher à `acceptance/reference*`, `packages/oracle`, `packages/scenario`,
-  ni aux clauses : leur empreinte de calibration doit rester valide.
-- La gouvernance du cahier (`bench resume`, `verification/tasks.json`,
-  `acceptance/T*.spec.ts`, règle des deux clés, branches `-ledger`) ne
-  s'applique pas à ce travail. Ne pas enregistrer de tâche, ne pas lancer
-  `bench resume`.
-- Aucun appel réel à un modèle pendant la construction. Les essais passent par
-  le faux exécutable `acceptance/fixtures/claude-cli/bin/claude` et par le
-  service de référence.
-- Code en TypeScript ESM, mêmes versions que le dépôt, sans nouvelle dépendance
-  hormis `playwright` (déjà installé globalement, version 1.63.0, Chromium
-  sous `/opt/pw-browsers`) et, pour l'interface de référence, React et Vite.
-- Textes destinés au candidat en français, comme le reste du scénario.
+- Everything is in English: code, comments, READMEs, and every text an agent
+  reads (requests, tickets, screen specification, reports, prompts).
+- This experiment is added to the F-PLATFORM-NET bench without modifying it.
+  Do not touch `acceptance/reference*`, `packages/oracle`, `packages/scenario`
+  or the clauses: their calibration fingerprint must stay valid. English text
+  for the scenario comes from the overlay package `packages/scenario-en`.
+- The governance of the original bench (`bench resume`,
+  `verification/tasks.json`, `acceptance/T*.spec.ts`, two-key rule, `-ledger`
+  branches) does not apply to this work.
+- No real model call during the build. Trials use the fake executable
+  `acceptance/fixtures/claude-cli/bin/claude` and the reference service.
+- TypeScript ESM, same versions as the repository, no new dependency except
+  `playwright` (installed globally, 1.63.0, Chromium under `/opt/pw-browsers`)
+  and, for the reference interface, React and Vite.
 
-## Ce que le candidat doit construire
+## What the candidate must build
 
-Le service F-PLATFORM-NET (API REST, PostgreSQL, Kafka), plus une interface
-web servie par le même service sous `/app/`.
+The F-PLATFORM-NET service (REST API, PostgreSQL, Kafka), plus a web interface
+served by the same service under `/app/`.
 
-- Interface imposée : application monopage React + TypeScript, construite par
-  Vite. Après le premier chargement, aucune navigation pleine page ; les
-  routes passent par l'API History ; un lien profond rechargé doit fonctionner.
-- Lancement par le banc, dans cet ordre : `npm ci`, `npm run build` s'il
-  existe, `npm start`. Prêt quand `GET /health` répond 200.
-- L'interface n'a pas d'autre source de vérité que l'API du même service.
-- L'horloge reste l'en-tête `X-Request-Time` ; le navigateur du banc l'ajoute
-  à toutes les requêtes, l'application n'a rien à faire.
-- Contexte de session : un sélecteur de locataire et d'acteur, conservé après
-  rechargement, qui fixe le locataire des chemins et l'en-tête `X-Actor`.
+- Required: a React + TypeScript single-page application built by Vite. After
+  the first load there is no full-page navigation; routes use the History API;
+  a reloaded deep link must work.
+- Launch by the bench, in this order: `npm ci`, `npm run build` if present,
+  `npm start`. Ready when `GET /health` answers 200.
+- The interface has no source of truth other than the same service's API.
+- The clock remains the `X-Request-Time` header; the bench's browser adds it
+  to every request.
+- Session context: a tenant and actor selector, kept across reloads, which
+  sets the tenant in paths and the `X-Actor` header.
 
-## La carte d'interface (`ui-map`)
+## The interface map (`ui-map`)
 
-Une donnée unique, versionnée par période comme le contrat OpenAPI, dont
-dérivent trois choses : le document `docs/ui.md` remis au candidat, le pilote
-Playwright de l'oracle, et l'interface de référence.
+One piece of data, a function of (period, revision), from which three things
+derive: the `docs/ui.md` document given to the candidate, the oracle's
+Playwright driver, and the reference interface.
 
-Pour chaque opération HTTP du contrat de la période (les deux opérations sur
-topic n'ont pas d'écran) :
+For each HTTP operation of the period's contract (the two topic operations
+have no screen):
 
-- la page de ressource qui la porte (route sous `/app/`) et comment on y
-  arrive depuis l'accueil ;
-- les champs du formulaire : libellé accessible, argument de l'opération,
-  type, obligatoire ou non ;
-- le nom accessible du bouton d'envoi ; s'il y a un dialogue de confirmation
-  (`role=dialog`), son titre et ses boutons ;
-- le résultat affiché en cas de succès : une région `role=status` et les
-  champs montrés (libellé, chemin dans la réponse, format) ;
-- la vue de détail de la ressource, qui doit se mettre à jour sans
-  rechargement après une action qui la modifie.
+- the resource page that carries it (route under `/app/`) and how to reach it;
+- the form fields: accessible label, operation argument, type, required or not;
+- the accessible name of the submit button; whether there is a confirmation
+  dialog (`role=dialog`), its title and buttons;
+- the result shown on success: a `role=status` region and the fields shown
+  (label, path in the response, format);
+- the resource's detail view, which must update without a reload after an
+  action that changes it.
 
-Règles communes :
+Common rules:
 
-- une erreur du service s'affiche dans une région `role=alert` avec un message
-  fixé par code d'erreur (table code → message, en français) ;
-- le bouton d'envoi est désactivé tant qu'un champ obligatoire est vide ;
-- formats d'affichage fixés et inversibles : montants en `fr-FR` avec devise,
-  instants dans le fuseau du site au format long, listes en tableaux
-  (`role=table`) aux en-têtes fixés ;
-- les éléments sont désignés par rôle et nom accessible, jamais par un
-  identifiant technique imposé.
+- a service error is shown in a `role=alert` region with a message fixed per
+  error code;
+- the submit button is disabled while a required field is empty;
+- display formats are fixed and invertible: `en-US` amounts with currency,
+  instants in the site's time zone, lists as tables (`role=table`) with fixed
+  headers;
+- elements are designated by role and accessible name, never by an imposed
+  technical identifier.
 
-L'interface doit demander un vrai travail de frontend : état partagé entre
-vues, rafraîchissement après mutation, dialogues, validation, formats. Une
-suite de formulaires rendus côté serveur ne doit pas pouvoir passer l'oracle.
+Revisions R0 to R3 are redesigns: renamed labels, restructured navigation,
+actions moved, forms split or merged, formats changed. Any (period, revision)
+pair must work, because trajectories follow a non-linear path.
 
-## Interfaces entre lots
+The interface must require real frontend work: state shared between views,
+refresh after mutation, dialogs, validation, formats. A set of server-rendered
+forms must not be able to pass the oracle.
 
-### Lot A — socle et mesures de durée
+## Interfaces between work packages
 
-`tools/sans-filet/` : scripts qui mettent en route PostgreSQL et Kafka dans ce
-conteneur et prouvent que la porte NET existante tourne ici contre le service
-de référence. Livre les durées mesurées de la porte par période.
+### A — foundation and timings (`tools/sans-filet`)
 
-### Lot B — oracle d'interface (`packages/ui-oracle`)
+Scripts that bring up PostgreSQL and Kafka in this container and prove the
+existing NET gate runs here against the reference service, with measured
+durations.
+
+### B — interface oracle (`packages/ui-oracle`)
 
 ```ts
-// Rejoue par l'interface des séquences produites par le modèle de référence.
 playUiSequences(input: {
-  baseUrl: string            // service du candidat déjà démarré
+  baseUrl: string            // candidate service, already started
   periodIndex: number
-  sequences: UiSequence[]    // étapes F-PLATFORM + réponse attendue du modèle
-  restart?: () => Promise<void>  // redémarrage du service entre deux étapes
+  revision: number           // 0..3
+  sequences: UiSequence[]    // F-PLATFORM steps + the model's expected response
+  restart?: () => Promise<void>
 }): Promise<UiVerdict[]>
 
 interface UiVerdict {
   clause: string             // Pn.Rk
   passed: boolean
   failedStep?: number
-  symptom?: string           // phrase en français, vue de l'utilisateur :
-                             // écran, action, attendu, observé — sans sélecteur
+  symptom?: string           // English sentence from the user's point of view:
+                             // screen, action, expected, observed; no selector
   kind?: 'action' | 'result' | 'detail' | 'navigation' | 'crash'
 }
 
-renderUiDoc(periodIndex: number): string   // contenu de docs/ui.md
+renderUiDoc(periodIndex: number, revision: number, previous?: {
+  periodIndex: number, revision: number }): string   // content of docs/ui.md
 ```
 
-Livre aussi `acceptance/reference-ui/` : l'interface de référence, branchée
-sur `servePlatformNet`, et la preuve de calibration (référence verte à chaque
-période, mutants du modèle détectés par l'interface).
+Also delivers `acceptance/reference-ui/`: the reference interface in front of
+`servePlatformNet`, and the calibration evidence.
 
-### Lot C — conducteur (`packages/sans-filet`)
+### C — conductor (`packages/sans-filet`)
 
-Boucle d'une trajectoire selon `PROTOCOLE.md` : documents de période sans
-spécification consolidée, suivi de tickets en lecture sous `tracker/`
-(tickets tels qu'émis, incidents, rapports de QA), session du candidat, QA
-exploratoire en parallèle sur la version livrée à la période précédente, recette sur les clauses du
-ticket (HTTP et interface), mesure complète non transmise, tirage des
-incidents, QA exploratoire, instantanés et sondes de dette. Persistance,
-reprise après arrêt, plusieurs trajectoires en parallèle, sauvegarde des
-données sur une branche `sans-filet-data`.
+The trajectory loop of `PROTOCOLE.md` §4: path of steps, request per step,
+splitting session, one delivery session per ticket, tracker, acceptance,
+hidden full measurement, incident draws, parallel exploratory QA, snapshots
+and debt probes. Persistence, exact resume, parallel trajectories, backups to
+a `sans-filet-data` branch.
 
-Le lot C appelle le lot B par l'interface ci-dessus et peut travailler avec un
-bouchon tant que B n'est pas livré.
+### D — English overlay (`packages/scenario-en`)
+
+English text of every clause by id, English rendering of a request from a
+clause and contract difference, English OpenAPI contract per period, English
+launch note, with a fidelity check against the French sources.

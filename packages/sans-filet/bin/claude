@@ -1,0 +1,32 @@
+#!/bin/sh
+# Relais `claude` de l'experience « sans filet », place en tete du PATH des sessions par le conducteur.
+# Il lance le `claude` suivant du PATH, sans changer ses arguments, et :
+#   - ajoute a une session (`-p`) les garde-fous ecrits par le conducteur dans
+#     $CLAUDE_CONFIG_DIR/sf-session.args (un argument par ligne : --max-turns, --max-budget-usd) ;
+#   - si $CLAUDE_CONFIG_DIR/sf-session.pidns existe, la lance dans son propre espace de noms de
+#     processus (elle ne voit et ne peut signaler que ses propres processus ; ils meurent avec elle).
+# Tout autre appel (`claude auth status`...) passe tel quel.
+self="$(cd "$(dirname "$0")" && pwd -P)"
+real=""
+old_ifs="$IFS"; IFS=:
+for d in $PATH; do
+  [ -n "$d" ] || continue
+  [ "$(cd "$d" 2>/dev/null && pwd -P)" = "$self" ] && continue
+  if [ -x "$d/claude" ]; then real="$d/claude"; break; fi
+done
+IFS="$old_ifs"
+[ -n "$real" ] || { echo "relais sans-filet : aucun claude dans le PATH" >&2; exit 127; }
+case "$1" in
+  -p|--print) ;;
+  *) exec "$real" "$@" ;;
+esac
+f="${CLAUDE_CONFIG_DIR:-/nonexistent}/sf-session.args"
+if [ -f "$f" ]; then
+  while IFS= read -r line; do
+    [ -n "$line" ] && set -- "$@" "$line"
+  done < "$f"
+fi
+if [ -f "${CLAUDE_CONFIG_DIR:-/nonexistent}/sf-session.pidns" ]; then
+  exec unshare --pid --fork --kill-child --mount-proc "$real" "$@"
+fi
+exec "$real" "$@"

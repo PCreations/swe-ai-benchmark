@@ -61,9 +61,13 @@ This is a **stateful, resumable** workflow. Hold to the mechanics or resumption 
    and re-evaluate the same step. Never skip ahead on a failing gate. If a gate cannot pass because
    a precondition this workflow does not own is missing — most often the target module has no
    in-process substrate for the in-process driver to reuse (step 3), or an asserted prior artifact
-   (DSL, in-process driver) does not exist — **do not fabricate the missing piece to force it
-   green**. Record the step `blocked`, surface the missing precondition, and stop (see "Record a
-   blocked step" in [`references/workflow-state.md`](references/workflow-state.md)).
+   (DSL, in-process driver) does not exist — **do not fabricate a shortcut to force it green,
+   and do not stop: supply the precondition properly, then re-run the gate**. Scaffold or migrate
+   the target module so it has its in-process substrate, or build the missing artifact through
+   the step that owns it; that work is part of the task at hand. Record the step `blocked` only
+   while that work is under way, so an interrupted session resumes on it (see "Record a blocked
+   step" in [`references/workflow-state.md`](references/workflow-state.md)), and clear it as soon
+   as the precondition holds. Never end a session on a blocked step you could have cleared.
 3. **When an Evaluate gate passes, persist progress** to the state file `acceptance-tests.json` —
    the current `step`, its status, the `artifacts` touched, and a `stepMemories` note capturing
    what was decided and built — so a resumed session can recap. The schema and the read/persist
@@ -105,8 +109,8 @@ state after every passing gate (see [How this workflow runs](#how-this-workflow-
   app's client boundary. A module that is absent, or present but non-conformant (no in-process
   use cases, tested through a mocking framework, outbound ports without in-memory adapters), does
   **not** satisfy it: the spec and DSL (steps 1–2) can still be built, but the step-3 gate will
-  block until the module is scaffolded or migrated. Note this now so the block is expected, not a
-  surprise. Skim [`acceptance-testing`](../acceptance-testing/SKILL.md) so the four-layer split is
+  block until the module is scaffolded or migrated. Note this now, and plan that scaffolding or
+  migration as part of this run: it is done at step 3, before the driver. Skim [`acceptance-testing`](../acceptance-testing/SKILL.md) so the four-layer split is
   fresh.
   **Evaluate:** state file is read or created; mode, target, and channels are recorded; a backend
   module's substrate is surveyed and its conformance (or the gap) is noted.
@@ -158,8 +162,10 @@ state after every passing gate (see [How this workflow runs](#how-this-workflow-
   aliases nothing; no transport detail leaks above it; the step-1 test reaches **GREEN** through
   this driver, after having been RED for the right reason. **If the target backend module has no
   in-process substrate** (the gap noted at step 0), this gate cannot pass: do **not** fabricate
-  ad-hoc adapters or reach for a mocking framework to force GREEN. Record the step `blocked` and
-  direct scaffolding or migrating the module first — that work is not part of this workflow.
+  ad-hoc adapters or reach for a mocking framework to force GREEN. Scaffold or migrate the module
+  first — use cases callable in-process, and a hand-written in-memory adapter for each outbound
+  port — keeping its existing behaviour, then implement the driver and re-run this gate. Do not
+  stop on the gap: closing it is part of this step.
 
 - **4 — Wire the runner binding.** In the consumer (a backend module's tests for its in-process,
   API and infrastructure channels; the front-end app for its in-process channel; the end-to-end

@@ -95,9 +95,12 @@ fresh run instead of resuming a finished one.
 When a step's Evaluate gate cannot pass because a precondition this workflow does not own is absent
 — the target backend module has no in-process substrate (use cases callable in-process over
 hand-written in-memory adapters) to drive (step 3), or an asserted prior artifact such as the DSL
-or in-process driver does not exist (add-scenario / add-channel) — **do not advance and do not
-fabricate the missing piece to force the gate green.** Mark the step `blocked`, set `status` to
-`blocked`, and record a `blocker` naming the missing precondition and the action that clears it:
+or in-process driver does not exist (add-scenario / add-channel) — **do not advance, do not
+fabricate a shortcut to force the gate green, and do not stop: supply the precondition properly
+(scaffold or migrate the module, or build the missing artifact through the step that owns it),
+then re-run the gate.** While that work is under way, mark the step `blocked`, set `status` to
+`blocked`, and record a `blocker` naming the missing precondition and the action that clears it,
+so an interrupted session resumes on it:
 
 ```bash
 state="$(git rev-parse --show-toplevel)/.claude/work/coding-acceptance-tests/acceptance-tests.json"
@@ -109,7 +112,9 @@ jq --arg step "$STEP" --arg reason "$REASON" --arg unblockedBy "$UNBLOCKED_BY" \
 ```
 
 Steps already passed (e.g. the spec and DSL built before a step-3 block) stay `done` with their
-`stepMemories`, so a resumed run reuses them. Surface the blocker to the user as the run's outcome.
+`stepMemories`, so a resumed run reuses them. Once the precondition holds, clear `blocker`, set
+the step back to `in-progress` and carry on. A blocker is the run's outcome only when clearing it
+is genuinely out of reach (it needs a decision or an access you do not have); say so explicitly.
 
 ## Resume protocol (step 0, file present and `status != complete`)
 
@@ -122,5 +127,5 @@ Steps already passed (e.g. the spec and DSL built before a step-3 block) stay `d
    missing, drop that step back to `in-progress`.
 4. If `status` is `blocked`, re-check the recorded `blocker` precondition before doing anything
    else: if it is now satisfied, clear `blocker`, set the step back to `in-progress`, and resume;
-   if it still holds, re-surface the blocker rather than retrying the gate.
+   if it still holds, do the work that clears it (see above) rather than retrying the gate as is.
 5. If `status` is `complete`, treat it as no run in progress and initialize a new one.

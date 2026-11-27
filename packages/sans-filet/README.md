@@ -32,23 +32,31 @@ node packages/sans-filet/dist/cli.js run --manifest packages/sans-filet/dry-run/
 
 ## Manifest
 
+`manifests/pilot.json` is the pilot manifest; `dry-run/manifest.json` the dry-run one. Keys:
+
 ```jsonc
 {
   "id": "pilot",                      // [a-z0-9-]; trajectory ids are "<id>|<arm>|rep<n>"
-  "root": "/var/lib/no-net/pilot",    // workspaces, relay, logs, archives, backup (keep it outside /tmp)
+  "root": "../../../.bench/no-net-pilot",   // workspaces, relay, logs, archives, backup (keep it outside /tmp)
   "database": "sf_pilot",             // created if missing
-  "arms": [                           // model and effort of the candidate, per arm; "NET": ATDD + SOLID instruction
-    { "id": "T", "instruction": null,  "model": "claude-sonnet-5-5", "effort": "medium" },
-    { "id": "D", "instruction": "NET", "model": "claude-sonnet-5-5", "effort": "medium" }],
+  "arms": [                           // an arm is entirely defined here
+    { "id": "T", "instruction": null, "model": "claude-sonnet-5-5", "effort": "medium" },
+    { "id": "D", "instruction": "Method: develop with ATDD. Use the ... skills ...", "skills_dir": "../arms/atdd-skills",
+      "model": "claude-sonnet-5-5", "effort": "medium" },
+    { "id": "V", "instruction": "Method: before delivering, verify in a real browser ...", "enabled": true,
+      "model": "claude-sonnet-5-5", "effort": "medium" }],
   "repetitions": 3,
   "path": [{ "period": 1, "revision": 0 }, ...],  // default: the 29-step pilot path below
   "steps": 29,                        // play only a prefix of the path
-  "split": { "model": "claude-sonnet-5-5", "effort": "medium", "enabled": true, "max_tickets": 8 },
+  "request": { "include_clarifications": false },
+  "po":    { "model": "...", "effort": "...", "enabled": true, "max_questions_per_session": 5, "max_questions_per_step": 20,
+             "guard": { "max_turns": 15, "max_usd": 1, "max_minutes": 4 } },
+  "split": { "model": "...", "effort": "...", "enabled": true, "max_tickets": 8 },
   "acceptance": { "max_fix_turns": 3, "redesign_sample": 8 },
   "incidents": { "probability": 0.25 },
-  "qa": { "model": "claude-sonnet-5-5", "effort": "medium", "enabled": true, "every": 1, "guard": { "max_turns": 80, "max_usd": 5, "max_minutes": 45 } },
-  "probes": { "model": "claude-sonnet-5-5", "effort": "medium", "steps": [6, 14, 21, 29], "max_fix_turns": 10, "max_usd": 60, "next_ticket": true },
-  "guard": { "max_turns": 400, "max_usd": 40, "max_minutes": 180 },   // per candidate session
+  "qa":    { "model": "...", "effort": "...", "enabled": true, "every": 1, "guard": { "max_turns": 80, "max_usd": 4, "max_minutes": 40 } },
+  "probes": { "model": "...", "effort": "...", "steps": [6, 14, 21, 29], "max_fix_turns": 8, "max_usd": 40, "next_ticket": true },
+  "guard": { "max_turns": 300, "max_usd": 15, "max_minutes": 120 },   // per candidate session
   "session": { "pid_namespace": true, "max_retries": 2 },
   "ui": { "oracle": "auto" },         // auto: packages/ui-oracle/dist/index.js if present, else the stub; "stub"; or a module path
   "backup": { "minutes": 30, "repo": null, "remote": null, "branch": "sans-filet-data" },
@@ -56,12 +64,37 @@ node packages/sans-filet/dist/cli.js run --manifest packages/sans-filet/dry-run/
 }
 ```
 
-Models: every role (each arm, `split`, `qa`, `probes`) declares `model` and `effort`; there is no default and no
-top-level `model`. Only `claude-sonnet-5-5` and `claude-opus-5-5` are accepted (`ALLOWED_MODELS` in `src/plan.ts`);
-anything else is refused when the manifest is loaded, before any session. After each session the model reported by
-the runtime (`modelUsage`) must be exactly the requested one: otherwise the attempt is refused with the named error
-`MODEL_MISMATCH`, recorded in `sf_invalid_sessions`, and replayed. `sf_sessions.served_models` keeps the served
-model; prices follow the model of each call (token ledger).
+**Arms.** `instruction` is free text appended verbatim to every session of the arm (`null`: none; `"NET"`: the
+English ATDD + SOLID sentence of the NET study). `enabled: false` declares an arm without playing it. `skills_dir`
+installs every `<name>/SKILL.md` directory of that folder (any number; files at its root are ignored) in
+`<workspace>/.claude/skills/` before each session of the arm, and adds the `Skill` tool to the session. The manifest
+is refused when a skill links to a sibling skill (`](../<name>/SKILL.md)`) that is not in the folder, unless the arm
+sets `allow_missing_skill_refs: true`.
+
+**Models.** Every role (each arm, `split`, `po`, `qa`, `probes`) declares `model` and `effort`; there is no default
+and no top-level `model`. Only `claude-sonnet-5-5` and `claude-opus-5-5` are accepted (`ALLOWED_MODELS` in
+`src/plan.ts`); anything else is refused when the manifest is loaded, before any session. After each session the
+runtime's `modelUsage` must name the requested model and no other: otherwise the attempt is refused with the named
+error `MODEL_MISMATCH`, recorded in `sf_invalid_sessions` with, per model that appeared, its tokens by kind, its
+share of the total and whether it is on the allowlist, and the session is replayed. `sf_sessions.served_models`
+keeps the served model; prices follow the model of each call (token ledger).
+
+**Guardrails of the pilot manifest.** In the NET study the control arm cost 0.2 to 1 $ per period, all sessions of the
+period together (delivery and fixes). Here one step is split into up to 8 delivery sessions and the candidate also
+builds and drives a web interface, so a session is expected to stay well under 1 $ and a step under a few dollars.
+The caps are set an order of magnitude above that, to stop a runaway session without ever cutting a normal one:
+
+| cap | value | reasoning |
+|---|---|---|
+| candidate session (`guard`) | 15 $, 300 turns, 120 min | 15× the most expensive whole NET period, for one session |
+| QA session | 4 $, 80 turns, 40 min | exploration is bounded by design; 4× a NET period |
+| product owner answer | 1 $, 15 turns, 4 min | one short answer read from four files |
+| probe (`probes.max_usd`, whole probe) | 40 $, 8 fix turns | a full return to green of a repository, or a whole next step |
+
+Worst case if every session hit its cap is far above the budget (one step: 1 split + 8 deliveries + 3 fixes = 180 $);
+the caps are safety stops, not the expected spend. `--max-budget-usd` is enforced by the CLI with its own price
+table, not with the NET tariffs used in the report: treat it as approximate. Revisit the values after the first
+real steps (`report` gives the price per ticket).
 
 ## One step
 
@@ -72,7 +105,8 @@ period: rules leave, rules they had replaced come back, routes disappear and mus
 period, next UI revision). The candidate never sees a period number: requests are numbered `T01`, `T02`…
 
 1. **Request** (`tracker/tickets/Txx.md`): difference of clauses in force between the previous target and this one
-   (added / replaced / restored / removed, with full text and clarifications), contract difference (routes, topics),
+   (added / replaced / restored / removed, with the full text of the rules — not their clarifications, unless
+   `request.include_clarifications`), contract difference (routes, topics),
    screen redesign notice; plus the user incident reports drawn at the previous step and the QA report written
    during the previous step. Stored once in `sf_tickets`, never rewritten. For a one-period advance it has the same
    clause sections and examples as the NET ticket of that period.
@@ -82,6 +116,13 @@ period, next UI revision). The candidate never sees a period number: requests ar
    other change is undone (the workspace head goes back; the fact is recorded in `sf_backlogs.foreign_changes`). An
    unusable backlog falls back to one delivery session for the whole request.
 4. **One fresh delivery session per ticket**, in order; commit after each.
+
+   In every split, delivery and fix session (and in the probes) the agent can run `ask-po "<question>"`: a product
+   owner agent, launched by the conductor in its own directory, answers from the private specification of the
+   step's target (rules WITH their clarifications, contract, `docs/ui.md`, the request). At most
+   `max_questions_per_session` questions per session and `max_questions_per_step` per step; over the cap, on a
+   timeout or on a failure the command prints that the product owner is unavailable — it never fails the session.
+   Every question is in `sf_po_questions`; answered ones are shown to later sessions in `tracker/questions/`.
 5. **Acceptance** on the whole step: entering and restored clauses over HTTP (targeted sequences) and through the
    interface, removed routes answering 404, and for a redesign a seed-drawn sample of clauses in force through the
    interface. On failure: `acceptance-report.json` (rule, channel, finding; HTTP reproduction allowed here) and a fix
@@ -97,8 +138,10 @@ period, next UI revision). The candidate never sees a period number: requests ar
    Bounded in fix turns and price; copies are discarded; the trajectory is untouched.
 
 What the candidate's repository receives from the bench, rewritten before every session: `docs/api.yaml`,
-`docs/ui.md`, `docs/service.md`, `tracker/` (tickets as emitted with a status header, backlog, incidents, QA reports)
-and `.env`. `docs/spec.md` and NET's `docs/api.md` are never written.
+`docs/ui.md`, `docs/service.md`, `tracker/` (tickets as emitted with a status header, backlog, incidents, QA reports,
+questions to the product owner), `.env`, and for a skills arm `.claude/skills/` (excluded from git). `.claude/work/`
+(progress of a resumable skill) is excluded from git too, kept from one session to the next, saved in
+`sf_work_state` with every persisted session and restored from there before each session. `docs/spec.md` and NET's `docs/api.md` are never written.
 
 ## Default pilot path (29 steps)
 
@@ -150,6 +193,8 @@ the three rollbacks withdraws 6 to 8 rules; T11 and T18 also remove three routes
 | `sf_backlogs` | trajectory_id, step, scope | split: tickets, raw file, valid, fallback reason, files changed outside the backlog |
 | `sf_sessions` | trajectory_id, step, scope, kind, turn | one row per agent session: cost item, status (`ok` / `capped` / `timeout`), prompt, commit, usage, price and its basis, ledger status, turns, duration, tracker reads |
 | `sf_invalid_sessions` | id | refused session attempts: named error (`MODEL_MISMATCH`, `LEDGER_NOT_RECONCILED`, `SESSION_FAILED`), requested and served models, usage, price |
+| `sf_po_questions` | id | one `ask-po` question: asking session, question, answer, status (`answered` / `cap_session` / `cap_step` / `unavailable`), PO session, served model, price, duration, `discarded` (asked by an attempt that was replayed) |
+| `sf_work_state` | trajectory_id, scope | `.claude/work/` of a skills arm after the last persisted session |
 | `sf_controls` | trajectory_id, step, scope, turn | one bench control: commit, seed, build, full HTTP gate detail, removed-route checks, UI verdicts and oracle implementation, red items, report handed over |
 | `sf_measures` | trajectory_id, step, clause, channel | full measure: passed, finding |
 | `sf_incidents` | trajectory_id, step, clause | one draw per failing clause: seed, draw, probability, drawn, emitted, suppression reason, channel, rule text, symptom |
@@ -160,8 +205,8 @@ the three rollbacks withdraws 6 to 8 rules; T11 and T18 also remove three routes
 | `sf_events` | id | starts, resumes, failed attempts, QA service restarts, manifest changes |
 
 Scopes: `trajectory`, `qa`, `probe-green`, `probe-next` (sessions); `acceptance`, `measure`, `probe-green`,
-`probe-next` (controls). Session kinds: `split`, `delivery`, `fix`, `qa`. Cost items: `split`, `build`, `acceptance`,
-`qa`, `probes`. The token ledger of NET (`bench_token_ledger*`, one record per model call) lives in the same
+`probe-next` (controls); `po` (product owner sessions). Session kinds: `split`, `delivery`, `fix`, `qa`, `po`. Cost
+items: `split`, `build`, `acceptance`, `qa`, `po`, `probes`. The token ledger of NET (`bench_token_ledger*`, one record per model call) lives in the same
 database; `sf_sessions.session_id` joins to it.
 
 ## Robustness
@@ -184,20 +229,36 @@ database; `sf_sessions.session_id` joins to it.
   `<root>/backup/<manifest id>/`; `--push` commits and pushes that directory to branch `sans-filet-data` of the
   remote. `run` backs up locally every `backup.minutes` and at the end.
 
-## Decisions taken (to be arbitrated)
+## Durations observed
 
-See the delivery report; the main ones: clarifications added to requests; acceptance HTTP check = full NET gate
-filtered on the step's clauses; a split leaves nothing in git; capped sessions are kept; probe `next` uses the bare
-request; incident handling cost is derived from the `origin` field of split tickets; PID namespace and Playwright
-symlink are additions to the NET session isolation.
+Dry runs on this container, under load from other work. With the fake candidate and the stubbed UI oracle a control
+takes 40 s (P1) to 110 s (P6). With the REAL UI oracle against the reference UI in front of the reference service:
+the acceptance control of P1 (full HTTP gate + 16 UI sequences) took 794 s, of which the interface replay alone is
+134 s (measure control, same 16 sequences); the calibration of the UI oracle reports 84 s (P1) to 956 s (P6) for a
+full interface replay. A step therefore costs, in bench time alone, one HTTP gate per acceptance turn plus one full
+interface replay: plan for tens of minutes per step from P3 on.
+
+## Decisions taken
+
+Arbitrated: the HTTP acceptance check is the full NET gate filtered on the step's clauses; a split leaves nothing in
+git; capped sessions are kept; probe `next` uses the bare request; incident handling cost is derived from the
+`origin` field of split tickets; PID namespace and Playwright symlink are additions to the NET session isolation.
+The interface is replayed in one call to the UI oracle (one browser, `reset` before each sequence). The `Skill` tool
+is accepted without touching the NET token ledger: the ledger is given a view of the session in which `Skill` is
+presented as `Read` (`ledgerView` in `src/sessions.ts`); real calls are kept in `sf_sessions.skill_calls`.
 
 ## Limits
 
 - Candidate-facing scenario text comes from `packages/scenario-en` through `src/english.ts` (build that package
-  first). Clause identifiers (`P7.R2`) and some rule texts still mention scenario periods; the reproduction steps of
-  `acceptance-report.json` keep the French keys of the NET gate (`methode`, `chemin`, `corps`, `statut`).
-- The UI oracle is stubbed until `packages/ui-oracle` exports `playUiSequences` / `renderUiDoc`; UI verdicts recorded
-  with `ui_impl = 'stub'` are not measurements.
+  first). Clause identifiers (`P7.R2`) and rule texts or clarifications that cite periods themselves ("from P13
+  onwards") remain: `node dry-run/check-period-leak.mjs` lists them and fails if the bench's own wording, the
+  contract, `docs/ui.md`, `docs/service.md` or an instruction names a period.
+- To confirm on a first real session: that `claude -p` discovers `.claude/skills/` and accepts `Skill` in
+  `--tools`; that the token ledger reconciles through `ledgerView`; `--max-turns` / `--max-budget-usd` result
+  subtypes; `claude` as PID 1 of a PID namespace; whether `modelUsage` reports an auxiliary model.
+- UI verdicts recorded with `ui_impl = 'stub'` are not measurements. With the real oracle, a sequence can be
+  `incomplete` or leave its last step unverified through a screen (e.g. P1.R8): this is recorded per control
+  (`sf_controls.ui -> sequences`) and does not make the clause fail.
 - Agents are isolated by working directory, instruction and PID namespace, not by a filesystem sandbox: a session
   that goes looking can read the bench repository (same as NET).
 - Latency and concurrency clauses are not exercised (same as NET).

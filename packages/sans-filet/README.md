@@ -30,6 +30,11 @@ source packages/sans-filet/dry-run/env.sh
 node packages/sans-filet/dist/cli.js run --manifest packages/sans-filet/dry-run/manifest.json
 ```
 
+Other dry-run pieces: `dry-run/manifest-real-ui.json` + `dry-run/plan-real-ui.json` (REAL UI oracle against a fake
+candidate that serves `acceptance/reference-ui` in front of the reference service), `dry-run/check-period-leak.mjs`
+(no scenario period number in what the agents read), `dry-run/cleanup.mjs <manifest-id>=<database>` (drops the
+database and the trajectory services of a dry run, and nothing else).
+
 ## Manifest
 
 `manifests/pilot.json` is the pilot manifest; `dry-run/manifest.json` the dry-run one. Keys:

@@ -726,3 +726,16 @@ Pré-enregistré le 27/11/2026, avant toute session Haiku.
   0,38 $, porte rouge, 0 correction) ; 4 périodes notées, 1,90 $ jusqu'à
   l'arrêt, contre 1,05 $ pour T en moyenne sur P1-P5. La conduite enchaîne
   sur HK-T rep4.
+- 27/11/2026, 08:11 UTC : **écart au plan, décidé par le mandant** (« on
+  arrête Haiku maintenant, c'est concluant non ? »). La conduite est
+  arrêtée pendant HK-T rep4, à P8 (7 périodes notées, 2,85 $ jusque-là,
+  contre 1,61 $ pour T en moyenne sur P1-P7) ; HK-H rep4, HK-T rep5 et
+  HK-H rep5 ne sont pas jouées. HK-T rep4 n'est ni achevée ni arrêtée par
+  le garde-fou : elle est censurée et sort du taux d'achèvement.
+  Bilan (`bench net-analysis`) : taux d'achèvement 0/3 pour HK-T et 0/3
+  pour HK-H. Les 6 arrêts tiennent tous au plafond `cost`, porte rouge
+  après la livraison et 0 correction ; HK-H s'arrête chaque fois à P5,
+  HK-T à P14, P10 et P5. Faute de paire complète, E₆, E₇ et E₈ ne sont pas
+  calculables, et C2 reste sans réponse. Prix jusqu'à l'arrêt rapporté au
+  prix moyen de T sur les mêmes périodes : HK-T de 1,2 à 2,0 fois,
+  HK-H de 1,8 à 2,3 fois.

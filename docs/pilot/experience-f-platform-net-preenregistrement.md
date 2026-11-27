@@ -666,3 +666,23 @@ Pré-enregistré le 27/11/2026, avant toute session Haiku.
   - Haiku 5.5 n'a jamais été appelé par ce banc : la première session est
     surveillée ; un refus du modèle par la CLI arrête la conduite (incident
     consigné ici), jamais un remplacement silencieux.
+- 27/11/2026, lancement des bras HK : répertoire d'exécution passé de
+  bb68db18 à 430f2785 (code de T96) ; prix de T, M, H, O et A identiques
+  au centime avant et après pour les 24 trajectoires terminées. Premier
+  lancement refusé par la conduite à 00:17 UTC (un bras du manifeste dont
+  la configuration n'était pas jouée) : les bras T et H retirés du
+  manifeste, relance à 00:18:33 UTC, aucune session avant le refus. Bras
+  `HK-T` et `HK-H` sur `claude-haiku-5-5`, effort `high`, garde-fou chargé
+  (empreinte des plafonds vérifiée).
+- 27/11/2026, 00:22:30 UTC, incident : la première session de HK-T rep1 P1
+  s'est terminée en code de sortie non nul après 4 min, sans ligne au grand
+  livre ; la conduite s'est arrêtée. Ce mode d'échec n'est pas propre à
+  Haiku (H rep1 P22 et H rep2 P20 l'ont connu sous Sonnet) ; un appel
+  minimal de contrôle, hors expérience (Haiku 5.5, effort `high`, CLI
+  épinglée, 3 tours, 0,002 $), réussit. La sortie d'erreur de la session
+  n'étant pas conservée par le banc, la cause n'est pas connue. Reprise par
+  `recover-exp.sh` à 00:25 UTC (treizième reprise) : P1 est rejouée dans
+  le même espace, qui garde les fichiers non commités de la tentative
+  échouée (comme pour les deux reprises Sonnet citées) ; les jetons de la
+  tentative échouée manquent au grand livre, si bien que le prix de HK-T
+  rep1 en est sous-estimé (de l'ordre de quelques centimes).

@@ -706,3 +706,8 @@ Pré-enregistré le 27/11/2026, avant toute session Haiku.
   reprise) ; P7 est rejouée dans l'espace laissé par la session
   interrompue, dont les jetons manquent au grand livre (prix de HK-T rep2
   légèrement sous-estimé).
+- 27/11/2026, vers 05:15 UTC : HK-T rep2 arrêtée par le garde-fou à P10,
+  plafond `cost` (coût de P10 après la livraison : 0,63 $ pour un plafond
+  de 0,43 $, porte rouge, 0 correction) ; 9 périodes notées, 2 corrections,
+  5,09 $ jusqu'à l'arrêt, contre 2,57 $ pour T en moyenne sur P1-P10. La
+  conduite enchaîne sur HK-H rep2.

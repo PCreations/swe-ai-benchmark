@@ -711,3 +711,8 @@ Pré-enregistré le 27/11/2026, avant toute session Haiku.
   de 0,43 $, porte rouge, 0 correction) ; 9 périodes notées, 2 corrections,
   5,09 $ jusqu'à l'arrêt, contre 2,57 $ pour T en moyenne sur P1-P10. La
   conduite enchaîne sur HK-H rep2.
+- 27/11/2026, vers 05:55 UTC : HK-H rep2 arrêtée par le garde-fou à P5,
+  plafond `cost` (coût de P5 après la livraison : 0,58 $ pour un plafond de
+  0,38 $, porte rouge, 0 correction) ; 4 périodes notées, 2,47 $ jusqu'à
+  l'arrêt, contre 1,05 $ pour T en moyenne sur P1-P5. La conduite enchaîne
+  sur HK-T rep3.

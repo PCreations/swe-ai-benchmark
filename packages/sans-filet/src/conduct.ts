@@ -197,15 +197,8 @@ function readBacklog(db: string, b: Bench): Backlog | null {
 /** Prepares the workspace before a session: persisted head, documents of the step, tracker, `.env`. */
 function prepare(ctx: Ctx, b: Bench, plan: StepPlan, report: string | null, kind: string, turn: number): void {
   resetToHead(ctx.db, b)
-  let extra: { key: string; text: string; backlog: string | null } | null = null
-  if (b.scope === 'probe-next') {
-    const bl = readBacklog(ctx.db, b)
-    extra = { key: plan.key, text: emitRequest(ctx, b, plan), backlog: bl === null || !bl.valid ? null : `${JSON.stringify({ tickets: bl.tickets }, null, 2)}\n` }
-  }
-  const upto = b.scope === 'trajectory' ? plan.index : b.persistStep
-  materialize(b.workspaceDir, stepDocs(plan, ctx.oracle), trackerFiles(trackerState(ctx.db, b, upto, extra)))
-  if (report !== null) writeFileEnsured(path.join(b.workspaceDir, ACCEPTANCE_REPORT), report)
-  prepareCandidateServiceSession({ workspaceDir: b.workspaceDir, service: b.service })
+  // First: questions asked by an earlier, non-persisted attempt of this session are discarded, so that the tracker
+  // written below does not show the replayed session its own earlier answers.
   const docs = stepDocs(plan, ctx.oracle)
   ctx.po.register(b.claudeConfigDir, {
     trajectoryId: b.trajectoryId,
@@ -221,6 +214,15 @@ function prepare(ctx: Ctx, b: Bench, plan: StepPlan, report: string | null, kind
     ledgerCampaign: `${b.ledgerCampaign}|po`,
     env: ctx.env,
   })
+  let extra: { key: string; text: string; backlog: string | null } | null = null
+  if (b.scope === 'probe-next') {
+    const bl = readBacklog(ctx.db, b)
+    extra = { key: plan.key, text: emitRequest(ctx, b, plan), backlog: bl === null || !bl.valid ? null : `${JSON.stringify({ tickets: bl.tickets }, null, 2)}\n` }
+  }
+  const upto = b.scope === 'trajectory' ? plan.index : b.persistStep
+  materialize(b.workspaceDir, docs, trackerFiles(trackerState(ctx.db, b, upto, extra)))
+  if (report !== null) writeFileEnsured(path.join(b.workspaceDir, ACCEPTANCE_REPORT), report)
+  prepareCandidateServiceSession({ workspaceDir: b.workspaceDir, service: b.service })
   const target = path.join(b.claudeConfigDir, 'sf-target.json')
   fs.mkdirSync(b.claudeConfigDir, { recursive: true })
   if (ctx.m.dry_run_expose_target) fs.writeFileSync(target, JSON.stringify({ period: plan.target.period, revision: plan.target.revision, step: plan.index, arm: b.arm, scope: b.scope }))

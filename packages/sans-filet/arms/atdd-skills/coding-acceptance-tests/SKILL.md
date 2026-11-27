@@ -34,6 +34,11 @@ first if any design choice below is unclear. This skill never restates that reas
   and queries) callable in-process, whose outbound ports (repositories, gateways, clock) have
   **hand-written in-memory adapters**. Failures come back as values or as typed errors carrying a
   stable tag or code. No mocking framework.
+- **In-memory adapter** — a simple home-made stub of one outbound port, not an elaborate fake: a
+  few lines that hold the data the tests hand it and give it back, with no query engine, no
+  transaction or constraint emulation, nothing that re-implements the real store or gateway. Add
+  to it only what a scenario needs. It is written **once** per port, beside the module, and
+  **shared** by every test and driver that needs that port — never rewritten inside a test.
 - **Shared specification package** — the package holding the test cases, the DSLs and the support
   kit. It imports no app, no transport and no test runner.
 - **Consumer** — a project that runs the shared scenarios against one or more channels: a backend
@@ -48,8 +53,8 @@ Every scenario is driven test-first:
   because the behaviour is missing, not because of a malformed fixture, a typo or a harness error.
 - **GREEN minimally** — write the least code that makes it pass, then refactor with the suite
   green.
-- **No mocking framework, no implicit time** — fakes are hand-written in-memory adapters, and time
-  comes from an injected clock.
+- **No mocking framework, no implicit time** — test doubles are the module's simple, shared,
+  home-made stubs (see In-memory adapter above), and time comes from an injected clock.
 
 ## How this workflow runs
 
@@ -161,10 +166,10 @@ state after every passing gate (see [How this workflow runs](#how-this-workflow-
   **Evaluate:** the driver implements the full `XDriver` contract; it holds no default and
   aliases nothing; no transport detail leaks above it; the step-1 test reaches **GREEN** through
   this driver, after having been RED for the right reason. **If the target backend module has no
-  in-process substrate** (the gap noted at step 0), this gate cannot pass: do **not** fabricate
-  ad-hoc adapters or reach for a mocking framework to force GREEN. Scaffold or migrate the module
-  first — use cases callable in-process, and a hand-written in-memory adapter for each outbound
-  port — keeping its existing behaviour, then implement the driver and re-run this gate. Do not
+  in-process substrate** (the gap noted at step 0), this gate cannot pass: do **not** reach for a
+  mocking framework or write a stub inside a test to force GREEN. Scaffold or migrate the module
+  first — use cases callable in-process, and one simple home-made stub for each outbound port,
+  shared by all tests — keeping its existing behaviour, then implement the driver and re-run this gate. Do not
   stop on the gap: closing it is part of this step.
 
 - **4 — Wire the runner binding.** In the consumer (a backend module's tests for its in-process,

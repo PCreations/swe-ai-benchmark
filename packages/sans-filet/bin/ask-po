@@ -2,42 +2,43 @@
 // `ask-po "<question>"` — asks the product owner a question about the request in progress and prints the answer.
 // Synchronous. It never fails the caller: when the product owner cannot be reached it says so and exits 0.
 // The conductor writes where to ask in $CLAUDE_CONFIG_DIR/sf-po.json before each session.
-const fs = require('node:fs')
-const http = require('node:http')
-const path = require('node:path')
+// No top-level `import` or `require`: the file must run whether Node loads it as ESM or as CommonJS (that depends
+// on the nearest package.json, which this script does not control).
 const UNAVAILABLE = 'The product owner is not available right now. Proceed with your best reading of the request.'
 const question = process.argv.slice(2).join(' ').trim()
 function done(text) {
   process.stdout.write(`${text}\n`)
   process.exit(0)
 }
-if (question === '') done('usage: ask-po "<your question about the request>"')
-let cfg = null
-try {
-  cfg = JSON.parse(fs.readFileSync(path.join(process.env.CLAUDE_CONFIG_DIR || '/nonexistent', 'sf-po.json'), 'utf8'))
-} catch {
-  done(UNAVAILABLE)
+async function main() {
+  if (question === '') done('usage: ask-po "<your question about the request>"')
+  const fs = await import('node:fs')
+  const http = await import('node:http')
+  const path = await import('node:path')
+  const cfg = JSON.parse(fs.readFileSync(path.join(process.env.CLAUDE_CONFIG_DIR || '/nonexistent', 'sf-po.json'), 'utf8'))
+  const body = JSON.stringify({ token: cfg.token, question })
+  const req = http.request(
+    { host: '127.0.0.1', port: cfg.port, path: '/ask', method: 'POST', timeout: cfg.timeout_ms, headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } },
+    (res) => {
+      let out = ''
+      res.setEncoding('utf8')
+      res.on('data', (c) => (out += c))
+      res.on('end', () => {
+        try {
+          const v = JSON.parse(out)
+          done(typeof v.answer === 'string' && v.answer !== '' ? v.answer : UNAVAILABLE)
+        } catch {
+          done(UNAVAILABLE)
+        }
+      })
+    },
+  )
+  req.on('timeout', () => {
+    req.destroy()
+    done(UNAVAILABLE)
+  })
+  req.on('error', () => done(UNAVAILABLE))
+  req.end(body)
 }
-const body = JSON.stringify({ token: cfg.token, question })
-const req = http.request(
-  { host: '127.0.0.1', port: cfg.port, path: '/ask', method: 'POST', timeout: cfg.timeout_ms, headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } },
-  (res) => {
-    let out = ''
-    res.setEncoding('utf8')
-    res.on('data', (c) => (out += c))
-    res.on('end', () => {
-      try {
-        const v = JSON.parse(out)
-        done(typeof v.answer === 'string' && v.answer !== '' ? v.answer : UNAVAILABLE)
-      } catch {
-        done(UNAVAILABLE)
-      }
-    })
-  },
-)
-req.on('timeout', () => {
-  req.destroy()
-  done(UNAVAILABLE)
-})
-req.on('error', () => done(UNAVAILABLE))
-req.end(body)
+process.on('uncaughtException', () => done(UNAVAILABLE))
+main().catch(() => done(UNAVAILABLE))

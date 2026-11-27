@@ -392,7 +392,8 @@ export async function runSession(db: string, spec: SessionSpec): Promise<Session
     const perModel = servedModelDetail(mu0.usage)
     const requestedShare = perModel.find((x) => x.model === spec.model)?.share ?? 0
     let error: string | null = null
-    if (result !== null && (served.length !== 1 || served[0] !== spec.model)) {
+    // (No model at all in a session that failed anyway is a plain failure, not a mismatch.)
+    if (result !== null && (served.length !== 1 || served[0] !== spec.model) && (served.length > 0 || session.ok)) {
       error = MODEL_MISMATCH
       const others = perModel.filter((x) => x.model !== spec.model)
       lastReason =

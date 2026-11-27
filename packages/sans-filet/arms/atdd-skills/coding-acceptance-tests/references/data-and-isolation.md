@@ -79,7 +79,9 @@ this.smsSender.sent.some((candidate) => candidate.phoneNumber === phoneNumber)
 ```
 
 A stub is a simple programmable translator keyed on those identifiers, never a simulation of the
-external system.
+external system. The same holds for a module's in-memory adapters: simple home-made stubs, not
+elaborate fakes, written once per outbound port and shared by every test — never rewritten in
+each test.
 
 ## Asynchrony — poll the concluding event, fail in the scenario's words
 

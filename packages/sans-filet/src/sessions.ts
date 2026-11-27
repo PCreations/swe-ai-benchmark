@@ -25,7 +25,7 @@ import {
   type ClaudeCliPeriodResult,
 } from './bricks.js'
 import { event, setHeadSql } from './db.js'
-import type { Guard } from './plan.js'
+import { ALLOWED_MODELS, type Guard } from './plan.js'
 import { childrenWithCwd, git, isObj, jlit, killTree, lit, log, num, psql, rmrf, rows, type Json } from './util.js'
 
 /** ok: ended normally; capped: stopped by the turn or price guardrail; timeout: killed by the duration watchdog. */
@@ -111,6 +111,28 @@ function priceFromModelUsage(result: Json | null): { price: number | null; usage
     if (price !== null) price += (n('inputTokens') * t.input + n('outputTokens') * t.output + n('cacheCreationInputTokens') * t.cache_write_1h + n('cacheReadInputTokens') * t.cache_read) / 1e6
   }
   return { price, usage: mu }
+}
+
+export interface ServedModel {
+  readonly model: string
+  readonly input_tokens: number
+  readonly output_tokens: number
+  readonly cache_read_tokens: number
+  readonly cache_creation_tokens: number
+  readonly total_tokens: number
+  readonly share: number
+  readonly allowlisted: boolean
+}
+
+/** Tokens per served model, from the runtime's `modelUsage`. */
+export function servedModelDetail(modelUsage: Json): ServedModel[] {
+  const rows = Object.entries(modelUsage).map(([model, u]) => {
+    const n = (k: string): number => (isObj(u) && typeof u[k] === 'number' ? (u[k] as number) : 0)
+    const r = { model, input_tokens: n('inputTokens'), output_tokens: n('outputTokens'), cache_read_tokens: n('cacheReadInputTokens'), cache_creation_tokens: n('cacheCreationInputTokens') }
+    return { ...r, total_tokens: r.input_tokens + r.output_tokens + r.cache_read_tokens + r.cache_creation_tokens }
+  })
+  const all = rows.reduce((a, r) => a + r.total_tokens, 0)
+  return rows.map((r) => ({ ...r, share: all > 0 ? r.total_tokens / all : 0, allowlisted: ALLOWED_MODELS.includes(r.model) })).sort((a, b) => b.total_tokens - a.total_tokens)
 }
 
 /** Reads of the tracker during a session: tool calls whose target is under `tracker/`, per tool, and distinct files. */
@@ -221,10 +243,17 @@ export async function runSession(db: string, spec: SessionSpec): Promise<Session
     // appear. A model fallback never passes silently: the attempt is invalid (MODEL_MISMATCH) and is not used.
     const mu0 = priceFromModelUsage(result)
     const served = Object.keys(mu0.usage).sort()
+    // Per model: tokens by kind, share of all tokens, and whether the model is on the allowlist — recorded with a
+    // refused attempt so the rule can be judged quickly after the first real session.
+    const perModel = servedModelDetail(mu0.usage)
+    const requestedShare = perModel.find((x) => x.model === spec.model)?.share ?? 0
     let error: string | null = null
     if (result !== null && (served.length !== 1 || served[0] !== spec.model)) {
       error = MODEL_MISMATCH
-      lastReason = `${MODEL_MISMATCH}: requested ${spec.model}, runtime reports ${served.length === 0 ? 'no model' : served.join(', ')}`
+      const others = perModel.filter((x) => x.model !== spec.model)
+      lastReason =
+        `${MODEL_MISMATCH}: requested ${spec.model} carries ${(requestedShare * 100).toFixed(2)}% of the tokens; ` +
+        (others.length === 0 ? 'the runtime reports no model' : `other models: ${others.map((x) => `${x.model} (${String(x.total_tokens)} tokens, ${(x.share * 100).toFixed(2)}%, ${x.allowlisted ? 'on' : 'NOT on'} the allowlist)`).join(', ')}`)
     } else if (status === null) {
       error = session.ok ? 'LEDGER_NOT_RECONCILED' : 'SESSION_FAILED'
       lastReason = session.ok ? `token ledger not reconciled (${String(ledgerStatus)})` : session.reason
@@ -234,7 +263,7 @@ export async function runSession(db: string, spec: SessionSpec): Promise<Session
         db,
         `INSERT INTO sf_invalid_sessions(trajectory_id, step, scope, kind, turn, attempt, error, detail, requested_model, served_models, session_id, usage, price_usd)
          VALUES (${lit(spec.trajectoryId)}, ${String(spec.step)}, ${lit(spec.scope)}, ${lit(spec.kind)}, ${String(spec.turn)}, ${String(attempt)}, ${lit(error)}, ${lit(lastReason)}, ${lit(spec.model)},
-           ${jlit(served)}, ${lit(result !== null && typeof result['session_id'] === 'string' ? result['session_id'] : null)}, ${jlit(mu0.usage)}, ${num(mu0.price)});`,
+           ${jlit(perModel)}, ${lit(result !== null && typeof result['session_id'] === 'string' ? result['session_id'] : null)}, ${jlit(mu0.usage)}, ${num(mu0.price)});`,
       )
       event(db, spec.trajectoryId, 'session_failed', { step: spec.step, scope: spec.scope, kind: spec.kind, turn: spec.turn, attempt, error, reason: lastReason })
       log(`${label}: failed (${lastReason}), attempt ${String(attempt)}`)

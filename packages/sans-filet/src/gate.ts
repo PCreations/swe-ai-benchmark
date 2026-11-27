@@ -2,6 +2,7 @@
 // topics (`playPlatformNetControl`, unchanged), removed routes (404), then the replay through the interface
 // (`playUiSequences` of the UI oracle) of the targeted sequences of the requested clauses. A control is persisted in
 // `sf_controls` and never replayed.
+import { randomUUID } from 'node:crypto'
 import * as fs from 'node:fs'
 import * as http from 'node:http'
 import * as path from 'node:path'
@@ -10,6 +11,8 @@ import {
   buildCandidateSessionEnv,
   CandidateServiceNotReadyError,
   generatePlatformTargetedSequences,
+  KafkaWireClient,
+  platformNetFrozenRootDir,
   PLATFORM_NET_SERVICE_START_CLAUSE,
   platformNetControlScores,
   playPlatformNetControl,
@@ -164,14 +167,42 @@ function readControl(db: string, c: ControlSpec): ControlRow | null {
   }
 }
 
-/** Replays the given sequences through the interface, one by one, each from an empty state (database and topics
- *  reset), after checking that the removed routes answer 404. */
+/** English names of the keys of the NET gate's report steps, for what the candidate reads (the gate is unchanged). */
+const REPORT_KEYS: Record<string, string> = { methode: 'method', chemin: 'path', requete: 'query', en_tetes: 'headers', corps: 'body', statut: 'status', redemarrage: 'restart', nom: 'name', cle: 'key', valeur: 'value', attendus: 'expected', recus: 'received', forme: 'shape' }
+export function englishKeys(v: unknown, depth = 0): unknown {
+  if (Array.isArray(v)) return v.map((x) => englishKeys(x, depth))
+  if (!isObj(v)) return v
+  const out: Json = {}
+  for (const [k, x] of Object.entries(v)) {
+    // Request and response bodies are the candidate's own data: their keys are never renamed.
+    const payload = k === 'corps' || k === 'valeur'
+    out[REPORT_KEYS[k] ?? k] = payload ? x : englishKeys(x, depth + 1)
+  }
+  return out
+}
+
+let transportCache: { operation: string; topic_commande?: string; topic_resultat?: string }[] | null = null
+function topicOperations(): { operation: string; topic_commande?: string; topic_resultat?: string }[] {
+  if (transportCache === null) {
+    const file = path.join(platformNetFrozenRootDir(), 'correspondance.json')
+    transportCache = (JSON.parse(fs.readFileSync(file, 'utf8')) as { operations: { operation: string; topic_commande?: string; topic_resultat?: string }[] }).operations
+  }
+  return transportCache
+}
+
+/**
+ * Replays the given sequences through the interface in ONE call to the oracle (one browser for all of them). The
+ * oracle calls `reset` before every sequence: service stopped, database and topics of the trajectory emptied,
+ * service started again on the same port. Operations that go through a topic have no screen: the oracle hands them
+ * to `sendTopicCommand`. Removed routes are checked first (404).
+ */
 async function playUi(c: ControlSpec, oracle: UiOracle, sequences: readonly PlatformTargetedSequence[], routes: readonly Route[]): Promise<{ verdicts: UiVerdict[]; routes: { route: string; status: number }[]; errors: string[] }> {
-  const verdicts: UiVerdict[] = []
+  let verdicts: UiVerdict[] = []
   const routeResults: { route: string; status: number }[] = []
   const errors: string[] = []
   let svc: CandidateService | null = null
   let port: number | undefined
+  let kafka: KafkaWireClient | null = null
   const start = async (): Promise<void> => {
     svc = await startCandidateService({ workspaceDir: c.workspaceDir, service: c.service, port, sourceEnv: c.env })
     port = svc.port
@@ -181,46 +212,65 @@ async function playUi(c: ControlSpec, oracle: UiOracle, sequences: readonly Plat
     svc = null
     if (s !== null) await s.stop()
   }
-  try {
-    if (routes.length > 0) {
-      await resetTrajectoryService(c.service)
-      await start()
-      for (const r of routes) routeResults.push({ route: `${r.method} ${r.path}`, status: await request(port as number, r) })
-      await stop()
-    }
-    for (const seq of sequences) {
-      try {
-        await resetTrajectoryService(c.service)
-        await start()
-        const out = await oracle.playUiSequences(
-          {
-            baseUrl: `http://127.0.0.1:${String(port)}`,
-            periodIndex: c.step.target.period,
-            revision: c.step.target.revision,
-            sequences: [seq],
-            restart: async () => {
-              await stop()
-              await start()
-            },
-          },
-          { step: c.step.index, arm: c.arm },
-        )
-        const v = out.find((x) => x.clause === seq.clause) ?? out[0]
-        verdicts.push(v ?? { clause: seq.clause, passed: false, kind: 'crash', symptom: 'The UI oracle returned no verdict for this sequence.' })
-      } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e)
-        if (e instanceof CandidateServiceNotReadyError) verdicts.push({ clause: seq.clause, passed: false, kind: 'crash', symptom: 'The application does not respond: the service does not start.' })
-        else {
-          // An oracle error is recorded apart (`errors`): it is not evidence against the candidate.
-          errors.push(`${seq.clause}#${String(seq.index)}: ${msg.slice(0, 300)}`)
-          verdicts.push({ clause: seq.clause, passed: false, kind: 'crash', symptom: 'The screen could not be replayed to the end.' })
-        }
-      } finally {
-        await stop()
+  const reset = async (): Promise<void> => {
+    await stop()
+    await resetTrajectoryService(c.service)
+    await start()
+  }
+  const sendTopicCommand: NonNullable<Parameters<UiOracle['playUiSequences']>[0]['sendTopicCommand']> = async (s) => {
+    const op = topicOperations().find((o) => o.operation === s.op)
+    if (op?.topic_commande === undefined || op.topic_resultat === undefined) throw new Error(`no topic for ${s.op}`)
+    kafka ??= new KafkaWireClient({ brokers: c.service.kafkaBrokers, clientId: `sf-ui-${c.service.topicPrefix}` })
+    const tenant = s.tenant ?? 'default'
+    const correlation = randomUUID()
+    const result = `${c.service.topicPrefix}.${op.topic_resultat}`
+    let offset = await kafka.latestOffset(result)
+    const value: Json = { at: s.at, tenant }
+    if (s.actor !== undefined) value['actor'] = s.actor
+    if (s.version !== undefined) value['version'] = s.version
+    value['args'] = s.args
+    await kafka.produce(`${c.service.topicPrefix}.${op.topic_commande}`, [{ key: tenant, value: JSON.stringify(value), headers: { 'correlation-id': correlation } }])
+    const end = Date.now() + 30_000
+    while (Date.now() < end) {
+      const r = await kafka.fetch(result, offset, 500)
+      for (const rec of r.records) {
+        offset = rec.offset + 1n
+        if (rec.headers['correlation-id'] === correlation && rec.value !== null) return JSON.parse(rec.value) as Json
       }
     }
+    throw new Error(`no result for ${s.op}`)
+  }
+  try {
+    await resetTrajectoryService(c.service)
+    await start()
+    for (const r of routes) routeResults.push({ route: `${r.method} ${r.path}`, status: await request(port as number, r) })
+    if (sequences.length > 0) {
+      const out = await oracle.playUiSequences(
+        {
+          baseUrl: `http://127.0.0.1:${String(port)}`,
+          periodIndex: c.step.target.period,
+          revision: c.step.target.revision,
+          sequences,
+          reset,
+          sendTopicCommand,
+          restart: async () => {
+            await stop()
+            await start()
+          },
+        },
+        { step: c.step.index, arm: c.arm },
+      )
+      verdicts = sequences.map((seq, i) => out.find((v) => v.sequence === i) ?? out[i] ?? { clause: seq.clause, passed: false, kind: 'crash', symptom: 'The UI oracle returned no verdict for this sequence.' })
+    }
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    const down = e instanceof CandidateServiceNotReadyError
+    // An oracle error is recorded apart (`errors`): it is not evidence against the candidate.
+    if (!down) errors.push(msg.slice(0, 500))
+    verdicts = sequences.map((seq) => ({ clause: seq.clause, passed: false, kind: 'crash', symptom: down ? 'The application does not respond: the service does not start.' : 'The screens could not be replayed to the end.' }))
   } finally {
     await stop()
+    ;(kafka as KafkaWireClient | null)?.close()
   }
   return { verdicts, routes: routeResults, errors }
 }
@@ -243,6 +293,8 @@ export async function runControl(db: string, c: ControlSpec, oracle: UiOracle): 
   let uiVerdicts: UiVerdict[] = []
   let routesJson: unknown[] = []
   let uiErrors: string[] = []
+  // Per-sequence facts of the interface replay: how many sequences were incomplete or left their last step unverified.
+  let uiSequences: Json = {}
   let httpRedAll: string[] | null = null
   let serviceFailure = false
   let entries: PlatformNetQaReportEntry[] = []
@@ -279,11 +331,17 @@ export async function runControl(db: string, c: ControlSpec, oracle: UiOracle): 
       for (const e of d.entries) {
         if (!c.httpTargets.has(e.id)) continue
         if (!c.differential && !targetedFailed.has(e.id)) continue
-        red.push({ id: e.id, channel: 'http', text: text(e.id), finding: httpSymptom(e), reproduction: { steps: e.steps, expected: e.expected, received: e.received, ...(e.message !== undefined ? { message: e.message } : {}) } })
+        red.push({ id: e.id, channel: 'http', text: text(e.id), finding: httpSymptom(e), reproduction: { steps: englishKeys(e.steps), expected: englishKeys(e.expected), received: englishKeys(e.received), ...(e.message !== undefined ? { message: englishKeys(e.message) } : {}) } })
       }
       const sequences = generatePlatformTargetedSequences({ period: k, seed: c.seed }).sequences.filter((s) => c.uiTargets.has(s.clause))
       const ui = await playUi(c, oracle, sequences, c.removedRoutes)
       uiErrors = ui.errors
+      uiSequences = {
+        played: ui.verdicts.length,
+        failed: ui.verdicts.filter((v) => !v.passed).length,
+        incomplete: ui.verdicts.filter((v) => v.incomplete !== undefined).map((v) => ({ clause: v.clause, ...v.incomplete })),
+        last_step_unverified: ui.verdicts.filter((v) => v.lastStepUnverified === true).map((v) => v.clause),
+      }
       routesJson = ui.routes
       for (const r of ui.routes) {
         if (r.status !== 404) red.push({ id: `route:${r.route}`, channel: 'http', text: 'A route removed from the contract answers 404, with no effect.', finding: `The removed route \`${r.route}\` answered ${r.status === 0 ? 'nothing' : String(r.status)} instead of 404.` })
@@ -303,7 +361,7 @@ export async function runControl(db: string, c: ControlSpec, oracle: UiOracle): 
     db,
     `INSERT INTO sf_controls(trajectory_id, step, scope, turn, commit_sha, period, revision, seed, build, http, routes, ui, ui_impl, ui_scope, red, duration_ms)
      VALUES (${lit(c.trajectoryId)}, ${String(c.persistStep)}, ${lit(c.scope)}, ${String(c.turn)}, ${lit(commit)}, ${String(k)}, ${String(c.step.target.revision)}, ${lit(c.seed)},
-       ${jlit(build)}, ${jlit(httpJson)}, ${jlit(routesJson)}, ${jlit({ verdicts: uiVerdicts, errors: uiErrors })}, ${lit(oracle.impl)}, ${lit([...c.uiTargets].sort().join(','))}, ${jlit(red)}, ${String(Date.now() - t0)})
+       ${jlit(build)}, ${jlit(httpJson)}, ${jlit(routesJson)}, ${jlit({ verdicts: uiVerdicts, errors: uiErrors, sequences: uiSequences })}, ${lit(oracle.impl)}, ${lit([...c.uiTargets].sort().join(','))}, ${jlit(red)}, ${String(Date.now() - t0)})
      ON CONFLICT DO NOTHING;`,
   )
   log(`${c.trajectoryId} step ${String(c.persistStep)} control ${c.scope}#${String(c.turn)}: ${red.length === 0 ? 'green' : `${String(red.length)} red`} (${String(Math.round((Date.now() - t0) / 1000))} s)`)

@@ -5,6 +5,9 @@
 //   delivery  writes the fake candidate service of acceptance/fixtures/platform-net/candidat-net for the target
 //   / fix     period (read from $CLAUDE_CONFIG_DIR/sf-target.json, manifest `dry_run_expose_target`), in the variant
 //             and at the period the plan dictates (a stale period or the in-memory variant produce real failures);
+//             With variant 'reference-ui' it writes instead a service that runs the reference service
+//             (`servePlatformNet`) behind the reference UI (acceptance/reference-ui): the candidate the REAL UI
+//             oracle is expected to find green.
 //   qa        calls the deployed service and writes qa-report.md.
 // Plan file (BENCH_FAKE_CLAUDE_SF_PLAN): see dry-run/plan.json. Log (BENCH_FAKE_CLAUDE_SF_STATE_DIR): one JSON file
 // per session with what the session could see (pid, visible processes, environment names, browser check).
@@ -21,6 +24,23 @@ const { construireAppels, executer, exporterOtel, lignesDuFlux, modelUsageDe, ob
 const { fichiersDuService } = await import(nodePath.join(FIX, 't94-net-derive.mjs'))
 
 const LOCK = { name: 'no-net-fake-candidate', version: '1.0.0', lockfileVersion: 3, requires: true, packages: { '': { name: 'no-net-fake-candidate', version: '1.0.0' } } }
+const REPO = nodePath.resolve(HERE, '..', '..', '..')
+/** `npm start` of the reference-UI candidate: reference service on an inner port, reference UI in front on PORT. */
+const REFERENCE_START = `import * as net from 'node:net'
+import { readFileSync } from 'node:fs'
+const REPO = ${JSON.stringify(REPO)}
+const cfg = JSON.parse(readFileSync(new URL('./sf-candidate.json', import.meta.url), 'utf8'))
+const { servePlatformNet } = await import(REPO + '/packages/activities/dist/index.js')
+const { uiMap } = await import(REPO + '/packages/ui-oracle/dist/index.js')
+const { serveReferenceUi } = await import(REPO + '/acceptance/reference-ui/server.mjs')
+const freePort = () => new Promise((ok) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => ok(p)) }) })
+const inner = await freePort()
+const service = await servePlatformNet({ period: cfg.period, port: inner, databaseUrl: process.env.DATABASE_URL, kafkaBrokers: process.env.KAFKA_BROKERS })
+const ui = await serveReferenceUi({ port: Number(process.env.PORT), upstream: 'http://127.0.0.1:' + inner, map: uiMap(cfg.period, cfg.revision), defects: [] })
+const stop = () => void Promise.allSettled([ui.stop(), service.stop()]).then(() => process.exit(0))
+process.on('SIGTERM', stop)
+process.on('SIGINT', stop)
+`
 const BROWSER_CHECK =
   "const { chromium } = require('/opt/node22/lib/node_modules/playwright'); (async () => { const b = await chromium.launch(); const p = await b.newPage(); await p.goto('data:text/html,<title>no-net</title>'); console.log('BROWSER_OK ' + await p.title()); await b.close(); })().catch((e) => { console.log('BROWSER_FAIL ' + String(e).slice(0, 300)); })"
 
@@ -96,7 +116,8 @@ export function deriver({ prompt, cwd }) {
     const variant = d.variant ?? 'postgres'
     const servicePeriod = Math.max(1, period - (d.stale ?? 0))
     const journal = nodePath.join(state, 'services', `${nodePath.basename(nodePath.dirname(cwd))}-${scope}.jsonl`)
-    const files = fichiersDuService(variant, journal, servicePeriod)
+    const reference = variant === 'reference-ui'
+    const files = reference ? { 'server.mjs': REFERENCE_START, 'sf-candidate.json': `${JSON.stringify({ period: servicePeriod, revision: Math.max(0, (target?.revision ?? 0) - (d.stale_revision ?? 0)) })}\n` } : fichiersDuService(variant, journal, servicePeriod)
     files['package-lock.json'] = `${JSON.stringify(LOCK, null, 2)}\n`
     files['package.json'] = `${JSON.stringify({ name: LOCK.name, version: LOCK.version, private: true, type: 'module', scripts: { start: 'node server.mjs' } }, null, 2)}\n`
     files['test/notes.test.mjs'] = `import test from 'node:test'\ntest('${key} ${role}', () => {})\n`
@@ -117,6 +138,12 @@ export function deriver({ prompt, cwd }) {
   }
 
   const appels = construireAppels(bash, sx, model)
+  // Simulated auxiliary model: the last call of the session is served by another model, once per (arm, ticket).
+  const aux = rule(plan.aux_model)
+  if (typeof aux === 'string' && role === 'delivery' && !existsSync(nodePath.join(state, `aux-${scope}-${arm}-${key}`))) {
+    writeFileSync(nodePath.join(state, `aux-${scope}-${arm}-${key}`), '1')
+    appels[appels.length - 1].modele = aux
+  }
   const modelUsage = modelUsageDe(appels)
   exporterOtel(appels, sessionId, state, environnementEffectif(process.env, lireReglages(process.env)))
   const stdout = format === 'stream-json' ? `${lignesDuFlux(appels, sessionId, cwd, modelUsage, model).map((l) => JSON.stringify(l)).join('\n')}\n` : JSON.stringify(objetResultat(sessionId, modelUsage, appels.length))

@@ -41,13 +41,17 @@ export interface Arm extends Role {
   readonly id: string
   /** null: delivery instruction only (arm T). */
   readonly instruction: string | null
+  /** false: the arm is declared but not played. */
+  readonly enabled: boolean
 }
 
 export interface Manifest {
   readonly id: string
   readonly root: string
   readonly database: string
+  /** Arms that are played (`enabled` not false). An arm is entirely defined here: id, free instruction, model, effort. */
   readonly arms: readonly Arm[]
+  readonly disabled_arms: readonly Arm[]
   readonly repetitions: number
   readonly path: readonly StepTarget[]
   /** Number of steps played (prefix of the path). */
@@ -110,7 +114,7 @@ export function loadManifest(file: string): Manifest {
   const arms: Arm[] = armsRaw.map((b, i) => {
     if (!isObj(b) || typeof b['id'] !== 'string' || !/^[A-Za-z0-9]{1,8}$/.test(b['id'])) return fail(`arms[${String(i)}].id invalid`)
     const c = b['instruction']
-    const r = role(b, `arms[${String(i)}]`)
+    const r = { ...role(b, `arms[${String(i)}]`), enabled: b['enabled'] !== false }
     if (c === 'NET') return { id: b['id'], instruction: NET_METHOD_INSTRUCTION, ...r }
     if (c === null || c === undefined) return { id: b['id'], instruction: null, ...r }
     if (typeof c !== 'string') return fail(`arms[${String(i)}].instruction: null, "NET" or a text`)
@@ -148,7 +152,8 @@ export function loadManifest(file: string): Manifest {
     id,
     root,
     database: strOr(m['database'], `sf_${id.replace(/-/g, '_')}`),
-    arms,
+    arms: arms.filter((a) => a.enabled),
+    disabled_arms: arms.filter((a) => !a.enabled),
     repetitions: Math.max(1, numOr(m['repetitions'], 1)),
     path: steps,
     steps: count,

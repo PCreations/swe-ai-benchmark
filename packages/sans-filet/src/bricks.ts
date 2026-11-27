@@ -27,7 +27,8 @@ export type { CandidateService, TrajectoryService } from '../../activities/dist/
 export { playPlatformNetControl, platformNetControlScores, platformNetQaReportText, PLATFORM_NET_SERVICE_START_CLAUSE } from '../../activities/dist/f-platform-net-gate.js'
 export type { PlatformNetControlDetail, PlatformNetQaReportEntry } from '../../activities/dist/f-platform-net-gate.js'
 
-export { renderPlatformNetPeriodDocs, PLATFORM_NET_API_PATH, PLATFORM_NET_SERVICE_DOC_PATH } from '../../activities/dist/f-platform-net.js'
+export { renderPlatformNetPeriodDocs, platformNetFrozenRootDir, PLATFORM_NET_API_PATH, PLATFORM_NET_SERVICE_DOC_PATH } from '../../activities/dist/f-platform-net.js'
+export { KafkaWireClient } from '../../activities/dist/kafka-wire.js'
 export { clauseTextOfSpec, QA_REPORT_FILENAME } from '../../activities/dist/f-platform-qa-gate.js'
 export { withMethodInstruction } from '../../activities/dist/pilot-arms.js'
 export { NET_PRICE_TARIFFS, ledgerPriceOfSessions } from '../../activities/dist/f-platform-net-report.js'

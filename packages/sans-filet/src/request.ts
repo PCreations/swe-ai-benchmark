@@ -204,8 +204,14 @@ export function materialize(workspaceDir: string, docs: Record<string, string>, 
   fs.rmSync(path.join(workspaceDir, ACCEPTANCE_REPORT), { force: true })
 }
 
+/** docs/ui.md of the step. The UI oracle titles its document by scenario period: the label is replaced by the
+ *  request key here, when the file is written (the UI-oracle package is not modified). */
+export function uiDocText(step: StepPlan, ui: UiOracle): string {
+  return ui.renderUiDoc(step.target.period, step.target.revision).replace(/\bperiod P\d+\b/g, `ticket ${step.key}`)
+}
+
 export function stepDocs(step: StepPlan, ui: UiOracle): Record<string, string> {
-  return { [API_PATH]: contractText(step), [SERVICE_PATH]: serviceDoc(), [UI_PATH]: ui.renderUiDoc(step.target.period, step.target.revision) }
+  return { [API_PATH]: contractText(step), [SERVICE_PATH]: serviceDoc(), [UI_PATH]: uiDocText(step, ui) }
 }
 
 /* ───────────────────────────────────────────────────────── instructions ── */

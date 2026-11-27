@@ -119,14 +119,25 @@ of that is the repository's debt at that age. A second copy receives the next
 request with the same gate: the marginal cost of an identical request on the
 repositories of both arms. Copies are discarded.
 
+### 4.65 Questions to the product owner
+
+The implementing agent can ask the product owner for a clarification on a
+request (`ask-po "<question>"`), in every arm. A product-owner agent holding
+the private specification answers briefly, only what was asked. The rule texts
+are in the request; their clarifications are not, and can only be obtained by
+asking. Questions per session are capped. Questions and answers are kept in
+the tracker, costed apart, and counted per ticket and per arm.
+
 ### 4.7 Arms
 
 | Arm | Content |
 |---|---|
 | **T** | Delivery instruction only |
-| **D** | The ATDD + SOLID instruction of the NET study |
+| **D** | ATDD with the owner's `acceptance-testing` and `coding-acceptance-tests` skills installed in the session |
+| **V** | Verify in a real browser before delivering; no obligation to write or keep automated tests |
 
-Sonnet 5.5, medium effort, 3 repetitions per arm for the pilot.
+Sonnet 5.5 or Opus 5.5 for every role, declared explicitly in the manifest;
+3 repetitions per arm for the pilot.
 
 ### 4.8 Measures
 

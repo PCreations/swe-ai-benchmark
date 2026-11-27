@@ -15,6 +15,12 @@ export interface UiVerdict {
   readonly failedStep?: number
   readonly symptom?: string
   readonly kind?: 'action' | 'result' | 'detail' | 'navigation' | 'crash'
+  /** Rank of the sequence in the input (one verdict per sequence, in order). */
+  readonly sequence?: number
+  /** The sequence could not be played to its end through the screens: `passed` only vouches for the steps played. */
+  readonly incomplete?: { readonly at: number; readonly reason: string }
+  /** The last step (the one that discriminates the clause) was not verified through a screen. */
+  readonly lastStepUnverified?: boolean
 }
 
 export interface UiPlayInput {
@@ -23,6 +29,10 @@ export interface UiPlayInput {
   readonly revision: number
   readonly sequences: readonly PlatformTargetedSequence[]
   readonly restart?: () => Promise<void>
+  /** Empties the service's state; the oracle calls it before every sequence. */
+  readonly reset?: () => Promise<void>
+  /** Sends an operation that goes through a topic (no screen) and returns the model-shaped response. */
+  readonly sendTopicCommand?: (step: { op: string; args: Record<string, unknown>; at: string; tenant?: string; actor?: string; version?: string }) => Promise<Record<string, unknown>>
 }
 
 export interface UiContext {
@@ -77,10 +87,10 @@ export function stubOracle(m: Manifest): UiOracle {
     },
     async playUiSequences(input, ctx) {
       const up = (await health(input.baseUrl)) === 200
-      return input.sequences.map((s): UiVerdict => {
+      return input.sequences.map((s, sequence): UiVerdict => {
         if (!up) return { clause: s.clause, passed: false, failedStep: 0, kind: 'crash', symptom: 'The application does not respond: the home page does not load.' }
         const f = m.ui.stub_failures.find((e) => e.clause === s.clause && e.steps.includes(ctx.step) && (e.arm === undefined || e.arm === ctx.arm))
-        if (f === undefined) return { clause: s.clause, passed: true }
+        if (f === undefined) return { clause: s.clause, passed: true, sequence }
         return {
           clause: s.clause,
           passed: false,

@@ -116,28 +116,28 @@ export function App({ map, settings }: { map: UiMap; settings: Settings }) {
       <header>
         <form aria-label={map.context.name} onSubmit={(e) => e.preventDefault()}>
           {map.context.tenant && (
-            <label>
-              {map.context.tenant.label}
-              <input type="text" value={context.tenant} onChange={(e) => change({ tenant: e.target.value })} />
-            </label>
+            <>
+              <label htmlFor="context-tenant">{map.context.tenant.label}</label>
+              <input id="context-tenant" type="text" value={context.tenant} onChange={(e) => change({ tenant: e.target.value })} />
+            </>
           )}
           {map.context.actor && (
-            <label>
-              {map.context.actor.label}
-              <input type="text" value={context.actor} onChange={(e) => change({ actor: e.target.value })} />
-            </label>
+            <>
+              <label htmlFor="context-actor">{map.context.actor.label}</label>
+              <input id="context-actor" type="text" value={context.actor} onChange={(e) => change({ actor: e.target.value })} />
+            </>
           )}
           {map.context.version && (
-            <label>
-              {map.context.version.label}
-              <select value={context.version} onChange={(e) => change({ version: e.target.value })}>
+            <>
+              <label htmlFor="context-version">{map.context.version.label}</label>
+              <select id="context-version" value={context.version} onChange={(e) => change({ version: e.target.value })}>
                 {map.context.version.options.map((o) => (
                   <option key={o} value={o}>
                     {o}
                   </option>
                 ))}
               </select>
-            </label>
+            </>
           )}
         </form>
         <nav aria-label={map.navigation.name}>
@@ -260,10 +260,8 @@ function PageView({ page, target }: { page: Page; target: string | null }) {
       <h1>{page.title}</h1>
       {page.target && (
         <form aria-label={page.target.form} onSubmit={select}>
-          <label>
-            {page.target.label}
-            <input type="text" value={search} onChange={(e) => setSearch(e.target.value)} />
-          </label>
+          <label htmlFor="record-lookup">{page.target.label}</label>
+          <input id="record-lookup" type="text" value={search} onChange={(e) => setSearch(e.target.value)} />
           <button type="submit" disabled={search === '' && !defect('button-never-disabled')}>
             {page.target.button}
           </button>

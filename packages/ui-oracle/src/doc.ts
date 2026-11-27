@@ -267,6 +267,7 @@ export function renderUiDoc(periodIndex: number, revision = 0, previousRevision?
     '',
     `- pages: one level-1 ${code('heading')} with the page title;`,
     `- forms: ${code('form')} with an accessible name (${code('aria-label')} or ${code('aria-labelledby')}); fields: a control whose label is exactly the label given (${code('textbox')} for text, amounts and rates, ${code('spinbutton')} for whole numbers, ${code('combobox')} — a ${code('select')} — for choices, whose first option is empty); buttons: ${code('button')} with exactly the name given;`,
+    `  Associate each label with its control by ${code('for')}/${code('id')} (or ${code('aria-label')}): a ${code('select')} wrapped inside its ${code('label')} takes the text of its options into its accessible name, which is then no longer the label;`,
     `- label/value pairs: ${code('term')} followed by ${code('definition')} (${code('dt')} / ${code('dd')}), the label in the term and the formatted value in the definition;`,
     `- lists: ${code('table')} with an accessible name (${code('aria-label')}, ${code('aria-labelledby')} or ${code('caption')}), one ${code('columnheader')} per column in the given order, one ${code('row')} of ${code('cell')}s per element. A table is shown whenever its list is present in the response, even empty (headers only), and is not shown when the list is absent. A cell whose field is absent from its row is empty;`,
     `- dialogs: ${code('dialog')} named by its title.`,

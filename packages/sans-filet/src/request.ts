@@ -5,7 +5,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 
 import { withMethodInstruction } from './bricks.js'
-import { clauseClarificationsEn, clauseExamples, clauseHeadlineEn, clauseTextEn, contractEn, currentExamples, operationsOfClause } from './english.js'
+import { clauseClarificationsEn, clauseExamples, clauseHeadlineEn, clauseTextEn, contractEn, currentExamples, operationsOfClause, serviceNote } from './english.js'
 import type { StepPlan } from './plan.js'
 import type { UiOracle } from './ui.js'
 import { rmrf, writeFileEnsured } from './util.js'
@@ -145,111 +145,26 @@ export function emittedRequest(base: string, incidents: readonly EmittedIncident
 
 /* ─────────────────────────────────────────────── contract and launch note ── */
 
-/** OpenAPI contract of the target period, with no period number: titled and versioned by ticket. */
+/** OpenAPI contract of the target period, titled and versioned by request key: no period number. */
 export function contractText(step: StepPlan): string {
-  const doc = JSON.parse(JSON.stringify(contractEn(step.target.period))) as Record<string, unknown>
-  const info = (doc['info'] ?? {}) as Record<string, unknown>
-  info['title'] = `F-PLATFORM-NET — contract in force at ticket ${step.key}`
-  info['version'] = step.key
-  info['description'] =
-    'REST contract of F-PLATFORM-NET. Only the routes in force: any other route answers 404. The service listens on PORT and is ready when GET /health answers 200 (outside the contract). Clock: the clock port of the service, X-Request-Time when present. Topics: x-bench-topics extension.'
-  doc['info'] = info
-  return `${JSON.stringify(doc, null, 2)}\n`
+  return `${JSON.stringify(contractEn(step.target.period, step.key), null, 2)}\n`
 }
 
-export const SERVICE_DOC = `# The service
+/** What the conductor adds to the launch note of the overlay: facts about this bench it cannot know. */
+const SERVICE_DOC_ADDENDUM = `
+## Notes from the bench
 
-Your service is an npm project at the root of your workspace: a REST API, with
-PostgreSQL for its state and Kafka for its messages, and a web interface served
-by the same service under \`/app/\`.
-
-## Launch
-
-The bench launches it at the root of the workspace, in this order:
-
-1. \`npm ci\` (so \`package-lock.json\` must be in the repository);
-2. \`npm run build\`, if \`package.json\` declares a \`build\` script;
-3. \`npm start\`, with no other argument.
-
-It passes three environment variables:
-
-- \`PORT\`: the TCP port to listen on (on 127.0.0.1);
-- \`DATABASE_URL\`: the PostgreSQL URL of YOUR database, specific to your trajectory;
-- \`KAFKA_BROKERS\`: the \`host:port\` list of the Kafka broker.
-
-The service is declared ready when \`GET /health\` answers 200. It is stopped
-with SIGTERM, then killed after 10 seconds if it has not stopped. The bench
-stops and restarts it between its scenarios and in the middle of some of them:
-all state must live in PostgreSQL.
-
-## Routes and clock
-
-Your service serves exactly the routes of \`docs/api.yaml\`. A request whose
-verb and path are not a route of \`docs/api.yaml\` gets 404, with no effect
-(apart from \`/health\` and \`/app/\`). A route that a ticket removes from the
-contract therefore answers 404.
-
-Your service reads the current instant through a clock port (a \`Clock\`
-interface) wired in its composition root. The default adapter is the system
-clock. When a request carries the \`X-Request-Time\` header, the adapter returns
-that instant for the whole request; a command received on a topic carries its
-own in the \`at\` field of its value.
-
-## From \`{ op, args }\` examples to HTTP requests
-
-Tickets give their examples as \`{ op, args }\` with the expected answer. The
-mapping to HTTP:
-
-- \`op\`: the route of \`docs/api.yaml\` whose \`operationId\` is \`op\`;
-- identifier: an already identified resource is addressed by its identifier in
-  the path (\`/tenants/{tenant}/bookings/{booking_id}\`…); the path parameter
-  has the name of the argument it replaces; a request with no natural
-  identifier targets the collection form of its route (the identifier segment
-  removed, all arguments as they are), when \`docs/api.yaml\` describes it
-  (\`<op>__collection\` operations);
-- \`args\` (the others): the JSON body (POST, PUT), or the query parameters, in
-  order (GET, DELETE);
-- \`tenant\`: in the path, \`/tenants/{tenant}/...\` (\`default\` when the
-  request has none);
-- \`at\`: the \`X-Request-Time\` header;
-- \`actor\`, \`version\`: the \`X-Actor\` and \`X-Api-Version\` headers;
-  \`X-Correlation-Id\` identifies the request, and every message published
-  because of it carries the Kafka header \`correlation-id\` with the same value;
-- the answer of an example is the JSON body of the HTTP response, with the
-  success code of the route, or the HTTP code of its error code
-  (\`docs/api.yaml\`).
-
-## Kafka topics
-
-Your topics are \`<base>.<suffix>\`, where \`<base>\` is the database name of
-\`DATABASE_URL\`. They are created by the bench: your service creates none.
-
-## The web interface
-
-The interface is a React + TypeScript single-page application, built by Vite
-(\`npm run build\`) and served by the service under \`/app/\`. After the first
-load there is no full-page navigation: routes go through the History API, and
-a reloaded deep link must work. The interface has no source of truth other
-than the API of the same service. Its screens, labels, formats and messages
-are fixed by \`docs/ui.md\`. The bench's browser adds \`X-Request-Time\` to every
-request itself: the application has nothing to do for the clock.
-
-To try your interface in a browser: Playwright 1.63.0 is installed on the
-machine (global module \`/opt/node22/lib/node_modules/playwright\`), with its
-Chromium under \`/opt/pw-browsers\`. If your tool does not find the browser,
-run it with \`PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers\`.
-
-## The \`.env\` file
-
-The \`.env\` file, at the root of your workspace, holds the values of your
-trajectory (development \`PORT\`, \`DATABASE_URL\`, \`KAFKA_BROKERS\`). To run
-your service or your tests yourself, read it, for example with
-\`node --env-file=.env server.js\`. The bench restores it before every session
-and it is in no commit: do not modify it, do not commit it.
-
-Your tests (\`npm test\`) write to your own database and your own topics; the
-bench resets them before its own scenarios.
+- \`npm ci\` needs \`package-lock.json\`: it must be in the repository.
+- The web interface is a React + TypeScript single-page application, built by Vite (\`npm run build\`). After the
+  first load there is no full-page navigation: routes go through the History API, and a reloaded deep link must
+  work. The interface has no source of truth other than the API of the same service. The bench's browser adds
+  \`X-Request-Time\` to every request itself: the application has nothing to do for the clock.
+- To try your interface in a browser: Playwright 1.63.0 is installed (global module
+  \`/opt/node22/lib/node_modules/playwright\`), with its Chromium under \`/opt/pw-browsers\`. If your tool does not
+  find the browser, run it with \`PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers\`.
 `
+
+export const serviceDoc = (): string => `${serviceNote().trimEnd()}\n${SERVICE_DOC_ADDENDUM}`
 
 /* ───────────────────────────────────────────────────────────── tracker ── */
 
@@ -290,7 +205,7 @@ export function materialize(workspaceDir: string, docs: Record<string, string>, 
 }
 
 export function stepDocs(step: StepPlan, ui: UiOracle): Record<string, string> {
-  return { [API_PATH]: contractText(step), [SERVICE_PATH]: SERVICE_DOC, [UI_PATH]: ui.renderUiDoc(step.target.period, step.target.revision) }
+  return { [API_PATH]: contractText(step), [SERVICE_PATH]: serviceDoc(), [UI_PATH]: ui.renderUiDoc(step.target.period, step.target.revision) }
 }
 
 /* ───────────────────────────────────────────────────────── instructions ── */

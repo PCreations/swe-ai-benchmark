@@ -63,8 +63,8 @@ and v2 (sessions, reservations: routes, labels, operations and argument names of
 | --- | --- |
 | R0 | Baseline: one menu link per page; long dates (`Wednesday, July 14, 2032 at 6:30:00 AM UTC`); amounts with symbol (`€1,234.56`). |
 | R1 | Vocabulary redesign: pages, routes, field labels, buttons, form names, dialog titles, region names and all error messages renamed; short numeric dates (`07/14/2032, 6:30:00 AM UTC`); `Yes`/`No`; empty list `empty`; table columns reordered (money columns first). |
-| R2 | Navigation restructured into four sections with tabs (routes change); wallet (`get_wallet`, `top_up`) and documents (`list_documents`, which becomes a record panel) move to pages of their own; reports split into two pages; `reserve` and `create_recurring` become two-step forms; amounts with ISO code (`1,234.56 EUR`); null shown as `not set`. |
-| R3 | Sections, lookup and dialog buttons renamed; `mark_no_show` moves from the booking page to the slot page and takes the booking as a form field; `reserve` merged back into one form; ISO-like dates (`2032-07-14 06:30:00 UTC`); short percentages (`50%`); every error message reworded; the invoices table split in two; several statuses relabelled. |
+| R2 | Navigation restructured into four sections with tabs (routes change); wallet (`get_wallet`, `top_up`) and documents (`list_documents`, which becomes a record panel) move to pages of their own; reports split into two pages; `reserve` and `create_recurring` become two-step forms; amounts with ISO code (`1,234.56 EUR`); null shown as `not set`; booking statuses and identifier labels reworded. |
+| R3 | Sections, lookup and dialog buttons renamed; `mark_no_show` moves from the booking page to the slot page and takes the booking as a form field; `reserve` merged back into one form; ISO-like dates (`2032-07-14 06:30:00 UTC`); short percentages (`50%`); every error message reworded; the invoices table split in two (balances move to a table of their own). |
 
 ## What the driver checks at each step
 

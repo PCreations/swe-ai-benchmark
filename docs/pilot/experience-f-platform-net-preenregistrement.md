@@ -694,3 +694,8 @@ Pré-enregistré le 27/11/2026, avant toute session Haiku.
   67 % des requêtes de Haiku dépassent 100 000 jetons de prompt (palier
   haut), et ses jetons par période atteignent 3 à 26 fois ceux de T. La
   conduite enchaîne sur HK-H rep1, comme prévu.
+- 27/11/2026, vers 03:15 UTC : HK-H rep1 arrêtée par le garde-fou à P5,
+  plafond `cost` (coût de P5 après la livraison : 0,55 $ pour un plafond de
+  0,38 $, porte rouge, 0 correction) ; 4 périodes notées, 2,45 $ jusqu'à
+  l'arrêt, contre 1,05 $ pour T en moyenne sur P1-P5. La conduite enchaîne
+  sur HK-T rep2.

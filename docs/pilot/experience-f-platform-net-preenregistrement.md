@@ -597,3 +597,72 @@ pour à terme réduire potentiellement le périmètre de l'expérience »).
   au plus ; le premier atteint arrête la trajectoire, comptée en échec à
   cette période. Effort, nombre de répétitions et critères seront figés dans
   ce pré-enregistrement séparé, avant toute session.
+- 27/11/2026, arrêt effectif : T rep8 notée à 00:13:47 UTC (9,61 $,
+  3 corrections, au plus 1 par période) ; la conduite venait d'entamer
+  H rep8 P1, arrêtée à 00:14:05 UTC, nettoyage des trajectoires orphelines
+  sans erreur. H rep8 n'a laissé aucune période notée, aucun tour de QA et
+  aucune ligne au grand livre. T : 8 trajectoires, prix moyen 9,83 $
+  (écart-type 1,12 $).
+
+## Extension : bras Haiku 5.5 HK-T et HK-H (ADR-028)
+
+Pré-enregistré le 27/11/2026, avant toute session Haiku.
+
+- **Décision.** ADR-028 acceptée par le mandant le 26/11/2026 (« J'accepte
+  l'ADR-028, effort high ») ; code livré par T96 (f2934af0, attesté en
+  clean-room).
+- **Bras.**
+  - `HK-T` (configuration `cfg-net-hk-t`) : `claude-haiku-5-5`, effort
+    `high`, sans consigne de méthode, sans hook.
+  - `HK-H` (configuration `cfg-net-hk-h`) : `claude-haiku-5-5`, effort
+    `high`, consigne de méthode et hook de tests de H, à l'identique.
+  - Aucune consigne de raisonnement ajoutée. Le bras se lit
+    « modèle + effort » : T reste à Sonnet 5.5, effort `medium`.
+- **Appariement.** Les deux bras sont ajoutés à la **même campagne**
+  `f-platform-net-exp`, pour que HK-T rep k et HK-H rep k reçoivent les
+  mêmes graines (QA et notation) que T rep k. Ordre : HK-T rep1, HK-H rep1,
+  …, HK-T rep5, HK-H rep5 ; la conduite est arrêtée après HK-H rep5 (le
+  manifeste garde `repetitions: 10` pour ne pas toucher aux trajectoires
+  déjà jouées).
+- **Garde-fou** (`arms[i].guardrail`), identique pour les deux bras :
+  - plafonds : `docs/pilot/f-platform-net-hk-plafonds.json`, sha256
+    `afeb4e98cc903b7ebc44c94832f0cb8e9c550b8c80d2124b45af0c3f3776c9da`,
+    soit 1,5 × le coût moyen de T rep1-8 sur chaque période (livraison et
+    corrections, tarif Sonnet appel par appel), de 0,24 $ (P3) à 1,40 $
+    (P20), 14,75 $ sur la trajectoire entière ;
+  - `max_corrections` : 10 ;
+  - vérifié entre deux sessions, **seulement quand la porte est encore
+    rouge** : une période qui passe la QA au-delà de son plafond n'arrête
+    pas la trajectoire, son coût est compté normalement (lecture fixée par
+    la suite T96) ;
+  - plafond atteint : la trajectoire s'arrête à cette période, marque dans
+    `bench_guardrail_stops`, la période arrêtée n'est pas notée.
+- **Tarif.** Celui de l'ADR-028 (Haiku 5.5 à deux paliers, chiffré appel par
+  appel, prompt = entrée + cache lu + cache écrit, palier haut strictement
+  au-delà de 100 000 jetons).
+- **Critères principaux.**
+  - C1 : taux d'achèvement de HK-T et de HK-H (trajectoires arrivées à P24
+    sans garde-fou), sur 5.
+  - C2 : E₆ = ln(prix HK-T / prix T), E₇ = ln(prix HK-H / prix HK-T),
+    E₈ = ln(prix HK-H / prix T), appariés par répétition (rep1-5), sur les
+    paires où chaque trajectoire concernée est complète ; t apparié
+    bilatéral, IC à 95 %, Holm sur la famille {E₆, E₇, E₈}, α = 0,05.
+    Avec n ≤ 5, aucune puissance n'est revendiquée ; une paire incomplète
+    est exclue de E₆-E₈ et comptée dans C1.
+- **Descriptifs.** Prix des trajectoires arrêtées jusqu'à leur arrêt (borne
+  basse, jamais comparé à un prix complet) ; corrections par période ;
+  pente du prix par feature ; prix par règle en vigueur et rapport au T de la
+  même répétition par tiers ; part des requêtes au-delà de 100 000 jetons ;
+  raisons d'arrêt.
+- **Écarts connus d'avance.**
+  - Écart de date : T rep1-5 jouées du 19 au 25/11, HK à partir du 27/11 ;
+    même CLI épinglée 2.1.329.
+  - Écart de code : le répertoire d'exécution passe de bb68db18 au commit
+    de T96 avant le lancement. Seuls changent le tarif (Haiku), le garde-fou
+    (bras qui le déclarent) et le rapport ; le chiffrage appel par appel est
+    linéaire pour Sonnet et Opus, donc les prix de T et H doivent rester
+    identiques : vérifié avant lancement en comparant `net-analysis` avant
+    et après la mise à jour.
+  - Haiku 5.5 n'a jamais été appelé par ce banc : la première session est
+    surveillée ; un refus du modèle par la CLI arrête la conduite (incident
+    consigné ici), jamais un remplacement silencieux.

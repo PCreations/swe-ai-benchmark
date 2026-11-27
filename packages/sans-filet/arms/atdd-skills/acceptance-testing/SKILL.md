@@ -26,10 +26,7 @@ This skill is the **why** — the design model that keeps a large acceptance sui
 stable, and able to run the same test against more than one channel. The concrete TypeScript
 **how** (the DSL and its driver contract, the protocol drivers, defaults and aliasing, polled
 waits, folder layout) lives in the companion
-[`coding-acceptance-tests`](../coding-acceptance-tests/SKILL.md) skill. The
-per-test loop (RED → GREEN → REFACTOR, Arrange-Act-Assert, coverage) belongs to
-[`tdd-workflow`](../tdd-workflow/SKILL.md); the ports & adapters reasoning that underpins
-swappable drivers lives in [`hexagonal-architecture`](../hexagonal-architecture/SKILL.md).
+[`coding-acceptance-tests`](../coding-acceptance-tests/SKILL.md) skill.
 
 ## The four-layer model
 
@@ -90,12 +87,9 @@ title can no longer name what it is about. Split it into one scenario per outcom
 **Combinatorial variants** — the same rule exercised over many inputs or states — do not belong
 at this level: every row pays the cost of the slowest channel and buries the specification under
 data. The acceptance suite keeps **one representative example per rule**; the exhaustive matrix
-lives in the lower-level tests of the bounded context that owns the rule, where it is cheap.
-Moving a variant down is a transfer of coverage, never a deletion; the gate that decides when an
-acceptance scenario may go belongs to
-[`coding-acceptance-tests`](../coding-acceptance-tests/SKILL.md). Which layer carries a requirement's weight is decided at test design
-([`designing-test-cases`](../designing-test-cases/SKILL.md)); how low the test goes is
-[`tdd-workflow`](../tdd-workflow/SKILL.md)'s call.
+lives in the lower-level tests (unit or use-case tests) of the module that owns the rule, where
+it is cheap. Moving a variant down is a transfer of coverage, never a deletion: an acceptance
+scenario is retired only once the lower-level test covers the same rule and is green.
 
 ## Let the DSL grow under pressure
 
@@ -133,7 +127,7 @@ channels by swapping only the driver:
 Caveat worth stating precisely: this makes tests **channel-agnostic, not deployment-agnostic**.
 Acceptance tests should still drive the SUT at its real boundary; the in-process driver is the
 one principled exception, traded for speed. Swappable drivers are simply **ports & adapters
-applied to tests** — see [`hexagonal-architecture`](../hexagonal-architecture/SKILL.md).
+applied to tests**: the driver contract is the port, each channel's driver an adapter.
 
 ## Test isolation — three levels
 
@@ -205,19 +199,3 @@ The model is well-sourced but a few claims are routinely overstated — carry th
   ancestor of this model; its full ceremony pays off mainly for non-engineer readers.
 
 Sources and the nuances behind each are in [`references/lineage.md`](references/lineage.md).
-
-## Applying this in Moonshot
-
-- The concrete TypeScript realization — the DSL written once over its driver contract, the
-  protocol drivers, defaults and aliasing held per scenario, polled waits — lives in the
-  companion [`coding-acceptance-tests`](../coding-acceptance-tests/SKILL.md) skill; which
-  project drives which channel is mapped in the
-  [shared suite's README](../../../libs/acceptance-test-suite/README.md).
-- There are two **in-process drivers**: a bounded context's drives its use cases over the
-  hand-written in-memory adapters described in [`coding-backend`](../coding-backend/SKILL.md);
-  a front-end app's renders the app's pages over a stubbed API. Both recipes are in
-  [`coding-acceptance-tests`](../coding-acceptance-tests/SKILL.md); every other channel runs the
-  same specification by swapping only the driver.
-- The **per-test loop** — RED → GREEN → REFACTOR, Arrange-Act-Assert, layer selection, coverage
-  gates — is owned by [`tdd-workflow`](../tdd-workflow/SKILL.md); this skill does not restate it.
-- Language rules for any test code live in [`coding-typescript`](../coding-typescript/SKILL.md).

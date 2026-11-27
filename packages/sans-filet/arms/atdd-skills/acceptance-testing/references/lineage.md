@@ -21,8 +21,9 @@ Every test — DSL-driven or not — maps onto four sequential phases: **Setup �
 Teardown** (Meszaros, _xUnit Test Patterns_). The purpose is to make the verified behaviour easy
 to understand. Given-When-Then and Arrange-Act-Assert are the same skeleton under different
 names (Fowler). Keep the phases visually distinct in a test case so a reader sees fixture,
-action, and expectation at a glance. The mechanics of writing them (AAA comments, RED/GREEN) are
-owned by `tdd-workflow`, not this skill.
+action, and expectation at a glance. In an acceptance test case the phases are marked with
+`// given` / `// when` / `// then` comments; teardown belongs to the test infrastructure, never
+to the case.
 
 ## Screenplay Pattern
 

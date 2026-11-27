@@ -1,11 +1,9 @@
 # DSL, drivers, and runner bindings
 
-The TypeScript recipe for the four layers, with snippets trimmed from the suite itself. Follow
-[`coding-typescript`](../../coding-typescript/SKILL.md) for language rules and
-[`coding-backend`](../../coding-backend/SKILL.md) for the in-memory adapters a bounded context's
-in-process driver reuses. What each helper of the shared lib's `src/support/` does, exactly, is owned by the
-[suite README](../../../../libs/acceptance-test-suite/README.md); this file shows how the layers
-use them.
+The TypeScript recipe for the four layers. The helpers the snippets call (`DslContext`,
+`withDefaults`, `lendVerbs`, `reportInScenarioWords`, `scenarioByName`) are given in full in
+[`support-kit.md`](support-kit.md); this file shows how the layers use them. Paths are
+illustrative: adapt them to your repository's layout.
 
 ## Contents
 
@@ -23,30 +21,28 @@ use them.
 The suite has **two homes**, split along the seam between **what** is specified and **how** it
 is executed:
 
-- **`libs/acceptance-test-suite/src`** — the shared lib (`type:lib`, `scope:shared`, **no
-  `target:`**; see
-  [CONTRIBUTING.md → Tags and Boundaries → Library placement](../../../../CONTRIBUTING.md#tags-and-boundaries)):
-  `cases/` (Layer 1), `dsl/` (Layer 2 — every DSL with its driver contract), `spec/` (the
-  `AcceptanceSuite` / `Scenario` types and `scenarioByName`), `support/` (`DslContext`,
-  `withDefaults`, `lendVerbs`, `reportInScenarioWords`). Its code imports **no app, no
-  transport, and no test runner**; only the lib's own specs import the runner.
+- **The shared specification package** (for example `acceptance-test-suite/src`): `cases/`
+  (Layer 1), `dsl/` (Layer 2 — every DSL with its driver contract), `spec/` (the
+  `AcceptanceSuite` / `Scenario` types and `scenarioByName`), `support/` (the
+  [support kit](support-kit.md)). Its code imports **no app, no transport, and no test runner**;
+  only the package's own specs import the runner. It must be importable by every consumer, so it
+  targets no single platform.
 - **Each consumer, next to its System Under Test** — the only place a channel or a runner is
   named:
-  - `libs/api/<bc>/tests/src/acceptance/` — Vitest; `drivers/<channel>/` (`in-process`, `api`,
-    `infra`), `drivers/driver-factory.ts`, `*.spec.ts` bindings each looping one or more suites
-    of an area, and `*.integration.spec.ts` bindings for a channel that starts real containers,
-    which the default test run excludes and a dedicated target runs (see the
-    [care-pathway tests README](../../../../libs/api/care-pathway/tests/README.md));
-  - `apps/<app>/src/acceptance/` — Vitest; in-process drivers that render the app's React tree;
-  - `apps/<app>-e2e/src/acceptance/` — Playwright (Appium for the mobile app); UI drivers over a
-    deployed system, bound in `*.e2e.spec.ts`.
+  - a backend module's tests, for example `<module>/tests/acceptance/` — `drivers/<channel>/`
+    (`in-process`, `api`, `infra`), `drivers/driver-factory.ts`, `*.spec.ts` bindings each
+    looping one or more suites of an area, and `*.integration.spec.ts` bindings for a channel
+    that starts real containers, which the default test run excludes and a dedicated target runs;
+  - a front-end app, for example `<app>/src/acceptance/` — in-process drivers that render the
+    app's component tree;
+  - an end-to-end project, for example `<app>-e2e/src/acceptance/` — UI drivers over a deployed
+    system (Playwright for the web, Appium for mobile), bound in `*.e2e.spec.ts`.
 
 Naming: `*.cases.ts`, `*.dsl.ts`, `*.<channel>.driver.ts(x)`, `*.spec.ts(x)` /
 `*.integration.spec.ts` / `*.e2e.spec.ts`.
-A bounded context's in-process driver must import its `application` / `infrastructure`, which
-only its `layer:tests` project may do, an app's in-process driver renders that app's own pages,
-and each consumer runs its own runner — so drivers and
-bindings can never live in the shared lib.
+A backend module's in-process driver imports the module's internals, an app's in-process driver
+renders that app's own pages, and each consumer runs its own runner — so drivers and bindings can
+never live in the shared package.
 
 ## Layer 1 — the test case
 
@@ -54,7 +50,7 @@ Runner-agnostic scenario data: a `feature` and `scenarios`, each a `name` plus a
 calling only DSL verbs, phases marked `// given` / `// when` / `// then`.
 
 ```ts
-// libs/acceptance-test-suite/src/cases/create-draft-organization.cases.ts (trimmed)
+// acceptance-test-suite/src/cases/create-draft-organization.cases.ts
 export const createDraftOrganizationSuite: AcceptanceSuite<OrganizationDsl> = {
   feature: 'Creating a draft organisation',
   scenarios: [
@@ -88,9 +84,12 @@ Every `src/dsl/<area>.dsl.ts` exports three things:
   scenario's `DslContext`, and relays each verb to the driver step of the same name.
 
 ```ts
-// libs/acceptance-test-suite/src/dsl/draft-organization.dsl.ts (trimmed)
-export type StatedGeneral = { general?: OrganizationGeneralEntry; name: string }
-export type FilledGeneral = { general: OrganizationGeneralInput; name: string }
+// acceptance-test-suite/src/dsl/draft-organization.dsl.ts
+type GeneralEntry = { country?: string; timezone?: string }
+type GeneralInput = { country: string; name: string; timezone: string }
+
+export type StatedGeneral = { general?: GeneralEntry; name: string }
+export type FilledGeneral = { general: GeneralInput; name: string }
 
 export type DraftOrganizationDsl = {
   givenDraftOrganization(props: StatedGeneral): Promise<void>
@@ -112,15 +111,13 @@ export function fillGeneral({
   context: DslContext
   stated: StatedGeneral
 }): FilledGeneral {
+  const aliasedName = context.alias(name)
   return {
-    general: aliasGeneral({
-      context,
-      general: withDefaults({
-        defaults: { ...GENERAL_DEFAULTS, name },
-        stated: general,
-      }),
-    }),
-    name: context.alias(name),
+    general: {
+      ...withDefaults({ defaults: GENERAL_DEFAULTS, stated: general }),
+      name: aliasedName,
+    },
+    name: aliasedName,
   }
 }
 
@@ -143,9 +140,9 @@ aliased and which stay canonical (reference-data codes) is in
 
 ## One verb, one owner
 
-DSLs are decomposed by **domain area** (`OrganizationDsl`, `StructureDsl`, `PractitionerDsl`,
-`CuratedFieldDsl`, …). Each verb is declared and implemented **once**, in the factory of the area
-that owns it, so its defaults and aliasing exist once:
+DSLs are decomposed by **domain area** (`OrganizationDsl`, `StructureDsl`, `PractitionerDsl`, …).
+Each verb is declared and implemented **once**, in the factory of the area that owns it, so its
+defaults and aliasing exist once:
 
 - A DSL that needs another area's verbs composes the types (`A & Pick<B, Verb>`) and gets the
   implementations from the owner's factory — spread whole (`...createDraftOrganizationDsl(...)`)
@@ -153,7 +150,10 @@ that owns it, so its defaults and aliasing exist once:
   fails at run time when a lent verb reaches a driver step it was not lent:
 
   ```ts
-  // libs/acceptance-test-suite/src/dsl/organization.dsl.ts (trimmed)
+  // acceptance-test-suite/src/dsl/organization.dsl.ts
+  const STRUCTURE_VERBS = ['givenStructure'] as const
+  type StructureVerb = (typeof STRUCTURE_VERBS)[number]
+
   export type OrganizationDsl = DraftOrganizationDsl &
     OrganizationVerbs &
     Pick<StructureDsl, StructureVerb>
@@ -168,7 +168,9 @@ that owns it, so its defaults and aliasing exist once:
     OrganizationDsl
   > = (channelDriver, context) => {
     const driver = reportInScenarioWords(channelDriver, context)
-    // …
+    const aliasNamed = ({ name }: { name: string }) => ({
+      name: context.alias(name),
+    })
     return {
       ...lendStructureVerbs(channelDriver, context),
       ...createDraftOrganizationDsl(channelDriver, context),
@@ -190,11 +192,10 @@ no separate ability layer and no injected assertion object.
 ## Layer 3 — protocol drivers
 
 A driver implements `XDriver` against one channel and is the **only** code that knows how the
-SUT works. A bounded context's in-process driver reuses its use cases and hand-written
+SUT works. A backend module's in-process driver calls its use cases over its hand-written
 in-memory adapters (no mocking framework). A front-end app's in-process driver renders the app's
 pages with the API stubbed at the app's client boundary, and waits for the rendered state a step
-concludes on (rendering per [`coding-web`](../../coding-web/SKILL.md) and
-[`coding-react`](../../coding-react/SKILL.md)).
+concludes on.
 
 - **Each step is atomic**: it passes or fails by itself. An `expect…` step asserts, with a
   failure message in the scenario's words; an action whose outcome no scenario expects to be
@@ -207,7 +208,7 @@ concludes on (rendering per [`coding-web`](../../coding-web/SKILL.md) and
   asynchronous outcome is polled (see [`data-and-isolation.md`](data-and-isolation.md)).
 
 ```ts
-// libs/api/organisation-provisioning/tests/src/acceptance/drivers/in-process/organization.in-process.driver.ts (trimmed)
+// <module>/tests/acceptance/drivers/in-process/organization.in-process.driver.ts
 async createDraftOrganization({ name }: { name: string }): Promise<void> {
   this.sequence += 1
   const id = `organization-${this.sequence}`
@@ -243,13 +244,33 @@ Map a refusal from its **stable tag or code**, never from a human-readable messa
 
 ## Driver factory + channel selection
 
-Only a bounded context's tests layer has a driver factory, because only it can serve several
+Only a backend module's tests have a driver factory, because only they can serve several
 channels. Its `drivers/driver-factory.ts` builds every driver a `*.spec.ts` binding runs: a
 `Channel` union of the channels a binding can switch among, and one
 `createXDriver(channel: Channel): XDriver` per contract served on them. `activeChannel()` reads
 the channel from configuration (an environment variable where the union holds more than one
-channel) and defaults to `in-process`; a test case never selects it. Three cases sit beside
-that rule:
+channel) and defaults to `in-process`; a test case never selects it.
+
+```ts
+// <module>/tests/acceptance/drivers/driver-factory.ts
+export type Channel = 'in-process' | 'api'
+
+export function activeChannel(): Channel {
+  const configured = process.env['ACCEPTANCE_CHANNEL'] ?? 'in-process'
+  if (configured !== 'in-process' && configured !== 'api') {
+    throw new Error(`Unknown acceptance channel "${configured}"`)
+  }
+  return configured
+}
+
+export function createOrganizationDriver(channel: Channel): OrganizationDriver {
+  return channel === 'api'
+    ? new ApiOrganizationDriver()
+    : new InProcessOrganizationDriver()
+}
+```
+
+Three cases sit beside that rule:
 
 - **A binding pinned to one channel** names it through the factory
   (`createXDriver('api')`) and says why in its docblock, rather than building the driver itself.
@@ -260,11 +281,12 @@ that rule:
   built by the integration harness its `*.integration.spec.ts` bindings use, never by the
   factory, so a default test run cannot select it.
 
-A front-end app (its in-process channel) and an e2e project (the UI channel) each serve a single
-channel: their binding constructs the driver directly, with no factory and no channel selection:
+A front-end app (its in-process channel) and an end-to-end project (the UI channel) each serve a
+single channel: their binding constructs the driver directly, with no factory and no channel
+selection:
 
 ```ts
-// apps/practitioner/src/acceptance/view-patient-list.spec.tsx (trimmed)
+// <app>/src/acceptance/view-patient-list.spec.tsx
 await scenario.run(
   createViewPatientListDsl(
     new ViewPatientListInProcessDriver(),
@@ -279,16 +301,16 @@ A binding loops the shared scenarios on the consumer's runner and builds, **for 
 the DSL from the channel's driver and a **fresh** `DslContext`:
 
 ```ts
-// libs/api/terminology/tests/src/acceptance/list-ingestion-graphs.spec.ts
-function createScenarioDsl(): TerminologyIngestionGraphListingDsl {
-  return createTerminologyIngestionGraphListingDsl(
-    createTerminologyIngestionGraphListingDriver(activeChannel()),
+// <module>/tests/acceptance/list-organizations.spec.ts
+function createScenarioDsl(): OrganizationDsl {
+  return createOrganizationDsl(
+    createOrganizationDriver(activeChannel()),
     createDslContext(),
   )
 }
 
-describe(listIngestionGraphsSuite.feature, () => {
-  for (const scenario of listIngestionGraphsSuite.scenarios) {
+describe(listOrganizationsSuite.feature, () => {
+  for (const scenario of listOrganizationsSuite.scenarios) {
     test(scenario.name, async () => {
       await scenario.run(createScenarioDsl())
     })
@@ -297,13 +319,11 @@ describe(listIngestionGraphsSuite.feature, () => {
 ```
 
 A channel that writes to a **shared, persistent** system passes its own `UniqueScope` instead of
-the default token, so what a test creates is attributable and removable. The back-office
-bindings plug the test's `runIdentity` fixture into the context — never into the driver; which
-run scope a Playwright binding passes is stated in the
-[suite README](../../../../libs/acceptance-test-suite/README.md):
+the default token, so what a test creates is attributable and removable. An end-to-end binding
+plugs its run identity into the context — never into the driver:
 
 ```ts
-// apps/back-office-e2e/src/acceptance/organization.e2e.spec.ts (trimmed)
+// <app>-e2e/src/acceptance/organization.e2e.spec.ts
 const test = base.extend<{ organization: OrganizationDsl }>({
   organization: async ({ page, runIdentity }, use) => {
     await signInAsAdmin({ landing: new OrganizationsPage(page), page })
@@ -319,24 +339,31 @@ const test = base.extend<{ organization: OrganizationDsl }>({
 const UI_OBSERVABLE_SCENARIOS: ScenarioNames<typeof listOrganizationsSuite> = [
   'created organisations appear in the list',
 ]
+
+for (const name of UI_OBSERVABLE_SCENARIOS) {
+  test(name, async ({ organization }) => {
+    await scenarioByName(listOrganizationsSuite, name).run(organization)
+  })
+}
 ```
+
+Here `runIdentity` is a fixture of the end-to-end project that yields a `UniqueScope` naming the
+run (see [`data-and-isolation.md`](data-and-isolation.md)); whatever provisions test data on a
+shared system owns how that scope is cleaned up afterwards.
 
 A binding that plays only some scenarios names them in a `ScenarioNames<typeof suite>` list and
 runs each through `scenarioByName`. The list is checked at compile time only against a suite
-declared `as const satisfies AcceptanceSuite<XDsl>` (as `listOrganizationsSuite` is): a suite
-annotated `: AcceptanceSuite<XDsl>` widens its names to `string`, and a name that left it then
-fails only at run time, in `scenarioByName`. Declare a suite that a binding plays in part the
-`as const satisfies` way. Each scenario a binding leaves out has a reason inherent to its
-channel — a verb its driver cannot play, a clock it cannot move on a shared system — or is a
-further variant of a rule the channel already plays through a representative example (a slow
-channel pays for one example per rule, not for every variant). The reason is stated in a comment
-at the binding or reported as a coverage gap; a scenario is never left out because it fails on
-that channel. Where
-the run scope comes from and how it is cleaned up is owned by
-[`provisioning-test-data`](../../provisioning-test-data/SKILL.md).
+declared `as const satisfies AcceptanceSuite<XDsl>`: a suite annotated `: AcceptanceSuite<XDsl>`
+widens its names to `string`, and a name that left it then fails only at run time, in
+`scenarioByName`. Declare a suite that a binding plays in part the `as const satisfies` way.
+Each scenario a binding leaves out has a reason inherent to its channel — a verb its driver
+cannot play, a clock it cannot move on a shared system — or is a further variant of a rule the
+channel already plays through a representative example (a slow channel pays for one example per
+rule, not for every variant). The reason is stated in a comment at the binding or reported as a
+coverage gap; a scenario is never left out because it fails on that channel.
 
-A designed-case traceability tag goes on the binding's test title, never into the shared scenario
-name (form owned by [`designing-test-cases`](../../designing-test-cases/references/format.md) §0).
+When the team tags tests with a test-case identifier for traceability, the tag goes on the
+binding's test title, never into the shared scenario name.
 
 ## UI channels and the run's language
 
@@ -349,12 +376,13 @@ language-dependent while the shared case stays language-agnostic:
    (its i18n resources, or the reference data the app itself queries) — never a hand-maintained
    code-to-label map in the driver. The case keeps passing canonical identifiers.
 
-A UI driver scopes a step to one block of the screen through the block's **named region**,
-found the way [`coding-web` → Named regions](../../coding-web/references/a11y.md#named-regions)
-prescribes for tests, with the name resolved like any displayed text:
+Selectors follow what a user perceives: accessible roles and names, never CSS classes, test ids
+or DOM position. A UI driver scopes a step to one block of the screen through the block's
+**named region** — an element with the `region` role and an accessible name — with the name
+resolved like any displayed text:
 
 ```ts
-// apps/practitioner/src/acceptance/drivers/in-process/identity-banner.ts
+// <app>/src/acceptance/drivers/in-process/identity-banner.ts
 export function queryIdentityBanner(i18n: I18n): HTMLElement | null {
   return screen.queryByRole('region', {
     name: i18n.t('patients.record.identitySummary'),

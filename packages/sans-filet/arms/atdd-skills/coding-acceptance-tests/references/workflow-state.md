@@ -7,16 +7,13 @@ accurate after every step.
 ## Location
 
 ```
-<worktree-root>/.claude/work/coding-acceptance-tests/acceptance-tests.json
+<repo-root>/.claude/work/coding-acceptance-tests/acceptance-tests.json
 ```
 
-The file is **anchored inside the git worktree the work lives in** — one physical state directory
-per worktree — so concurrent sessions in separate worktrees never share a file. Resolve the path
-from the work's worktree (`WORKTREE` = its absolute path), never from the session's launch directory
-(`CLAUDE_PROJECT_DIR` / process cwd), which for a session that created the worktree points elsewhere.
-
-This file is **separate** from the issue-tracking state (`current-feature.json`); never overwrite
-that one.
+Add `.claude/work/` to `.gitignore`: the file is local working state, never committed. Resolve
+`<repo-root>` from the checkout the work lives in (`git rev-parse --show-toplevel`). When several
+git worktrees are worked on in parallel, each keeps its own file under its own root, so
+concurrent sessions never share one.
 
 ## Schema
 
@@ -24,7 +21,7 @@ that one.
 {
   "version": 1,
   "mode": "bootstrap | add-scenario | add-channel",
-  "target": "<bounded context / area the suite covers>",
+  "target": "<module the suite covers>",
   "channels": ["in-process", "api"],
   "step": 3,
   "status": "in-progress | blocked | complete",
@@ -40,7 +37,7 @@ that one.
   "blocker": {
     "step": 3,
     "reason": "<why the gate cannot pass — the missing precondition, in one line>",
-    "unblockedBy": "<the concrete action that clears it, and which skill owns it>"
+    "unblockedBy": "<the concrete action that clears it>"
   },
   "stepMemories": [
     { "step": 1, "note": "scenario chosen + the DSL verbs it introduced" }
@@ -57,15 +54,15 @@ that one.
   precondition outside this workflow is missing — see below), or `complete` (step 8 passed).
 - `artifacts` — the files touched, by layer. On resume this is how you know what already exists.
 - `blocker` — present only when `status` is `blocked`. Records which step is stuck, the missing
-  precondition, and the action (and owning skill) that clears it, so a resumed session can re-check
-  the precondition instead of re-deriving why it stopped.
+  precondition, and the action that clears it, so a resumed session can re-check the
+  precondition instead of re-deriving why it stopped.
 - `stepMemories` — one short note per completed step: the decisions and the why, not a file dump.
   This is what lets a fresh session recap rather than re-derive.
 
 ## Initialize a run (step 0, no file present)
 
 ```bash
-state="$(git -C "$WORKTREE" rev-parse --show-toplevel)/.claude/work/coding-acceptance-tests/acceptance-tests.json"
+state="$(git rev-parse --show-toplevel)/.claude/work/coding-acceptance-tests/acceptance-tests.json"
 mkdir -p "$(dirname "$state")"
 tmp="$(mktemp)"
 jq -n --arg target "$TARGET" --argjson channels "$CHANNELS_JSON" \
@@ -80,7 +77,7 @@ Record the step done, set the next step in progress, append the memory, and merg
 Always write via a temp file so a crash never leaves a half-written file:
 
 ```bash
-state="$(git -C "$WORKTREE" rev-parse --show-toplevel)/.claude/work/coding-acceptance-tests/acceptance-tests.json"
+state="$(git rev-parse --show-toplevel)/.claude/work/coding-acceptance-tests/acceptance-tests.json"
 tmp="$(mktemp)"
 jq --arg done "$STEP" --arg next "$NEXT_STEP" --arg note "$MEMORY" \
    --argjson artifacts "$ARTIFACTS_PATCH" \
@@ -96,14 +93,14 @@ fresh run instead of resuming a finished one.
 ## Record a blocked step (a gate cannot pass on a missing precondition)
 
 When a step's Evaluate gate cannot pass because a precondition this workflow does not own is absent
-— the target bounded context has no `Result`-returning use cases or hand-written in-memory adapters
-to drive (step 3), or an asserted prior artifact such as the DSL or in-process driver does not
-exist (add-scenario / add-channel) — **do not advance and do not fabricate the missing piece to
-force the gate green.** Mark the step `blocked`, set `status` to `blocked`, and record a `blocker`
-naming the missing precondition and the skill that owns clearing it (usually `coding-backend`):
+— the target backend module has no in-process substrate (use cases callable in-process over
+hand-written in-memory adapters) to drive (step 3), or an asserted prior artifact such as the DSL
+or in-process driver does not exist (add-scenario / add-channel) — **do not advance and do not
+fabricate the missing piece to force the gate green.** Mark the step `blocked`, set `status` to
+`blocked`, and record a `blocker` naming the missing precondition and the action that clears it:
 
 ```bash
-state="$(git -C "$WORKTREE" rev-parse --show-toplevel)/.claude/work/coding-acceptance-tests/acceptance-tests.json"
+state="$(git rev-parse --show-toplevel)/.claude/work/coding-acceptance-tests/acceptance-tests.json"
 tmp="$(mktemp)"
 jq --arg step "$STEP" --arg reason "$REASON" --arg unblockedBy "$UNBLOCKED_BY" \
   '.steps[$step]="blocked" | .step=($step|tonumber) | .status="blocked"

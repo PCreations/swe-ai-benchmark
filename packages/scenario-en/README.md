@@ -62,18 +62,22 @@ everywhere, are the translated fields. Keys (including French ones such as `x-be
    operators (`->`, `<->`, `>=`, `<=`, `<`, `>`, `=`, `+`, `-`, `x`, `/`), `floor` / `ceil` / `max` / `min`, error
    codes, snake_case identifiers, clause / period / question references, quoted literals, brackets; single-word
    identifiers (`seats`, `booked`, `waiting`…) must not be rarer in English. Result: **0 difference** on 98 clauses
-   and 112 clarifications, apart from 7 accepted cases that are French homographs of an identifier, not identifiers
+   and 112 clarifications, apart from 7 accepted cases (and two documented glosses undone before comparing: the role gloss "an actor with role 'member'" and "(A > 0)" in P23.R3) that are French homographs of an identifier, not identifiers
    (`date` for « daté / date de » in P14.R1, P22.R2, P23.R3 and in clarifications Q18, Q38; `reserve` for
    « réservé » in P17.R1). The first run reported only artefacts of the checker itself (one regular expression,
    and these homographs); no translation had to be corrected.
 2. **Re-reading by the translator (done, partial, not independent).** The clauses carrying thresholds, orders of
    checks, rounding rules and bounds were re-read against the French after translation. It is the same pass that
    wrote the translation and it was not a systematic second reading of all 98 clauses: it is not a blind review.
-3. **Independent back-translation (NOT run).** A back-translation into French by a separate pass that sees only the
-   English, followed by a point-by-point comparison, was requested and could not be done here: this work package had
-   no way to start an isolated second pass, and no model call was allowed. It remains to be done; `data/*.json`
-   contain exactly the text to hand over. The mechanical check does not replace it: it cannot detect a mistranslated
-   sentence whose numbers, codes and identifiers are all present.
+3. **Independent comparative review (done by a separate reviewer, results applied).** All 98 clause translations
+   and all 88 distinct clarification translations were re-read against the French by a reviewer other than the
+   translator. It was a side-by-side comparative reading, NOT a blind back-translation. It found no divergence of
+   behaviour, 5 ambiguities and a few points of style; all were applied (they are the rows marked or reworded in the
+   table below) with the source fingerprints unchanged, and the 28 tests pass after the changes. The OpenAPI
+   descriptions, the launch note and `LABELS_EN` were then re-read in the same way by the translator; nothing had to
+   be changed there.
+4. **Blind back-translation (NOT run).** A back-translation into French by a pass that sees only the English has
+   not been done.
 
 ## Translation choices
 
@@ -84,7 +88,7 @@ the contract.
 
 | Choice | Clauses |
 | --- | --- |
-| The word `waiting` is kept for the status value only; « en attente », « en file », « file d'attente » are "queued" / "queue", so that prose never looks like the status. | P2.R1, P2.R2, P2.R3, P6.R3, P6.R4, P10.R3, P11.R3, P11.R4, P12.R1, P15.R6, P17.R2, P17.R4, P21.R4 |
+| `waiting` is only ever the contract word (the status value, the list field of `get_slot`, the counter of the import response); the prose « en attente », « en file », « file d'attente » is "queued" / "queue", so that prose never looks like the identifier. | P2.R1, P2.R2, P2.R3, P6.R3, P6.R4, P10.R3, P11.R3, P11.R4, P12.R1, P15.R6, P17.R2, P17.R4, P21.R4 |
 | « palier » (d'annulation) = "band", because "tier" is the contract word for « niveau » (`set_tier`). « niveau » = "tier". | band: P5.R2, P9.R3, P9.R4; tier: P7.R2, P7.R3, P15.R6, P16.R2, P17.R3, P18.R2, P22.R1 |
 | « annulée d'office » = "automatically cancelled" / "automatic cancellation". | P5.R2, P7.R5, P8.R4, P9.R3, P9.R4 |
 | « INTEGRALEMENT » = "ENTIRELY", not "IN FULL", to keep the capitalised word FULL for the error code only. | P5.R2 |
@@ -95,16 +99,21 @@ the contract.
 | The interval `]T - 30 jours, T]` keeps the source notation `]T - 30 days, T]` (open on the left); the sentence that follows states the bounds in words. | P10.R2 |
 | « heure murale » = "wall-clock time", « heures d'horloge » = "clock hours", « changement d'heure » = "clock change". | P9.R2, P9.R3, P9.R5 |
 | « mois civil local » = "local calendar month", « date civile locale » = "local calendar date", « mois civils » = "calendar months". | P14.R1, P15.R2, P22.R2 |
-| « un bloc de seats places consécutives libres » = "a block of seats consecutive free seats": literal, the first `seats` being the field (a number). | P11.R3, P11.R4, P12.R1 |
+| « un bloc de seats places consécutives libres » = "a block of N consecutive free seats, N being the booking's seats" (review: the literal "a block of seats consecutive free seats" was ambiguous). | P11.R3, P11.R4, P12.R1 |
 | « débarquer / débarquement » = "bump / bumping" (status value `bumped`). | P13.R2, P13.R3, P14.R1, P14.R4, P16.R2, P23.R4 |
 | « trop-perçu » = "overpayment"; « titulaire » = "holder", « cédant » = "transferor", « destinataire » = "recipient". | P16.R2, P16.R3, P22.R2, P23.R1, P23.R2, P23.R3, P23.R4 |
 | « lignes » = "lines" for invoice lines (field `lines`) and "rows" for report and import rows (field `rows`). | lines: P14.x, P16.R3, P22.R4, P23.R5; rows: P19.R1, P19.R2, P19.R3, P20.R1, P20.R2, P20.R3, P21.R1, P21.R2, P24.R2 |
 | A member is referred to with singular "they / their" (« lui-même », « ses propres », « sa carte »). | P4.R3, P8.R1, P14.R5, P14.R6, P15.R4, P18.R1, P18.R3, P23.R1, P23.R2, P23.R4 |
-| « à la réservation ou à la promotion » = "when it is booked or when it is promoted" (avoids the operation name `reserve` in prose). | P1.R3, P7.R3, P13.R3 |
+| « à la réservation ou à la promotion » = "at reservation time or at promotion". | P1.R3, P7.R3, P13.R3 |
+| « member » / « membre »: membership is always "(not) a member of the tenant"; the role is "an actor with role 'member'" (the quoted literal is a gloss, undone by the fidelity test before comparing). | role: P4.R3, P8.R1, P14.R5, P15.R4, P20.R1, P21.R1, P23.R1, P23.R2, P23.R4, clarifications T70-14, Q56; membership: P10.R3, P14.R5, P15.R4, P23.R1, T70-14 |
+| « ne contenant aucun jour weekday » = "containing no date whose ISO day equals weekday". | P5.R1, P9.R5, clarification N-01 |
+| « from croissant » = "by ascending value of the from field". | P17.R2 |
+| « une réservation payante » = "a non-free booking (A > 0)"; the gloss "(A > 0)" uses the clause's own notation (fee 0 if A = 0). | P23.R3 |
+| « les error des lignes rejected » = "the error fields of the rejected rows". | P24.R2, clarification Q58 |
 | « décision du mandant du 27/10/2026 » = "decision of the client of 2026-10-27". | P16.R2 |
 | A stray `. ;` before `(6)` in the source is written `;`. | P17.R1 |
 | Bench-internal references are translated literally and kept: "T75", "the facts of this root", `P8.F31`, `t-q…` example tenants, and the French identifiers `codes_erreur_introduits`, `frais_retenus_cents`. | P20.R3, P21.R3; clarifications T70-02, Q47, Q64, Q65 |
-| Clarification Q42: « réservation en LOT » = "BATCH booking" ("lot" is reserved for the credit lots of P22.R2). Clarification Q38: « Rembourser sur carte » = "Refund to card". | P20.R1, P18.R1 |
+| Clarification Q42: « réservation en LOT, pas une reprise d'historique » = "BATCH booking, not a migration of historical data" ("lot" is reserved for the credit lots of P22.R2). Clarification Q48: « ne reprend pas l'échéance » = "does not inherit the expiry". Clarification Q65: « comme à partir de P9 » = "just as it does from P9 onwards" (the fields already exist at P8). Clarification Q19 of P14.R6: « dès que » = "provided that". Clarification Q38: « Rembourser sur carte » = "Refund to card". | P20.R1, P18.R1 |
 
 ## Not covered
 

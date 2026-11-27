@@ -19,6 +19,14 @@ const FRENCH_HOMOGRAPHS = new Set([
   'P23.R3|date', // « date de l'operation »
 ])
 
+// Two glosses the independent review asked for are undone before comparing, so that the comparison stays strict on
+// everything else: the role gloss "an actor with role 'member'" (French: « member »), and, in P23.R3 only, the gloss
+// "(A > 0)" after "a non-free booking" (French: « une reservation payante »; the clause defines the free case as A = 0).
+const withoutGlosses = (where, en) => {
+  const t = en.replaceAll("an actor with role 'member'", 'member').replaceAll("actor with role 'member'", 'actor member')
+  return where === 'P23.R3' ? t.replace('a non-free booking (A > 0),', 'a non-free booking,') : t
+}
+
 const unexpected = (where, diffs) => diffs.filter((d) => !(d.category.startsWith('single-word identifier') && FRENCH_HOMOGRAPHS.has(`${where}|${d.token}`)))
 
 test('clause texts: no difference in language-independent content (98 clauses)', () => {
@@ -26,7 +34,7 @@ test('clause texts: no difference in language-independent content (98 clauses)',
   let n = 0
   for (const c of sourceClauses()) {
     n += 1
-    const d = unexpected(c.id, compareInvariants(c.text, clauseTextEn(c.id)))
+    const d = unexpected(c.id, compareInvariants(c.text, withoutGlosses(c.id, clauseTextEn(c.id))))
     if (d.length > 0) failures.push({ clause: c.id, differences: d })
   }
   assert.equal(n, 98)
@@ -38,7 +46,7 @@ test('clarifications: no difference in language-independent content', () => {
   for (const c of sourceClauses()) {
     const en = clauseClarificationsEn(c.id)
     ;(c.precisions ?? []).forEach((p, i) => {
-      const d = unexpected(`${c.id}/${p.question}`, compareInvariants(p.texte, en[i].text))
+      const d = unexpected(`${c.id}/${p.question}`, compareInvariants(p.texte, withoutGlosses(`${c.id}/${p.question}`, en[i].text)))
       if (d.length > 0) failures.push({ clause: c.id, question: p.question, differences: d })
     })
   }

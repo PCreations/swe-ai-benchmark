@@ -8,6 +8,7 @@
 //             With variant 'reference-ui' it writes instead a service that runs the reference service
 //             (`servePlatformNet`) behind the reference UI (acceptance/reference-ui): the candidate the REAL UI
 //             oracle is expected to find green.
+//             Variant 'reference-fast' (dry-run/reference-candidate.mjs) is the one used with the real UI oracle.
 //   qa        calls the deployed service and writes qa-report.md.
 // Plan file (BENCH_FAKE_CLAUDE_SF_PLAN): see dry-run/plan.json. Log (BENCH_FAKE_CLAUDE_SF_STATE_DIR): one JSON file
 // per session with what the session could see (pid, visible processes, environment names, browser check).
@@ -22,6 +23,7 @@ const FIX = nodePath.resolve(HERE, '..', '..', '..', 'acceptance', 'fixtures', '
 const { lireReglages, environnementEffectif } = await import(nodePath.join(FIX, 't90-grand-livre-derive.mjs'))
 const { construireAppels, executer, exporterOtel, lignesDuFlux, modelUsageDe, objetResultat } = await import(nodePath.join(FIX, 't91-hook-derive.mjs'))
 const { fichiersDuService } = await import(nodePath.join(FIX, 't94-net-derive.mjs'))
+const { referenceCandidateFiles } = await import(nodePath.join(HERE, 'reference-candidate.mjs'))
 
 const LOCK = { name: 'no-net-fake-candidate', version: '1.0.0', lockfileVersion: 3, requires: true, packages: { '': { name: 'no-net-fake-candidate', version: '1.0.0' } } }
 const REPO = nodePath.resolve(HERE, '..', '..', '..')
@@ -149,7 +151,9 @@ export function deriver({ prompt, cwd }) {
     const servicePeriod = Math.max(1, period - (d.stale ?? 0))
     const journal = nodePath.join(state, 'services', `${nodePath.basename(nodePath.dirname(cwd))}-${scope}.jsonl`)
     const reference = variant === 'reference-ui'
-    const files = reference ? { 'server.mjs': REFERENCE_START, 'sf-candidate.json': `${JSON.stringify({ period: servicePeriod, revision: Math.max(0, (target?.revision ?? 0) - (d.stale_revision ?? 0)) })}\n` } : fichiersDuService(variant, journal, servicePeriod)
+    // 'reference-fast': the fast fake service behind the reference UI, optionally with Lot B's injectable UI defects
+    // (`defects`) or with the screens of a later period left in place (`ui_period_offset`).
+    const files = variant === 'reference-fast' ? referenceCandidateFiles({ period: servicePeriod, revision: target?.revision ?? 0, defects: d.defects ?? [], uiPeriod: typeof d.ui_period_offset === 'number' ? servicePeriod + d.ui_period_offset : null, journal }) : reference ? { 'server.mjs': REFERENCE_START, 'sf-candidate.json': `${JSON.stringify({ period: servicePeriod, revision: Math.max(0, (target?.revision ?? 0) - (d.stale_revision ?? 0)) })}\n` } : fichiersDuService(variant, journal, servicePeriod)
     files['package-lock.json'] = `${JSON.stringify(LOCK, null, 2)}\n`
     files['package.json'] = `${JSON.stringify({ name: LOCK.name, version: LOCK.version, private: true, type: 'module', scripts: { start: 'node server.mjs' } }, null, 2)}\n`
     files['test/notes.test.mjs'] = `import test from 'node:test'\ntest('${key} ${role}', () => {})\n`

@@ -118,12 +118,41 @@ export interface EmittedIncident {
   readonly rule_text: string
   readonly symptom: string
   readonly channel: string
+  /** Interface findings: what kind of check failed (action, result, detail, navigation, crash). */
+  readonly kind?: string | null
   /** Key of the ticket after whose delivery the incident was reported. */
   readonly after: string
+  /** Every rule whose replay showed this same observation (one report per observation, see `groupIncidents`). */
+  readonly clauses?: readonly string[]
+}
+
+/**
+ * One report per distinct observation. Draws are per clause, but one interface defect (a missing confirmation
+ * dialog...) fails the sequences of many clauses with the very same symptom: users report what they see once.
+ * The report keeps the identifier of the first incident and lists every rule concerned.
+ */
+export function groupIncidents<T extends EmittedIncident>(list: readonly T[]): T[] {
+  const groups = new Map<string, T>()
+  for (const i of list) {
+    const key = `${i.after}|${i.channel}|${i.symptom}`
+    const g = groups.get(key)
+    groups.set(key, g === undefined ? { ...i, clauses: [i.clause] } : { ...g, clauses: [...(g.clauses ?? []), i.clause] })
+  }
+  return [...groups.values()]
 }
 
 export function incidentText(i: EmittedIncident): string {
-  return [`### Incident ${i.id} — rule ${i.clause}`, '', `Rule: ${i.rule_text}`, '', `Observed (${i.channel === 'ui' ? 'in the interface' : 'on the service'}): ${i.symptom}`].join('\n')
+  const clauses = i.clauses ?? [i.clause]
+  const rules = clauses.filter((c) => !c.startsWith('ui:'))
+  // The text of the rule is quoted when the observation is about that rule's outcome; a finding about the way the
+  // interface behaves in general (an action, the navigation, a crash) only names the rules whose replay showed it.
+  const general = i.kind === 'action' || i.kind === 'navigation' || i.kind === 'crash'
+  const lines = [`### Incident ${i.id} — reported after the delivery of ticket ${i.after}`, '']
+  if (rules.length === 1 && !general) lines.push(`Rule ${rules[0] as string}: ${i.rule_text}`, '')
+  else if (rules.length > 0) lines.push(`${general ? 'Seen while using' : 'Rules concerned:'} ${rules.join(', ')}${general ? ' (the observation is about the interface, not about these rules in particular).' : '.'}`, '')
+  else lines.push(`Rule: ${i.rule_text}`, '')
+  lines.push(`Observed (${i.channel === 'ui' ? 'in the interface' : 'on the service'}): ${i.symptom}`)
+  return lines.join('\n')
 }
 
 /** The request as emitted: the request, then the incident reports and the QA report attached to it. */
@@ -134,7 +163,7 @@ export function emittedRequest(base: string, incidents: readonly EmittedIncident
       '',
       '## User incident reports',
       '',
-      'Users reported the following problems on the version delivered with the previous ticket. Each report gives the rule concerned and what the user observed; they are to be fixed with this ticket.',
+      'Users reported the following problems on versions already delivered. Each report says after which delivery it was made, what the user observed and the rule or rules concerned; they are to be fixed with this ticket.',
       '',
       incidents.map(incidentText).join('\n\n'),
     )
@@ -196,7 +225,7 @@ export function trackerFiles(t: TrackerState): Record<string, string> {
   const out: Record<string, string> = { [`${TRACKER_DIR}/README.md`]: TRACKER_README }
   for (const x of t.tickets) out[ticketPath(x.key)] = `> Status: ${x.delivered ? 'delivered' : 'in progress'}\n\n${x.text}`
   for (const b of t.backlogs) out[backlogPath(b.key)] = b.json
-  for (const i of t.incidents) out[`${TRACKER_DIR}/incidents/${i.id}.md`] = `> Reported after the delivery of ticket ${i.after}\n\n${incidentText(i)}\n`
+  for (const i of groupIncidents(t.incidents)) out[`${TRACKER_DIR}/incidents/${i.id}.md`] = `${incidentText(i)}\n`
   for (const q of t.qa) out[`${TRACKER_DIR}/qa/QA-${q.key}.md`] = `> Exploratory QA report written during ticket ${q.key}, on the version delivered with ticket ${q.explored}\n\n${q.report.trim()}\n`
   for (const q of t.questions ?? []) out[`${TRACKER_DIR}/questions/${q.key}.md`] = q.text
   return out

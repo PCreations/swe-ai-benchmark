@@ -2,6 +2,7 @@
 // docs/sans-filet/conception.md, extended with the UI revision (integer 0..3).
 import * as fs from 'node:fs'
 import * as http from 'node:http'
+import { createRequire } from 'node:module'
 import * as path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -46,6 +47,9 @@ export interface UiOracle {
   renderUiDoc(periodIndex: number, revision: number): string
   describeRevisionChange(periodIndex: number, from: number, to: number): string | null
   playUiSequences(input: UiPlayInput, ctx: UiContext): Promise<UiVerdict[]>
+  /** Operations absent from the contract must have no screen (after a withdrawal). A symptom, or null. Asked apart
+   *  from the sequences so that the finding is not pinned on an arbitrary clause. */
+  checkRetiredScreens(baseUrl: string, periodIndex: number, revision: number): Promise<string | null>
 }
 
 function health(baseUrl: string): Promise<number> {
@@ -85,6 +89,7 @@ export function stubOracle(m: Manifest): UiOracle {
     describeRevisionChange(_k, from, to) {
       return `The screens move from revision R${String(from)} to revision R${String(to)}: labels, navigation, placement of actions and formats change; \`docs/ui.md\` describes the new version.`
     },
+    checkRetiredScreens: () => Promise.resolve(null),
     async playUiSequences(input, ctx) {
       const up = (await health(input.baseUrl)) === 200
       return input.sequences.map((s, sequence): UiVerdict => {
@@ -119,6 +124,20 @@ export async function loadUiOracle(m: Manifest): Promise<UiOracle> {
     impl: file,
     renderUiDoc: (k, r) => String((render as (k: number, r: number) => unknown)(k, r)),
     describeRevisionChange: (k, from, to) => (typeof describe === 'function' ? String((describe as (k: number, a: number, b: number) => unknown)(k, from, to)) : null),
-    playUiSequences: (input) => (play as (i: UiPlayInput) => Promise<UiVerdict[]>)(input),
+    // The retired-screens check is asked separately (below): inside the call it would be reported on the first
+    // passing sequence, i.e. on an arbitrary clause.
+    playUiSequences: (input) => (play as (i: UiPlayInput & { checkRetiredScreens: boolean }) => Promise<UiVerdict[]>)({ ...input, checkRetiredScreens: false }),
+    async checkRetiredScreens(baseUrl, periodIndex, revision) {
+      const check = mod['checkRetiredScreens']
+      if (typeof check !== 'function') return null
+      // Same Playwright as the oracle: resolved from its module (global install), not from this package.
+      const pw = createRequire(file)('playwright') as { chromium: { launch(): Promise<{ close(): Promise<void> }> } }
+      const browser = await pw.chromium.launch()
+      try {
+        return await (check as (i: { baseUrl: string; periodIndex: number; revision: number; browser: unknown }) => Promise<string | null>)({ baseUrl, periodIndex, revision, browser })
+      } finally {
+        await browser.close().catch(() => undefined)
+      }
+    },
   }
 }

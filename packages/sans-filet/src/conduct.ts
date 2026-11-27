@@ -29,6 +29,7 @@ import {
   deliveryPrompt,
   emittedRequest,
   fixPrompt,
+  groupIncidents,
   materialize,
   QA_REPORT_FILE,
   qaPrompt,
@@ -150,7 +151,7 @@ function trackerState(db: string, b: Bench, upto: number, extra: { key: string; 
   ).map((x) => ({ key: x.key, json: `${JSON.stringify({ tickets: x.tickets }, null, 2)}\n` }))
   const incidents = rows<EmittedIncident & { emitted_step: number }>(
     db,
-    `SELECT i.incident_id AS id, i.clause, i.rule_text, i.symptom, i.channel, s.key AS after, i.emitted_step
+    `SELECT i.incident_id AS id, i.clause, i.rule_text, i.symptom, i.channel, i.kind, s.key AS after, i.emitted_step
        FROM sf_incidents i JOIN sf_steps s USING (trajectory_id, step) WHERE i.trajectory_id = ${t} AND i.emitted AND i.emitted_step <= ${String(upto)} ORDER BY i.step, i.incident_id`,
   )
   const qa = rows<{ step: number; explored_step: number; report: string }>(
@@ -179,18 +180,19 @@ function emitRequest(ctx: Ctx, b: Bench, plan: StepPlan): string {
     const active = new Set(plan.active.map((c) => c.id))
     const ready = rows<EmittedIncident & { step: number }>(
       ctx.db,
-      `SELECT i.incident_id AS id, i.clause, i.rule_text, i.symptom, i.channel, s.key AS after, i.step
+      `SELECT i.incident_id AS id, i.clause, i.rule_text, i.symptom, i.channel, i.kind, s.key AS after, i.step
          FROM sf_incidents i JOIN sf_steps s USING (trajectory_id, step)
         WHERE i.trajectory_id = ${t} AND i.drawn AND i.emitted_step IS NULL AND i.suppressed_reason IS NULL AND i.step < ${String(plan.index)} ORDER BY i.step, i.incident_id`,
     )
-    const carried = ready.filter((i) => active.has(i.clause))
-    const gone = ready.filter((i) => !active.has(i.clause))
+    const inForce = (id: string): boolean => active.has(id) || id.startsWith('ui:')
+    const carried = ready.filter((i) => inForce(i.clause))
+    const gone = ready.filter((i) => !inForce(i.clause))
     const key = (i: { step: number; clause: string }): string => `(step = ${String(i.step)} AND clause = ${lit(i.clause)})`
     if (carried.length > 0) claim += `UPDATE sf_incidents SET emitted = true, emitted_step = ${String(plan.index)} WHERE trajectory_id = ${t} AND (${carried.map(key).join(' OR ')});\n`
     if (gone.length > 0) claim += `UPDATE sf_incidents SET suppressed_reason = 'clause no longer in force when its measure became available (step ${String(plan.index)})' WHERE trajectory_id = ${t} AND (${gone.map(key).join(' OR ')});\n`
     const prevKey = stepKey(plan.index - 1)
     const qa = trackerState(ctx.db, b, plan.index, null).qa.find((q) => q.key === prevKey) ?? null
-    text = emittedRequest(text, carried, qa)
+    text = emittedRequest(text, groupIncidents(carried), qa)
   }
   psql(
     ctx.db,

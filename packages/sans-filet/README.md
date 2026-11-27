@@ -30,10 +30,20 @@ source packages/sans-filet/dry-run/env.sh
 node packages/sans-filet/dist/cli.js run --manifest packages/sans-filet/dry-run/manifest.json
 ```
 
-Other dry-run pieces: `dry-run/manifest-real-ui.json` + `dry-run/plan-real-ui.json` (REAL UI oracle against a fake
-candidate that serves `acceptance/reference-ui` in front of the reference service), `dry-run/check-period-leak.mjs`
-(no scenario period number in what the agents read), `dry-run/cleanup.mjs <manifest-id>=<database>` (drops the
-database and the trajectory services of a dry run, and nothing else).
+Other dry-run pieces:
+
+- `dry-run/manifest-real-ui.json` + `dry-run/plan-real-ui.json`: the REAL UI oracle in the hidden measure, against
+  the fast fake service behind the reference UI (`dry-run/reference-candidate.mjs`), with injected UI defects and
+  retired screens left in place. Run `packages/ui-oracle/build.sh` first (its `dist/` is git-ignored; without it
+  `"oracle": "auto"` falls back to the stub — the run log and `sf_controls.ui_impl` say which one was used). Set
+  `BENCH_FAKE_CLAUDE_SF_PLAN` to the plan before sourcing `dry-run/env.sh`; raise `sleep_ms` in the plan to make
+  sessions last as long as real ones, otherwise every step closes before a measure completes and no incident reaches
+  a request.
+- `dry-run/time-ui-replay.mjs <period> <revision> [--manifest <file> --step <n>]`: times a full or sampled interface
+  replay outside any trajectory; `dry-run/sampling-table.mjs [manifest]`: what the sampling replays at each step.
+- `dry-run/check-period-leak.mjs`: no scenario period number in what the agents read.
+- `dry-run/cleanup.mjs <manifest-id>=<database>`: drops the database and the trajectory services of a dry run, and
+  nothing else.
 
 ## Manifest
 
@@ -58,7 +68,8 @@ database and the trajectory services of a dry run, and nothing else).
              "guard": { "max_turns": 15, "max_usd": 1, "max_minutes": 4 } },
   "split": { "model": "...", "effort": "...", "enabled": true, "max_tickets": 8 },
   "acceptance": { "max_fix_turns": 3 },
-  "measure": { "concurrency": 1, "ui_old_clauses": null },   // null: every clause in force through the interface; N: the step's clauses + N older ones drawn by seed
+  "measure": { "concurrency": 1,     // hidden measures of one trajectory running at once
+               "ui": { "max_steps_total": 3000, "max_steps_per_sequence": 150, "max_steps_per_changed_sequence": 400, "old_clauses": null } },   // "ui": "all" = full replay
   "incidents": { "probability": 0.25 },
   "qa":    { "model": "...", "effort": "...", "enabled": true, "every": 1, "guard": { "max_turns": 80, "max_usd": 4, "max_minutes": 40 } },
   "probes": { "model": "...", "effort": "...", "steps": [6, 14, 21, 29], "max_fix_turns": 8, "max_usd": 40, "next_ticket": true },
@@ -66,7 +77,7 @@ database and the trajectory services of a dry run, and nothing else).
   "session": { "pid_namespace": true, "max_retries": 2 },
   "ui": { "oracle": "auto" },         // auto: packages/ui-oracle/dist/index.js if present, else the stub; "stub"; or a module path
   "backup": { "minutes": 30, "repo": null, "remote": null, "branch": "sans-filet-data" },
-  "parallel": 6
+  "parallel": 3
 }
 ```
 
@@ -136,14 +147,18 @@ period, next UI revision). The candidate never sees a period number: requests ar
    back through exploratory QA and incidents.
 6. **Hidden measure, asynchronous**: when the step closes, its commit is archived and a measure is scheduled
    (`sf_measure_runs`). It runs in parallel with the next steps, on a separate deployment of that commit (own
-   directory, database, topics, port): interface replay of the clauses in force (`measure.ui_old_clauses`), and for
+   directory, database, topics, port): interface replay of a sample of the targeted sequences of the clauses in
+   force (`measure.ui`, see "Interface sampling"), the check that withdrawn operations have no screen left, and for
    HTTP the full NET gate that the last acceptance control already played on that same commit (the gate is replayed
    with the measure only for a step without acceptance). Results: `sf_measures`, one row per clause and channel
-   (`http` / `ui`). At most `measure.concurrency` measures of a trajectory run at once; the trajectory ends only when
+   (`http` / `ui`), with a status: `verified`, `failed`, or `unverified` (interface only: nothing wrong on the
+   screens that could be played, but the sequence was incomplete or its last step has no screen — neither a failure
+   nor a verification). A clause the sample did not replay has no `ui` row. At most `measure.concurrency` measures of a trajectory run at once; the trajectory ends only when
    all are done.
 7. **Incidents**: when the measure of a step is available, each failing clause is drawn with probability 0.25, seed
    `sha256("sf-incident|<pairing key>|<clause>|S<measured step>")` — identical across the arms of one repetition. A
-   drawn incident (rule text + what the user observed, no reproduction) is attached to the first request emitted
+   drawn incident (what the user observed, the rule or rules concerned, no reproduction; one report per distinct
+   observation, since one interface defect fails many clauses with the same symptom) is attached to the first request emitted
    after its measure completed, unless its clause is no longer in force by then; `sf_incidents` keeps the measured
    step, the emitting step and hence the delay. Because the next request is emitted as soon as a step closes, an
    incident reaches step n+2 at the earliest.
@@ -246,14 +261,112 @@ database; `sf_sessions.session_id` joins to it.
   `<root>/backup/<manifest id>/`; `--push` commits and pushes that directory to branch `sans-filet-data` of the
   remote. `run` backs up locally every `backup.minutes` and at the end.
 
-## Durations observed
+## Interface sampling and capacity
 
-Dry runs on this container, under load from other work. With the fake candidate and the stubbed UI oracle a control
-takes 40 s (P1) to 110 s (P6). With the REAL UI oracle against the reference UI in front of the reference service:
-the acceptance control of P1 (full HTTP gate + 16 UI sequences) took 794 s, of which the interface replay alone is
-134 s (measure control, same 16 sequences); the calibration of the UI oracle reports 84 s (P1) to 956 s (P6) for a
-full interface replay. A step therefore costs, in bench time alone, one HTTP gate per acceptance turn plus one full
-interface replay: plan for tens of minutes per step from P3 on.
+Targeted sequences are long (85 steps on average, up to 1,852; 12,000 to 15,000 steps for a full replay from P18
+on). The hidden measure therefore replays a sample, set by `measure.ui`:
+
+- **clauses changed by the step** (entering, restored): the shortest sequence of each, always (if it has at most
+  `max_steps_per_changed_sequence` steps), then their other sequences as long as two thirds of the budget are not
+  exceeded;
+- **older clauses**, in an order drawn by seed on (pairing key, step) — identical across the arms of a repetition:
+  the shortest sequence of each, if it has at most `max_steps_per_sequence` steps, until `max_steps_total` steps
+  (or `old_clauses` clauses) are reached; a pure screen redesign changes no clause, so its whole budget goes there;
+- `"ui": "all"` replays everything; a key set to `null` removes that limit.
+
+Default (`DEFAULT_UI_SAMPLING`, also written in `manifests/pilot.json`): 3,000 steps in total, 150 steps per
+sequence for older clauses, 400 for changed ones. What it replays along the pilot path
+(`node dry-run/sampling-table.mjs`, repetition 1):
+
+| step | type | target | clauses | full: seq / steps | sample: seq / steps | changed replayed | old replayed | old over cap | old not drawn |
+|---|---|---|---|---|---|---|---|---|---|
+| T01 | initial | P1 R0 | 8 | 15 / 343 | 15 / 343 | 8/8 | 0/0 | 0 | 0 |
+| T02 | advance | P2 R0 | 11 | 22 / 792 | 14 / 144 | 4/4 | 6/7 | 1 | 0 |
+| T03 | advance | P3 R0 | 14 | 27 / 1438 | 15 / 568 | 3/3 | 10/11 | 1 | 0 |
+| T04 | advance | P4 R0 | 18 | 36 / 1785 | 22 / 992 | 4/4 | 14/14 | 0 | 0 |
+| T05 | advance | P5 R0 | 21 | 42 / 2217 | 24 / 994 | 3/3 | 18/18 | 0 | 0 |
+| T06 | advance | P6 R0 | 23 | 45 / 3584 | 24 / 717 | 3/4 | 18/19 | 1 | 0 |
+| T07 | redesign | P6 R1 | 23 | 46 / 3394 | 22 / 630 | 0/0 | 22/23 | 1 | 0 |
+| T08 | advance | P7 R1 | 28 | 55 / 3647 | 32 / 1153 | 5/5 | 23/23 | 0 | 0 |
+| T09 | advance | P8 R1 | 30 | 58 / 3812 | 32 / 1329 | 4/4 | 25/26 | 1 | 0 |
+| T10 | advance | P9 R1 | 33 | 66 / 5464 | 35 / 1559 | 5/5 | 25/28 | 3 | 0 |
+| T11 | rollback | P7 R1 | 28 | 55 / 3093 | 27 / 697 | 3/3 | 22/25 | 3 | 0 |
+| T12 | jump | P10 R1 | 36 | 72 / 6697 | 44 / 2020 | 10/11 | 24/25 | 1 | 0 |
+| T13 | advance | P11 R1 | 39 | 76 / 5909 | 40 / 1503 | 4/5 | 32/34 | 2 | 0 |
+| T14 | advance | P12 R1 | 39 | 76 / 5098 | 36 / 1283 | 1/1 | 35/38 | 3 | 0 |
+| T15 | redesign | P12 R2 | 39 | 75 / 4291 | 38 / 1269 | 0/0 | 38/39 | 1 | 0 |
+| T16 | advance | P13 R2 | 41 | 79 / 5587 | 41 / 1592 | 2/3 | 37/38 | 1 | 0 |
+| T17 | advance | P14 R2 | 47 | 90 / 6220 | 50 / 2634 | 6/6 | 39/41 | 2 | 0 |
+| T18 | rollback | P13 R2 | 41 | 79 / 4751 | 39 / 1183 | 0/0 | 39/41 | 2 | 0 |
+| T19 | jump | P16 R2 | 53 | 102 / 10787 | 58 / 2999 | 15/15 | 34/38 | 4 | 0 |
+| T20 | advance | P17 R2 | 57 | 107 / 8965 | 54 / 2256 | 4/4 | 48/53 | 5 | 0 |
+| T21 | advance | P18 R2 | 60 | 115 / 12900 | 49 / 2992 | 3/3 | 44/57 | 5 | 8 |
+| T22 | advance | P19 R2 | 63 | 117 / 11050 | 60 / 2873 | 3/3 | 54/60 | 6 | 0 |
+| T23 | redesign | P19 R3 | 63 | 120 / 10920 | 56 / 2164 | 0/0 | 56/63 | 7 | 0 |
+| T24 | advance | P20 R3 | 67 | 124 / 9378 | 61 / 2675 | 4/4 | 55/63 | 8 | 0 |
+| T25 | advance | P21 R3 | 69 | 127 / 12172 | 58 / 3000 | 4/4 | 52/65 | 5 | 8 |
+| T26 | advance | P22 R3 | 71 | 132 / 13529 | 61 / 2985 | 3/4 | 55/67 | 7 | 5 |
+| T27 | rollback | P20 R3 | 67 | 126 / 11288 | 47 / 2997 | 4/4 | 40/63 | 5 | 18 |
+| T28 | jump | P23 R3 | 75 | 137 / 11971 | 49 / 2994 | 11/12 | 31/63 | 6 | 26 |
+| T29 | advance | P24 R3 | 79 | 146 / 14516 | 73 / 2993 | 4/4 | 65/75 | 7 | 3 |
+
+largest sample: 3000 steps; steps between two replays of the same clause: median 1, 90th percentile 2, max 7
+
+What is lost with this default, compared with a full replay:
+
+- an older clause is replayed through one sequence (its shortest), not through all of them (usually two);
+- up to 9 older clauses per step have no sequence short enough (`old over cap`): their interface is only measured at
+  the step where they enter (cap 400), then never again;
+- at the largest steps some older clauses are not drawn (`old not drawn`: 26 of 63 at T28, 18 of 63 at T27; none at
+  21 of the 29 steps). A regression there is seen at a later step: the same clause is replayed again after 1 step
+  (median), 2 steps (90th percentile), 7 at most;
+- one changed clause at six steps (T06, T12, T13, T16, T26, T28) has no sequence of 400 steps or fewer;
+- an interface defect on a clause that is not replayed at a step cannot be drawn as an incident at that step.
+
+The HTTP side of the measure is not sampled: it is always the full NET gate.
+
+### Timings (machine at rest unless stated)
+
+| What | Candidate | Steps / sequences | Wall time | ms per step |
+|---|---|---|---|---|
+| Full interface replay P1 R0 | fast fake service + reference UI, conductor's reset | 627 / 16 | 40 s | 63 |
+| Full interface replay P18 R2 | same (two such replays running side by side) | 13,128 / 113 | 1,002 s | 76 |
+| Full interface replay P24 R3 | Lot B's in-memory model + reference UI (`calibrate.js`, alone) | 13,224 / 143 | 770 s | 58 |
+| Default sample, step T14 (P12 R1) | fast fake service + reference UI | 1,409 / 37 | 91 s | 64 |
+| Default sample, step T21 (P18 R2) | same | 2,548 / 56 | 196 s | 77 |
+| Default sample, step T29 (P24 R3) | same (22 sequences cut short, see below) | 2,992 / 72 | 205 s | 69 |
+| Hidden measure inside a dry run, two trajectories + one other replay running (load 6 on 4 CPUs) | same | 508 to 1,829 / 21 to 40 | 67 to 224 s | 106 to 160 |
+
+"Fast fake service" is `acceptance/fixtures/platform-net/candidat-net` behind `acceptance/reference-ui`
+(`dry-run/reference-candidate.mjs`): a normal fast service. `servePlatformNet` was not used for timing: it opens one
+`psql` login per request (57 ms per request, Lot A) and is the bottleneck, not the oracle. The fake service
+publishes no Kafka event and consumes no topic command, so from P20 on the sequences that need a topic command stop
+there (`incomplete`); the P24 full replay was therefore timed with Lot B's in-memory backend, which plays them.
+A candidate that answers no topic command costs one 15 s wait per measure, then is not asked again.
+
+So a full replay is 13 to 17 minutes from P18 on even at rest, and the default sample is 1.5 to 3.5 minutes at rest,
+5 to 8 minutes with three trajectories running: under 10 minutes at every step of the pilot path.
+
+### Capacity on 4 CPUs / 15 GB (estimate)
+
+CPU is the limit, not memory (a hidden measure is one Chromium, one service and one conductor: about 0.5 GB;
+1.7 GB used in total during the timings). One trajectory keeps one to two cores busy while its blocking gate and
+its hidden measure overlap. Observed with two trajectories plus one unrelated replay (load 6 to 7): measures ran 1.4
+to 2 times slower than at rest, gates took 60 to 100 s at P5 to P8 (52 s alone at P6, Lot A). **Estimate: 3
+trajectories at once** keep the hidden measure under 10 minutes; 4 is plausible when agent time dominates; 6 is
+not. `manifests/pilot.json` sets `parallel: 3`. Not measured: the CPU the candidates' own builds, tests and browsers
+will take during real sessions.
+
+Wall-clock of one 29-step trajectory, agent time excluded (estimate from Lot A's gate model — 0.45 s per service
+start plus about 1.75 ms per request against a fast candidate — and the timings above): one blocking gate per step
+with an acceptance (26 of 29 steps), 30 s at P1 to about 115 s at P24, about 33 minutes in total; one more gate
+per fix turn; 8 probes at 4 steps, at least one gate each, about 12 minutes; the last hidden measure, 3 to 8
+minutes. **About 50 minutes at rest, 1.5 hours with three trajectories at once**, plus `npm ci` and `npm run build`
+of a real project before every control (not measured). The hidden measures add 1.5 to 2.5 hours of background work
+per trajectory that never blocks it, as long as a step lasts longer than its measure.
+
+With the fake candidate and the real UI oracle (dry run of 5 steps, P5 to P8, two arms): blocking bench time per
+step 58 to 73 s, 0 for the redesign; hidden measure 53 to 208 s.
 
 ## Decisions taken
 

@@ -37,6 +37,22 @@ export interface Role {
   readonly effort: string
 }
 
+/**
+ * Which targeted sequences the hidden measure replays through the interface (null = no limit). Clauses changed by the
+ * step (entering, restored): all their sequences of at most `max_steps_per_changed_sequence` steps. Older clauses, in
+ * an order drawn by seed (pairing key + step, hence identical across arms): the shortest sequence of each, if it has at
+ * most `max_steps_per_sequence` steps, until `old_clauses` clauses or `max_steps_total` steps are reached.
+ */
+export interface UiSampling {
+  readonly max_steps_total: number | null
+  readonly max_steps_per_sequence: number | null
+  readonly max_steps_per_changed_sequence: number | null
+  readonly old_clauses: number | null
+}
+
+/** Default sampling: keeps a hidden interface measurement under about 10 minutes at every step of the pilot path. */
+export const DEFAULT_UI_SAMPLING: UiSampling = { max_steps_total: 3000, max_steps_per_sequence: 150, max_steps_per_changed_sequence: 400, old_clauses: null }
+
 export interface Arm extends Role {
   readonly id: string
   /** null: delivery instruction only (arm T). */
@@ -84,7 +100,7 @@ export interface Manifest {
   readonly acceptance: { readonly max_fix_turns: number }
   /** Hidden asynchronous measure. `concurrency`: measures of one trajectory running at once. `ui_old_clauses`: null =
    *  every clause in force is replayed through the interface; N = the step's clauses plus N older ones drawn by seed. */
-  readonly measure: { readonly concurrency: number; readonly ui_old_clauses: number | null }
+  readonly measure: { readonly concurrency: number; readonly ui: UiSampling }
   readonly incidents: { readonly probability: number }
   readonly qa: Role & { readonly enabled: boolean; readonly every: number; readonly guard: Guard }
   readonly probes: Role & { readonly steps: readonly number[]; readonly max_fix_turns: number; readonly max_usd: number; readonly next_ticket: boolean }
@@ -214,7 +230,15 @@ export function loadManifest(file: string, opts: { allowMissingSkillRefs?: boole
     },
     split: { ...role(dec, 'split'), enabled: dec['enabled'] !== false, max_tickets: Math.min(8, Math.max(1, numOr(dec['max_tickets'], 8))) },
     acceptance: { max_fix_turns: numOr(rec['max_fix_turns'], 3) },
-    measure: { concurrency: Math.max(1, numOr(me['concurrency'], 1)), ui_old_clauses: typeof me['ui_old_clauses'] === 'number' ? Math.max(0, me['ui_old_clauses']) : null },
+    measure: {
+      concurrency: Math.max(1, numOr(me['concurrency'], 1)),
+      ui: ((): UiSampling => {
+        const u = isObj(me['ui']) ? me['ui'] : {}
+        // A key that is absent takes the default; an explicit null removes the limit ("ui": "all" removes them all).
+        const lim = (k: keyof UiSampling): number | null => (me['ui'] === 'all' || u[k] === null ? null : typeof u[k] === 'number' ? Math.max(0, u[k] as number) : DEFAULT_UI_SAMPLING[k])
+        return { max_steps_total: lim('max_steps_total'), max_steps_per_sequence: lim('max_steps_per_sequence'), max_steps_per_changed_sequence: lim('max_steps_per_changed_sequence'), old_clauses: lim('old_clauses') }
+      })(),
+    },
     incidents: { probability: p },
     qa: {
       enabled: qa['enabled'] !== false,

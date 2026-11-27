@@ -10,9 +10,9 @@ import { execFileSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
-import { provisionTrajectoryService, type PlatformNetQaReportEntry } from './bricks.js'
+import { generatePlatformTargetedSequences, provisionTrajectoryService, type PlatformNetQaReportEntry, type PlatformTargetedSequence } from './bricks.js'
 import { ruleTextEn } from './english.js'
-import { controlSeed, httpSymptom, runControl, sampleClauses, type ControlRow } from './gate.js'
+import { controlSeed, httpSymptom, RETIRED_SCREENS, RETIRED_SCREENS_RULE, runControl, type ControlRow } from './gate.js'
 import type { Manifest, StepPlan } from './plan.js'
 import type { UiOracle } from './ui.js'
 import { bool, isObj, jlit, lit, log, psql, rmrf, rows, sha256, uniform, type Json } from './util.js'
@@ -43,14 +43,83 @@ export function scheduleMeasureSql(m: Manifest, trajectoryId: string, repoDir: s
           VALUES (${lit(trajectoryId)}, ${String(step)}, ${lit(label)}, ${lit(commit)}, ${lit(file)}, ${String(target.target.period)}, ${String(target.target.revision)}) ON CONFLICT DO NOTHING;`
 }
 
-/** Clauses replayed through the interface: all in force, or the step's own plus N older ones drawn by seed
- *  (the seed is the control seed of the step: identical across the arms of one repetition). */
-export function uiClausesOf(m: Manifest, plan: StepPlan, pairing: string): string[] {
-  const all = plan.active.map((c) => c.id)
-  const n = m.measure.ui_old_clauses
-  if (n === null) return all
-  const own = [...plan.added, ...plan.restored].map((c) => c.id)
-  return [...new Set([...own, ...sampleClauses(all.filter((c) => !own.includes(c)), n, `sf-measure-sample|${controlSeed(pairing, plan.index)}`)])].sort()
+export interface UiSelection {
+  readonly sequences: PlatformTargetedSequence[]
+  readonly summary: {
+    /** Clauses changed by the step (entering, restored) and how many of them have a sequence replayed. */
+    readonly changed_clauses: number
+    readonly changed_replayed: number
+    /** Older clauses in force, how many are replayed, and why the others are not. */
+    readonly old_clauses: number
+    readonly old_replayed: number
+    readonly old_over_sequence_cap: number
+    readonly old_not_drawn: number
+    readonly sequences: number
+    readonly steps: number
+  }
+  /** Clauses with at least one sequence replayed. */
+  readonly clauses: string[]
+}
+
+/**
+ * The targeted sequences the hidden measure replays through the interface (see `UiSampling`). Deterministic: the
+ * sequences come from the control seed of the step and the order of older clauses from a seed on (pairing key, step),
+ * so the arms of one repetition replay exactly the same sequences. A pure screen redesign changes no clause: its
+ * whole budget goes to older clauses.
+ */
+export function selectUiSequences(m: Manifest, plan: StepPlan, pairing: string): UiSelection {
+  const u = m.measure.ui
+  const seed = controlSeed(pairing, plan.index)
+  const all = generatePlatformTargetedSequences({ period: plan.target.period, seed }).sequences
+  const of = (id: string): PlatformTargetedSequence[] => all.filter((q) => q.clause === id).sort((a, b) => a.steps.length - b.steps.length || a.index - b.index)
+  const changed = [...plan.added, ...plan.restored].map((c) => c.id)
+  const old = plan.active.map((c) => c.id).filter((id) => !changed.includes(id))
+  const picked: PlatformTargetedSequence[] = []
+  let steps = 0
+  let changedReplayed = 0
+  // Changed clauses: the shortest sequence of each is always replayed (within its cap); their other sequences as
+  // long as two thirds of the total budget are not exceeded, so that older clauses keep a share at a big step.
+  const second: PlatformTargetedSequence[] = []
+  for (const id of changed) {
+    const qs = of(id).filter((q) => u.max_steps_per_changed_sequence === null || q.steps.length <= u.max_steps_per_changed_sequence)
+    if (qs.length === 0) continue
+    changedReplayed += 1
+    picked.push(qs[0] as PlatformTargetedSequence)
+    steps += (qs[0] as PlatformTargetedSequence).steps.length
+    second.push(...qs.slice(1))
+  }
+  for (const q of second.sort((x, y) => x.steps.length - y.steps.length || x.index - y.index)) {
+    if (u.max_steps_total !== null && steps + q.steps.length > (u.max_steps_total * 2) / 3) continue
+    picked.push(q)
+    steps += q.steps.length
+  }
+  // Older clauses in a seeded order; the shortest sequence of each (when the budget is unlimited: all of them).
+  const order = [...old].sort((a, b) => uniform(`sf-measure-sample|${seed}|${a}`) - uniform(`sf-measure-sample|${seed}|${b}`))
+  let oldReplayed = 0
+  let overCap = 0
+  let notDrawn = 0
+  for (const id of order) {
+    const qs = of(id).filter((q) => u.max_steps_per_sequence === null || q.steps.length <= u.max_steps_per_sequence)
+    if (qs.length === 0) {
+      overCap += 1
+      continue
+    }
+    const take = u.max_steps_total === null && u.old_clauses === null ? qs : [qs[0] as PlatformTargetedSequence]
+    const cost = take.reduce((a, q) => a + q.steps.length, 0)
+    if ((u.old_clauses !== null && oldReplayed >= u.old_clauses) || (u.max_steps_total !== null && steps + cost > u.max_steps_total)) {
+      notDrawn += 1
+      continue
+    }
+    picked.push(...take)
+    steps += cost
+    oldReplayed += 1
+  }
+  picked.sort((a, b) => a.index - b.index)
+  return {
+    sequences: picked,
+    clauses: [...new Set(picked.map((q) => q.clause))].sort(),
+    summary: { changed_clauses: changed.length, changed_replayed: changedReplayed, old_clauses: old.length, old_replayed: oldReplayed, old_over_sequence_cap: overCap, old_not_drawn: notDrawn, sequences: picked.length, steps },
+  }
 }
 
 interface RunRow {
@@ -129,7 +198,8 @@ export class Measurer {
       `SELECT http, commit_sha FROM sf_controls WHERE trajectory_id = ${lit(c.trajectoryId)} AND step = ${String(r.step)} AND scope = ${lit(gateScope)} ORDER BY turn DESC LIMIT 1`,
     )[0]
     const reuse = last !== undefined && last.commit_sha === r.commit_sha && last.http['skipped'] !== true
-    const uiClauses = uiClausesOf(c.m, plan, c.pairing)
+    const selection = selectUiSequences(c.m, plan, c.pairing)
+    const uiClauses = selection.clauses
     const control: ControlRow = await runControl(
       c.db,
       {
@@ -147,6 +217,7 @@ export class Measurer {
         httpTargets: new Set(),
         differential: true,
         uiTargets: new Set(uiClauses),
+        uiSequences: selection.sequences,
         removedRoutes: [],
         ...(reuse ? { skipHttp: { serviceFailure: last.http['service_failure'] === true } } : {}),
       },
@@ -167,11 +238,14 @@ export class Measurer {
         const replayed = uiClauses.includes(cl.id)
         const v = control.ui.find((x) => x.clause === cl.id)
         const uiOk = !down && v !== undefined && v.passed
+        // Passed without being checked to the end is neither a failure nor a verification.
+        const uiStatus = !uiOk ? 'failed' : v.incomplete !== undefined || v.lastStepUnverified === true ? 'unverified' : 'verified'
         const httpFinding = httpOk ? null : entry !== undefined ? httpSymptom(entry) : 'The service does not start.'
         const uiFinding = down ? 'The application does not respond: the home page does not load.' : (v?.symptom ?? (v === undefined ? 'No interface verdict for this rule.' : null))
         sql.push(`INSERT INTO sf_measures(trajectory_id, step, clause, channel, passed, detail) VALUES (${lit(c.trajectoryId)}, ${String(r.step)}, ${lit(cl.id)}, 'http', ${bool(httpOk)}, ${jlit(httpOk ? null : { finding: httpFinding })}) ON CONFLICT DO NOTHING;`)
+        if (!httpOk) sql.push(`UPDATE sf_measures SET status = 'failed' WHERE trajectory_id = ${lit(c.trajectoryId)} AND step = ${String(r.step)} AND clause = ${lit(cl.id)} AND channel = 'http' AND NOT passed;`)
         // A clause outside the interface sample is not measured through the interface: no row, not a pass.
-        if (replayed || down) sql.push(`INSERT INTO sf_measures(trajectory_id, step, clause, channel, passed, detail) VALUES (${lit(c.trajectoryId)}, ${String(r.step)}, ${lit(cl.id)}, 'ui', ${bool(uiOk)}, ${jlit(uiOk ? null : { finding: uiFinding, kind: v?.kind ?? null, impl: control.ui_impl })}) ON CONFLICT DO NOTHING;`)
+        if (replayed || down) sql.push(`INSERT INTO sf_measures(trajectory_id, step, clause, channel, passed, status, detail) VALUES (${lit(c.trajectoryId)}, ${String(r.step)}, ${lit(cl.id)}, 'ui', ${bool(uiOk)}, ${lit(uiStatus)}, ${jlit(uiOk ? (uiStatus === 'unverified' ? { incomplete: v?.incomplete ?? null, last_step_unverified: v?.lastStepUnverified === true } : null) : { finding: uiFinding, kind: v?.kind ?? null, impl: control.ui_impl })}) ON CONFLICT DO NOTHING;`)
         const uiFailed = (replayed || down) && !uiOk
         if (httpOk && !uiFailed) continue
         // One draw per failing clause and per measured step; the seed is shared by the arms of one repetition, so two
@@ -183,14 +257,28 @@ export class Measurer {
         const channel = uiFailed && !down ? 'ui' : 'http'
         const symptom = (channel === 'ui' ? uiFinding : httpFinding) ?? 'The rule is not respected.'
         sql.push(
-          `INSERT INTO sf_incidents(trajectory_id, step, clause, seed, draw, probability, drawn, channel, rule_text, symptom, incident_id)
-           VALUES (${lit(c.trajectoryId)}, ${String(r.step)}, ${lit(cl.id)}, ${lit(seed)}, ${String(u)}, ${String(p)}, ${bool(drawn)}, ${lit(channel)}, ${lit(ruleTextEn(cl, plan.target.period))}, ${lit(symptom)},
+          `INSERT INTO sf_incidents(trajectory_id, step, clause, seed, draw, probability, drawn, channel, kind, rule_text, symptom, incident_id)
+           VALUES (${lit(c.trajectoryId)}, ${String(r.step)}, ${lit(cl.id)}, ${lit(seed)}, ${String(u)}, ${String(p)}, ${bool(drawn)}, ${lit(channel)}, ${lit(channel === 'ui' ? (v?.kind ?? null) : null)}, ${lit(ruleTextEn(cl, plan.target.period))}, ${lit(symptom)},
              ${lit(drawn ? `I-${plan.key}-${String(rank)}` : `not-drawn-${plan.key}-${cl.id}`)}) ON CONFLICT DO NOTHING;`,
         )
       }
     }
+    if (r.label === 'trajectory') {
+      // What a withdrawal must remove from the screens is a finding of its own, with its own incident draw.
+      const retired = control.ui.find((x) => x.clause === RETIRED_SCREENS)
+      if (retired !== undefined) {
+        const seed = `sf-incident|${c.pairing}|${RETIRED_SCREENS}|S${String(r.step)}`
+        const u = uniform(seed)
+        sql.push(
+          `INSERT INTO sf_measures(trajectory_id, step, clause, channel, passed, status, detail) VALUES (${lit(c.trajectoryId)}, ${String(r.step)}, ${lit(RETIRED_SCREENS)}, 'ui', false, 'failed', ${jlit({ finding: retired.symptom ?? '', kind: 'navigation', impl: control.ui_impl })}) ON CONFLICT DO NOTHING;`,
+          `INSERT INTO sf_incidents(trajectory_id, step, clause, seed, draw, probability, drawn, channel, kind, rule_text, symptom, incident_id)
+           VALUES (${lit(c.trajectoryId)}, ${String(r.step)}, ${lit(RETIRED_SCREENS)}, ${lit(seed)}, ${String(u)}, ${String(c.m.incidents.probability)}, ${bool(u < c.m.incidents.probability)}, 'ui', 'navigation', ${lit(RETIRED_SCREENS_RULE)}, ${lit(retired.symptom ?? '')},
+             ${lit(u < c.m.incidents.probability ? `I-${plan.key}-screens` : `not-drawn-${plan.key}-screens`)}) ON CONFLICT DO NOTHING;`,
+        )
+      }
+    }
     sql.push(
-      `UPDATE sf_measure_runs SET status = 'done', finished_at = now(), duration_ms = ${String(Date.now() - t0)}, http_source = ${lit(reuse ? `${gateScope} control` : 'played with the measure')}, ui_clauses = ${String(uiClauses.length)} WHERE ${where};`,
+      `UPDATE sf_measure_runs SET status = 'done', finished_at = now(), duration_ms = ${String(Date.now() - t0)}, http_source = ${lit(reuse ? `${gateScope} control` : 'played with the measure')}, ui_clauses = ${String(uiClauses.length)}, ui_selection = ${jlit(selection.summary)} WHERE ${where};`,
       'COMMIT;',
     )
     psql(c.db, sql.join('\n'))

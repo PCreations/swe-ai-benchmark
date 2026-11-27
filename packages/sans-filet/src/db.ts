@@ -58,16 +58,20 @@ CREATE TABLE IF NOT EXISTS sf_controls (
   period integer NOT NULL, revision integer NOT NULL, seed text NOT NULL, build jsonb NOT NULL, http jsonb NOT NULL, routes jsonb NOT NULL,
   ui jsonb NOT NULL, ui_impl text NOT NULL, ui_scope text NOT NULL, red jsonb NOT NULL, report text, duration_ms bigint NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (trajectory_id, step, scope, turn));
--- The full measure, never passed on: one row per clause in force and per channel (http / ui).
+-- The hidden measure, never passed on: one row per clause and channel (http / ui). status: 'verified' (passed and
+-- checked to the end), 'failed', or 'unverified' (ui only: nothing wrong on the screens that could be played, but the
+-- sequence was incomplete or its last step had no screen: neither a failure nor a verification). A clause in force
+-- that the interface sample did not replay has no ui row.
 CREATE TABLE IF NOT EXISTS sf_measures (
-  trajectory_id text NOT NULL, step integer NOT NULL, clause text NOT NULL, channel text NOT NULL, passed boolean NOT NULL, detail jsonb,
+  trajectory_id text NOT NULL, step integer NOT NULL, clause text NOT NULL, channel text NOT NULL, passed boolean NOT NULL,
+  status text NOT NULL DEFAULT 'verified', detail jsonb,
   PRIMARY KEY (trajectory_id, step, clause, channel));
 -- The incident draw of every clause failing at the measure of one step (one row per draw). A drawn incident is
 -- attached to the first request emitted after the measure is available: emitted_step (null until then).
 CREATE TABLE IF NOT EXISTS sf_incidents (
   trajectory_id text NOT NULL, step integer NOT NULL, clause text NOT NULL, seed text NOT NULL, draw double precision NOT NULL,
   probability double precision NOT NULL, drawn boolean NOT NULL, emitted boolean NOT NULL DEFAULT false, emitted_step integer, suppressed_reason text,
-  channel text NOT NULL, rule_text text NOT NULL, symptom text NOT NULL, incident_id text NOT NULL,
+  channel text NOT NULL, kind text, rule_text text NOT NULL, symptom text NOT NULL, incident_id text NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (trajectory_id, step, clause));
 -- One exploratory QA session: what it received and what it returned.
 CREATE TABLE IF NOT EXISTS sf_qa (
@@ -80,7 +84,7 @@ CREATE TABLE IF NOT EXISTS sf_qa (
 CREATE TABLE IF NOT EXISTS sf_measure_runs (
   trajectory_id text NOT NULL, step integer NOT NULL, label text NOT NULL, commit_sha text NOT NULL, archive_path text NOT NULL,
   period integer NOT NULL, revision integer NOT NULL, status text NOT NULL DEFAULT 'pending', attempts integer NOT NULL DEFAULT 0,
-  http_source text, ui_clauses integer, scheduled_at timestamptz NOT NULL DEFAULT now(), started_at timestamptz, finished_at timestamptz,
+  http_source text, ui_clauses integer, ui_selection jsonb, scheduled_at timestamptz NOT NULL DEFAULT now(), started_at timestamptz, finished_at timestamptz,
   duration_ms bigint, PRIMARY KEY (trajectory_id, step, label));
 CREATE TABLE IF NOT EXISTS sf_snapshots (
   trajectory_id text NOT NULL, step integer NOT NULL, commit_sha text NOT NULL, archive_path text NOT NULL, sha256 text NOT NULL, bytes bigint NOT NULL,

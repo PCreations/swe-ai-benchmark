@@ -55,6 +55,8 @@ export interface ControlSpec {
   readonly differential: boolean
   /** Clauses replayed through the interface (their failure makes the control red). */
   readonly uiTargets: ReadonlySet<string>
+  /** Exactly these sequences are replayed through the interface (a sample), instead of every sequence of `uiTargets`. */
+  readonly uiSequences?: readonly PlatformTargetedSequence[] | undefined
   readonly removedRoutes: readonly Route[]
   /** Do not replay the HTTP gate (measure: it was just played on this very commit); `serviceFailure` known. */
   readonly skipHttp?: { readonly serviceFailure: boolean } | undefined
@@ -73,6 +75,10 @@ export interface ControlRow {
   readonly ui_impl: string
   readonly http_entries: readonly PlatformNetQaReportEntry[]
 }
+
+/** Pseudo-rule of the interface measure: what a withdrawal must remove from the screens. */
+export const RETIRED_SCREENS = 'ui:retired-screens'
+export const RETIRED_SCREENS_RULE = 'A screen must not offer an operation that is no longer part of the contract.'
 
 /** Control seed of a step: shared by the arms of one repetition. */
 export const controlSeed = (pairing: string, step: number): string => String(parseInt(sha256(`sf-control|${pairing}|S${String(step)}`).slice(0, 8), 16))
@@ -183,6 +189,9 @@ export function englishKeys(v: unknown, depth = 0): unknown {
   return out
 }
 
+/** How long a topic command sent for the interface replay may take to be answered (the NET gate waits 15 s too). */
+const TOPIC_WAIT_MS = 15_000
+
 let transportCache: { operation: string; topic_commande?: string; topic_resultat?: string }[] | null = null
 function topicOperations(): { operation: string; topic_commande?: string; topic_resultat?: string }[] {
   if (transportCache === null) {
@@ -198,13 +207,15 @@ function topicOperations(): { operation: string; topic_commande?: string; topic_
  * service started again on the same port. Operations that go through a topic have no screen: the oracle hands them
  * to `sendTopicCommand`. Removed routes are checked first (404).
  */
-async function playUi(c: ControlSpec, oracle: UiOracle, sequences: readonly PlatformTargetedSequence[], routes: readonly Route[]): Promise<{ verdicts: UiVerdict[]; routes: { route: string; status: number }[]; errors: string[] }> {
+export async function playUi(c: Pick<ControlSpec, 'workspaceDir' | 'service' | 'env' | 'step' | 'arm'>, oracle: UiOracle, sequences: readonly PlatformTargetedSequence[], routes: readonly Route[]): Promise<{ verdicts: UiVerdict[]; routes: { route: string; status: number }[]; errors: string[]; retired: string | null }> {
   let verdicts: UiVerdict[] = []
+  let retired: string | null = null
   const routeResults: { route: string; status: number }[] = []
   const errors: string[] = []
   let svc: CandidateService | null = null
   let port: number | undefined
   let kafka: KafkaWireClient | null = null
+  let topicsDead = false
   const start = async (): Promise<void> => {
     svc = await startCandidateService({ workspaceDir: c.workspaceDir, service: c.service, port, sourceEnv: c.env })
     port = svc.port
@@ -222,6 +233,9 @@ async function playUi(c: ControlSpec, oracle: UiOracle, sequences: readonly Plat
   const sendTopicCommand: NonNullable<Parameters<UiOracle['playUiSequences']>[0]['sendTopicCommand']> = async (s) => {
     const op = topicOperations().find((o) => o.operation === s.op)
     if (op?.topic_commande === undefined || op.topic_resultat === undefined) throw new Error(`no topic for ${s.op}`)
+    // A service that answered no topic command once is not asked again in this replay: each further command would
+    // cost the whole wait, and a candidate without a topic consumer would stretch the measure by hours.
+    if (topicsDead) throw new Error(`no result for ${s.op} (the service answered no earlier topic command)`)
     kafka ??= new KafkaWireClient({ brokers: c.service.kafkaBrokers, clientId: `sf-ui-${c.service.topicPrefix}` })
     const tenant = s.tenant ?? 'default'
     const correlation = randomUUID()
@@ -232,7 +246,7 @@ async function playUi(c: ControlSpec, oracle: UiOracle, sequences: readonly Plat
     if (s.version !== undefined) value['version'] = s.version
     value['args'] = s.args
     await kafka.produce(`${c.service.topicPrefix}.${op.topic_commande}`, [{ key: tenant, value: JSON.stringify(value), headers: { 'correlation-id': correlation } }])
-    const end = Date.now() + 30_000
+    const end = Date.now() + TOPIC_WAIT_MS
     while (Date.now() < end) {
       const r = await kafka.fetch(result, offset, 500)
       for (const rec of r.records) {
@@ -240,6 +254,7 @@ async function playUi(c: ControlSpec, oracle: UiOracle, sequences: readonly Plat
         if (rec.headers['correlation-id'] === correlation && rec.value !== null) return JSON.parse(rec.value) as Json
       }
     }
+    topicsDead = true
     throw new Error(`no result for ${s.op}`)
   }
   try {
@@ -247,6 +262,11 @@ async function playUi(c: ControlSpec, oracle: UiOracle, sequences: readonly Plat
     await start()
     for (const r of routes) routeResults.push({ route: `${r.method} ${r.path}`, status: await request(port as number, r) })
     if (sequences.length > 0) {
+      // Operations that are no longer in the contract must have no screen (what a withdrawal leaves behind).
+      retired = await oracle.checkRetiredScreens(`http://127.0.0.1:${String(port)}`, c.step.target.period, c.step.target.revision).catch((e: unknown) => {
+        errors.push(`retired screens: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300))
+        return null
+      })
       const out = await oracle.playUiSequences(
         {
           baseUrl: `http://127.0.0.1:${String(port)}`,
@@ -274,7 +294,7 @@ async function playUi(c: ControlSpec, oracle: UiOracle, sequences: readonly Plat
     await stop()
     ;(kafka as KafkaWireClient | null)?.close()
   }
-  return { verdicts, routes: routeResults, errors }
+  return { verdicts, routes: routeResults, errors, retired }
 }
 
 /** Plays (or re-reads) a control. The workspace must be at a clean commit: that commit is what is judged. */
@@ -295,6 +315,7 @@ export async function runControl(db: string, c: ControlSpec, oracle: UiOracle): 
   let uiVerdicts: UiVerdict[] = []
   let routesJson: unknown[] = []
   let uiErrors: string[] = []
+  let uiRetired: string | null = null
   // Per-sequence facts of the interface replay: how many sequences were incomplete or left their last step unverified.
   let uiSequences: Json = {}
   let httpRedAll: string[] | null = null
@@ -335,27 +356,37 @@ export async function runControl(db: string, c: ControlSpec, oracle: UiOracle): 
         if (!c.differential && !targetedFailed.has(e.id)) continue
         red.push({ id: e.id, channel: 'http', text: text(e.id), finding: httpSymptom(e), reproduction: { steps: englishKeys(e.steps), expected: englishKeys(e.expected), received: englishKeys(e.received), ...(e.message !== undefined ? { message: englishKeys(e.message) } : {}) } })
       }
-      const sequences = generatePlatformTargetedSequences({ period: k, seed: c.seed }).sequences.filter((s) => c.uiTargets.has(s.clause))
-      const ui = sequences.length === 0 && c.removedRoutes.length === 0 ? { verdicts: [], routes: [], errors: [] } : await playUi(c, oracle, sequences, c.removedRoutes)
+      const sequences = c.uiSequences ?? generatePlatformTargetedSequences({ period: k, seed: c.seed }).sequences.filter((s) => c.uiTargets.has(s.clause))
+      const ui = sequences.length === 0 && c.removedRoutes.length === 0 ? { verdicts: [], routes: [], errors: [], retired: null } : await playUi(c, oracle, sequences, c.removedRoutes)
       uiErrors = ui.errors
       uiSequences = {
         played: ui.verdicts.length,
         failed: ui.verdicts.filter((v) => !v.passed).length,
         incomplete: ui.verdicts.filter((v) => v.incomplete !== undefined).map((v) => ({ clause: v.clause, ...v.incomplete })),
         last_step_unverified: ui.verdicts.filter((v) => v.lastStepUnverified === true).map((v) => v.clause),
+        steps: sequences.reduce((a, q) => a + q.steps.length, 0),
+        retired_screens: ui.retired,
       }
       routesJson = ui.routes
       for (const r of ui.routes) {
         if (r.status !== 404) red.push({ id: `route:${r.route}`, channel: 'http', text: 'A route removed from the contract answers 404, with no effect.', finding: `The removed route \`${r.route}\` answered ${r.status === 0 ? 'nothing' : String(r.status)} instead of 404.` })
       }
       // Verdict of a clause through the interface: green if all its sequences pass; finding of the first failing one.
+      // A clause is failed if one of its sequences fails; verified if one passes to its end with its last step
+      // checked on a screen; otherwise unverified (`incomplete` / `lastStepUnverified` kept on the verdict).
       const byClause = new Map<string, UiVerdict>()
+      const full = (v: UiVerdict): boolean => v.passed && v.incomplete === undefined && v.lastStepUnverified !== true
       for (const v of ui.verdicts) {
         const cur = byClause.get(v.clause)
-        if (cur === undefined || (cur.passed && !v.passed)) byClause.set(v.clause, v)
+        if (cur === undefined || (cur.passed && !v.passed) || (cur.passed && v.passed && !full(cur) && full(v))) byClause.set(v.clause, v)
       }
       uiVerdicts = [...byClause.values()].sort((a, b) => (a.clause < b.clause ? -1 : 1))
-      for (const v of uiVerdicts) if (!v.passed) red.push({ id: v.clause, channel: 'ui', text: text(v.clause), finding: v.symptom ?? 'The screen does not behave as the rule requires.' })
+      if (ui.retired !== null) {
+        uiVerdicts.push({ clause: RETIRED_SCREENS, passed: false, kind: 'navigation', symptom: ui.retired })
+        red.push({ id: RETIRED_SCREENS, channel: 'ui', text: RETIRED_SCREENS_RULE, finding: ui.retired })
+      }
+      uiRetired = ui.retired
+      for (const v of uiVerdicts) if (!v.passed && v.clause !== RETIRED_SCREENS) red.push({ id: v.clause, channel: 'ui', text: text(v.clause), finding: v.symptom ?? 'The screen does not behave as the rule requires.' })
     }
   }
   const row: ControlRow = { turn: c.turn, commit_sha: commit, red, http_red_all: httpRedAll, service_failure: serviceFailure, ui: uiVerdicts, ui_impl: oracle.impl, http_entries: entries }

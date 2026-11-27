@@ -431,7 +431,7 @@ class SequencePlayer {
         return normalizeText(s.detailAlert) === normalizeText(message) ? null : { what: `the message of the ${q(name)} panel`, expected: message, shown: s.detailAlert };
     }
     say(d) {
-        return `${d.what} should be ${d.expected}; the screen shows ${d.shown}`;
+        return `${d.what} should show ${d.expected}; the screen shows ${d.shown}`;
     }
     /* ── the common rules ── */
     checkNoFullNavigation(doing) {

@@ -531,7 +531,7 @@ class SequencePlayer {
   }
 
   private say(d: Difference): string {
-    return `${d.what} should be ${d.expected}; the screen shows ${d.shown}`
+    return `${d.what} should show ${d.expected}; the screen shows ${d.shown}`
   }
 
   /* ── the common rules ── */

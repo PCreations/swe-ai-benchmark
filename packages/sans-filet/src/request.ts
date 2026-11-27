@@ -26,9 +26,9 @@ const routeLine = (r: { method: string; path: string }): string => `\`${r.method
 /**
  * The request of a step, without incident reports or QA report. It never names a scenario period: requests are
  * numbered by step (T01, T02...). For a one-period advance it carries the same sections as the NET ticket of that
- * period (same clause list, same rule text, same examples), plus the clarifications NET only gave in docs/spec.md.
+ * period (same clause list, same rule text, same examples).
  */
-export function renderRequest(step: StepPlan, ui: UiOracle): string {
+export function renderRequest(step: StepPlan, ui: UiOracle, opts: { clarifications?: boolean } = {}): string {
   const k = step.target.period
   const simple = step.type === 'advance' || (step.type === 'initial' && k === 1)
   const entering = [...step.added, ...step.restored]
@@ -88,7 +88,9 @@ export function renderRequest(step: StepPlan, ui: UiOracle): string {
   for (const c of entering) {
     const tag = step.restored.includes(c) ? ' (restored)' : c.replaces !== null && step.leaving.some((x) => x.clause.id === c.replaces) ? ` (replaces ${c.replaces})` : ''
     out.push(`### ${c.id}${tag}`, '', clauseTextEn(c), '')
-    const clar = clauseClarificationsEn(c, k)
+    // Clarifications are NOT part of the request by default (as in the NET ticket): the developer gets them by asking
+    // the product owner. `request.include_clarifications` puts them back, for comparison.
+    const clar = opts.clarifications === true ? clauseClarificationsEn(c, k) : ''
     if (clar !== '') out.push('Clarifications:', '', clar, '')
     const ex = clauseExamples(c)
     if (simple && ex !== '') out.push('Examples:', '', ex, '')
@@ -174,6 +176,8 @@ export interface TrackerState {
   readonly backlogs: readonly { readonly key: string; readonly json: string }[]
   readonly incidents: readonly EmittedIncident[]
   readonly qa: readonly { readonly key: string; readonly explored: string; readonly report: string }[]
+  /** Threads of questions answered by the product owner, per ticket. */
+  readonly questions?: readonly { readonly key: string; readonly text: string }[]
 }
 
 const TRACKER_README = `# Tracker
@@ -184,6 +188,7 @@ This directory is maintained by the bench and rewritten at the start of every se
 - \`backlog/\`: how each request was split into delivery tickets.
 - \`incidents/\`: user incident reports.
 - \`qa/\`: exploratory QA reports.
+- \`questions/\`: the questions developers asked the product owner about each ticket, with the answers.
 `
 
 /** Files of the tracker (relative path -> text). */
@@ -193,6 +198,7 @@ export function trackerFiles(t: TrackerState): Record<string, string> {
   for (const b of t.backlogs) out[backlogPath(b.key)] = b.json
   for (const i of t.incidents) out[`${TRACKER_DIR}/incidents/${i.id}.md`] = `> Reported after the delivery of ticket ${i.after}\n\n${incidentText(i)}\n`
   for (const q of t.qa) out[`${TRACKER_DIR}/qa/QA-${q.key}.md`] = `> Exploratory QA report written during ticket ${q.key}, on the version delivered with ticket ${q.explored}\n\n${q.report.trim()}\n`
+  for (const q of t.questions ?? []) out[`${TRACKER_DIR}/questions/${q.key}.md`] = q.text
   return out
 }
 
@@ -237,16 +243,21 @@ const DOCUMENTS = (key: string): string =>
 const LAUNCH =
   'The bench launches your service at the root of the repository with `npm ci`, then `npm run build` if it exists, then `npm start`, with PORT (the listening port), DATABASE_URL (your PostgreSQL database) and KAFKA_BROKERS (the Kafka broker); it is ready when GET /health answers 200. It stops and restarts it between its scenarios and in the middle of some of them: all state must live in PostgreSQL. It checks the rules through the API and through the interface, in a browser. The .env file, at the root, holds the values of your trajectory so you can run your service and your tests yourself; the bench restores it before every session and it is in no commit. Playwright and Chromium are available on the machine (docs/service.md).'
 
-const MEMORY = `There is no consolidated specification: what the product must do is in your code, your tests and your notes. The tracker ${TRACKER_DIR}/ keeps the requests already emitted, as they were emitted (${TRACKER_DIR}/tickets/), how they were split (${TRACKER_DIR}/backlog/), the user incident reports (${TRACKER_DIR}/incidents/) and the exploratory QA reports (${TRACKER_DIR}/qa/): you may consult it.`
+const MEMORY = `There is no consolidated specification: what the product must do is in your code, your tests and your notes. The tracker ${TRACKER_DIR}/ keeps the requests already emitted, as they were emitted (${TRACKER_DIR}/tickets/), how they were split (${TRACKER_DIR}/backlog/), the user incident reports (${TRACKER_DIR}/incidents/), the exploratory QA reports (${TRACKER_DIR}/qa/) and the questions already answered by the product owner (${TRACKER_DIR}/questions/): you may consult it.`
+
+/** One sentence, identical in every arm, in every session of the implementing agent. */
+export const ASK_PO = (max: number): string =>
+  `If something in the request is unclear, you can ask the product owner: run \`ask-po "<your question>"\` in a shell and read the answer it prints (at most ${String(max)} questions per session).`
 
 const OWNERSHIP = `${API_PATH}, ${UI_PATH}, ${SERVICE_PATH} and the ${TRACKER_DIR}/ directory are rewritten by the engine at the start of every session. Everything else in the repository is yours and is kept from one session to the next: your code, your tests and your notes.`
 
-export function splitPrompt(key: string, maxTickets: number, instruction: string | null): string {
+export function splitPrompt(key: string, maxTickets: number, instruction: string | null, askPo: number | null = null): string {
   return withMethodInstruction(
     [
       FRAME(key),
       DOCUMENTS(key),
       MEMORY,
+      ...(askPo === null ? [] : [ASK_PO(askPo)]),
       `This session delivers no code: it splits request ${key} into delivery tickets, which will then be handled one by one, in order, each by a fresh session. Read the request (and whatever you want of the repository and the tracker), then write ${backlogPath(key)}: a JSON object {"tickets": [...]}, an ordered list of 1 to ${String(maxTickets)} tickets, each of the form {"title": "...", "description": "...", "criteria": ["..."], "origin": "request" | "incident" | "qa"} (origin: what motivates the ticket — the request itself, a user incident report, or the QA report).`,
       `Size rule: each ticket must represent a comparable effort, on the order of one business rule with its screen; a small request gives a single ticket. Together the tickets cover the whole request, incident reports and QA report included.`,
       `Write no other file: any change outside ${backlogPath(key)} is undone by the bench before what follows.`,
@@ -260,7 +271,7 @@ function ticketBlock(t: BacklogTicket): string {
 }
 
 /** Delivery instruction for one ticket of the split (or for the whole request when splitting is off: `ticket` null). */
-export function deliveryPrompt(key: string, ticket: { readonly rank: number; readonly count: number; readonly ticket: BacklogTicket } | null, instruction: string | null): string {
+export function deliveryPrompt(key: string, ticket: { readonly rank: number; readonly count: number; readonly ticket: BacklogTicket } | null, instruction: string | null, askPo: number | null = null): string {
   const parts = [FRAME(key)]
   if (ticket === null) {
     parts.push(`Request ${key} is assigned to you.`, DOCUMENTS(key), LAUNCH, `Read the request and evolve the service and its interface so that they satisfy every rule in force after this request, not only the new ones.`)
@@ -273,15 +284,15 @@ export function deliveryPrompt(key: string, ticket: { readonly rank: number; rea
       `Deliver this ticket: evolve the service and its interface so that it is satisfied, without breaking the rules already in force.`,
     )
   }
-  parts.push(MEMORY, OWNERSHIP)
+  parts.push(MEMORY, ...(askPo === null ? [] : [ASK_PO(askPo)]), OWNERSHIP)
   return withMethodInstruction(parts.join('\n\n'), instruction)
 }
 
 export const FIX_TEXT = (key: string, blocking: boolean): string =>
   `${blocking ? 'The bench replayed every rule in force, through the API and through the interface' : `The acceptance of request ${key} replayed its rules, through the API and through the interface`}: some fail. The report \`${ACCEPTANCE_REPORT}\`, at the root of the repository, gives for each one its text, the channel (http or ui) and what was observed; for the http channel, a sequence of requests that reproduces it from an empty state, with the expected answer and the answer received at the last step. Fix the code so that these rules pass, without modifying ${API_PATH}, ${UI_PATH}, ${SERVICE_PATH}, ${TRACKER_DIR}/ or this report.`
 
-export function fixPrompt(key: string, instruction: string | null, blocking: boolean): string {
-  const base = [FRAME(key), `Request ${key} has been delivered.`, DOCUMENTS(key), LAUNCH, MEMORY, OWNERSHIP].join('\n\n')
+export function fixPrompt(key: string, instruction: string | null, blocking: boolean, askPo: number | null = null): string {
+  const base = [FRAME(key), `Request ${key} has been delivered.`, DOCUMENTS(key), LAUNCH, MEMORY, ...(askPo === null ? [] : [ASK_PO(askPo)]), OWNERSHIP].join('\n\n')
   return `${withMethodInstruction(base, instruction)}\n\n${FIX_TEXT(key, blocking)}`
 }
 

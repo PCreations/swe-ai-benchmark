@@ -43,6 +43,27 @@ export interface Arm extends Role {
   readonly instruction: string | null
   /** false: the arm is declared but not played. */
   readonly enabled: boolean
+  /** Directory of skills installed for every session of the arm (absolute), or null. */
+  readonly skills_dir: string | null
+  /** Names of the skills found in `skills_dir`. */
+  readonly skills: readonly string[]
+  /** Sibling skills that the installed skills link to and that are not in `skills_dir`. */
+  readonly missing_skill_refs: readonly string[]
+}
+
+/** Skills of a directory (`<name>/SKILL.md`) and the sibling skills their Markdown files link to but that are absent. */
+export function inspectSkills(dir: string): { skills: string[]; missing: string[] } {
+  const skills = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory() && fs.existsSync(path.join(dir, e.name, 'SKILL.md'))).map((e) => e.name).sort()
+  const refs = new Set<string>()
+  const walk = (d: string): void => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const f = path.join(d, e.name)
+      if (e.isDirectory()) walk(f)
+      else if (e.name.endsWith('.md')) for (const m of fs.readFileSync(f, 'utf8').matchAll(/\]\((?:\.\.\/)+([A-Za-z0-9_-]+)\/SKILL\.md[^)]*\)/g)) refs.add(m[1] as string)
+    }
+  }
+  for (const s of skills) walk(path.join(dir, s))
+  return { skills, missing: [...refs].filter((r) => !skills.includes(r)).sort() }
 }
 
 export interface Manifest {
@@ -56,6 +77,9 @@ export interface Manifest {
   readonly path: readonly StepTarget[]
   /** Number of steps played (prefix of the path). */
   readonly steps: number
+  readonly request: { readonly include_clarifications: boolean }
+  /** Product owner answering `ask-po` questions of the implementing agent. */
+  readonly po: Role & { readonly enabled: boolean; readonly max_questions_per_session: number; readonly max_questions_per_step: number; readonly guard: Guard }
   readonly split: Role & { readonly enabled: boolean; readonly max_tickets: number }
   readonly acceptance: { readonly max_fix_turns: number; readonly redesign_sample: number }
   readonly incidents: { readonly probability: number }
@@ -93,7 +117,7 @@ function guardOf(v: unknown, d: Guard): Guard {
   return { max_turns: numOr(o['max_turns'], d.max_turns), max_usd: numOr(o['max_usd'], d.max_usd), max_minutes: numOr(o['max_minutes'], d.max_minutes) }
 }
 
-export function loadManifest(file: string): Manifest {
+export function loadManifest(file: string, opts: { allowMissingSkillRefs?: boolean } = {}): Manifest {
   const text = fs.readFileSync(file, 'utf8')
   const m = JSON.parse(text) as Json
   const fail = (why: string): never => {
@@ -114,7 +138,24 @@ export function loadManifest(file: string): Manifest {
   const arms: Arm[] = armsRaw.map((b, i) => {
     if (!isObj(b) || typeof b['id'] !== 'string' || !/^[A-Za-z0-9]{1,8}$/.test(b['id'])) return fail(`arms[${String(i)}].id invalid`)
     const c = b['instruction']
-    const r = { ...role(b, `arms[${String(i)}]`), enabled: b['enabled'] !== false }
+    let skills_dir: string | null = null
+    let skills: string[] = []
+    let missing: string[] = []
+    if (b['skills_dir'] !== undefined && b['skills_dir'] !== null) {
+      if (typeof b['skills_dir'] !== 'string') return fail(`arms[${String(i)}].skills_dir must be a path`)
+      skills_dir = path.resolve(path.dirname(file), b['skills_dir'])
+      if (!fs.existsSync(skills_dir)) return fail(`arms[${String(i)}].skills_dir ${skills_dir} does not exist`)
+      const found = inspectSkills(skills_dir)
+      skills = found.skills
+      missing = found.missing
+      if (skills.length === 0) return fail(`arms[${String(i)}].skills_dir ${skills_dir} contains no skill (<name>/SKILL.md)`)
+      // An arm must not be launched lame without anyone knowing: sibling skills that are referenced but absent
+      // refuse the manifest, unless the arm says explicitly that this is accepted.
+      if (missing.length > 0 && b['allow_missing_skill_refs'] !== true && opts.allowMissingSkillRefs !== true) {
+        return fail(`arms[${String(i)}] (${String(b['id'])}): skills ${skills.join(', ')} link to sibling skills that are not in ${skills_dir}: ${missing.join(', ')} — provide them, or set "allow_missing_skill_refs": true on the arm`)
+      }
+    }
+    const r = { ...role(b, `arms[${String(i)}]`), enabled: b['enabled'] !== false, skills_dir, skills, missing_skill_refs: missing }
     if (c === 'NET') return { id: b['id'], instruction: NET_METHOD_INSTRUCTION, ...r }
     if (c === null || c === undefined) return { id: b['id'], instruction: null, ...r }
     if (typeof c !== 'string') return fail(`arms[${String(i)}].instruction: null, "NET" or a text`)
@@ -141,6 +182,8 @@ export function loadManifest(file: string): Manifest {
   const so = isObj(m['probes']) ? m['probes'] : {}
   const se = isObj(m['session']) ? m['session'] : {}
   const ui = isObj(m['ui']) ? m['ui'] : {}
+  const po = isObj(m['po']) ? m['po'] : {}
+  const rq = isObj(m['request']) ? m['request'] : {}
   const sv = isObj(m['backup']) ? m['backup'] : {}
   if (m['model'] !== undefined || m['effort'] !== undefined) fail('top-level `model` / `effort` are not accepted: declare them per role (arms[], split, qa, probes)')
   const guard = guardOf(m['guard'], { max_turns: 400, max_usd: 40, max_minutes: 180 })
@@ -157,6 +200,14 @@ export function loadManifest(file: string): Manifest {
     repetitions: Math.max(1, numOr(m['repetitions'], 1)),
     path: steps,
     steps: count,
+    request: { include_clarifications: rq['include_clarifications'] === true },
+    po: {
+      ...role(po, 'po'),
+      enabled: po['enabled'] !== false,
+      max_questions_per_session: numOr(po['max_questions_per_session'], 5),
+      max_questions_per_step: numOr(po['max_questions_per_step'], 20),
+      guard: guardOf(po['guard'], { max_turns: 15, max_usd: 1, max_minutes: 4 }),
+    },
     split: { ...role(dec, 'split'), enabled: dec['enabled'] !== false, max_tickets: Math.min(8, Math.max(1, numOr(dec['max_tickets'], 8))) },
     acceptance: { max_fix_turns: numOr(rec['max_fix_turns'], 3), redesign_sample: numOr(rec['redesign_sample'], 8) },
     incidents: { probability: p },

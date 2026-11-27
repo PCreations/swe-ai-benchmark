@@ -10,6 +10,7 @@ import { contextSteps, runTrajectory, sessionEnv, trajDir, type Ctx } from './co
 import { ensureDatabase, event, schemaReady } from './db.js'
 import { loadManifest, trajectoryId, type Manifest } from './plan.js'
 import { buildReport } from './report.js'
+import { PoDesk } from './po.js'
 import { loadUiOracle } from './ui.js'
 import { jlit, lit, log, psql, rows, sha256 } from './util.js'
 
@@ -60,8 +61,10 @@ async function run(m: Manifest, manifestFile: string, args: readonly string[]): 
     // Worker: one trajectory, in this process.
     if (!schemaReady(m.database)) ensureDatabase(m.database)
     const oracle = await loadUiOracle(m)
-    const ctx: Ctx = { m, db: m.database, oracle, steps: contextSteps(m), env }
-    for (const arm of m.arms) for (let r = 1; r <= m.repetitions; r += 1) if (trajectoryId(m, arm.id, r) === only) return runTrajectory(ctx, arm, r).then(() => 0)
+    const po = new PoDesk(m.database, m)
+    await po.start()
+    const ctx: Ctx = { m, db: m.database, oracle, steps: contextSteps(m), env, po }
+    for (const arm of m.arms) for (let r = 1; r <= m.repetitions; r += 1) if (trajectoryId(m, arm.id, r) === only) return runTrajectory(ctx, arm, r).then(() => 0).finally(() => po.stop())
     throw new Error(`trajectory ${only} is not in the manifest`)
   }
   ensureDatabase(m.database)

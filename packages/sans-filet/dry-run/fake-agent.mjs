@@ -56,8 +56,8 @@ export function deriver({ prompt, cwd }) {
   const requestedModel = model
   const format = argv[argv.indexOf('--output-format') + 1]
   const cfg = process.env.CLAUDE_CONFIG_DIR ?? ''
-  const role = prompt.startsWith('You are the exploratory QA agent') ? 'qa' : prompt.includes('This session delivers no code') ? 'split' : prompt.includes('acceptance-report.json') && prompt.includes('some fail') ? 'fix' : 'delivery'
-  const key = (/Request (T\d+) is in progress/.exec(prompt) ?? /delivered with ticket (T\d+)/.exec(prompt) ?? [])[1] ?? 'T00'
+  const role = prompt.startsWith('You are the product owner') ? 'po' : prompt.startsWith('You are the exploratory QA agent') ? 'qa' : prompt.includes('This session delivers no code') ? 'split' : prompt.includes('acceptance-report.json') && prompt.includes('some fail') ? 'fix' : 'delivery'
+  const key = (/Request (T\d+) is in progress/.exec(prompt) ?? /delivered with ticket (T\d+)/.exec(prompt) ?? /working on request (T\d+)/.exec(prompt) ?? [])[1] ?? 'T00'
   const arm = prompt.includes('Method: develop with ATDD') ? 'D' : 'T'
   let target = null
   try {
@@ -65,7 +65,7 @@ export function deriver({ prompt, cwd }) {
   } catch {
     target = null
   }
-  const scope = target?.scope ?? 'qa'
+  const scope = role === 'po' ? 'po' : (target?.scope ?? 'qa')
   const rule = (table) => (table?.[`${scope}:${arm}:${key}`] ?? table?.[`${arm}:${key}`] ?? table?.[key] ?? table?.default)
   // Simulated model fallback: the runtime serves another model than the one requested, once per (arm, ticket, role).
   const fallback = rule(plan.serve_other_model)
@@ -77,7 +77,7 @@ export function deriver({ prompt, cwd }) {
       model = fallback
     }
   }
-  if (typeof plan.sleep_ms === 'number' && role !== 'qa') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, plan.sleep_ms)
+  if (typeof plan.sleep_ms === 'number' && role !== 'qa' && role !== 'po') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, plan.sleep_ms)
 
   const bash = []
   const call = (cle, command) => {
@@ -91,7 +91,24 @@ export function deriver({ prompt, cwd }) {
   let browser = null
   if (rule(plan.browser_check) === true) browser = call('browser', `node -e "${BROWSER_CHECK.replace(/"/g, '\\"')}"`).sortie.trim()
 
-  if (role === 'qa') {
+  let resultText = null
+  const answers = []
+  let skills = null
+  try {
+    skills = readdirSync(nodePath.join(cfg, 'skills')).sort()
+  } catch {
+    skills = null
+  }
+  if (role === 'po') {
+    const question = prompt.slice(prompt.indexOf("The developer's question:") + 25).trim()
+    if (question.includes('CRASH')) throw new Error('fake product owner: simulated failure')
+    if (question.includes('SLOW')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15000)
+    const spec = ['spec/rules.md', 'spec/request.md', 'spec/api.yaml', 'spec/ui.md'].filter((f) => existsSync(nodePath.join(cwd, f)))
+    const clar = existsSync(nodePath.join(cwd, 'spec/rules.md')) && readFileSync(nodePath.join(cwd, 'spec/rules.md'), 'utf8').includes('Clarifications:')
+    resultText = `(fake product owner) Answer to "${question}" — private spec files: ${spec.length}/4, clarifications present: ${clar}.`
+    relPath = 'po-notes.txt'
+    content = 'fake product owner session\n'
+  } else if (role === 'qa') {
     const url = (/deployed for you: (http:\/\/[0-9.:]+)/.exec(prompt) ?? [])[1]
     const h = call('health', `curl -s -o /dev/null -w '%{http_code}' ${url}/health`)
     call('tickets', 'ls tracker/tickets')
@@ -111,6 +128,12 @@ export function deriver({ prompt, cwd }) {
     if (s === 'foreign' || rule(plan.split_foreign) === true) writeFileSync(nodePath.join(cwd, 'stray-from-split.txt'), 'a split session must not deliver code\n')
   } else {
     call('tracker', `ls tracker/tickets | wc -l; cat tracker/tickets/${key}.md | head -n 3`)
+    // Questions to the product owner, through the real `ask-po` command of the session's PATH.
+    if (role === 'delivery' && !existsSync(nodePath.join(state, `asked-${scope}-${arm}-${key}`))) {
+      mkdirSync(state, { recursive: true })
+      writeFileSync(nodePath.join(state, `asked-${scope}-${arm}-${key}`), '1')
+      for (const [i, q] of (rule(plan.ask) ?? []).entries()) answers.push({ question: q, answer: call(`ask${i}`, `ask-po ${JSON.stringify(q)}`).sortie.trim() })
+    }
     const period = target?.period ?? 1
     const d = (role === 'fix' ? rule(plan.fix) : undefined) ?? rule(plan.delivery) ?? {}
     const variant = d.variant ?? 'postgres'
@@ -146,8 +169,10 @@ export function deriver({ prompt, cwd }) {
   }
   const modelUsage = modelUsageDe(appels)
   exporterOtel(appels, sessionId, state, environnementEffectif(process.env, lireReglages(process.env)))
-  const stdout = format === 'stream-json' ? `${lignesDuFlux(appels, sessionId, cwd, modelUsage, model).map((l) => JSON.stringify(l)).join('\n')}\n` : JSON.stringify(objetResultat(sessionId, modelUsage, appels.length))
+  const flux = lignesDuFlux(appels, sessionId, cwd, modelUsage, model)
+  if (resultText !== null) flux[flux.length - 1].result = resultText
+  const stdout = format === 'stream-json' ? `${flux.map((l) => JSON.stringify(l)).join('\n')}\n` : JSON.stringify(objetResultat(sessionId, modelUsage, appels.length))
   mkdirSync(nodePath.join(state, 'sessions'), { recursive: true })
-  writeFileSync(nodePath.join(state, 'sessions', `${Date.now()}-${sx}.json`), JSON.stringify({ at: Date.now(), role, key, arm, scope, cwd, session_id: sessionId, requested_model: requestedModel, served_model: model, argv, prompt, target, seen, browser, home_link: existsSync(`${process.env.HOME}/.cache/ms-playwright`) }, null, 1))
+  writeFileSync(nodePath.join(state, 'sessions', `${Date.now()}-${sx}.json`), JSON.stringify({ at: Date.now(), role, key, arm, scope, cwd, session_id: sessionId, answers, skills, requested_model: requestedModel, served_model: model, argv, prompt, target, seen, browser, home_link: existsSync(`${process.env.HOME}/.cache/ms-playwright`) }, null, 1))
   return { relPath, content, params: { role, key, arm, session_id: sessionId }, stdout }
 }

@@ -452,6 +452,9 @@ class SequencePlayer {
             throw new StepFailure('navigation', `Reloading the browser on ${url} does not bring back the ${q(page.title)} page: a deep link must work after a reload.`);
         }
         this.t.documents = 1;
+        const now = new URL(this.page.url()).pathname;
+        if (now !== url)
+            throw new StepFailure('navigation', `Reloading the browser on ${url} (${q(page.title)} page) leads to ${now}: a deep link must stay on the same address and show the same record after a reload.`);
         const d = await this.until(page, this.to.resultMs, (s) => {
             if (before.detail === null)
                 return null;

@@ -57,6 +57,12 @@ export interface SessionSpec extends SessionKey {
   readonly commitMessage: string
   /** Source environment of the session (filtered by the allowlist of @bench/agents). */
   readonly env: Record<string, string | undefined>
+  /** Skills installed under $CLAUDE_CONFIG_DIR/skills for this session (absolute directory), or null: none. */
+  readonly skillsDir?: string | null
+  /** Tools added to the launcher's fixed list (e.g. `Skill`), through the relay. */
+  readonly extraTools?: readonly string[]
+  /** The workspace is created by `prepare` without a git repository: initialise one before the session. */
+  readonly initRepo?: boolean
   /** Before every attempt: bring the workspace back to its head and write the bench's documents into it. */
   readonly prepare: () => void
 }
@@ -68,6 +74,8 @@ export interface SessionRow {
   readonly price_usd: number | null
   readonly kind: string
   readonly turn: number
+  /** Final text of the session (`result` of the runtime); only for a session played by this call. */
+  readonly resultText?: string
 }
 
 export class SessionFailure extends Error {}
@@ -162,6 +170,69 @@ export function trackerReads(raw: string): Record<string, number> {
   return out
 }
 
+/** Restores the skills of the arm under $CLAUDE_CONFIG_DIR/skills (outside the workspace, hence outside the
+ *  candidate's repository), before every session; removes them for an arm without skills. */
+export function installSkills(claudeConfigDir: string, skillsDir: string | null): void {
+  const target = path.join(claudeConfigDir, 'skills')
+  rmrf(target)
+  if (skillsDir !== null) fs.cpSync(skillsDir, target, { recursive: true })
+}
+
+/** Calls of the arm's extra tools (name and input), from the raw stream. */
+export function extraToolCalls(raw: string, extra: readonly string[]): { name: string; input: unknown }[] {
+  const out: { name: string; input: unknown }[] = []
+  if (extra.length === 0) return out
+  for (const line of raw.split('\n')) {
+    if (!line.includes('tool_use')) continue
+    try {
+      const v = JSON.parse(line) as unknown
+      const content = isObj(v) && isObj(v['message']) && Array.isArray(v['message']['content']) ? (v['message']['content'] as unknown[]) : []
+      for (const b of content) if (isObj(b) && b['type'] === 'tool_use' && extra.includes(String(b['name']))) out.push({ name: String(b['name']), input: b['input'] })
+    } catch {
+      /* truncated line */
+    }
+  }
+  return out
+}
+
+/**
+ * View of a session handed to the NET token ledger when the arm has extra tools. The ledger refuses a session whose
+ * `system/init` exposes a tool outside its fixed list, and has no category for such a tool. Rather than modifying
+ * the ledger, the extra tool is renamed `Read` in this view (in `system/init`, in `tool_use` blocks — whose input
+ * becomes a `file_path` under `skills/` — and in the telemetry events): token counts per call are untouched, and
+ * the cost of these calls lands in the reading categories. The real calls are kept in `sf_sessions.skill_calls`.
+ */
+export function ledgerView(raw: string, logs: readonly unknown[], extra: readonly string[]): { raw: string; logs: readonly unknown[] } {
+  if (extra.length === 0) return { raw, logs }
+  const lines = raw.split('\n').map((line) => {
+    if (!extra.some((t) => line.includes(`"${t}"`))) return line
+    let v: unknown
+    try {
+      v = JSON.parse(line)
+    } catch {
+      return line
+    }
+    if (!isObj(v)) return line
+    if (v['type'] === 'system' && Array.isArray(v['tools'])) v['tools'] = (v['tools'] as unknown[]).filter((t) => !extra.includes(String(t)))
+    const content = isObj(v['message']) && Array.isArray(v['message']['content']) ? (v['message']['content'] as unknown[]) : []
+    for (const b of content) {
+      if (isObj(b) && b['type'] === 'tool_use' && extra.includes(String(b['name']))) {
+        const input = isObj(b['input']) ? b['input'] : {}
+        b['input'] = { file_path: `skills/${String(input['skill'] ?? input['name'] ?? b['name'])}/SKILL.md` }
+        b['name'] = 'Read'
+      }
+    }
+    return JSON.stringify(v)
+  })
+  const rename = (x: unknown): unknown => {
+    if (Array.isArray(x)) return x.map(rename)
+    if (!isObj(x)) return x
+    if (x['key'] === 'tool_name' && isObj(x['value']) && typeof x['value']['stringValue'] === 'string' && extra.includes(x['value']['stringValue'])) return { ...x, value: { ...x['value'], stringValue: 'Read' } }
+    return Object.fromEntries(Object.entries(x).map(([k, y]) => [k, rename(y)]))
+  }
+  return { raw: lines.join('\n'), logs: logs.map(rename) }
+}
+
 function commitAll(dir: string, message: string): string {
   git(dir, ['add', '-A'])
   git(dir, ['commit', '--quiet', '--allow-empty', '-m', message])
@@ -169,9 +240,12 @@ function commitAll(dir: string, message: string): string {
 }
 
 /** Arguments the `claude` relay appends to the session (one per line), and the PID-namespace flag. */
-function writeGuardFiles(claudeConfigDir: string, guard: Guard, pidNamespace: boolean): void {
+function writeGuardFiles(claudeConfigDir: string, guard: Guard, pidNamespace: boolean, extraTools: readonly string[]): void {
   fs.mkdirSync(claudeConfigDir, { recursive: true })
   fs.writeFileSync(path.join(claudeConfigDir, 'sf-session.args'), `--max-turns\n${String(guard.max_turns)}\n--max-budget-usd\n${String(guard.max_usd)}\n`)
+  const tools = path.join(claudeConfigDir, 'sf-session.tools')
+  if (extraTools.length > 0) fs.writeFileSync(tools, `${extraTools.join(',')}\n`)
+  else fs.rmSync(tools, { force: true })
   const flag = path.join(claudeConfigDir, 'sf-session.pidns')
   if (pidNamespace) fs.writeFileSync(flag, '1\n')
   else fs.rmSync(flag, { force: true })
@@ -190,7 +264,12 @@ export async function runSession(db: string, spec: SessionSpec): Promise<Session
   let lastReason = ''
   for (let attempt = 1; attempt <= spec.retries + 1; attempt += 1) {
     spec.prepare()
-    writeGuardFiles(spec.claudeConfigDir, spec.guard, spec.pidNamespace)
+    if (spec.initRepo === true && !fs.existsSync(path.join(spec.workspaceDir, '.git'))) {
+      git(spec.workspaceDir, ['init', '--quiet'])
+      git(spec.workspaceDir, ['commit', '--quiet', '--allow-empty', '-m', 'no-net: empty repository'])
+    }
+    writeGuardFiles(spec.claudeConfigDir, spec.guard, spec.pidNamespace, spec.extraTools ?? [])
+    installSkills(spec.claudeConfigDir, spec.skillsDir ?? null)
     const tmpRoot = path.resolve(spec.workspaceDir, '.git', 'bench-tmp')
     rmrf(tmpRoot)
     const sessionTmpDir = path.join(tmpRoot, randomUUID())
@@ -229,7 +308,10 @@ export async function runSession(db: string, spec: SessionSpec): Promise<Session
     const stream = raw !== '' && isStreamJsonOutput(raw)
     let ledgerStatus: string | null = null
     if (stream) {
-      const ledger = buildTokenLedger(raw, otel.logs)
+      // The NET ledger only knows its seven tools. Extra tools of the arm are presented to it as `Read` (see
+      // `ledgerView`); the raw stream and telemetry are persisted untouched.
+      const view = ledgerView(raw, otel.logs, spec.extraTools ?? [])
+      const ledger = buildTokenLedger(view.raw, view.logs)
       persistTokenLedger(db, { campaignId: spec.ledgerCampaign, ledger, rawStream: raw, otel })
       ledgerStatus = ledger.status
     }
@@ -290,16 +372,16 @@ export async function runSession(db: string, spec: SessionSpec): Promise<Session
       db,
       `BEGIN;
 INSERT INTO sf_sessions(trajectory_id, step, scope, kind, turn, cost_item, session_id, status, failure_reason, model, effort, prompt, commit_sha, usage, price_usd,
-  price_basis, ledger_status, served_models, num_turns, duration_ms, tracker_reads, ledger_campaign, attempts, started_at)
+  price_basis, ledger_status, served_models, num_turns, duration_ms, tracker_reads, skill_calls, ledger_campaign, attempts, started_at)
 VALUES (${lit(spec.trajectoryId)}, ${String(spec.step)}, ${lit(spec.scope)}, ${lit(spec.kind)}, ${String(spec.turn)}, ${lit(spec.costItem)}, ${lit(sessionId)}, ${lit(status)},
   ${lit(session.ok ? null : `${session.reason}${subtype !== '' ? ` [${subtype}]` : ''}`)}, ${lit(spec.model)}, ${lit(spec.effort)}, ${lit(spec.prompt)}, ${lit(sha)}, ${jlit(mu.usage)}, ${num(price)},
   ${lit(basis)}, ${lit(ledgerStatus)}, ${jlit(served)}, ${num(result !== null && typeof result['num_turns'] === 'number' ? result['num_turns'] : null)}, ${String(Date.now() - startedAt.getTime())},
-  ${jlit(trackerReads(raw))}, ${lit(spec.ledgerCampaign)}, ${String(attempt)}, ${lit(startedAt.toISOString())});
+  ${jlit(trackerReads(raw))}, ${jlit(extraToolCalls(raw, spec.extraTools ?? []))}, ${lit(spec.ledgerCampaign)}, ${String(attempt)}, ${lit(startedAt.toISOString())});
 ${setHeadSql(spec.trajectoryId, headScope(spec), sha)}
 COMMIT;`,
     )
     log(`${label}: ${status}, ${price === null ? 'price unknown' : `$${price.toFixed(4)}`}, commit ${sha.slice(0, 8)}`)
-    return { session_id: sessionId, status, commit_sha: sha, price_usd: price, kind: spec.kind, turn: spec.turn }
+    return { session_id: sessionId, status, commit_sha: sha, price_usd: price, kind: spec.kind, turn: spec.turn, resultText: result !== null && typeof result['result'] === 'string' ? result['result'] : '' }
   }
   throw new SessionFailure(`${label}: session failed after ${String(spec.retries + 1)} attempt(s) — ${lastReason}`)
 }

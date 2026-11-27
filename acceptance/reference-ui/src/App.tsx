@@ -224,17 +224,10 @@ function PageView({ page, target }: { page: Page; target: string | null }) {
   const latest = useRef(0)
   const brokenDeepLink = useRef(defect('broken-deep-link') && target !== null)
 
-  useEffect(() => {
-    if (brokenDeepLink.current) {
-      brokenDeepLink.current = false
-      window.history.replaceState(null, '', page.route)
-      go(page.route)
-    }
-  }, [go, page.route])
-
   // Detail loading: on every selection, and on every refresh request.
   useEffect(() => {
     if (!detailOp || target === null || brokenDeepLink.current) {
+      latest.current += 1
       setDetail({ state: 'empty' })
       return
     }
@@ -245,6 +238,15 @@ function PageView({ page, target }: { page: Page; target: string | null }) {
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [target, tick, detailOp?.op])
+
+  // Injected defect: a deep link opened directly loses its record.
+  useEffect(() => {
+    if (brokenDeepLink.current) {
+      brokenDeepLink.current = false
+      window.history.replaceState(null, '', page.route)
+      go(page.route)
+    }
+  }, [go, page.route])
 
   const select = (e: FormEvent) => {
     e.preventDefault()

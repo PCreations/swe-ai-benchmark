@@ -42,6 +42,7 @@ import {
   type EmittedIncident,
   type TrackerState,
 } from './request.js'
+import { PoDesk, questionThreads } from './po.js'
 import { headScope, runSession, SessionFailure, type SessionSpec } from './sessions.js'
 import type { UiOracle } from './ui.js'
 import { bool, descendantsOf, git, isObj, jlit, lit, log, num, pause, psql, rmrf, rows, sha256, uniform, writeFileEnsured } from './util.js'
@@ -53,6 +54,8 @@ export interface Ctx {
   readonly steps: readonly StepPlan[]
   /** Source environment of sessions and services: the conductor's, with the `claude` relay first in PATH. */
   readonly env: Record<string, string | undefined>
+  /** Product owner desk of this process (`ask-po`). */
+  readonly po: PoDesk
 }
 
 type Scope = 'trajectory' | 'probe-green' | 'probe-next'
@@ -73,6 +76,8 @@ interface Bench {
   readonly instruction: string | null
   /** Model and effort of delivery and fix sessions: the arm's (candidate), or the probe agent's. */
   readonly role: Role
+  /** Skills installed for the sessions played in this workspace (the arm's; none for a probe). */
+  readonly skillsDir: string | null
 }
 
 export const trajDir = (m: Manifest, id: string): string => path.join(m.root, 'workspaces', sha256(id).slice(0, 24))
@@ -82,8 +87,10 @@ export function sessionEnv(m: Manifest): Record<string, string | undefined> {
   const bin = path.join(m.root, 'bin')
   fs.mkdirSync(bin, { recursive: true })
   const src = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'claude')
-  fs.copyFileSync(src, path.join(bin, 'claude'))
-  fs.chmodSync(path.join(bin, 'claude'), 0o755)
+  for (const f of ['claude', 'ask-po']) {
+    fs.copyFileSync(path.join(path.dirname(src), f), path.join(bin, f))
+    fs.chmodSync(path.join(bin, f), 0o755)
+  }
   // Playwright looks for its browsers under ~/.cache/ms-playwright: PLAYWRIGHT_BROWSERS_PATH is not in the session
   // environment allowlist (@bench/agents, unchanged). A symlink leads there, for every arm alike.
   const home = process.env['HOME']
@@ -153,7 +160,7 @@ function trackerState(db: string, b: Bench, upto: number, extra: { key: string; 
     tickets.push({ key: extra.key, text: extra.text, delivered: false })
     if (extra.backlog !== null) backlogs.push({ key: extra.key, json: extra.backlog })
   }
-  return { tickets, backlogs, incidents, qa }
+  return { tickets, backlogs, incidents, qa, questions: questionThreads(db, b.trajectoryId, upto, b.scope === 'trajectory' ? null : b.scope) }
 }
 
 /** The request of the step, as emitted: persisted once, never rewritten. */
@@ -161,7 +168,7 @@ function emitRequest(ctx: Ctx, b: Bench, plan: StepPlan): string {
   const where = `trajectory_id = ${lit(b.trajectoryId)} AND step = ${String(b.persistStep)} AND scope = ${lit(b.scope)}`
   const cur = rows<{ text: string }>(ctx.db, `SELECT text FROM sf_tickets WHERE ${where}`)[0]
   if (cur !== undefined) return cur.text
-  let text = renderRequest(plan, ctx.oracle)
+  let text = renderRequest(plan, ctx.oracle, { clarifications: ctx.m.request.include_clarifications })
   if (b.scope === 'trajectory') {
     // Incidents drawn at the measure of the previous step, and the QA report written during the previous step.
     const st = trackerState(ctx.db, b, plan.index, null)
@@ -188,7 +195,7 @@ function readBacklog(db: string, b: Bench): Backlog | null {
 }
 
 /** Prepares the workspace before a session: persisted head, documents of the step, tracker, `.env`. */
-function prepare(ctx: Ctx, b: Bench, plan: StepPlan, report: string | null): void {
+function prepare(ctx: Ctx, b: Bench, plan: StepPlan, report: string | null, kind: string, turn: number): void {
   resetToHead(ctx.db, b)
   let extra: { key: string; text: string; backlog: string | null } | null = null
   if (b.scope === 'probe-next') {
@@ -199,11 +206,28 @@ function prepare(ctx: Ctx, b: Bench, plan: StepPlan, report: string | null): voi
   materialize(b.workspaceDir, stepDocs(plan, ctx.oracle), trackerFiles(trackerState(ctx.db, b, upto, extra)))
   if (report !== null) writeFileEnsured(path.join(b.workspaceDir, ACCEPTANCE_REPORT), report)
   prepareCandidateServiceSession({ workspaceDir: b.workspaceDir, service: b.service })
+  const docs = stepDocs(plan, ctx.oracle)
+  ctx.po.register(b.claudeConfigDir, {
+    trajectoryId: b.trajectoryId,
+    step: b.persistStep,
+    scope: b.scope,
+    kind,
+    turn,
+    plan,
+    request: emitRequest(ctx, b, plan),
+    contract: docs[API_PATH] ?? '',
+    uiDoc: docs[UI_PATH] ?? '',
+    dir: path.dirname(b.claudeConfigDir),
+    ledgerCampaign: `${b.ledgerCampaign}|po`,
+    env: ctx.env,
+  })
   const target = path.join(b.claudeConfigDir, 'sf-target.json')
   fs.mkdirSync(b.claudeConfigDir, { recursive: true })
   if (ctx.m.dry_run_expose_target) fs.writeFileSync(target, JSON.stringify({ period: plan.target.period, revision: plan.target.revision, step: plan.index, arm: b.arm, scope: b.scope }))
   else fs.rmSync(target, { force: true })
 }
+
+const askPo = (ctx: Ctx): number | null => (ctx.m.po.enabled ? ctx.m.po.max_questions_per_session : null)
 
 const COST_ITEM: Record<string, string> = { split: 'split', delivery: 'build', fix: 'acceptance' }
 
@@ -227,7 +251,9 @@ function spec(ctx: Ctx, b: Bench, plan: StepPlan, kind: string, turn: number, pr
     retries: ctx.m.session.max_retries,
     commitMessage: `${plan.key} ${kind} ${String(turn)}`,
     env: ctx.env,
-    prepare: () => prepare(ctx, b, plan, report),
+    prepare: () => prepare(ctx, b, plan, report, kind, turn),
+    skillsDir: b.skillsDir,
+    extraTools: b.skillsDir === null ? [] : ['Skill'],
   }
 }
 
@@ -263,7 +289,7 @@ async function split(ctx: Ctx, b: Bench, plan: StepPlan): Promise<Backlog> {
   const done = readBacklog(ctx.db, b)
   if (done !== null) return done
   const before = head(ctx.db, b.trajectoryId, headOf(b)) as string
-  const s = await runSession(ctx.db, spec(ctx, b, plan, 'split', 0, splitPrompt(plan.key, ctx.m.split.max_tickets, b.instruction), null))
+  const s = await runSession(ctx.db, spec(ctx, b, plan, 'split', 0, splitPrompt(plan.key, ctx.m.split.max_tickets, b.instruction, askPo(ctx)), null))
   const sha = s.commit_sha as string
   let raw: string | null = null
   try {
@@ -338,7 +364,7 @@ async function gateLoop(ctx: Ctx, b: Bench, plan: StepPlan, mode: 'acceptance' |
     if (maxUsd !== null && priceOf(ctx.db, b) > maxUsd) return { last: control, first, fixTurns: turn, stop: 'price_cap' }
     const report = reportText(plan.key, turn, control.red)
     saveReport(ctx.db, { trajectoryId: b.trajectoryId, step: b.persistStep, scope, turn }, report)
-    await runSession(ctx.db, spec(ctx, b, plan, 'fix', turn + 1, fixPrompt(plan.key, b.instruction, mode === 'blocking'), report))
+    await runSession(ctx.db, spec(ctx, b, plan, 'fix', turn + 1, fixPrompt(plan.key, b.instruction, mode === 'blocking', askPo(ctx)), report))
   }
 }
 
@@ -347,11 +373,11 @@ async function deliver(ctx: Ctx, b: Bench, plan: StepPlan): Promise<number> {
   emitRequest(ctx, b, plan)
   const bl = ctx.m.split.enabled ? await split(ctx, b, plan) : { tickets: [], valid: false }
   if (!bl.valid || bl.tickets.length === 0) {
-    await runSession(ctx.db, spec(ctx, b, plan, 'delivery', 1, deliveryPrompt(plan.key, null, b.instruction), null))
+    await runSession(ctx.db, spec(ctx, b, plan, 'delivery', 1, deliveryPrompt(plan.key, null, b.instruction, askPo(ctx)), null))
     return 1
   }
   for (const [i, ticket] of bl.tickets.entries()) {
-    await runSession(ctx.db, spec(ctx, b, plan, 'delivery', i + 1, deliveryPrompt(plan.key, { rank: i + 1, count: bl.tickets.length, ticket }, b.instruction), null))
+    await runSession(ctx.db, spec(ctx, b, plan, 'delivery', i + 1, deliveryPrompt(plan.key, { rank: i + 1, count: bl.tickets.length, ticket }, b.instruction, askPo(ctx)), null))
   }
   return bl.tickets.length
 }
@@ -632,7 +658,7 @@ async function probe(ctx: Ctx, traj: Bench, plan: StepPlan, kind: 'green' | 'nex
   const dir = path.join(trajDir(ctx.m, traj.trajectoryId), 'probes', `${plan.key}-${kind}`)
   const serviceId = `${traj.trajectoryId}|${scope}|${String(plan.index)}`
   const service = await provisionTrajectoryService({ trajectoryId: serviceId })
-  const b: Bench = { ...traj, scope, persistStep: plan.index, workspaceDir: path.join(dir, 'repo'), claudeConfigDir: path.join(dir, 'claude'), ledgerCampaign: serviceId, service, instruction: null, role: ctx.m.probes }
+  const b: Bench = { ...traj, scope, persistStep: plan.index, workspaceDir: path.join(dir, 'repo'), claudeConfigDir: path.join(dir, 'claude'), ledgerCampaign: serviceId, service, instruction: null, role: ctx.m.probes, skillsDir: null }
   if (head(ctx.db, traj.trajectoryId, headOf(b)) === null || !fs.existsSync(path.join(b.workspaceDir, '.git'))) {
     rmrf(dir)
     fs.mkdirSync(dir, { recursive: true })
@@ -697,7 +723,7 @@ export async function runTrajectory(ctx: Ctx, arm: Arm, rep: number): Promise<vo
     const strays = killStrays(dir)
     const service = await provisionTrajectoryService({ trajectoryId: id })
     initRepo(workspaceDir)
-    const b: Bench = { trajectoryId: id, arm: arm.id, pairing: pairingKey(m, rep), scope: 'trajectory', persistStep: 0, workspaceDir, claudeConfigDir: path.join(dir, 'claude'), ledgerCampaign: id, service, instruction: arm.instruction, role: arm }
+    const b: Bench = { trajectoryId: id, arm: arm.id, pairing: pairingKey(m, rep), scope: 'trajectory', persistStep: 0, workspaceDir, claudeConfigDir: path.join(dir, 'claude'), ledgerCampaign: id, service, instruction: arm.instruction, role: arm, skillsDir: arm.skills_dir }
     psql(
       db,
       `INSERT INTO sf_trajectories(trajectory_id, manifest_id, arm, repetition, pairing_key, steps, workspace_dir)

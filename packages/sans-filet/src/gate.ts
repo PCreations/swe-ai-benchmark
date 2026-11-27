@@ -58,6 +58,8 @@ export interface ControlSpec {
   readonly removedRoutes: readonly Route[]
   /** Do not replay the HTTP gate (measure: it was just played on this very commit); `serviceFailure` known. */
   readonly skipHttp?: { readonly serviceFailure: boolean } | undefined
+  /** Commit judged, when the directory is a deployment (an extracted archive) and not a git repository. */
+  readonly commit?: string | undefined
 }
 
 export interface ControlRow {
@@ -281,7 +283,7 @@ export async function runControl(db: string, c: ControlSpec, oracle: UiOracle): 
   if (done !== null) return done
   const t0 = Date.now()
   const k = c.step.target.period
-  const commit = git(c.workspaceDir, ['rev-parse', 'HEAD'])
+  const commit = c.commit ?? git(c.workspaceDir, ['rev-parse', 'HEAD'])
   const red: RedItem[] = []
   const text = (id: string): string => {
     const cl = clauseById(id)
@@ -334,7 +336,7 @@ export async function runControl(db: string, c: ControlSpec, oracle: UiOracle): 
         red.push({ id: e.id, channel: 'http', text: text(e.id), finding: httpSymptom(e), reproduction: { steps: englishKeys(e.steps), expected: englishKeys(e.expected), received: englishKeys(e.received), ...(e.message !== undefined ? { message: englishKeys(e.message) } : {}) } })
       }
       const sequences = generatePlatformTargetedSequences({ period: k, seed: c.seed }).sequences.filter((s) => c.uiTargets.has(s.clause))
-      const ui = await playUi(c, oracle, sequences, c.removedRoutes)
+      const ui = sequences.length === 0 && c.removedRoutes.length === 0 ? { verdicts: [], routes: [], errors: [] } : await playUi(c, oracle, sequences, c.removedRoutes)
       uiErrors = ui.errors
       uiSequences = {
         played: ui.verdicts.length,

@@ -62,10 +62,11 @@ CREATE TABLE IF NOT EXISTS sf_controls (
 CREATE TABLE IF NOT EXISTS sf_measures (
   trajectory_id text NOT NULL, step integer NOT NULL, clause text NOT NULL, channel text NOT NULL, passed boolean NOT NULL, detail jsonb,
   PRIMARY KEY (trajectory_id, step, clause, channel));
--- The incident draw of every clause failing at the measure (one row per draw, emitted or not).
+-- The incident draw of every clause failing at the measure of one step (one row per draw). A drawn incident is
+-- attached to the first request emitted after the measure is available: emitted_step (null until then).
 CREATE TABLE IF NOT EXISTS sf_incidents (
   trajectory_id text NOT NULL, step integer NOT NULL, clause text NOT NULL, seed text NOT NULL, draw double precision NOT NULL,
-  probability double precision NOT NULL, drawn boolean NOT NULL, emitted boolean NOT NULL, suppressed_reason text,
+  probability double precision NOT NULL, drawn boolean NOT NULL, emitted boolean NOT NULL DEFAULT false, emitted_step integer, suppressed_reason text,
   channel text NOT NULL, rule_text text NOT NULL, symptom text NOT NULL, incident_id text NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (trajectory_id, step, clause));
 -- One exploratory QA session: what it received and what it returned.
@@ -74,6 +75,13 @@ CREATE TABLE IF NOT EXISTS sf_qa (
   prompt text NOT NULL, inputs jsonb NOT NULL, report text NOT NULL, report_found boolean NOT NULL, session_status text NOT NULL,
   service_restarts integer NOT NULL DEFAULT 0, deploy jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (trajectory_id, step));
+-- One hidden asynchronous measure of a delivered commit (label 'trajectory', 'probe-green', 'probe-next'): scheduled
+-- when the step closes, played on a separate deployment in parallel with what follows, done exactly once.
+CREATE TABLE IF NOT EXISTS sf_measure_runs (
+  trajectory_id text NOT NULL, step integer NOT NULL, label text NOT NULL, commit_sha text NOT NULL, archive_path text NOT NULL,
+  period integer NOT NULL, revision integer NOT NULL, status text NOT NULL DEFAULT 'pending', attempts integer NOT NULL DEFAULT 0,
+  http_source text, ui_clauses integer, scheduled_at timestamptz NOT NULL DEFAULT now(), started_at timestamptz, finished_at timestamptz,
+  duration_ms bigint, PRIMARY KEY (trajectory_id, step, label));
 CREATE TABLE IF NOT EXISTS sf_snapshots (
   trajectory_id text NOT NULL, step integer NOT NULL, commit_sha text NOT NULL, archive_path text NOT NULL, sha256 text NOT NULL, bytes bigint NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (trajectory_id, step));
@@ -84,7 +92,7 @@ CREATE TABLE IF NOT EXISTS sf_probes (
 -- Closing of a step: nothing of the step is replayed once this row exists.
 CREATE TABLE IF NOT EXISTS sf_steps (
   trajectory_id text NOT NULL, step integer NOT NULL, key text NOT NULL, step_type text NOT NULL, period integer NOT NULL, revision integer NOT NULL,
-  final_commit text NOT NULL, tickets integer NOT NULL, fix_turns integer NOT NULL, acceptance_green boolean NOT NULL,
+  final_commit text NOT NULL, tickets integer NOT NULL, acceptance text NOT NULL, fix_turns integer NOT NULL, acceptance_green boolean NOT NULL,
   repo_stats jsonb NOT NULL, closed_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (trajectory_id, step));
 CREATE TABLE IF NOT EXISTS sf_events (
   id bigserial PRIMARY KEY, trajectory_id text, at timestamptz NOT NULL DEFAULT now(), kind text NOT NULL, detail jsonb NOT NULL);

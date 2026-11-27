@@ -34,9 +34,9 @@ export function buildReport(db: string, m: Manifest): unknown {
   )
   const out = trajectories.map((t) => {
     const id = lit(t.trajectory_id)
-    const steps = rows<{ step: number; key: string; step_type: string; period: number; revision: number; final_commit: string; tickets: number; fix_turns: number; acceptance_green: boolean; repo_stats: Record<string, number> }>(
+    const steps = rows<{ step: number; key: string; step_type: string; period: number; revision: number; final_commit: string; tickets: number; acceptance: string; fix_turns: number; acceptance_green: boolean; repo_stats: Record<string, number>; closed_at: string }>(
       db,
-      `SELECT step, key, step_type, period, revision, final_commit, tickets, fix_turns, acceptance_green, repo_stats FROM sf_steps WHERE trajectory_id = ${id} ORDER BY step`,
+      `SELECT step, key, step_type, period, revision, final_commit, tickets, acceptance, fix_turns, acceptance_green, repo_stats, closed_at FROM sf_steps WHERE trajectory_id = ${id} ORDER BY step`,
     )
     const sessions = rows<SessionRow>(db, `SELECT step, scope, kind, turn, cost_item, status, price_usd, price_basis, num_turns, duration_ms, tracker_reads, model, effort, served_models, skill_calls, skills_arm, workflow_status FROM sf_sessions WHERE trajectory_id = ${id} ORDER BY step, started_at`)
     const backlogs = rows<{ step: number; valid: boolean; fallback_reason: string | null; foreign_changes: string[]; tickets: { title: string; origin: string }[] }>(
@@ -44,9 +44,9 @@ export function buildReport(db: string, m: Manifest): unknown {
       `SELECT step, valid, fallback_reason, foreign_changes, tickets FROM sf_backlogs WHERE trajectory_id = ${id} AND scope = 'trajectory'`,
     )
     const measures = rows<{ step: number; clause: string; channel: string; passed: boolean }>(db, `SELECT step, clause, channel, passed FROM sf_measures WHERE trajectory_id = ${id} ORDER BY step`)
-    const incidents = rows<{ step: number; clause: string; drawn: boolean; emitted: boolean; channel: string; draw: number; incident_id: string }>(
+    const incidents = rows<{ step: number; clause: string; drawn: boolean; emitted: boolean; emitted_step: number | null; suppressed_reason: string | null; channel: string; draw: number; incident_id: string }>(
       db,
-      `SELECT step, clause, drawn, emitted, channel, draw, incident_id FROM sf_incidents WHERE trajectory_id = ${id} ORDER BY step, clause`,
+      `SELECT step, clause, drawn, emitted, emitted_step, suppressed_reason, channel, draw, incident_id FROM sf_incidents WHERE trajectory_id = ${id} ORDER BY step, clause`,
     )
     const qa = rows<{ step: number; explored_step: number; session_status: string; report_found: boolean; service_restarts: number; report_bytes: number }>(
       db,
@@ -60,13 +60,18 @@ export function buildReport(db: string, m: Manifest): unknown {
       db,
       `SELECT step, asker_scope, asker_kind, asker_turn, status, discarded, price_usd FROM sf_po_questions WHERE trajectory_id = ${id} ORDER BY id`,
     )
+    const measureRuns = rows<{ step: number; label: string; status: string; duration_ms: number | null; http_source: string | null; ui_clauses: number | null; scheduled_at: string; finished_at: string | null; attempts: number }>(
+      db,
+      `SELECT step, label, status, duration_ms, http_source, ui_clauses, scheduled_at, finished_at, attempts FROM sf_measure_runs WHERE trajectory_id = ${id} ORDER BY step, label`,
+    )
     const controls = rows<{ step: number; scope: string; turn: number; ui_impl: string; reds: number; duration_ms: number }>(
       db,
       `SELECT step, scope, turn, ui_impl, jsonb_array_length(red) AS reds, duration_ms FROM sf_controls WHERE trajectory_id = ${id} ORDER BY step, scope, turn`,
     )
     // Defect runs: a (clause, channel) failing at consecutive measured steps. A defect closes when the clause passes,
     // or when it is no longer in force. Age: number of steps between appearance and disappearance.
-    const closedSteps = steps.map((s) => s.step)
+    // Defects are followed over the steps whose measure is available.
+    const closedSteps = steps.map((s) => s.step).filter((n) => measureRuns.some((r) => r.step === n && r.label === 'trajectory' && r.status === 'done'))
     const state = new Map<string, number>() // key -> step at which the run opened
     const defects: { clause: string; channel: string; opened_step: number; closed_step: number | null; age_steps: number }[] = []
     const openAges = new Map<number, number[]>()
@@ -87,6 +92,7 @@ export function buildReport(db: string, m: Manifest): unknown {
       const [clause, channel] = key.split('@') as [string, string]
       defects.push({ clause, channel, opened_step: opened, closed_step: null, age_steps: lastStep - opened + 1 })
     }
+    const emittedAt = new Map(rows<{ step: number; emitted_at: string }>(db, `SELECT step, emitted_at FROM sf_tickets WHERE trajectory_id = ${id} AND scope = 'trajectory'`).map((x) => [x.step, x.emitted_at]))
     const perStep = steps.map((s) => {
       const plan = plans[s.step - 1]
       const ss = sessions.filter((x) => x.step === s.step)
@@ -120,10 +126,28 @@ export function buildReport(db: string, m: Manifest): unknown {
           price_per_ticket_usd: deliveries.length > 0 ? round(sum(deliveries.map((d) => d.price_usd)) / deliveries.length) : null,
           prices: ticketPrices,
         },
-        acceptance: { fix_turns: s.fix_turns, green: s.acceptance_green },
+        // `mode: none`: the step has no blocking acceptance (a pure screen redesign): its defects only come back
+        // through exploratory QA and incidents.
+        acceptance: { mode: s.acceptance, fix_turns: s.fix_turns, green: s.acceptance === 'none' ? null : s.acceptance_green },
+        // Bench time on the critical path of the step, agent sessions excluded: its blocking (API) controls.
+        bench_critical_path_ms: controls.filter((x) => x.step === s.step && x.scope === 'acceptance').reduce((a, x) => a + Number(x.duration_ms), 0),
+        // The hidden measure runs apart, in parallel with what follows. `available_at_step`: the first step whose
+        // request was emitted after the measure completed (null: not yet, or no later step).
+        measure: (() => {
+          const run = measureRuns.find((x) => x.step === s.step && x.label === 'trajectory')
+          if (run === undefined) return null
+          const after = run.finished_at === null ? undefined : steps.find((x) => x.step > s.step && emittedAt.get(x.step) !== undefined && (emittedAt.get(x.step) as string) >= (run.finished_at as string))
+          return { status: run.status, duration_ms: run.duration_ms, http_source: run.http_source, ui_clauses_replayed: run.ui_clauses, attempts: run.attempts, available_at_step: after?.step ?? null }
+        })(),
         open_defects: { http: http.length, ui: ui.length, any: new Set([...http, ...ui]).size, http_clauses: http, ui_clauses: ui },
         open_defect_age_steps: { mean: ages.length > 0 ? round(sum(ages) / ages.length) : 0, max: ages.length > 0 ? Math.max(...ages) : 0 },
-        incidents: { failing_clauses: inc.length, drawn: inc.filter((x) => x.drawn).length, emitted: inc.filter((x) => x.emitted).map((x) => ({ id: x.incident_id, clause: x.clause, channel: x.channel })) },
+        // Incidents drawn at the measure of THIS step; `emitted_step`: the request that carried it; delay in steps.
+        incidents: {
+          failing_clauses: inc.length,
+          drawn: inc.filter((x) => x.drawn).length,
+          emitted: inc.filter((x) => x.emitted).map((x) => ({ id: x.incident_id, clause: x.clause, channel: x.channel, emitted_step: x.emitted_step, delay_steps: x.emitted_step === null ? null : x.emitted_step - x.step })),
+          not_emitted: inc.filter((x) => x.drawn && !x.emitted).map((x) => ({ id: x.incident_id, clause: x.clause, reason: x.suppressed_reason ?? 'no request emitted since its measure' })),
+        },
         // Questions to the product owner: per asking session (ticket Txx-n for a delivery), answered or not.
         po_questions: (() => {
           const qs = questions.filter((x) => x.step === s.step)
@@ -141,7 +165,11 @@ export function buildReport(db: string, m: Manifest): unknown {
           return { sessions: xs.length, sessions_ending_blocked: blocked.length, sessions_without_skill_call: unused.length, blocked: blocked.map((x) => `${x.kind}#${String(x.turn)}`), without_skill_call: unused.map((x) => `${x.kind}#${String(x.turn)}`) }
         })(),
         qa: qa.find((x) => x.step === s.step) ?? null,
-        probes: probes.filter((x) => x.step === s.step),
+        probes: probes.filter((x) => x.step === s.step).map((x) => {
+          const run = measureRuns.find((y) => y.step === s.step && y.label === `probe-${x.kind}`)
+          const ui = controls.find((y) => y.step === s.step && y.scope === `measure:probe-${x.kind}`)
+          return { ...x, bench_ms: controls.filter((y) => y.step === s.step && y.scope === `probe-${x.kind}`).reduce((a, y) => a + Number(y.duration_ms), 0), ui_measure: run === undefined ? null : { status: run.status, duration_ms: run.duration_ms, ui_red: ui?.reds ?? null } }
+        }),
         repository: s.repo_stats,
         tracker_reads: reads,
         sessions: ss.map((x) => ({ scope: x.scope, kind: x.kind, turn: x.turn, cost_item: x.cost_item, status: x.status, model: x.model, effort: x.effort, served_models: x.served_models, skill_calls: x.skill_calls.length, workflow_status: x.workflow_status, price_usd: x.price_usd, price_basis: x.price_basis, num_turns: x.num_turns, duration_ms: x.duration_ms, tracker_reads: x.tracker_reads })),
@@ -161,6 +189,7 @@ export function buildReport(db: string, m: Manifest): unknown {
       skills: sessions.some((x) => x.skills_arm) ? { sessions: sessions.filter((x) => x.skills_arm).length, sessions_ending_blocked: sessions.filter((x) => x.skills_arm && Object.values(x.workflow_status).includes('blocked')).length, sessions_without_skill_call: sessions.filter((x) => x.skills_arm && x.skill_calls.length === 0).length } : null,
       po_questions_asked: questions.filter((x) => !x.discarded).length,
       steps: perStep,
+      measures_pending: measureRuns.filter((x) => x.status !== 'done').length,
       defects,
       invalid_session_attempts: rows(db, `SELECT step, scope, kind, turn, attempt, error, detail, requested_model, served_models, price_usd FROM sf_invalid_sessions WHERE trajectory_id = ${id} ORDER BY id`),
     }

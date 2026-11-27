@@ -57,7 +57,8 @@ database and the trajectory services of a dry run, and nothing else).
   "po":    { "model": "...", "effort": "...", "enabled": true, "max_questions_per_session": 5, "max_questions_per_step": 20,
              "guard": { "max_turns": 15, "max_usd": 1, "max_minutes": 4 } },
   "split": { "model": "...", "effort": "...", "enabled": true, "max_tickets": 8 },
-  "acceptance": { "max_fix_turns": 3, "redesign_sample": 8 },
+  "acceptance": { "max_fix_turns": 3 },
+  "measure": { "concurrency": 1, "ui_old_clauses": null },   // null: every clause in force through the interface; N: the step's clauses + N older ones drawn by seed
   "incidents": { "probability": 0.25 },
   "qa":    { "model": "...", "effort": "...", "enabled": true, "every": 1, "guard": { "max_turns": 80, "max_usd": 4, "max_minutes": 40 } },
   "probes": { "model": "...", "effort": "...", "steps": [6, 14, 21, 29], "max_fix_turns": 8, "max_usd": 40, "next_ticket": true },
@@ -128,19 +129,28 @@ period, next UI revision). The candidate never sees a period number: requests ar
    `max_questions_per_session` questions per session and `max_questions_per_step` per step; over the cap, on a
    timeout or on a failure the command prints that the product owner is unavailable — it never fails the session.
    Every question is in `sf_po_questions`; answered ones are shown to later sessions in `tracker/questions/`.
-5. **Acceptance** on the whole step: entering and restored clauses over HTTP (targeted sequences) and through the
-   interface, removed routes answering 404, and for a redesign a seed-drawn sample of clauses in force through the
-   interface. On failure: `acceptance-report.json` (rule, channel, finding; HTTP reproduction allowed here) and a fix
-   session; at most 3 fix turns, then the step is closed as is.
-6. **Full measure**, never passed on: NET gate (targeted + differential + imposed restarts) and interface replay of
-   every clause in force → `sf_measures`, one row per clause and channel (`http` / `ui`).
-7. **Incidents**: each clause failing at the measure is drawn with probability 0.25, seed
-   `sha256("sf-incident|<pairing key>|<clause>|S<step>")` — identical across the arms of one repetition. A drawn
-   incident becomes a report (rule text + what the user observed, no reproduction) attached to the next request,
-   unless the clause leaves at the next step.
+5. **Acceptance** on the whole step, **by API only** — the browser is never a blocking gate: entering and restored
+   clauses over HTTP (targeted sequences of the full NET gate) and removed routes answering 404. On failure:
+   `acceptance-report.json` (rule, finding, HTTP reproduction) and a fix session; at most 3 fix turns, then the step
+   is closed as is. A pure screen redesign has nothing to accept by API: `acceptance: none`; its defects only come
+   back through exploratory QA and incidents.
+6. **Hidden measure, asynchronous**: when the step closes, its commit is archived and a measure is scheduled
+   (`sf_measure_runs`). It runs in parallel with the next steps, on a separate deployment of that commit (own
+   directory, database, topics, port): interface replay of the clauses in force (`measure.ui_old_clauses`), and for
+   HTTP the full NET gate that the last acceptance control already played on that same commit (the gate is replayed
+   with the measure only for a step without acceptance). Results: `sf_measures`, one row per clause and channel
+   (`http` / `ui`). At most `measure.concurrency` measures of a trajectory run at once; the trajectory ends only when
+   all are done.
+7. **Incidents**: when the measure of a step is available, each failing clause is drawn with probability 0.25, seed
+   `sha256("sf-incident|<pairing key>|<clause>|S<measured step>")` — identical across the arms of one repetition. A
+   drawn incident (rule text + what the user observed, no reproduction) is attached to the first request emitted
+   after its measure completed, unless its clause is no longer in force by then; `sf_incidents` keeps the measured
+   step, the emitting step and hence the delay. Because the next request is emitted as soon as a step closes, an
+   incident reaches step n+2 at the earliest.
 8. **Snapshot and probes** at the probe steps: git bundle of the repository; `green` probe (copy + neutral agent +
-   full blocking gate until green) and `next` probe (copy + next step played entirely, split included, same gate).
-   Bounded in fix turns and price; copies are discarded; the trajectory is untouched.
+   full blocking HTTP gate until green) and `next` probe (copy + next step played entirely, split included, same
+   gate). Bounded in fix turns and price; the interface of the probed repository is measured apart (same hidden
+   measure, labels `probe-green` / `probe-next`); copies are discarded; the trajectory is untouched.
 
 What the candidate's repository receives from the bench, rewritten before every session: `docs/api.yaml`,
 `docs/ui.md`, `docs/service.md`, `tracker/` (tickets as emitted with a status header, backlog, incidents, QA reports,
@@ -202,22 +212,24 @@ the three rollbacks withdraws 6 to 8 rules; T11 and T18 also remove three routes
 | `sf_work_state` | trajectory_id, scope | `.claude/work/` of a skills arm after the last persisted session |
 | `sf_controls` | trajectory_id, step, scope, turn | one bench control: commit, seed, build, full HTTP gate detail, removed-route checks, UI verdicts and oracle implementation, red items, report handed over |
 | `sf_measures` | trajectory_id, step, clause, channel | full measure: passed, finding |
-| `sf_incidents` | trajectory_id, step, clause | one draw per failing clause: seed, draw, probability, drawn, emitted, suppression reason, channel, rule text, symptom |
+| `sf_incidents` | trajectory_id, step, clause | one draw per failing clause of the measured step: seed, draw, probability, drawn, emitted, emitting step, suppression reason, channel, rule text, symptom |
 | `sf_qa` | trajectory_id, step | explored step and commit, URL, prompt, everything received and returned, report, service restarts |
+| `sf_measure_runs` | trajectory_id, step, label | one hidden measure: commit, archive, status (`pending` / `done`), attempts, source of the HTTP side, clauses replayed through the interface, duration |
 | `sf_snapshots` | trajectory_id, step | bundle path, sha256, size |
 | `sf_probes` | trajectory_id, step, kind | status (`green` / `turn_cap` / `price_cap`), fix turns, price, red before and after |
 | `sf_steps` | trajectory_id, step | closing of a step: final commit, tickets, fix turns, acceptance green, repository statistics |
 | `sf_events` | id | starts, resumes, failed attempts, QA service restarts, manifest changes |
 
 Scopes: `trajectory`, `qa`, `probe-green`, `probe-next` (sessions); `acceptance`, `measure`, `probe-green`,
-`probe-next` (controls); `po` (product owner sessions). Session kinds: `split`, `delivery`, `fix`, `qa`, `po`. Cost
+`probe-next`, `measure:probe-green`, `measure:probe-next` (controls); `po` (product owner sessions). Session kinds: `split`, `delivery`, `fix`, `qa`, `po`. Cost
 items: `split`, `build`, `acceptance`, `qa`, `po`, `probes`. The token ledger of NET (`bench_token_ledger*`, one record per model call) lives in the same
 database; `sf_sessions.session_id` joins to it.
 
 ## Robustness
 
 - **Resume.** A sub-step (session, control, split, draw, closing) is persisted before the next one starts and is
-  looked up before being played. Before every session the workspace is reset to its persisted head
+  looked up before being played. A hidden measure interrupted by a stop stays `pending` and is played again at the
+  next start; its results, its incident draws and its `done` mark are one transaction, so it is never counted twice. Before every session the workspace is reset to its persisted head
   (`git reset --hard`, `git clean -fd`), so what an interrupted session left is discarded and the session replayed.
   Incident draws are a pure function of the seed and are inserted in the same transaction as the step closing.
 - **Parallelism.** One process per trajectory, an advisory lock per trajectory, and per trajectory: its own
@@ -245,10 +257,13 @@ interface replay: plan for tens of minutes per step from P3 on.
 
 ## Decisions taken
 
-Arbitrated: the HTTP acceptance check is the full NET gate filtered on the step's clauses; a split leaves nothing in
+Arbitrated: the browser is never a blocking gate (acceptance and probes are judged by API only; the interface is a
+hidden asynchronous measure); the HTTP acceptance check is the full NET gate filtered on the step's clauses; a split leaves nothing in
 git; capped sessions are kept; probe `next` uses the bare request; incident handling cost is derived from the
 `origin` field of split tickets; PID namespace and Playwright symlink are additions to the NET session isolation.
-The interface is replayed in one call to the UI oracle (one browser, `reset` before each sequence). The `Skill` tool
+The interface is replayed in one call to the UI oracle (one browser, `reset` before each sequence). The HTTP side of
+the hidden measure reuses the gate of the last acceptance control instead of replaying it: simplest and safest, since
+that gate is on the critical path anyway and judges the very same commit. The `Skill` tool
 is accepted without touching the NET token ledger: the ledger is given a view of the session in which `Skill` is
 presented as `Read` (`ledgerView` in `src/sessions.ts`); real calls are kept in `sf_sessions.skill_calls`.
 

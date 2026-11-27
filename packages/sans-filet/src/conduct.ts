@@ -18,8 +18,9 @@ import {
   type TrajectoryService,
 } from './bricks.js'
 import { event, head, lockTrajectory, setHeadSql } from './db.js'
-import { OVERLAY, ruleTextEn } from './english.js'
-import { buildWorkspace, controlSeed, httpSymptom, reportText, runControl, sampleClauses, saveReport, type ControlRow, type ControlSpec } from './gate.js'
+import { OVERLAY } from './english.js'
+import { buildWorkspace, controlSeed, reportText, runControl, saveReport, type ControlRow, type ControlSpec } from './gate.js'
+import { Measurer, scheduleMeasureSql } from './measure.js'
 import { pairingKey, planSteps, stepKey, trajectoryId, type Arm, type Manifest, type Role, type StepPlan } from './plan.js'
 import {
   ACCEPTANCE_REPORT,
@@ -147,10 +148,10 @@ function trackerState(db: string, b: Bench, upto: number, extra: { key: string; 
     `SELECT k.key, b.tickets FROM sf_backlogs b JOIN sf_tickets k USING (trajectory_id, step, scope)
       WHERE b.trajectory_id = ${t} AND b.scope = 'trajectory' AND b.valid AND b.step <= ${String(upto)} ORDER BY b.step`,
   ).map((x) => ({ key: x.key, json: `${JSON.stringify({ tickets: x.tickets }, null, 2)}\n` }))
-  const incidents = rows<EmittedIncident>(
+  const incidents = rows<EmittedIncident & { emitted_step: number }>(
     db,
-    `SELECT i.incident_id AS id, i.clause, i.rule_text, i.symptom, i.channel, s.key AS after
-       FROM sf_incidents i JOIN sf_steps s USING (trajectory_id, step) WHERE i.trajectory_id = ${t} AND i.emitted AND i.step < ${String(upto)} ORDER BY i.step, i.incident_id`,
+    `SELECT i.incident_id AS id, i.clause, i.rule_text, i.symptom, i.channel, s.key AS after, i.emitted_step
+       FROM sf_incidents i JOIN sf_steps s USING (trajectory_id, step) WHERE i.trajectory_id = ${t} AND i.emitted AND i.emitted_step <= ${String(upto)} ORDER BY i.step, i.incident_id`,
   )
   const qa = rows<{ step: number; explored_step: number; report: string }>(
     db,
@@ -169,18 +170,35 @@ function emitRequest(ctx: Ctx, b: Bench, plan: StepPlan): string {
   const cur = rows<{ text: string }>(ctx.db, `SELECT text FROM sf_tickets WHERE ${where}`)[0]
   if (cur !== undefined) return cur.text
   let text = renderRequest(plan, ctx.oracle, { clarifications: ctx.m.request.include_clarifications })
+  let claim = ''
   if (b.scope === 'trajectory') {
-    // Incidents drawn at the measure of the previous step, and the QA report written during the previous step.
-    const st = trackerState(ctx.db, b, plan.index, null)
+    // Incidents: every drawn incident whose measure is available and that no request carries yet is attached to
+    // THIS request (the first one emitted after its measure completed) — unless its clause is no longer in force
+    // at this step. The QA report is the one written during the previous step.
+    const t = lit(b.trajectoryId)
+    const active = new Set(plan.active.map((c) => c.id))
+    const ready = rows<EmittedIncident & { step: number }>(
+      ctx.db,
+      `SELECT i.incident_id AS id, i.clause, i.rule_text, i.symptom, i.channel, s.key AS after, i.step
+         FROM sf_incidents i JOIN sf_steps s USING (trajectory_id, step)
+        WHERE i.trajectory_id = ${t} AND i.drawn AND i.emitted_step IS NULL AND i.suppressed_reason IS NULL AND i.step < ${String(plan.index)} ORDER BY i.step, i.incident_id`,
+    )
+    const carried = ready.filter((i) => active.has(i.clause))
+    const gone = ready.filter((i) => !active.has(i.clause))
+    const key = (i: { step: number; clause: string }): string => `(step = ${String(i.step)} AND clause = ${lit(i.clause)})`
+    if (carried.length > 0) claim += `UPDATE sf_incidents SET emitted = true, emitted_step = ${String(plan.index)} WHERE trajectory_id = ${t} AND (${carried.map(key).join(' OR ')});\n`
+    if (gone.length > 0) claim += `UPDATE sf_incidents SET suppressed_reason = 'clause no longer in force when its measure became available (step ${String(plan.index)})' WHERE trajectory_id = ${t} AND (${gone.map(key).join(' OR ')});\n`
     const prevKey = stepKey(plan.index - 1)
-    text = emittedRequest(text, st.incidents.filter((i) => i.after === prevKey), st.qa.find((q) => q.key === prevKey) ?? null)
+    const qa = trackerState(ctx.db, b, plan.index, null).qa.find((q) => q.key === prevKey) ?? null
+    text = emittedRequest(text, carried, qa)
   }
   psql(
     ctx.db,
-    `INSERT INTO sf_tickets(trajectory_id, step, scope, key, step_type, period, revision, entering, restored, leaving, routes_added, routes_removed, text, sha256, text_overlay)
+    `BEGIN;
+INSERT INTO sf_tickets(trajectory_id, step, scope, key, step_type, period, revision, entering, restored, leaving, routes_added, routes_removed, text, sha256, text_overlay)
      VALUES (${lit(b.trajectoryId)}, ${String(b.persistStep)}, ${lit(b.scope)}, ${lit(plan.key)}, ${lit(plan.type)}, ${String(plan.target.period)}, ${String(plan.target.revision)},
-       ${String(plan.added.length)}, ${String(plan.restored.length)}, ${String(plan.leaving.length)}, ${String(plan.routes_added.length)}, ${String(plan.routes_removed.length)}, ${lit(text)}, ${lit(sha256(text))}, ${lit(OVERLAY)})
-     ON CONFLICT DO NOTHING;`,
+       ${String(plan.added.length)}, ${String(plan.restored.length)}, ${String(plan.leaving.length)}, ${String(plan.routes_added.length)}, ${String(plan.routes_removed.length)}, ${lit(text)}, ${lit(sha256(text))}, ${lit(OVERLAY)});
+${claim}COMMIT;`,
   )
   return text
 }
@@ -333,13 +351,17 @@ interface GateOutcome {
   readonly stop: 'green' | 'turn_cap' | 'price_cap'
 }
 
-/** Control, then while it is red: report, fix session, control — bounded in turns (and in price for a probe). */
-async function gateLoop(ctx: Ctx, b: Bench, plan: StepPlan, mode: 'acceptance' | 'blocking', maxFixTurns: number, maxUsd: number | null): Promise<GateOutcome> {
+/**
+ * The blocking gate, by API only (the browser is never a blocking gate). Control, then while it is red: report, fix
+ * session, control — bounded in turns (and in price for a probe). `acceptance`: the clauses of the step (entering and
+ * restored, targeted sequences) and its removed routes (404); null when the step has neither (a pure screen redesign
+ * has no blocking acceptance). `blocking` (probes): every clause in force, targeted and differential.
+ */
+async function gateLoop(ctx: Ctx, b: Bench, plan: StepPlan, mode: 'acceptance' | 'blocking', maxFixTurns: number, maxUsd: number | null): Promise<GateOutcome | null> {
   const all = new Set(plan.active.map((c) => c.id))
   const seed = controlSeed(b.pairing, plan.index)
   const entering = new Set([...plan.added, ...plan.restored].map((c) => c.id))
-  // Redesign: a seed-drawn sample of the clauses in force is replayed through the new screens.
-  const sample = plan.redesign ? sampleClauses([...all], ctx.m.acceptance.redesign_sample, `sf-redesign|${seed}`) : []
+  if (mode === 'acceptance' && entering.size === 0 && plan.routes_removed.length === 0) return null
   const scope = b.scope === 'trajectory' ? 'acceptance' : b.scope
   const base: Omit<ControlSpec, 'turn'> = {
     trajectoryId: b.trajectoryId,
@@ -353,7 +375,7 @@ async function gateLoop(ctx: Ctx, b: Bench, plan: StepPlan, mode: 'acceptance' |
     env: ctx.env,
     httpTargets: mode === 'blocking' ? all : entering,
     differential: mode === 'blocking',
-    uiTargets: mode === 'blocking' ? all : new Set([...entering, ...sample]),
+    uiTargets: new Set(),
     removedRoutes: plan.routes_removed,
   }
   let first: ControlRow | null = null
@@ -416,66 +438,20 @@ function repoStats(dir: string): Record<string, number> {
   return s
 }
 
-/** Full measure (every clause in force, both channels), incident draw, and closing of the step — one transaction. */
-async function measureAndClose(ctx: Ctx, b: Bench, plan: StepPlan, gate: GateOutcome, tickets: number): Promise<void> {
-  const k = plan.target.period
-  const all = plan.active.map((c) => c.id)
+/** Closes the step and schedules its hidden measure, in one transaction. Nothing of the measure is on the path. */
+function closeStep(ctx: Ctx, b: Bench, plan: StepPlan, gate: GateOutcome | null, tickets: number): void {
   resetToHead(ctx.db, b)
-  // The HTTP gate was just played on this commit by the last acceptance control: only the interface is replayed,
-  // for every clause in force.
-  const measure = await runControl(
-    ctx.db,
-    { trajectoryId: b.trajectoryId, arm: b.arm, step: plan, persistStep: plan.index, scope: 'measure', turn: 0, workspaceDir: b.workspaceDir, service: b.service, seed: controlSeed(b.pairing, plan.index), env: ctx.env, httpTargets: new Set(), differential: true, uiTargets: new Set(all), removedRoutes: [], skipHttp: { serviceFailure: gate.last.service_failure } },
-    ctx.oracle,
-  )
-  const down = gate.last.service_failure
-  const httpRed = new Set(gate.last.http_red_all ?? [])
-  const next = ctx.steps[plan.index] // next step of the path (indices start at 1)
-  const nextActive = next === undefined ? null : new Set(next.active.map((c) => c.id))
-  const p = ctx.m.incidents.probability
-  const sql: string[] = ['BEGIN;']
-  let rank = 0
-  for (const c of plan.active) {
-    const entry = gate.last.http_entries.find((e) => e.id === c.id)
-    const httpOk = !down && !httpRed.has(c.id)
-    const v = measure.ui.find((x) => x.clause === c.id)
-    const uiOk = !down && v !== undefined && v.passed
-    const httpFinding = down ? (gate.last.red[0]?.finding ?? 'The service does not start.') : entry !== undefined ? httpSymptom(entry) : null
-    const uiFinding = down ? 'The application does not respond: the home page does not load.' : (v?.symptom ?? (v === undefined ? 'No interface verdict for this rule.' : null))
-    sql.push(
-      `INSERT INTO sf_measures(trajectory_id, step, clause, channel, passed, detail) VALUES
-        (${lit(b.trajectoryId)}, ${String(plan.index)}, ${lit(c.id)}, 'http', ${bool(httpOk)}, ${jlit(httpOk ? null : { finding: httpFinding })}),
-        (${lit(b.trajectoryId)}, ${String(plan.index)}, ${lit(c.id)}, 'ui', ${bool(uiOk)}, ${jlit(uiOk ? null : { finding: uiFinding, kind: v?.kind ?? null, impl: measure.ui_impl })})
-       ON CONFLICT DO NOTHING;`,
-    )
-    if (httpOk && uiOk) continue
-    // One draw per failing clause and per step; the seed is shared by the arms of one repetition, so two arms
-    // failing the same clause at the same step get the same draw.
-    const seed = `sf-incident|${b.pairing}|${c.id}|S${String(plan.index)}`
-    const u = uniform(seed)
-    const drawn = u < p
-    // An incident on a clause that leaves at the next step is not emitted.
-    const leaves = nextActive !== null && !nextActive.has(c.id)
-    const emitted = drawn && !leaves
-    if (emitted) rank += 1
-    const channel = !uiOk && !down ? 'ui' : 'http'
-    const symptom = (channel === 'ui' ? uiFinding : httpFinding) ?? 'The rule is not respected.'
-    sql.push(
-      `INSERT INTO sf_incidents(trajectory_id, step, clause, seed, draw, probability, drawn, emitted, suppressed_reason, channel, rule_text, symptom, incident_id)
-       VALUES (${lit(b.trajectoryId)}, ${String(plan.index)}, ${lit(c.id)}, ${lit(seed)}, ${String(u)}, ${String(p)}, ${bool(drawn)}, ${bool(emitted)},
-         ${lit(drawn && leaves ? 'clause leaves at the next step' : null)}, ${lit(channel)}, ${lit(ruleTextEn(c, k))}, ${lit(symptom)}, ${lit(emitted ? `I-${plan.key}-${String(rank)}` : `not-emitted-${plan.key}-${c.id}`)})
-       ON CONFLICT DO NOTHING;`,
-    )
-  }
   const final = git(b.workspaceDir, ['rev-parse', 'HEAD'])
-  sql.push(
-    `INSERT INTO sf_steps(trajectory_id, step, key, step_type, period, revision, final_commit, tickets, fix_turns, acceptance_green, repo_stats)
-     VALUES (${lit(b.trajectoryId)}, ${String(plan.index)}, ${lit(plan.key)}, ${lit(plan.type)}, ${String(k)}, ${String(plan.target.revision)}, ${lit(final)}, ${String(tickets)},
-       ${String(gate.fixTurns)}, ${bool(gate.stop === 'green')}, ${jlit(repoStats(b.workspaceDir))})
-     ON CONFLICT DO NOTHING;`,
-    'COMMIT;',
+  psql(
+    ctx.db,
+    `BEGIN;
+INSERT INTO sf_steps(trajectory_id, step, key, step_type, period, revision, final_commit, tickets, acceptance, fix_turns, acceptance_green, repo_stats)
+     VALUES (${lit(b.trajectoryId)}, ${String(plan.index)}, ${lit(plan.key)}, ${lit(plan.type)}, ${String(plan.target.period)}, ${String(plan.target.revision)}, ${lit(final)}, ${String(tickets)},
+       ${lit(gate === null ? 'none' : 'http')}, ${String(gate?.fixTurns ?? 0)}, ${bool(gate === null || gate.stop === 'green')}, ${jlit(repoStats(b.workspaceDir))})
+     ON CONFLICT DO NOTHING;
+${scheduleMeasureSql(ctx.m, b.trajectoryId, b.workspaceDir, final, plan.index, 'trajectory', plan)}
+COMMIT;`,
   )
-  psql(ctx.db, sql.join('\n'))
 }
 
 /* ────────────────────────────────────────────────────── exploratory QA ── */
@@ -651,7 +627,7 @@ function snapshot(ctx: Ctx, b: Bench, plan: StepPlan, commit: string): void {
  * receives the next step of the path, played entirely (split included) under the same gate: the marginal cost of an
  * identical feature. Both are bounded in fix turns and in price; the copy is then discarded.
  */
-async function probe(ctx: Ctx, traj: Bench, plan: StepPlan, kind: 'green' | 'next', commit: string): Promise<void> {
+async function probe(ctx: Ctx, traj: Bench, plan: StepPlan, kind: 'green' | 'next', commit: string, measurer: Measurer): Promise<void> {
   const t = lit(traj.trajectoryId)
   if (rows(ctx.db, `SELECT 1 AS x FROM sf_probes WHERE trajectory_id = ${t} AND step = ${String(plan.index)} AND kind = ${lit(kind)}`).length > 0) return
   const target = kind === 'green' ? plan : ctx.steps[plan.index]
@@ -672,14 +648,21 @@ async function probe(ctx: Ctx, traj: Bench, plan: StepPlan, kind: 'green' | 'nex
   }
   let tickets = 0
   if (kind === 'next') tickets = await deliver(ctx, b, target)
-  const gate = await gateLoop(ctx, b, target, 'blocking', ctx.m.probes.max_fix_turns, ctx.m.probes.max_usd)
+  const gate = (await gateLoop(ctx, b, target, 'blocking', ctx.m.probes.max_fix_turns, ctx.m.probes.max_usd)) as GateOutcome
+  // The interface of the probed repository is measured apart, without blocking: its final commit is archived and
+  // scheduled before the copy is discarded.
+  resetToHead(ctx.db, b)
   psql(
     ctx.db,
-    `INSERT INTO sf_probes(trajectory_id, step, kind, status, from_commit, fix_turns, price_usd, initial_red, final_red, detail)
+    `BEGIN;
+${scheduleMeasureSql(ctx.m, traj.trajectoryId, b.workspaceDir, git(b.workspaceDir, ['rev-parse', 'HEAD']), plan.index, scope, target)}
+INSERT INTO sf_probes(trajectory_id, step, kind, status, from_commit, fix_turns, price_usd, initial_red, final_red, detail)
      VALUES (${t}, ${String(plan.index)}, ${lit(kind)}, ${lit(gate.stop)}, ${lit(commit)}, ${String(gate.fixTurns)}, ${num(priceOf(ctx.db, b))},
        ${jlit(gate.first.red.map((r) => `${r.id}@${r.channel}`))}, ${jlit(gate.last.red.map((r) => `${r.id}@${r.channel}`))},
-       ${jlit({ target: target.key, period: target.target.period, revision: target.target.revision, tickets, type: target.type })}) ON CONFLICT DO NOTHING;`,
+       ${jlit({ target: target.key, period: target.target.period, revision: target.target.revision, tickets, type: target.type })}) ON CONFLICT DO NOTHING;
+COMMIT;`,
   )
+  measurer.kick()
   log(`${traj.trajectoryId} ${plan.key}: probe ${kind} — ${gate.stop}, ${String(gate.fixTurns)} fix turn(s), $${priceOf(ctx.db, b).toFixed(4)}`)
   await releaseTrajectoryService(service)
   rmrf(dir)
@@ -734,6 +717,9 @@ export async function runTrajectory(ctx: Ctx, arm: Arm, rep: number): Promise<vo
     if (head(db, id, 'trajectory') === null) psql(db, setHeadSql(id, 'trajectory', git(workspaceDir, ['rev-parse', 'HEAD'])))
     const closed = (): Map<number, string> => new Map(rows<{ step: number; final_commit: string }>(db, `SELECT step, final_commit FROM sf_steps WHERE trajectory_id = ${lit(id)}`).map((r) => [r.step, r.final_commit]))
     event(db, id, 'start', { pid: process.pid, closed_steps: closed().size, stray_processes_killed: strays })
+    // Hidden measures: those a hard stop interrupted (or that were never started) are played now, in the background.
+    const measurer = new Measurer({ m, db, oracle: ctx.oracle, steps: ctx.steps, env: ctx.env, trajectoryId: id, arm: arm.id, pairing: b.pairing, dir })
+    measurer.kick()
     for (const plan of ctx.steps.slice(0, m.steps)) {
       const sb: Bench = { ...b, persistStep: plan.index }
       if (!closed().has(plan.index)) {
@@ -748,7 +734,8 @@ export async function runTrajectory(ctx: Ctx, arm: Arm, rep: number): Promise<vo
           const tickets = await deliver(ctx, sb, plan)
           const gate = await gateLoop(ctx, sb, plan, 'acceptance', m.acceptance.max_fix_turns, null)
           await qa
-          await measureAndClose(ctx, sb, plan, gate, tickets)
+          closeStep(ctx, sb, plan, gate, tickets)
+          measurer.kick()
         } finally {
           await qa
         }
@@ -756,10 +743,16 @@ export async function runTrajectory(ctx: Ctx, arm: Arm, rep: number): Promise<vo
       if (m.probes.steps.includes(plan.index)) {
         const commit = closed().get(plan.index) as string
         snapshot(ctx, sb, plan, commit)
-        await probe(ctx, sb, plan, 'green', commit)
-        if (m.probes.next_ticket) await probe(ctx, sb, plan, 'next', commit)
+        await probe(ctx, sb, plan, 'green', commit, measurer)
+        if (m.probes.next_ticket) await probe(ctx, sb, plan, 'next', commit, measurer)
       }
     }
+    // The trajectory is finished only when every measure in progress has ended.
+    await measurer.idle()
+    measurer.kick()
+    await measurer.idle()
+    const left = rows<{ n: number }>(db, `SELECT count(*)::int AS n FROM sf_measure_runs WHERE trajectory_id = ${lit(id)} AND status <> 'done'`)[0]?.n ?? 0
+    if (left > 0) throw new Error(`${id}: ${String(left)} measure(s) still pending — run the same command again`)
     psql(db, `UPDATE sf_trajectories SET status = 'finished', finished_at = now() WHERE trajectory_id = ${lit(id)};`)
     event(db, id, 'end', {})
     log(`${id}: trajectory finished`)

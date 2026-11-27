@@ -81,7 +81,10 @@ export interface Manifest {
   /** Product owner answering `ask-po` questions of the implementing agent. */
   readonly po: Role & { readonly enabled: boolean; readonly max_questions_per_session: number; readonly max_questions_per_step: number; readonly guard: Guard }
   readonly split: Role & { readonly enabled: boolean; readonly max_tickets: number }
-  readonly acceptance: { readonly max_fix_turns: number; readonly redesign_sample: number }
+  readonly acceptance: { readonly max_fix_turns: number }
+  /** Hidden asynchronous measure. `concurrency`: measures of one trajectory running at once. `ui_old_clauses`: null =
+   *  every clause in force is replayed through the interface; N = the step's clauses plus N older ones drawn by seed. */
+  readonly measure: { readonly concurrency: number; readonly ui_old_clauses: number | null }
   readonly incidents: { readonly probability: number }
   readonly qa: Role & { readonly enabled: boolean; readonly every: number; readonly guard: Guard }
   readonly probes: Role & { readonly steps: readonly number[]; readonly max_fix_turns: number; readonly max_usd: number; readonly next_ticket: boolean }
@@ -183,6 +186,7 @@ export function loadManifest(file: string, opts: { allowMissingSkillRefs?: boole
   const se = isObj(m['session']) ? m['session'] : {}
   const ui = isObj(m['ui']) ? m['ui'] : {}
   const po = isObj(m['po']) ? m['po'] : {}
+  const me = isObj(m['measure']) ? m['measure'] : {}
   const rq = isObj(m['request']) ? m['request'] : {}
   const sv = isObj(m['backup']) ? m['backup'] : {}
   if (m['model'] !== undefined || m['effort'] !== undefined) fail('top-level `model` / `effort` are not accepted: declare them per role (arms[], split, qa, probes)')
@@ -209,7 +213,8 @@ export function loadManifest(file: string, opts: { allowMissingSkillRefs?: boole
       guard: guardOf(po['guard'], { max_turns: 15, max_usd: 1, max_minutes: 4 }),
     },
     split: { ...role(dec, 'split'), enabled: dec['enabled'] !== false, max_tickets: Math.min(8, Math.max(1, numOr(dec['max_tickets'], 8))) },
-    acceptance: { max_fix_turns: numOr(rec['max_fix_turns'], 3), redesign_sample: numOr(rec['redesign_sample'], 8) },
+    acceptance: { max_fix_turns: numOr(rec['max_fix_turns'], 3) },
+    measure: { concurrency: Math.max(1, numOr(me['concurrency'], 1)), ui_old_clauses: typeof me['ui_old_clauses'] === 'number' ? Math.max(0, me['ui_old_clauses']) : null },
     incidents: { probability: p },
     qa: {
       enabled: qa['enabled'] !== false,

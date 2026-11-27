@@ -9,7 +9,7 @@
 //   defects     UI defects injected in the reference UI are each detected;
 //   determinism two runs give the same verdicts.
 //
-//   node dist/calibration/calibrate.js green   --period 6 [--revision 0] [--backend net|memory] [--seed s1] [--out file.json]
+//   node dist/calibration/calibrate.js green   --period 6 [--revision 0] [--backend net|memory] [--per-clause 1] [--seed s1] [--out file.json]
 //   node dist/calibration/calibrate.js mutants --period 6 [--revision 0] [--clauses P6.R1,P6.R2 | --count 2] [--out file.json]
 //   node dist/calibration/calibrate.js defects --period 12 [--revision 0] [--out file.json]
 //   node dist/calibration/calibrate.js determinism --period 8 [--revision 0] [--out file.json]
@@ -220,8 +220,15 @@ function unverifiedClauses(verdicts: readonly UiVerdict[]): string[] {
   return all.filter((c) => verdicts.filter((v) => v.clause === c).every((v) => v.lastStepUnverified === true || v.incomplete !== undefined))
 }
 
-async function green(period: number, revision: number, backendName: string, seed: string): Promise<Json> {
-  const sequences = generatePlatformTargetedSequences({ period, seed }).sequences
+async function green(period: number, revision: number, backendName: string, seed: string, perClause: number): Promise<Json> {
+  const all = generatePlatformTargetedSequences({ period, seed }).sequences
+  // `--per-clause n`: the first n sequences of each clause (0: all of them).
+  const rank = new Map<string, number>()
+  const sequences = all.filter((s) => {
+    const k = rank.get(s.clause) ?? 0
+    rank.set(s.clause, k + 1)
+    return perClause === 0 || k < perClause
+  })
   const backend = backendName === 'net' ? await netBackend(period) : await memoryBackend(period)
   try {
     const r = await run({ period, revision, sequences: sequences.map(asUi), backend })
@@ -231,6 +238,8 @@ async function green(period: number, revision: number, backendName: string, seed
       revision,
       backend: backendName,
       seed,
+      sequences_per_clause: perClause === 0 ? 'all' : perClause,
+      sequences_available: all.length,
       clauses: new Set(sequences.map((s) => s.clause)).size,
       steps: sequences.reduce((a, s) => a + s.steps.length, 0),
       ...summary(r.verdicts),
@@ -356,7 +365,7 @@ async function main(): Promise<void> {
     return v === '' ? null : v.split(',')
   }
   let result: Json
-  if (mode === 'green') result = await green(period, revision, arg('backend', 'net'), seed)
+  if (mode === 'green') result = await green(period, revision, arg('backend', 'net'), seed, Number(arg('per-clause', '0')))
   else if (mode === 'mutants') result = await mutants(period, revision, list('clauses'), Number(arg('count', '1')), seed)
   else if (mode === 'defects') result = await defects(period, revision, seed, list('only'))
   else if (mode === 'determinism') result = await determinism(period, revision, seed)

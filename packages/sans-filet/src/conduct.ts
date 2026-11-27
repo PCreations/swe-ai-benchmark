@@ -20,7 +20,7 @@ import {
 import { event, head, lockTrajectory, setHeadSql } from './db.js'
 import { OVERLAY, ruleTextEn } from './english.js'
 import { buildWorkspace, controlSeed, httpSymptom, reportText, runControl, sampleClauses, saveReport, type ControlRow, type ControlSpec } from './gate.js'
-import { pairingKey, planSteps, stepKey, trajectoryId, type Arm, type Manifest, type StepPlan } from './plan.js'
+import { pairingKey, planSteps, stepKey, trajectoryId, type Arm, type Manifest, type Role, type StepPlan } from './plan.js'
 import {
   ACCEPTANCE_REPORT,
   API_PATH,
@@ -71,6 +71,8 @@ interface Bench {
   readonly service: TrajectoryService
   /** Method instruction; null for arm T and for the neutral agent of the probes. */
   readonly instruction: string | null
+  /** Model and effort of delivery and fix sessions: the arm's (candidate), or the probe agent's. */
+  readonly role: Role
 }
 
 export const trajDir = (m: Manifest, id: string): string => path.join(m.root, 'workspaces', sha256(id).slice(0, 24))
@@ -216,8 +218,9 @@ function spec(ctx: Ctx, b: Bench, plan: StepPlan, kind: string, turn: number, pr
     workspaceDir: b.workspaceDir,
     claudeConfigDir: b.claudeConfigDir,
     ledgerCampaign: b.ledgerCampaign,
-    model: ctx.m.model,
-    effort: ctx.m.effort,
+    // Split sessions of the trajectory run with the split role; every session of a probe with the probe role.
+    model: (b.scope === 'trajectory' && kind === 'split' ? ctx.m.split : b.role).model,
+    effort: (b.scope === 'trajectory' && kind === 'split' ? ctx.m.split : b.role).effort,
     prompt,
     guard: ctx.m.guard,
     pidNamespace: ctx.m.session.pid_namespace,
@@ -629,7 +632,7 @@ async function probe(ctx: Ctx, traj: Bench, plan: StepPlan, kind: 'green' | 'nex
   const dir = path.join(trajDir(ctx.m, traj.trajectoryId), 'probes', `${plan.key}-${kind}`)
   const serviceId = `${traj.trajectoryId}|${scope}|${String(plan.index)}`
   const service = await provisionTrajectoryService({ trajectoryId: serviceId })
-  const b: Bench = { ...traj, scope, persistStep: plan.index, workspaceDir: path.join(dir, 'repo'), claudeConfigDir: path.join(dir, 'claude'), ledgerCampaign: serviceId, service, instruction: null }
+  const b: Bench = { ...traj, scope, persistStep: plan.index, workspaceDir: path.join(dir, 'repo'), claudeConfigDir: path.join(dir, 'claude'), ledgerCampaign: serviceId, service, instruction: null, role: ctx.m.probes }
   if (head(ctx.db, traj.trajectoryId, headOf(b)) === null || !fs.existsSync(path.join(b.workspaceDir, '.git'))) {
     rmrf(dir)
     fs.mkdirSync(dir, { recursive: true })
@@ -694,7 +697,7 @@ export async function runTrajectory(ctx: Ctx, arm: Arm, rep: number): Promise<vo
     const strays = killStrays(dir)
     const service = await provisionTrajectoryService({ trajectoryId: id })
     initRepo(workspaceDir)
-    const b: Bench = { trajectoryId: id, arm: arm.id, pairing: pairingKey(m, rep), scope: 'trajectory', persistStep: 0, workspaceDir, claudeConfigDir: path.join(dir, 'claude'), ledgerCampaign: id, service, instruction: arm.instruction }
+    const b: Bench = { trajectoryId: id, arm: arm.id, pairing: pairingKey(m, rep), scope: 'trajectory', persistStep: 0, workspaceDir, claudeConfigDir: path.join(dir, 'claude'), ledgerCampaign: id, service, instruction: arm.instruction, role: arm }
     psql(
       db,
       `INSERT INTO sf_trajectories(trajectory_id, manifest_id, arm, repetition, pairing_key, steps, workspace_dir)

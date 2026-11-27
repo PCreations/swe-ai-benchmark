@@ -32,10 +32,15 @@ CREATE TABLE IF NOT EXISTS sf_sessions (
   trajectory_id text NOT NULL, step integer NOT NULL, scope text NOT NULL, kind text NOT NULL, turn integer NOT NULL,
   cost_item text NOT NULL, session_id text NOT NULL, status text NOT NULL, failure_reason text, model text NOT NULL, effort text,
   prompt text NOT NULL, commit_sha text, usage jsonb NOT NULL, price_usd double precision, price_basis text NOT NULL,
-  ledger_status text, num_turns integer, duration_ms bigint NOT NULL, tracker_reads jsonb NOT NULL, ledger_campaign text NOT NULL,
+  ledger_status text, served_models jsonb NOT NULL DEFAULT '[]'::jsonb, num_turns integer, duration_ms bigint NOT NULL, tracker_reads jsonb NOT NULL, ledger_campaign text NOT NULL,
   attempts integer NOT NULL DEFAULT 1, started_at timestamptz NOT NULL, finished_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (trajectory_id, step, scope, kind, turn));
 -- One control played by the bench (acceptance, measure, blocking gate of a probe).
+-- Session attempts that were NOT accepted (named error): never used by the trajectory, kept for the record and the cost.
+CREATE TABLE IF NOT EXISTS sf_invalid_sessions (
+  id bigserial PRIMARY KEY, trajectory_id text NOT NULL, step integer NOT NULL, scope text NOT NULL, kind text NOT NULL, turn integer NOT NULL,
+  attempt integer NOT NULL, error text NOT NULL, detail text NOT NULL, requested_model text NOT NULL, served_models jsonb NOT NULL,
+  session_id text, usage jsonb NOT NULL, price_usd double precision, at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS sf_controls (
   trajectory_id text NOT NULL, step integer NOT NULL, scope text NOT NULL, turn integer NOT NULL, commit_sha text NOT NULL,
   period integer NOT NULL, revision integer NOT NULL, seed text NOT NULL, build jsonb NOT NULL, http jsonb NOT NULL, routes jsonb NOT NULL,

@@ -49,7 +49,7 @@ export interface SessionSpec extends SessionKey {
   /** Identifier under which the token ledger files the session (`campaign_id`). */
   readonly ledgerCampaign: string
   readonly model: string
-  readonly effort: string | null
+  readonly effort: string
   readonly prompt: string
   readonly guard: Guard
   readonly pidNamespace: boolean
@@ -71,6 +71,9 @@ export interface SessionRow {
 }
 
 export class SessionFailure extends Error {}
+
+/** Named error: the runtime reports a served model other than the requested one, or more than one model. */
+export const MODEL_MISMATCH = 'MODEL_MISMATCH'
 
 const keySql = (k: SessionKey): string =>
   `trajectory_id = ${lit(k.trajectoryId)} AND step = ${String(k.step)} AND scope = ${lit(k.scope)} AND kind = ${lit(k.kind)} AND turn = ${String(k.turn)}`
@@ -188,7 +191,7 @@ export async function runSession(db: string, spec: SessionSpec): Promise<Session
         workspaceDir: spec.workspaceDir,
         model: spec.model,
         prompt: spec.prompt,
-        effort: spec.effort ?? undefined,
+        effort: spec.effort,
         env: spec.env,
         claudeConfigDir: spec.claudeConfigDir,
         sessionTmpDir,
@@ -214,12 +217,30 @@ export async function runSession(db: string, spec: SessionSpec): Promise<Session
     if (session.ok && ledgerStatus === TOKEN_LEDGER_STATUS_RECONCILED) status = 'ok'
     else if (timedOut) status = 'timeout'
     else if (capped) status = 'capped'
-    if (status === null) {
+    // The model actually served, as the runtime reports it: it must be the requested one, and no other model may
+    // appear. A model fallback never passes silently: the attempt is invalid (MODEL_MISMATCH) and is not used.
+    const mu0 = priceFromModelUsage(result)
+    const served = Object.keys(mu0.usage).sort()
+    let error: string | null = null
+    if (result !== null && (served.length !== 1 || served[0] !== spec.model)) {
+      error = MODEL_MISMATCH
+      lastReason = `${MODEL_MISMATCH}: requested ${spec.model}, runtime reports ${served.length === 0 ? 'no model' : served.join(', ')}`
+    } else if (status === null) {
+      error = session.ok ? 'LEDGER_NOT_RECONCILED' : 'SESSION_FAILED'
       lastReason = session.ok ? `token ledger not reconciled (${String(ledgerStatus)})` : session.reason
-      event(db, spec.trajectoryId, 'session_failed', { step: spec.step, scope: spec.scope, kind: spec.kind, turn: spec.turn, attempt, reason: lastReason })
+    }
+    if (error !== null) {
+      psql(
+        db,
+        `INSERT INTO sf_invalid_sessions(trajectory_id, step, scope, kind, turn, attempt, error, detail, requested_model, served_models, session_id, usage, price_usd)
+         VALUES (${lit(spec.trajectoryId)}, ${String(spec.step)}, ${lit(spec.scope)}, ${lit(spec.kind)}, ${String(spec.turn)}, ${String(attempt)}, ${lit(error)}, ${lit(lastReason)}, ${lit(spec.model)},
+           ${jlit(served)}, ${lit(result !== null && typeof result['session_id'] === 'string' ? result['session_id'] : null)}, ${jlit(mu0.usage)}, ${num(mu0.price)});`,
+      )
+      event(db, spec.trajectoryId, 'session_failed', { step: spec.step, scope: spec.scope, kind: spec.kind, turn: spec.turn, attempt, error, reason: lastReason })
       log(`${label}: failed (${lastReason}), attempt ${String(attempt)}`)
       continue
     }
+    if (status === null) throw new Error(`${label}: no status and no error`)
     const sessionId = (session.ok ? session.sessionId : result !== null && typeof result['session_id'] === 'string' ? result['session_id'] : '') || `no-id-${randomUUID()}`
     let price: number | null = null
     let basis = 'ledger'
@@ -240,10 +261,10 @@ export async function runSession(db: string, spec: SessionSpec): Promise<Session
       db,
       `BEGIN;
 INSERT INTO sf_sessions(trajectory_id, step, scope, kind, turn, cost_item, session_id, status, failure_reason, model, effort, prompt, commit_sha, usage, price_usd,
-  price_basis, ledger_status, num_turns, duration_ms, tracker_reads, ledger_campaign, attempts, started_at)
+  price_basis, ledger_status, served_models, num_turns, duration_ms, tracker_reads, ledger_campaign, attempts, started_at)
 VALUES (${lit(spec.trajectoryId)}, ${String(spec.step)}, ${lit(spec.scope)}, ${lit(spec.kind)}, ${String(spec.turn)}, ${lit(spec.costItem)}, ${lit(sessionId)}, ${lit(status)},
   ${lit(session.ok ? null : `${session.reason}${subtype !== '' ? ` [${subtype}]` : ''}`)}, ${lit(spec.model)}, ${lit(spec.effort)}, ${lit(spec.prompt)}, ${lit(sha)}, ${jlit(mu.usage)}, ${num(price)},
-  ${lit(basis)}, ${lit(ledgerStatus)}, ${num(result !== null && typeof result['num_turns'] === 'number' ? result['num_turns'] : null)}, ${String(Date.now() - startedAt.getTime())},
+  ${lit(basis)}, ${lit(ledgerStatus)}, ${jlit(served)}, ${num(result !== null && typeof result['num_turns'] === 'number' ? result['num_turns'] : null)}, ${String(Date.now() - startedAt.getTime())},
   ${jlit(trackerReads(raw))}, ${lit(spec.ledgerCampaign)}, ${String(attempt)}, ${lit(startedAt.toISOString())});
 ${setHeadSql(spec.trajectoryId, headScope(spec), sha)}
 COMMIT;`,

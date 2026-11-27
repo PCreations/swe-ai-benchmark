@@ -15,6 +15,9 @@ interface SessionRow {
   num_turns: number | null
   duration_ms: number
   tracker_reads: Record<string, number>
+  model: string
+  effort: string | null
+  served_models: string[]
 }
 
 const sum = (xs: readonly (number | null)[]): number => xs.reduce<number>((a, x) => a + (x ?? 0), 0)
@@ -32,7 +35,7 @@ export function buildReport(db: string, m: Manifest): unknown {
       db,
       `SELECT step, key, step_type, period, revision, final_commit, tickets, fix_turns, acceptance_green, repo_stats FROM sf_steps WHERE trajectory_id = ${id} ORDER BY step`,
     )
-    const sessions = rows<SessionRow>(db, `SELECT step, scope, kind, turn, cost_item, status, price_usd, price_basis, num_turns, duration_ms, tracker_reads FROM sf_sessions WHERE trajectory_id = ${id} ORDER BY step, started_at`)
+    const sessions = rows<SessionRow>(db, `SELECT step, scope, kind, turn, cost_item, status, price_usd, price_basis, num_turns, duration_ms, tracker_reads, model, effort, served_models FROM sf_sessions WHERE trajectory_id = ${id} ORDER BY step, started_at`)
     const backlogs = rows<{ step: number; valid: boolean; fallback_reason: string | null; foreign_changes: string[]; tickets: { title: string; origin: string }[] }>(
       db,
       `SELECT step, valid, fallback_reason, foreign_changes, tickets FROM sf_backlogs WHERE trajectory_id = ${id} AND scope = 'trajectory'`,
@@ -118,7 +121,7 @@ export function buildReport(db: string, m: Manifest): unknown {
         probes: probes.filter((x) => x.step === s.step),
         repository: s.repo_stats,
         tracker_reads: reads,
-        sessions: ss.map((x) => ({ scope: x.scope, kind: x.kind, turn: x.turn, cost_item: x.cost_item, status: x.status, price_usd: x.price_usd, price_basis: x.price_basis, num_turns: x.num_turns, duration_ms: x.duration_ms, tracker_reads: x.tracker_reads })),
+        sessions: ss.map((x) => ({ scope: x.scope, kind: x.kind, turn: x.turn, cost_item: x.cost_item, status: x.status, model: x.model, effort: x.effort, served_models: x.served_models, price_usd: x.price_usd, price_basis: x.price_basis, num_turns: x.num_turns, duration_ms: x.duration_ms, tracker_reads: x.tracker_reads })),
         controls: controls.filter((x) => x.step === s.step),
         final_commit: s.final_commit,
       }
@@ -134,6 +137,7 @@ export function buildReport(db: string, m: Manifest): unknown {
       totals_usd: { ...Object.fromEntries(items.map((i) => [i, round(sum(sessions.filter((x) => x.cost_item === i).map((x) => x.price_usd)))])), total: round(sum(sessions.map((x) => x.price_usd))) },
       steps: perStep,
       defects,
+      invalid_session_attempts: rows(db, `SELECT step, scope, kind, turn, attempt, error, detail, requested_model, served_models, price_usd FROM sf_invalid_sessions WHERE trajectory_id = ${id} ORDER BY id`),
     }
   })
   return {

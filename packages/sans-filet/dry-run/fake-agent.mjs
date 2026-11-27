@@ -32,7 +32,8 @@ export function deriver({ prompt, cwd }) {
   const sessionId = randomUUID()
   const sx = sessionId.slice(0, 8)
   const iModel = argv.indexOf('--model')
-  const model = iModel >= 0 ? argv[iModel + 1] : 'claude-sonnet-5-5'
+  let model = iModel >= 0 ? argv[iModel + 1] : 'no-model-flag'
+  const requestedModel = model
   const format = argv[argv.indexOf('--output-format') + 1]
   const cfg = process.env.CLAUDE_CONFIG_DIR ?? ''
   const role = prompt.startsWith('You are the exploratory QA agent') ? 'qa' : prompt.includes('This session delivers no code') ? 'split' : prompt.includes('acceptance-report.json') && prompt.includes('some fail') ? 'fix' : 'delivery'
@@ -46,6 +47,16 @@ export function deriver({ prompt, cwd }) {
   }
   const scope = target?.scope ?? 'qa'
   const rule = (table) => (table?.[`${scope}:${arm}:${key}`] ?? table?.[`${arm}:${key}`] ?? table?.[key] ?? table?.default)
+  // Simulated model fallback: the runtime serves another model than the one requested, once per (arm, ticket, role).
+  const fallback = rule(plan.serve_other_model)
+  if (typeof fallback === 'string' && role === 'delivery') {
+    const marker = nodePath.join(state, `fallback-${scope}-${arm}-${key}`)
+    if (!existsSync(marker)) {
+      mkdirSync(state, { recursive: true })
+      writeFileSync(marker, '1')
+      model = fallback
+    }
+  }
   if (typeof plan.sleep_ms === 'number' && role !== 'qa') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, plan.sleep_ms)
 
   const bash = []
@@ -110,6 +121,6 @@ export function deriver({ prompt, cwd }) {
   exporterOtel(appels, sessionId, state, environnementEffectif(process.env, lireReglages(process.env)))
   const stdout = format === 'stream-json' ? `${lignesDuFlux(appels, sessionId, cwd, modelUsage, model).map((l) => JSON.stringify(l)).join('\n')}\n` : JSON.stringify(objetResultat(sessionId, modelUsage, appels.length))
   mkdirSync(nodePath.join(state, 'sessions'), { recursive: true })
-  writeFileSync(nodePath.join(state, 'sessions', `${Date.now()}-${sx}.json`), JSON.stringify({ at: Date.now(), role, key, arm, scope, cwd, session_id: sessionId, argv, prompt, target, seen, browser, home_link: existsSync(`${process.env.HOME}/.cache/ms-playwright`) }, null, 1))
+  writeFileSync(nodePath.join(state, 'sessions', `${Date.now()}-${sx}.json`), JSON.stringify({ at: Date.now(), role, key, arm, scope, cwd, session_id: sessionId, requested_model: requestedModel, served_model: model, argv, prompt, target, seen, browser, home_link: existsSync(`${process.env.HOME}/.cache/ms-playwright`) }, null, 1))
   return { relPath, content, params: { role, key, arm, session_id: sessionId }, stdout }
 }

@@ -27,7 +27,17 @@ export interface Guard {
   readonly max_minutes: number
 }
 
-export interface Arm {
+/** The only models a study session may be launched with. Anything else is refused when the manifest is loaded. */
+export const ALLOWED_MODELS: readonly string[] = ['claude-sonnet-5-5', 'claude-opus-5-5']
+export const EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max']
+
+/** Model and effort of a role: always explicit in the manifest, never defaulted. */
+export interface Role {
+  readonly model: string
+  readonly effort: string
+}
+
+export interface Arm extends Role {
   readonly id: string
   /** null: delivery instruction only (arm T). */
   readonly instruction: string | null
@@ -39,16 +49,14 @@ export interface Manifest {
   readonly database: string
   readonly arms: readonly Arm[]
   readonly repetitions: number
-  readonly model: string
-  readonly effort: string | null
   readonly path: readonly StepTarget[]
   /** Number of steps played (prefix of the path). */
   readonly steps: number
-  readonly split: { readonly enabled: boolean; readonly max_tickets: number }
+  readonly split: Role & { readonly enabled: boolean; readonly max_tickets: number }
   readonly acceptance: { readonly max_fix_turns: number; readonly redesign_sample: number }
   readonly incidents: { readonly probability: number }
-  readonly qa: { readonly enabled: boolean; readonly every: number; readonly model: string; readonly effort: string | null; readonly guard: Guard }
-  readonly probes: { readonly steps: readonly number[]; readonly max_fix_turns: number; readonly max_usd: number; readonly next_ticket: boolean }
+  readonly qa: Role & { readonly enabled: boolean; readonly every: number; readonly guard: Guard }
+  readonly probes: Role & { readonly steps: readonly number[]; readonly max_fix_turns: number; readonly max_usd: number; readonly next_ticket: boolean }
   readonly guard: Guard
   readonly session: { readonly pid_namespace: boolean; readonly max_retries: number }
   readonly ui: { readonly oracle: string; readonly stub_failures: readonly { clause: string; steps: readonly number[]; arm?: string }[] }
@@ -89,14 +97,24 @@ export function loadManifest(file: string): Manifest {
   }
   const id = typeof m['id'] === 'string' && /^[a-z0-9][a-z0-9-]{1,40}$/.test(m['id']) ? m['id'] : fail('`id` missing or invalid ([a-z0-9-], 2 to 41 characters)')
   const root = typeof m['root'] === 'string' ? path.resolve(path.dirname(file), m['root']) : fail('`root` missing')
+  const role = (v: unknown, where: string): Role => {
+    const o = isObj(v) ? v : {}
+    const model = o['model']
+    const effort = o['effort']
+    if (typeof model !== 'string') return fail(`${where}.model missing: every role declares its model explicitly`)
+    if (!ALLOWED_MODELS.includes(model)) return fail(`${where}.model ${JSON.stringify(model)} refused: allowed models are ${ALLOWED_MODELS.join(', ')}`)
+    if (typeof effort !== 'string' || !EFFORT_LEVELS.includes(effort)) return fail(`${where}.effort missing or invalid (${EFFORT_LEVELS.join(', ')}): every role declares its effort explicitly`)
+    return { model, effort }
+  }
   const armsRaw = Array.isArray(m['arms']) ? (m['arms'] as unknown[]) : fail('`arms` missing')
   const arms: Arm[] = armsRaw.map((b, i) => {
     if (!isObj(b) || typeof b['id'] !== 'string' || !/^[A-Za-z0-9]{1,8}$/.test(b['id'])) return fail(`arms[${String(i)}].id invalid`)
     const c = b['instruction']
-    if (c === 'NET') return { id: b['id'], instruction: NET_METHOD_INSTRUCTION }
-    if (c === null || c === undefined) return { id: b['id'], instruction: null }
+    const r = role(b, `arms[${String(i)}]`)
+    if (c === 'NET') return { id: b['id'], instruction: NET_METHOD_INSTRUCTION, ...r }
+    if (c === null || c === undefined) return { id: b['id'], instruction: null, ...r }
     if (typeof c !== 'string') return fail(`arms[${String(i)}].instruction: null, "NET" or a text`)
-    return { id: b['id'], instruction: c }
+    return { id: b['id'], instruction: c, ...r }
   })
   if (new Set(arms.map((b) => b.id)).size !== arms.length || arms.length === 0) fail('arm identifiers missing or duplicated')
   const steps: StepTarget[] = Array.isArray(m['path'])
@@ -120,7 +138,7 @@ export function loadManifest(file: string): Manifest {
   const se = isObj(m['session']) ? m['session'] : {}
   const ui = isObj(m['ui']) ? m['ui'] : {}
   const sv = isObj(m['backup']) ? m['backup'] : {}
-  const model = typeof m['model'] === 'string' ? m['model'] : fail('`model` missing')
+  if (m['model'] !== undefined || m['effort'] !== undefined) fail('top-level `model` / `effort` are not accepted: declare them per role (arms[], split, qa, probes)')
   const guard = guardOf(m['guard'], { max_turns: 400, max_usd: 40, max_minutes: 180 })
   // Default probes: the first step that reaches P6, P12, P18 and P24.
   const defaultProbes = [6, 12, 18, 24].map((p) => steps.findIndex((s) => s.period === p) + 1).filter((i) => i >= 1 && i <= count)
@@ -132,21 +150,19 @@ export function loadManifest(file: string): Manifest {
     database: strOr(m['database'], `sf_${id.replace(/-/g, '_')}`),
     arms,
     repetitions: Math.max(1, numOr(m['repetitions'], 1)),
-    model,
-    effort: strOr(m['effort'], null),
     path: steps,
     steps: count,
-    split: { enabled: dec['enabled'] !== false, max_tickets: Math.min(8, Math.max(1, numOr(dec['max_tickets'], 8))) },
+    split: { ...role(dec, 'split'), enabled: dec['enabled'] !== false, max_tickets: Math.min(8, Math.max(1, numOr(dec['max_tickets'], 8))) },
     acceptance: { max_fix_turns: numOr(rec['max_fix_turns'], 3), redesign_sample: numOr(rec['redesign_sample'], 8) },
     incidents: { probability: p },
     qa: {
       enabled: qa['enabled'] !== false,
       every: Math.max(1, numOr(qa['every'], 1)),
-      model: strOr(qa['model'], model),
-      effort: strOr(qa['effort'], strOr(m['effort'], null)),
+      ...role(qa, 'qa'),
       guard: guardOf(qa['guard'], { max_turns: 80, max_usd: 5, max_minutes: 45 }),
     },
     probes: {
+      ...role(so, 'probes'),
       steps: Array.isArray(so['steps']) ? (so['steps'] as unknown[]).filter((x): x is number => Number.isInteger(x)) : defaultProbes,
       max_fix_turns: numOr(so['max_fix_turns'], 10),
       max_usd: numOr(so['max_usd'], 60),

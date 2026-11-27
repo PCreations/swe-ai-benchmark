@@ -53,13 +53,23 @@ coût de remise en état, assez pour payer son surcoût ?
 Scénario, modèle de référence, porte, comptabilité par appel et isolation des
 sessions : ceux de F-PLATFORM-NET, sans changement. Trois modifications.
 
-### 4.1 Plus de mémoire fournie
+### 4.0 Une interface web
 
-- `docs/spec.md` n'est plus écrit. L'agent reçoit le ticket de la période, le
-  contrat OpenAPI et la note de lancement.
-- Le ticket de la période précédente est retiré du dépôt au début de la
-  suivante. Ce que l'agent veut retenir, il doit l'écrire lui-même : tests,
-  notes ou code.
+Le candidat construit, en plus de l'API, une application monopage (React,
+TypeScript, Vite) servie par le même service. Une spécification d'écrans lui
+est remise à chaque période. Un oracle rejoue par le navigateur les séquences
+du modèle de référence et compare ce que l'utilisateur voit à la réponse
+attendue. Détail dans `docs/sans-filet/conception.md`.
+
+### 4.1 Un suivi de tickets à la place de la spécification consolidée
+
+- `docs/spec.md` n'est plus écrit : aucun projet réel ne dispose d'une
+  spécification complète régénérée à chaque ticket.
+- L'agent dispose d'un suivi de tickets en lecture (`tracker/`), comme il
+  consulterait Jira : tous les tickets émis, tels qu'ils l'ont été, sans mise à
+  jour quand une règle est remplacée ou retirée ensuite ; les signalements
+  d'incidents ; les rapports de QA.
+- Les lectures du suivi sont comptées par session.
 
 ### 4.2 Retour partiel et tardif
 
@@ -70,6 +80,10 @@ sessions : ceux de F-PLATFORM-NET, sans changement. Trois modifications.
   par période, tirée d'une graine par clause et par période, identique entre
   bras. Le signalement donne le texte de la règle et le symptôme, sans séquence
   de reproduction. Il s'ajoute au ticket de la période suivante.
+- **QA exploratoire en parallèle** : pendant que le candidat travaille sur le
+  ticket n, un agent QA explore par le navigateur et l'API la version livrée à
+  la fin de n−1, déployée à part. Il n'a accès ni à l'oracle ni au dépôt. Son
+  rapport, faux positifs compris, arrive avec le ticket n+1.
 
 ### 4.3 Dette mesurée en dollars
 
@@ -109,9 +123,8 @@ Selon ce que montre le pilote :
 - deux probabilités de signalement (0,1 et 0,5), pour savoir à partir de quelle
   qualité de retour la discipline devient inutile ;
 - un second modèle ;
-- interface web et agent de QA exploratoire : seulement si le pilote montre que
-  le canal de retour est le facteur qui compte, car leur construction prend
-  plusieurs jours.
+- un plan factoriel qui isole l'effet de l'interface, du suivi de tickets et
+  du retour partiel, que le pilote change tous les trois à la fois.
 
 ## 6. Limites connues
 

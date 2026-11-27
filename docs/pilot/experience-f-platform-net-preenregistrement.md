@@ -699,3 +699,10 @@ Pré-enregistré le 27/11/2026, avant toute session Haiku.
   0,38 $, porte rouge, 0 correction) ; 4 périodes notées, 2,45 $ jusqu'à
   l'arrêt, contre 1,05 $ pour T en moyenne sur P1-P5. La conduite enchaîne
   sur HK-T rep2.
+- 27/11/2026, 04:21 UTC : redémarrage de la session d'orchestration
+  (machine non redémarrée) ; la session `claude -p` de HK-T rep2 P7 se
+  termine au même instant en code de sortie non nul, et la conduite
+  s'arrête. Reprise par `recover-exp.sh` à 04:21:59 UTC (quatorzième
+  reprise) ; P7 est rejouée dans l'espace laissé par la session
+  interrompue, dont les jetons manquent au grand livre (prix de HK-T rep2
+  légèrement sous-estimé).

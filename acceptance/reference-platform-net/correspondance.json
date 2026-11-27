@@ -1,0 +1,687 @@
+{
+  "schema": "bench.platform-net.correspondance/2",
+  "$comment": [
+    "Correspondance BIJECTIVE entre chaque operation F-PLATFORM (racine gelee acceptance/reference-platform,",
+    "champ operations_introduites) et sa route F-PLATFORM-NET (ADR-027 decision 1, revisee le 14/11/2026 : identifiants",
+    "dans le chemin, horloge seule). Une route est soit HTTP (verbe et gabarit de chemin, identifiant 'VERBE /chemin'),",
+    "soit un topic de commande (identifiant 'TOPIC <suffixe>'). A chaque periode, chaque operation active a exactement une",
+    "route active (la sienne) et chaque route active exactement une operation. Aucune operation n'est retiree de P1 a P24.",
+    "La forme collection d'une route (forme_collection) n'est pas une seconde route : c'est la meme route, identifiant omis."
+  ],
+  "conventions": {
+    "prefixe_des_topics": "Le nom complet d'un topic est '<base>.<suffixe>', <base> etant le nom de la base PostgreSQL de DATABASE_URL (dernier segment du chemin, decode). Le banc cree les topics avant de demarrer le service ; le service n'en cree aucun.",
+    "demarrage": "Le service recoit PORT, DATABASE_URL et KAFKA_BROKERS. Il est pret quand GET /health repond 200 ; /health n'est pas une route d'operation et n'est decrit par aucun contrat de periode.",
+    "periode": "Un service est construit pour UNE periode : il sert exactement les routes du contrat de cette periode (contracts/Pnn.openapi.json, ecrit dans docs/api.yaml de l'espace du candidat) avec les regles en vigueur a cette periode. Aucune requete, aucun en-tete, aucun message ne porte la periode : passer a la periode suivante, c'est deployer le service de la periode suivante (pour le modele attendu : `bench platform-net serve --period Pn`).",
+    "horloge": "Le service lit l'instant courant par un PORT d'horloge branche dans sa racine de composition ; l'adaptateur par defaut est l'horloge systeme. Quand une requete porte X-Request-Time, l'adaptateur rend cet instant pour toute la requete ; une commande sur topic porte le sien dans le champ at de sa valeur. Le banc porte toujours l'instant de l'enveloppe F-PLATFORM (champ at).",
+    "locataire": "Toute route d'operation sauf create_tenant porte le locataire dans son chemin, /tenants/{tenant}/... ; une etape sans tenant (avant P3, ou locataire implicite) vise 'default'.",
+    "en_tetes": {
+      "X-Request-Time": "instant de la requete (champ at de l'enveloppe, RFC 3339), present dans chaque requete du banc ; facultatif pour le service, dont le port d'horloge rend sinon l'horloge systeme",
+      "X-Actor": "acteur de l'enveloppe (champ actor), present seulement si l'etape en porte un",
+      "X-Api-Version": "version de l'enveloppe ('v1', 'v2', ou toute autre valeur a refuser), present seulement si l'etape en porte une",
+      "X-Correlation-Id": "identifiant de correlation de la requete ; chaque message publie par le service a cause de cette requete porte l'en-tete Kafka 'correlation-id' de meme valeur"
+    },
+    "en_tetes_retires": "X-Bench-Period et X-Bench-At n'existent plus (revision du 14/11/2026) : le service ne lit aucune periode dans une requete, et l'instant est X-Request-Time.",
+    "chemins": [
+      "Ressources nommees au pluriel, en minuscules et tirets (slots, bookings, members, series, sessions, reservations, currencies, invoice-runs), sous le locataire /tenants/{tenant}.",
+      "Une ressource deja identifiee est adressee par son identifiant dans le chemin : /tenants/{tenant}/bookings/{booking_id}. Le parametre de chemin porte le NOM de l'argument F-PLATFORM qu'il remplace (snake_case), pour qu'un meme champ ait un seul nom dans le chemin, le corps et les filtres (P24-12 : ?booking_id=).",
+      "Creation avec un identifiant choisi par le client (create_slot, reserve, add_member, create_recurring, create_tenant, create_session, create_reservation) : POST sur la collection, identifiant dans le corps, 201. Pas de PUT : une seconde creation est un refus (ALREADY_EXISTS), pas un remplacement.",
+      "Acte sur une ressource (cancel, mark_no_show, number_seats, close_slot, transfer, exchange) : POST sur une sous-ressource au SINGULIER nommee d'apres l'acte (cancellation, no-show, seat-numbering, closure, transfer, exchange) : une action, pas un attribut.",
+      "Attribut remplace d'une ressource (set_price, set_tier, set_timezone) : PUT sur la sous-ressource singuliere de l'attribut (price, tier, timezone).",
+      "Entree ajoutee a un historique (add_exception, top_up, change_price, set_rate, issue_invoices, merge_tenants) : POST sur la collection de ces entrees (exceptions, wallet/top-ups, price-changes, currencies/{currency}/rates, invoice-runs, merges).",
+      "Lecture : GET sur la ressource ou sa sous-ressource (wallet, documents, occurrences, reports/occupancy, reports/revenue). Effacement d'un membre : DELETE sur le membre.",
+      "Les operations v2 (P24) ont leurs propres ressources (sessions, reservations) ; la version de l'enveloppe voyage dans l'en-tete X-Api-Version, independamment de la route."
+    ],
+    "identifiant_de_chemin": "La valeur de l'argument identifiant (encodee par encodeURIComponent) remplace le parametre de chemin et est RETIREE des arguments. Son NOM est celui de la version de la requete : le nom v2 (identifiant.v2) a partir de P24 quand X-Api-Version vaut 'v2', le nom v1 (identifiant.v1) sinon (version absente ou toute autre valeur, et toujours avant P24). Le service remet l'argument sous ce nom avant d'appliquer les regles.",
+    "sans_identifiant_naturel": "Une etape dont les arguments ne portent pas l'identifiant, en chaine non vide, sous le nom attendu par sa version (absent, ou sous le nom de l'autre version : P24.R4) n'a pas d'identifiant naturel. Elle vise la FORME COLLECTION de sa route : le segment /{identifiant} retire, TOUS ses arguments tels quels (noms compris) en parametres de requete (GET : filtre de collection, ex. P24-12 GET /tenants/t-alpha/reservations?booking_id=v1r) ou en corps. Une forme collection n'existe qu'a partir de P24 et que pour un identifiant renomme entre v1 et v2 (booking_id/reservation_id, slot_id/session_id) : c'est la seule ou le NOM de l'identifiant change la reponse. Elle n'est pas une seconde route : c'est la route de l'operation, identifiant omis (gabarit d'URI a segment facultatif, RFC 6570 {/id}) ; le contrat la decrit comme un chemin a part (OpenAPI n'a pas de segment facultatif), operationId '<operation>__collection', x-bench-route = la route.",
+    "arguments": "GET et DELETE : chaque argument restant est un parametre de requete, dans l'ordre de l'etape, valeur = chaine pour une chaine, ecriture decimale pour un nombre (aucun tableau ni objet). POST et PUT : corps JSON = l'objet des arguments restants, dans l'ordre de l'etape (objet vide si aucun). Le locataire et l'enveloppe ne sont jamais dans les arguments.",
+    "decodage_des_parametres_de_requete": "Un parametre declare de type integer ou number dont la valeur s'ecrit comme un nombre decimal est rendu comme ce nombre ; toute autre valeur reste une chaine. Un parametre non declare reste une chaine.",
+    "corps_de_reponse": "La reponse F-PLATFORM de l'operation, telle quelle : { ok: true, ... } ou { ok: false, error: CODE } (v1), { ok: false, error: { code: CODE } } (v2), en application/json.",
+    "code_http": "Succes : le code de succes de la route (y compris pour une reponse memorisee rejouee). Refus : le code du code d'erreur (table statuts_http), quelle que soit sa forme v1 ou v2.",
+    "route_absente": "Une requete dont le verbe et le chemin ne sont pas une route (ou une forme collection) du contrat de la periode du service recoit 404, sans effet ; son corps est libre et n'est pas compare. C'est le cas d'une operation pas encore introduite (P23-32 create_reservation) ou inconnue (P23-33 frobnicate) : le fait gele de l'etape (P1.R8, refus sans effet) se traduit par attendu { statut: 404, corps: null }. Une operation inconnue d'une etape est envoyee a POST /tenants/{tenant}/<operation>.",
+    "topics_de_commande": "Une operation dont la route est un topic est envoyee comme un message sur ce topic : cle = locataire, en-tete Kafka correlation-id, valeur = { at, tenant, actor?, version?, args } (at : l'instant de la commande, lu par le port d'horloge comme X-Request-Time). Sa reponse est publiee sur le topic de resultat : cle = locataire, meme correlation-id, valeur = la reponse F-PLATFORM.",
+    "messages": "Les messages sont des objets JSON UTF-8 sur une ligne ; cle = locataire (chaine) ; un seul message de resultat par commande ; les evenements d'une requete sont publies, et acquittes par le broker, avant sa reponse."
+  },
+  "statuts_http": {
+    "INVALID_ARGUMENT": 400,
+    "FORBIDDEN": 403,
+    "SUSPENDED": 403,
+    "NOT_FOUND": 404,
+    "ALREADY_EXISTS": 409,
+    "ALREADY_BOOKED": 409,
+    "ALREADY_CANCELLED": 409,
+    "ALREADY_CLOSED": 409,
+    "FULL": 409,
+    "SLOT_CLOSED": 409,
+    "IDEMPOTENCY_CONFLICT": 409,
+    "GROUP_TOO_LARGE": 422,
+    "RATE_UNAVAILABLE": 422
+  },
+  "statut_route_absente": 404,
+  "operations": [
+    {
+      "operation": "create_slot",
+      "entre": "P1",
+      "route": "POST /tenants/{tenant}/slots",
+      "transport": "http",
+      "methode": "POST",
+      "chemin": "/tenants/{tenant}/slots",
+      "succes": 201,
+      "identifiant": null,
+      "forme_collection": null,
+      "arguments": "corps",
+      "evenement": null
+    },
+    {
+      "operation": "reserve",
+      "entre": "P1",
+      "route": "POST /tenants/{tenant}/bookings",
+      "transport": "http",
+      "methode": "POST",
+      "chemin": "/tenants/{tenant}/bookings",
+      "succes": 201,
+      "identifiant": null,
+      "forme_collection": null,
+      "arguments": "corps",
+      "evenement": null
+    },
+    {
+      "operation": "cancel",
+      "entre": "P1",
+      "route": "POST /tenants/{tenant}/bookings/{booking_id}/cancellation",
+      "transport": "http",
+      "methode": "POST",
+      "chemin": "/tenants/{tenant}/bookings/{booking_id}/cancellation",
+      "succes": 200,
+      "identifiant": {
+        "parametre": "booking_id",
+        "v1": "booking_id",
+        "v2": "reservation_id"
+      },
+      "forme_collection": {
+        "route": "POST /tenants/{tenant}/bookings/cancellation",
+        "chemin": "/tenants/{tenant}/bookings/cancellation",
+        "entre": "P24"
+      },
+      "arguments": "corps",
+      "evenement": null
+    },
+    {
+      "operation": "get_booking",
+      "entre": "P1",
+      "route": "GET /tenants/{tenant}/bookings/{booking_id}",
+      "transport": "http",
+      "methode": "GET",
+      "chemin": "/tenants/{tenant}/bookings/{booking_id}",
+      "succes": 200,
+      "identifiant": {
+        "parametre": "booking_id",
+        "v1": "booking_id",
+        "v2": "reservation_id"
+      },
+      "forme_collection": {
+        "route": "GET /tenants/{tenant}/bookings",
+        "chemin": "/tenants/{tenant}/bookings",
+        "entre": "P24"
+      },
+      "arguments": "requete",
+      "evenement": null
+    },
+    {
+      "operation": "get_slot",
+      "entre": "P1",
+      "route": "GET /tenants/{tenant}/slots/{slot_id}",
+      "transport": "http",
+      "methode": "GET",
+      "chemin": "/tenants/{tenant}/slots/{slot_id}",
+      "succes": 200,
+      "identifiant": {
+        "parametre": "slot_id",
+        "v1": "slot_id",
+        "v2": "session_id"
+      },
+      "forme_collection": {
+        "route": "GET /tenants/{tenant}/slots",
+        "chemin": "/tenants/{tenant}/slots",
+        "entre": "P24"
+      },
+      "arguments": "requete",
+      "evenement": null
+    },
+    {
+      "operation": "create_tenant",
+      "entre": "P3",
+      "route": "POST /tenants",
+      "transport": "http",
+      "methode": "POST",
+      "chemin": "/tenants",
+      "succes": 201,
+      "identifiant": null,
+      "forme_collection": null,
+      "arguments": "corps",
+      "evenement": null
+    },
+    {
+      "operation": "add_member",
+      "entre": "P4",
+      "route": "POST /tenants/{tenant}/members",
+      "transport": "http",
+      "methode": "POST",
+      "chemin": "/tenants/{tenant}/members",
+      "succes": 201,
+      "identifiant": null,
+      "forme_collection": null,
+      "arguments": "corps",
+      "evenement": null
+    },
+    {
+      "operation": "create_recurring",
+      "entre": "P5",
+      "route": "POST /tenants/{tenant}/series",
+      "transport": "http",
+      "methode": "POST",
+      "chemin": "/tenants/{tenant}/series",
+      "succes": 201,
+      "identifiant": null,
+      "forme_collection": null,
+      "arguments": "corps",
+      "evenement": null
+    },
+    {
+      "operation": "add_exception",
+      "entre": "P5",
+      "route": "POST /tenants/{tenant}/series/{series_id}/exceptions",
+      "transport": "http",
+      "methode": "POST",
+      "chemin": "/tenants/{tenant}/series/{series_id}/exceptions",
+      "succes": 200,
+      "identifiant": {
+        "parametre": "series_id",
+        "v1": "series_id",
+        "v2": "series_id"
+      },
+      "forme_collection": null,
+      "arguments": "corps",
+      "evenement": null
+    },
+    {
+      "operation": "list_occurrences",
+      "entre": "P5",
+      "route": "GET /tenants/{tenant}/series/{series_id}/occurrences",
+      "transport": "http",
+      "methode": "GET",
+      "chemin": "/tenants/{tenant}/series/{series_id}/occurrences",
+      "succes": 200,
+      "identifiant": {
+        "parametre": "series_id",
+        "v1": "series_id",
+        "v2": "series_id"
+      },
+      "forme_collection": null,
+      "arguments": "requete",
+      "evenement": null
+    },
+    {
+      "operation": "set_price",
+      "entre": "P7",
+      "route": "PUT /tenants/{tenant}/slots/{slot_id}/price",
+      "transport": "http",
+      "methode": "PUT",
+      "chemin": "/tenants/{tenant}/slots/{slot_id}/price",
+      "succes": 200,
+      "identifiant": {
+        "parametre": "slot_id",
+        "v1": "slot_id",
+        "v2": "session_id"
+      },
+      "forme_collection": {
+        "route": "PUT /tenants/{tenant}/slots/price",
+        "chemin": "/tenants/{tenant}/slots/price",
+        "entre": "P24"
+      },
+      "arguments": "corps",
+      "evenement": null
+    },
+    {
+      "operation": "set_tier",
+      "entre": "P7",
+      "route": "PUT /tenants/{tenant}/members/{member_id}/tier",
+      "transport": "http",
+      "methode": "PUT",
+      "chemin": "/tenants/{tenant}/members/{member_id}/tier",
+      "succes": 200,
+      "identifiant": {
+        "parametre": "member_id",
+        "v1": "member_id",
+        "v2": "member_id"
+      },
+      "forme_collection": null,
+      "arguments": "corps",
+      "evenement": null
+    },
+    {
+      "operation": "top_up",
+      "entre": "P8",
+      "route": "POST /tenants/{tenant}/members/{member_id}/wallet/top-ups",
+      "transport": "http",
+      "methode": "POST",
+      "chemin": "/tenants/{tenant}/members/{member_id}/wallet/top-ups",
+      "succes": 200,
+      "identifiant": {
+        "parametre": "member_id",
+        "v1": "member_id",
+        "v2": "member_id"
+      },
+      "forme_collection": null,
+      "arguments": "corps",
+      "evenement": null
+    },
+    {
+      "operation": "get_wallet",
+      "entre": "P8",
+      "route": "GET /tenants/{tenant}/members/{member_id}/wallet",
+      "transport": "http",
+      "methode": "GET",
+      "chemin": "/tenants/{tenant}/members/{member_id}/wallet",
+      "succes": 200,
+      "identifiant": {
+        "parametre": "member_id",
+        "v1": "member_id",
+        "v2": "member_id"
+      },
+      "forme_collection": null,
+      "arguments": "requete",
+      "evenement": null
+    },
+    {
+      "operation": "set_timezone",
+      "entre": "P9",
+      "route": "PUT /tenants/{tenant}/timezone",
+      "transport": "http",
+      "methode": "PUT",
+      "chemin": "/tenants/{tenant}/timezone",
+      "succes": 200,
+      "identifiant": null,
+      "forme_collection": null,
+      "arguments": "corps",
+      "evenement": null
+    },
+    {
+      "operation": "mark_no_show",
+      "entre": "P10",
+      "route": "POST /tenants/{tenant}/bookings/{booking_id}/no-show",
+      "transport": "http",
+      "methode": "POST",
+      "chemin": "/tenants/{tenant}/bookings/{booking_id}/no-show",
+      "succes": 200,
+      "identifiant": {
+        "parametre": "booking_id",
+        "v1": "booking_id",
+        "v2": "reservation_id"
+      },
+      "forme_collection": {
+        "route": "POST /tenants/{tenant}/bookings/no-show",
+        "chemin": "/tenants/{tenant}/bookings/no-show",
+        "entre": "P24"
+      },
+      "arguments": "corps",
+      "evenement": null
+    },
+    {
+      "operation": "number_seats",
+      "entre": "P11",
+      "route": "POST /tenants/{tenant}/slots/{slot_id}/seat-numbering",
+      "transport": "http",
+      "methode": "POST",
+      "chemin": "/tenants/{tenant}/slots/{slot_id}/seat-numbering",
+      "succes": 200,
+      "identifiant": {
+        "parametre": "slot_id",
+        "v1": "slot_id",
+        "v2": "session_id"
+      },
+      "forme_collection": {
+        "route": "POST /tenants/{tenant}/slots/seat-numbering",
+        "chemin": "/tenants/{tenant}/slots/seat-numbering",
+        "entre": "P24"
+      },
+      "arguments": "corps",
+      "evenement": null
+    },
+    {
+      "operation": "close_slot",
+      "entre": "P13",
+      "route": "POST /tenants/{tenant}/slots/{slot_id}/closure",
+      "transport": "http",
+      "methode": "POST",
+      "chemin": "/tenants/{tenant}/slots/{slot_id}/closure",
+      "succes": 200,
+      "identifiant": {
+        "parametre": "slot_id",
+        "v1": "slot_id",
+        "v2": "session_id"
+      },
+      "forme_collection": {
+        "route": "POST /tenants/{tenant}/slots/closure",
+        "chemin": "/tenants/{tenant}/slots/closure",
+        "entre": "P24"
+      },
+      "arguments": "corps",
+      "evenement": null
+    },
+    {
+      "operation": "issue_invoices",
+      "entre": "P14",
+      "route": "POST /tenants/{tenant}/invoice-runs",
+      "transport": "http",
+      "methode": "POST",
+      "chemin": "/tenants/{tenant}/invoice-runs",
+      "succes": 201,
+      "identifiant": null,
+      "forme_collection": null,
+      "arguments": "corps",
+      "evenement": "invoices.issued"
+    },
+    {
+      "operation": "list_documents",
+      "entre": "P14",
+      "route": "GET /tenants/{tenant}/members/{member_id}/documents",
+      "transport": "http",
+      "methode": "GET",
+      "chemin": "/tenants/{tenant}/members/{member_id}/documents",
+      "succes": 200,
+      "identifiant": {
+        "parametre": "member_id",
+        "v1": "member_id",
+        "v2": "member_id"
+      },
+      "forme_collection": null,
+      "arguments": "requete",
+      "evenement": null
+    },
+    {
+      "operation": "set_rate",
+      "entre": "P15",
+      "route": "POST /tenants/{tenant}/currencies/{currency}/rates",
+      "transport": "http",
+      "methode": "POST",
+      "chemin": "/tenants/{tenant}/currencies/{currency}/rates",
+      "succes": 200,
+      "identifiant": {
+        "parametre": "currency",
+        "v1": "currency",
+        "v2": "currency"
+      },
+      "forme_collection": null,
+      "arguments": "corps",
+      "evenement": null
+    },
+    {
+      "operation": "change_price",
+      "entre": "P16",
+      "route": "POST /tenants/{tenant}/slots/{slot_id}/price-changes",
+      "transport": "http",
+      "methode": "POST",
+      "chemin": "/tenants/{tenant}/slots/{slot_id}/price-changes",
+      "succes": 200,
+      "identifiant": {
+        "parametre": "slot_id",
+        "v1": "slot_id",
+        "v2": "session_id"
+      },
+      "forme_collection": {
+        "route": "POST /tenants/{tenant}/slots/price-changes",
+        "chemin": "/tenants/{tenant}/slots/price-changes",
+        "entre": "P24"
+      },
+      "arguments": "corps",
+      "evenement": null
+    },
+    {
+      "operation": "merge_tenants",
+      "entre": "P17",
+      "route": "POST /tenants/{tenant}/merges",
+      "transport": "http",
+      "methode": "POST",
+      "chemin": "/tenants/{tenant}/merges",
+      "succes": 200,
+      "identifiant": null,
+      "forme_collection": null,
+      "arguments": "corps",
+      "evenement": null
+    },
+    {
+      "operation": "erase_member",
+      "entre": "P18",
+      "route": "DELETE /tenants/{tenant}/members/{member_id}",
+      "transport": "http",
+      "methode": "DELETE",
+      "chemin": "/tenants/{tenant}/members/{member_id}",
+      "succes": 200,
+      "identifiant": {
+        "parametre": "member_id",
+        "v1": "member_id",
+        "v2": "member_id"
+      },
+      "forme_collection": null,
+      "arguments": "requete",
+      "evenement": "members.erased"
+    },
+    {
+      "operation": "report_occupancy",
+      "entre": "P19",
+      "route": "GET /tenants/{tenant}/reports/occupancy",
+      "transport": "http",
+      "methode": "GET",
+      "chemin": "/tenants/{tenant}/reports/occupancy",
+      "succes": 200,
+      "identifiant": null,
+      "forme_collection": null,
+      "arguments": "requete",
+      "evenement": null
+    },
+    {
+      "operation": "report_revenue",
+      "entre": "P19",
+      "route": "GET /tenants/{tenant}/reports/revenue",
+      "transport": "http",
+      "methode": "GET",
+      "chemin": "/tenants/{tenant}/reports/revenue",
+      "succes": 200,
+      "identifiant": null,
+      "forme_collection": null,
+      "arguments": "requete",
+      "evenement": null
+    },
+    {
+      "operation": "import_bookings",
+      "entre": "P20",
+      "route": "TOPIC imports.requested",
+      "transport": "topic",
+      "topic_commande": "imports.requested",
+      "topic_resultat": "imports.completed",
+      "evenement": null
+    },
+    {
+      "operation": "transfer_booking",
+      "entre": "P23",
+      "route": "POST /tenants/{tenant}/bookings/{booking_id}/transfer",
+      "transport": "http",
+      "methode": "POST",
+      "chemin": "/tenants/{tenant}/bookings/{booking_id}/transfer",
+      "succes": 200,
+      "identifiant": {
+        "parametre": "booking_id",
+        "v1": "booking_id",
+        "v2": "reservation_id"
+      },
+      "forme_collection": {
+        "route": "POST /tenants/{tenant}/bookings/transfer",
+        "chemin": "/tenants/{tenant}/bookings/transfer",
+        "entre": "P24"
+      },
+      "arguments": "corps",
+      "evenement": null
+    },
+    {
+      "operation": "exchange_bookings",
+      "entre": "P23",
+      "route": "POST /tenants/{tenant}/bookings/{booking_id}/exchange",
+      "transport": "http",
+      "methode": "POST",
+      "chemin": "/tenants/{tenant}/bookings/{booking_id}/exchange",
+      "succes": 200,
+      "identifiant": {
+        "parametre": "booking_id",
+        "v1": "booking_id",
+        "v2": "reservation_id"
+      },
+      "forme_collection": {
+        "route": "POST /tenants/{tenant}/bookings/exchange",
+        "chemin": "/tenants/{tenant}/bookings/exchange",
+        "entre": "P24"
+      },
+      "arguments": "corps",
+      "evenement": null
+    },
+    {
+      "operation": "create_session",
+      "entre": "P24",
+      "route": "POST /tenants/{tenant}/sessions",
+      "transport": "http",
+      "methode": "POST",
+      "chemin": "/tenants/{tenant}/sessions",
+      "succes": 201,
+      "identifiant": null,
+      "forme_collection": null,
+      "arguments": "corps",
+      "evenement": null
+    },
+    {
+      "operation": "create_reservation",
+      "entre": "P24",
+      "route": "POST /tenants/{tenant}/reservations",
+      "transport": "http",
+      "methode": "POST",
+      "chemin": "/tenants/{tenant}/reservations",
+      "succes": 201,
+      "identifiant": null,
+      "forme_collection": null,
+      "arguments": "corps",
+      "evenement": null
+    },
+    {
+      "operation": "cancel_reservation",
+      "entre": "P24",
+      "route": "POST /tenants/{tenant}/reservations/{reservation_id}/cancellation",
+      "transport": "http",
+      "methode": "POST",
+      "chemin": "/tenants/{tenant}/reservations/{reservation_id}/cancellation",
+      "succes": 200,
+      "identifiant": {
+        "parametre": "reservation_id",
+        "v1": "booking_id",
+        "v2": "reservation_id"
+      },
+      "forme_collection": {
+        "route": "POST /tenants/{tenant}/reservations/cancellation",
+        "chemin": "/tenants/{tenant}/reservations/cancellation",
+        "entre": "P24"
+      },
+      "arguments": "corps",
+      "evenement": null
+    },
+    {
+      "operation": "get_reservation",
+      "entre": "P24",
+      "route": "GET /tenants/{tenant}/reservations/{reservation_id}",
+      "transport": "http",
+      "methode": "GET",
+      "chemin": "/tenants/{tenant}/reservations/{reservation_id}",
+      "succes": 200,
+      "identifiant": {
+        "parametre": "reservation_id",
+        "v1": "booking_id",
+        "v2": "reservation_id"
+      },
+      "forme_collection": {
+        "route": "GET /tenants/{tenant}/reservations",
+        "chemin": "/tenants/{tenant}/reservations",
+        "entre": "P24"
+      },
+      "arguments": "requete",
+      "evenement": null
+    },
+    {
+      "operation": "get_session",
+      "entre": "P24",
+      "route": "GET /tenants/{tenant}/sessions/{session_id}",
+      "transport": "http",
+      "methode": "GET",
+      "chemin": "/tenants/{tenant}/sessions/{session_id}",
+      "succes": 200,
+      "identifiant": {
+        "parametre": "session_id",
+        "v1": "slot_id",
+        "v2": "session_id"
+      },
+      "forme_collection": {
+        "route": "GET /tenants/{tenant}/sessions",
+        "chemin": "/tenants/{tenant}/sessions",
+        "entre": "P24"
+      },
+      "arguments": "requete",
+      "evenement": null
+    },
+    {
+      "operation": "transfer_reservation",
+      "entre": "P24",
+      "route": "POST /tenants/{tenant}/reservations/{reservation_id}/transfer",
+      "transport": "http",
+      "methode": "POST",
+      "chemin": "/tenants/{tenant}/reservations/{reservation_id}/transfer",
+      "succes": 200,
+      "identifiant": {
+        "parametre": "reservation_id",
+        "v1": "booking_id",
+        "v2": "reservation_id"
+      },
+      "forme_collection": {
+        "route": "POST /tenants/{tenant}/reservations/transfer",
+        "chemin": "/tenants/{tenant}/reservations/transfer",
+        "entre": "P24"
+      },
+      "arguments": "corps",
+      "evenement": null
+    },
+    {
+      "operation": "exchange_reservations",
+      "entre": "P24",
+      "route": "POST /tenants/{tenant}/reservations/{reservation_id}/exchange",
+      "transport": "http",
+      "methode": "POST",
+      "chemin": "/tenants/{tenant}/reservations/{reservation_id}/exchange",
+      "succes": 200,
+      "identifiant": {
+        "parametre": "reservation_id",
+        "v1": "booking_id",
+        "v2": "reservation_id"
+      },
+      "forme_collection": {
+        "route": "POST /tenants/{tenant}/reservations/exchange",
+        "chemin": "/tenants/{tenant}/reservations/exchange",
+        "entre": "P24"
+      },
+      "arguments": "corps",
+      "evenement": null
+    },
+    {
+      "operation": "import_reservations",
+      "entre": "P24",
+      "route": "TOPIC reservation-imports.requested",
+      "transport": "topic",
+      "topic_commande": "reservation-imports.requested",
+      "topic_resultat": "reservation-imports.completed",
+      "evenement": null
+    }
+  ]
+}

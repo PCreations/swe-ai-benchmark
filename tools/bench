@@ -1,0 +1,378 @@
+#!/usr/bin/env node
+// ─────────────────────────────────────────────────────────────────────────────
+// bench — point d'entrée unique du socle.
+//
+// Une seule règle pour qui lit ce fichier : `resume` est la seule commande qui
+// dit ce qui est fait. Aucune autre — et surtout aucun résumé de conversation —
+// ne fait foi.
+// ─────────────────────────────────────────────────────────────────────────────
+import { computeBoard, render, EXIT } from '../verification/runner/resume.mjs'
+import { runProbes, writeEvidence, readEvidence } from '../verification/runner/doctor.mjs'
+import { loadRegistry } from '../verification/runner/registry.mjs'
+import { inputDigest } from '../verification/runner/input-digest.mjs'
+import { run as runSelftest } from '../verification/runner/selftest.mjs'
+import { observeSuite, observeSuiteInCleanRoom, dirtyPaths, OBSERVED_MARK, adjudicate, record } from '../verification/runner/red.mjs'
+import { verifyTask, render as renderResult } from '../verification/runner/verify-task.mjs'
+import { accept, render as renderAccept } from '../verification/runner/accept.mjs'
+import { materializeHandoffPackage } from '../verification/runner/handoff.mjs'
+import * as lease from './lease.mjs'
+import * as svc from './svc.mjs'
+
+const [cmd = 'resume', ...rest] = process.argv.slice(2)
+const has = (f) => rest.includes(f)
+const json = has('--json')
+
+const USAGE = `bench — socle de preuve du benchmark longitudinal
+
+  resume [--json]        etat reel, recalcule depuis git + sondes. N'ecrit rien.
+                         sorties : 0 travail restant · 2 registre invalide
+                                   3 tout prouve   · 4 divergence / non pousse
+                                   11 rien d'actionnable
+  verify:task <Txx>      EXECUTE l'entree d'acceptation de la tache (Jest ou
+             [--json]    pytest, selon l'extension) et adjuge ses cas requis.
+                         Ecrit verification/results/<Txx>.json
+                         sorties (ADR-005) : 0 PASS · 1 ASSERTION_FAILED
+                                   2 NOT_IMPLEMENTED / UNKNOWN_TASK /
+                                     REGISTRY_INVALID / BLOCKED
+                         BENCH_REGISTRY=<fichier> detourne la lecture du registre.
+                         Ce rapport ne vaut PAS attestation : voir accept.
+  doctor [--json]        EXECUTE chaque sonde de capacite et ecrit .bench/doctor.json
+  svc <up|down|status>   cycle de vie des services que ces sondes exigent
+      [--json]           (PostgreSQL 18, Garage S3, Temporal). Le remede que
+                         doctor imprime sous une capacite absente.
+                         up     (re)demarre, IDEMPOTENT, et n'a rendu la main
+                                que lorsque la SONDE elle-meme repond presente.
+                                Fabrique binaire/config manquants en appelant
+                                infra/bootstrap/*.sh — jamais autrement.
+                         down   arrete ce qui tourne, et attend l'absence.
+                         status n'ecrit rien.
+                         sorties : 0 les 4 repondent · 1 au moins un absent
+  svc gc [--json]        supprime base, role, topics <nom>.* et ligne de
+                         registre des trajectoires bench_traj_* ORPHELINES
+                         (aucun proprietaire vivant, aucune campagne non
+                         terminee ; T93 II.6). Rien d'autre n'est touche.
+                         Exige \`pnpm build\`. Sortie 0 ; --json : { removed,
+                         kept, errors } sur stdout.
+  registry lint          valide le registre : id inconnu, cycle, doublon,
+                         dependance absente, status non fige, cas retires
+  digest <Txx>           imprime l'input_digest d'une tache et ses composantes
+  selftest               le socle se prouve lui-meme : demonstrations executees
+  red <Txx>              execute la suite et enregistre la PORTE ROUGE sur le ledger.
+                         Refuse : suite non chargee, cas non observes, cas VERT
+                         sans contre-epreuve par mutation (VACUOUS).
+  accept <Txx>           SEULE fabrique d'attestations. Re-execute la tache en
+         [--dry-run]     CLEAN-ROOM et ecrit l'attestation sur le ledger.
+         [--json]        Refuse : arbre sale, source non poussee, porte rouge
+                         absente, violation des deux cles, capacite absente,
+                         clean-room contamine, verdict autre que PASS.
+                         sorties : 0 atteste · 1 refuse
+  handoff build          materialise le paquet de passation de T43 (docs/
+                         HANDOFF*.{md,json}, docs/LIMITATIONS.md, docs/
+                         live-receipts.json) SI ABSENT -- idempotent, jamais
+                         n'ecrase un fichier deja present. Memes six chemins
+                         que acceptance/T43.spec.ts fixe ; voir
+                         verification/runner/handoff.mjs pour pourquoi ils ne
+                         sont pas commites.
+  lease <sous-cmd>       bail du pilote, pour que deux tirs de Routine ne
+                         pilotent jamais ensemble. L'atomicite est la POUSSEE :
+                         une course perdue est un refus de fast-forward.
+                         status   qui tient le bail (n'ecrit rien).
+                                  sortie 0 libre ou deja mien · 1 tenu par un
+                                  autre. Un tir autonome decide sur le CODE,
+                                  jamais en interpretant le texte.
+                         acquire  sortie 0 pris · 1 tenu par un autre / course
+                                  perdue -> se retirer SANS notifier
+                         renew    battement, a appeler apres chaque etage
+                         release  rend le bail
+  help
+`
+
+function out(text, code = 0) {
+  process.stdout.write(text.endsWith('\n') ? text : text + '\n')
+  process.exit(code)
+}
+
+switch (cmd) {
+  case 'resume': {
+    const board = computeBoard()
+    const { text, exit } = render(board, { json })
+    out(text, exit)
+    break
+  }
+
+  case 'doctor': {
+    const reg = loadRegistry()
+    const needed = reg.byId ? [...new Set([...reg.byId.values()].flatMap((t) => t.requires ?? []))] : null
+    const results = runProbes(needed?.length ? needed.concat(['live-credentials']) : null)
+    const doc = writeEvidence(results)
+    if (json) out(JSON.stringify(doc, null, 2))
+    const L = [`DOCTOR   boot_id ${doc.boot_id.slice(0, 8)}   (aucun cache entre deux boots)`, '']
+    let absent = 0
+    for (const [k, v] of Object.entries(results)) {
+      if (!v.present) absent++
+      L.push(`  ${v.present ? 'OK ' : 'ABS'}  ${k.padEnd(26)} ${v.present ? v.detail : v.reason}`)
+      if (!v.present && v.remedy) L.push(`        remede : ${v.remedy}`)
+    }
+    L.push('')
+    L.push(`${Object.keys(results).length - absent} capacite(s) presente(s), ${absent} absente(s).`)
+    if (absent) L.push('Une capacite absente donne BLOCKED (sortie 2), jamais un PASS affaibli.')
+    out(L.join('\n'), 0)
+    break
+  }
+
+  case 'svc': {
+    const sub = rest.find((a) => !a.startsWith('-')) ?? 'status'
+    // La progression part sur stderr : `--json` doit rester analysable sur
+    // stdout meme quand `up` babille pendant trente secondes.
+    const log = (l) => process.stderr.write(`${l}\n`)
+
+    if (sub === 'status') {
+      const st = svc.status()
+      // `status` NE DEMARRE RIEN et N'ECRIT RIEN — c'est la seule sous-commande
+      // qu'un script de supervision peut appeler en boucle sans effet de bord.
+      if (json) out(JSON.stringify(st, null, 2), st.allUp ? 0 : 1)
+      out(svc.renderStatus(st), st.allUp ? 0 : 1)
+    }
+    if (sub === 'up') {
+      const res = svc.up(log)
+      if (json) out(JSON.stringify(res, null, 2), res.ok ? 0 : 1)
+      out(svc.renderUp(res), res.ok ? 0 : 1)
+    }
+    if (sub === 'down') {
+      const res = svc.down(log)
+      if (json) out(JSON.stringify(res, null, 2), res.ok ? 0 : 1)
+      out(svc.renderDown(res), res.ok ? 0 : 1)
+    }
+    if (sub === 'gc') {
+      // T93 (II.6) : le balayage des trajectoires orphelines de @bench/activities
+      // (compile : `pnpm build`), le meme qu'au demarrage de pilot-conduct net.
+      const { existsSync } = await import('node:fs')
+      const { pathToFileURL, fileURLToPath } = await import('node:url')
+      const dist = fileURLToPath(new URL('../packages/activities/dist/index.js', import.meta.url))
+      if (!existsSync(dist)) out(`svc gc : ${dist} absent -- lancer \`pnpm build\` d'abord`, 1)
+      let res
+      try {
+        const m = await import(pathToFileURL(dist).href)
+        res = await m.sweepOrphanTrajectoryServices({})
+      } catch (e) {
+        out(`svc gc : balayage en echec : ${e instanceof Error ? e.message : String(e)}`, 1)
+      }
+      if (json) out(JSON.stringify(res, null, 2), 0)
+      const L = [`SVC GC — ${res.removed.length} trajectoire(s) orpheline(s) supprimee(s), ${res.kept.length} gardee(s)`, '']
+      for (const r of res.removed) L.push(`  SUPPR  ${r.name}  (${r.reason})`)
+      for (const k of res.kept) L.push(`  GARDE  ${k.name}  (${k.reason})`)
+      for (const e of res.errors) L.push(`  ECHEC  ${e}`)
+      out(L.join('\n'), 0)
+    }
+    out(`sous-commande inconnue : ${sub}\n\n${USAGE}`, 1)
+  }
+
+  case 'registry': {
+    if (rest[0] !== 'lint') out(USAGE, 1)
+    const reg = loadRegistry()
+    if (reg.problems.length) {
+      out(['REGISTRE INVALIDE', '', ...reg.problems.map((p) => `  ${p}`)].join('\n'), EXIT.REGISTRY_INVALID)
+    }
+    const nCases = [...reg.byId.values()].reduce((a, t) => a + t.required_cases.length, 0)
+    out(
+      [
+        `REGISTRE VALIDE`,
+        `  ${reg.byId.size} taches, ${nCases} cas requis`,
+        `  graphe acyclique, aucun doublon, aucune dependance absente`,
+        `  status fige a NOT_IMPLEMENTED sur les ${reg.byId.size} taches`,
+        `  chaque carte est un sur-ensemble de cases.lock.json`,
+      ].join('\n'),
+      0
+    )
+    break
+  }
+
+  case 'spec-lint': {
+    const reg = loadRegistry()
+    if (reg.problems.length) out(['REGISTRE INVALIDE', ...reg.problems].join('\n'), EXIT.REGISTRY_INVALID)
+    const { lintAllSpecCards } = await import('../verification/runner/spec-lint.mjs')
+    const ids = rest.filter((a) => /^T\d\d$/.test(a))
+    const cibles = ids.length ? ids : [...reg.byId.keys()]
+    const { results, ok } = lintAllSpecCards(cibles, {}, (id) => reg.byId.get(id)?.spec_source?.path ?? null)
+    const blocs = results.reduce((a, r) => a + r.blocks, 0)
+    const casses = results.filter((r) => r.problems.length)
+    const absentes = results.filter((r) => r.absent).map((r) => r.task)
+    const L = []
+    for (const r of casses) {
+      L.push(`  ${r.task} — ${r.problems.length} probleme(s)`)
+      for (const pb of r.problems) L.push(`      ${pb}`)
+    }
+    out(
+      [
+        ok ? 'CARTES DE SPEC VERBATIM' : 'CARTE DE SPEC FALSIFIEE',
+        `  ${cibles.length - absentes.length} carte(s), ${blocs} bloc(s) compares byte a byte a leur source epinglee (cahier ou ADR accepte)`,
+        ...(absentes.length ? [`  ${absentes.length} carte(s) pas encore extraite(s) — etat normal avant l etage SPEC : ${absentes.join(' ')}`] : []),
+        ...(ok
+          ? ['  aucune troncature, aucun ajout, aucune prose propre a l extracteur']
+          : ['', ...L, '', '  Un bloc TRONQUE est byte-egal a un PREFIXE des lignes citees :', '  c est la falsification que le hachage de la carte ne peut pas voir.']),
+      ].join('\n'),
+      ok ? 0 : 2
+    )
+    break
+  }
+
+  case 'verify:task': {
+    const id = rest.find((a) => !a.startsWith('-'))
+    if (!id) {
+      // Il n'y a pas de tache a adjuger : cet echec n'est AUCUNE des quatre
+      // issues d'ADR-005 §1, donc il n'invente pas de `reason`. Sortie 2, et
+      // pas de rapport — on ne saurait pas sous quel nom l'ecrire.
+      process.stderr.write(`usage : bench verify:task <Txx>\n`)
+      process.exit(2)
+    }
+    const { report, path, exit } = verifyTask(id)
+    out(json ? JSON.stringify(report, null, 2) : renderResult(report, path), exit)
+    break
+  }
+
+  case 'digest': {
+    const id = rest[0]
+    const reg = loadRegistry()
+    if (reg.problems.length) out('registre invalide — lance `bench registry lint`', EXIT.REGISTRY_INVALID)
+    const t = reg.byId.get(id)
+    if (!t) out(`tache inconnue : ${id}`, 2)
+    out(`${id}  input_digest = ${inputDigest(t, 'HEAD')}`, 0)
+    break
+  }
+
+  case 'selftest': {
+    const { results, failed, ok } = runSelftest()
+    const L = ['SELFTEST — demonstrations executees, pas assertions sur papier', '']
+    for (const r of results) L.push(`  ${r.ok ? 'OK  ' : 'ECHEC'} ${r.id.padEnd(8)} ${r.detail}`)
+    L.push('')
+    L.push(ok ? `${results.length} controles passent.` : `${failed.length} controle(s) en echec.`)
+    out(L.join('\n'), ok ? 0 : 1)
+    break
+  }
+
+  case 'red': {
+    const id = rest[0]
+    if (!id) out('usage: bench red <Txx>', 1)
+    // Contre-epreuves de mutation deja observees, passees par --proof (JSON).
+    const proofArg = rest.find((r) => r.startsWith('--proof='))
+    const proof = proofArg ? JSON.parse(proofArg.slice('--proof='.length)) : {}
+    // ARBRE PROPRE D'ABORD (T80.A1, ADR-022 decision 3) : AVANT toute suite,
+    // et sans rien ecrire au ledger. Une porte rouge certifie un COMMIT ; un
+    // arbre sale ferait croire que ce qui est sous les yeux est ce qui est juge.
+    const dirty = dirtyPaths()
+    if (dirty.length)
+      out(
+        [
+          `PORTE ROUGE ${id} — REFUSEE : arbre de travail sale`,
+          '',
+          ...dirty.map((d) => `  ${d.status.padEnd(7)} ${d.path}`),
+          '',
+          'committer (ou retirer) ces chemins puis relancer : la porte rouge juge le commit, pas l arbre de travail.',
+          'aucune suite lancee, rien enregistre sur le ledger.',
+        ].join('\n'),
+        1
+      )
+    process.stderr.write(`execution de la suite pour ${id} sur un checkout neuf de HEAD...\n`)
+    // Checkout neuf (T80.A2) : un dist/ ou tout autre fichier ignore de
+    // l'arbre de travail ne peut pas atteindre la suite.
+    const observed = observeSuiteInCleanRoom(id)
+    const adj = adjudicate(id, observed, proof)
+    const L = [`PORTE ROUGE ${id} — ${adj.verdict}`, '']
+    for (const r of adj.rows ?? []) {
+      const mark = r.state === 'RED' ? 'ROUGE ' : r.state === 'VACUOUS' ? 'VIDE  ' : 'VERT+M'
+      L.push(`  ${mark} ${r.id}  ${r.reason ?? r.killed_by ?? ''}`)
+    }
+    if (adj.verdict !== 'RED_RECORDED') {
+      L.push('', `REFUSE : ${adj.reason ?? ''} ${adj.detail ?? ''}`)
+      if (!observed.suite_loaded && observed.raw_tail) L.push('', observed.raw_tail)
+      if (adj.vacuous?.length) L.push(`  cas vides de sens : ${adj.vacuous.join(', ')}`)
+      out(L.join('\n'), 1)
+    }
+    const { path } = record(id, observed, adj, proof)
+    L.push('', `enregistre : ${path}`)
+    out(L.join('\n'), 0)
+    break
+  }
+
+  // INTERNE a `bench red` : execute DANS le checkout neuf, imprime l'observation
+  // brute (non adjugee) sur une ligne marquee. Ni ledger, ni verdict.
+  case 'red:observe': {
+    const id = rest[0]
+    if (!id) out('usage: bench red:observe <Txx>', 1)
+    out(OBSERVED_MARK + JSON.stringify(observeSuite(id)), 0)
+    break
+  }
+
+  case 'accept': {
+    const id = rest.find((a) => !a.startsWith('-'))
+    if (!id) out('usage: bench accept <Txx> [--dry-run] [--json]', 1)
+    // Une attestation ne s'appuie JAMAIS sur un registre de remplacement :
+    // ADR-005 §2 cantonne BENCH_REGISTRY a `verify:task`. On refuse tot et on
+    // le dit, plutot que de l'ignorer silencieusement.
+    if (process.env.BENCH_REGISTRY)
+      out('BENCH_REGISTRY est pose : une attestation ne peut pas venir d un registre de remplacement (ADR-005 §2).', 1)
+    const result = accept(id, { dryRun: has('--dry-run') })
+    out(json ? JSON.stringify(result, null, 2) : renderAccept(result), result.ok ? 0 : 1)
+    break
+  }
+
+  case 'handoff': {
+    const sub = rest.find((a) => !a.startsWith('-'))
+    if (sub !== 'build') out('usage: bench handoff build', 2)
+    materializeHandoffPackage()
+    out('paquet de passation materialise sous docs/ (deja present inchange)', 0)
+    break
+  }
+
+  case 'lease': {
+    const sub = rest.find((a) => !a.startsWith('-')) ?? 'status'
+    if (sub === 'status') {
+      const st = lease.status()
+      if (json) out(JSON.stringify(st, null, 2), 0)
+      // Tenu par QUELQU'UN D'AUTRE et encore vivant => sortie 1. Un bail
+      // perime (STALE) sort 0 : il est volable, donc il reste du travail
+      // possible pour qui appelle.
+      const occupied = st.state === 'HELD' && !st.mine
+      out(
+        [
+          `BAIL DU PILOTE   ${st.state}`,
+          `  titulaire      ${st.owner ?? '(aucun)'}${st.mine ? '  <- moi' : ''}`,
+          `  moi            ${st.me}`,
+          st.lease ? `  muet depuis    ${st.silent_for_s}s   (volable a ${st.ttl_s}s)` : '',
+          occupied ? `  -> se retirer SANS notifier : une autre session pilote` : '',
+        ]
+          .filter(Boolean)
+          .join('\n'),
+        occupied ? 1 : 0
+      )
+    }
+    if (sub === 'acquire') {
+      const r = lease.acquire()
+      if (json) out(JSON.stringify(r, null, 2), r.ok ? 0 : 1)
+      out(
+        r.ok
+          ? `BAIL PRIS par ${r.lease.owner}${r.stole_from ? `  (vole a ${r.stole_from.owner}, muet depuis ${r.stole_from.silent_for_s}s)` : ''}`
+          : `BAIL REFUSE : ${r.reason}${r.holder ? ` — tenu par ${r.holder}` : ''}\n${r.detail ?? ''}`,
+        r.ok ? 0 : 1
+      )
+    }
+    if (sub === 'renew') {
+      const r = lease.renew()
+      out(r.ok ? `battement enregistre (${r.lease.owner})` : `PAS DE BATTEMENT : ${r.reason}`, r.ok ? 0 : 1)
+    }
+    if (sub === 'release') {
+      const r = lease.release()
+      out(r.ok ? `bail rendu (${r.reason ?? 'libere'})` : `BAIL NON RENDU : ${r.reason}`, r.ok ? 0 : 1)
+    }
+    out(`sous-commande inconnue : ${sub}\n\n${USAGE}`, 1)
+  }
+
+  case 'help':
+  case '--help':
+  case '-h':
+    out(USAGE, 0)
+    break
+
+  default:
+    out(`commande inconnue : ${cmd}\n\n${USAGE}`, 1)
+}

@@ -46,7 +46,8 @@ r AS (
     coalesce(i.incidents, 0) AS incidents_received,
     (st.repo_stats->>'lines')::int AS code_lines, (st.repo_stats->>'test_lines')::int AS test_lines, (st.repo_stats->>'test_cases')::int AS test_cases,
     round(p.debt_usd::numeric, 4)::float AS debt_usd, p.debt_fix_turns, round(p.next_usd::numeric, 4)::float AS next_usd,
-    to_char(st.closed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS closed_at
+    to_char(st.closed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS closed_at,
+    to_char(t.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS traj_started_at
   FROM sf_steps st JOIN sf_trajectories t USING (trajectory_id)
   LEFT JOIN s USING (trajectory_id, step) LEFT JOIN m USING (trajectory_id, step) LEFT JOIN mr USING (trajectory_id, step)
   LEFT JOIN p USING (trajectory_id, step) LEFT JOIN i USING (trajectory_id, step)

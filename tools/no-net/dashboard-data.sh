@@ -70,22 +70,28 @@ SELECT json_build_object(
 SQL
 node -e 'const d=JSON.parse(require("fs").readFileSync(".bench/dashboard/steps.json","utf8"));console.log(d.rows.length+" closed steps")'
 psql -d "$db" -AtXc "select (select count(*) from sf_steps where closed_at is not null) || '/' || (select count(*) from sf_probes where status is not null)" > .bench/dashboard/last-signature
-# Repetitions run on a second machine: their own export is pushed to branch no-net-data-2 as steps.json. Merge them
-# as repetitions 4 to 6 (machine 2). Only for the pilot database; silently skipped while that branch has no export.
+# Repetitions run on other machines push their own export to branches no-net-data-2, no-net-data-3 as steps.json.
+# Merge them as repetitions 4-6 (machine 2) and 7-9 (machine 3). Only for the pilot database; a branch with no
+# export yet is skipped.
 if [ "$db" = "sf_pilot" ]; then
-  extra=""
-  if git fetch -q origin no-net-data-2 2>/dev/null; then
-    f="$(git ls-tree -r --name-only FETCH_HEAD 2>/dev/null | grep -E '(^|/)steps\.json$' | head -1)"
-    [ -n "$f" ] && git show "FETCH_HEAD:$f" > .bench/dashboard/steps-2.json 2>/dev/null && extra=.bench/dashboard/steps-2.json
-  fi
-  EXTRA="$extra" node -e '
+  for n in 2 3; do
+    rm -f ".bench/dashboard/steps-$n.json"
+    if git fetch -q origin "no-net-data-$n" 2>/dev/null; then
+      f="$(git ls-tree -r --name-only FETCH_HEAD 2>/dev/null | grep -E '(^|/)steps\.json$' | head -1)"
+      [ -n "$f" ] && git show "FETCH_HEAD:$f" > ".bench/dashboard/steps-$n.json" 2>/dev/null
+    fi
+  done
+  node -e '
     const fs = require("fs"); const f = ".bench/dashboard/steps.json"; const d = JSON.parse(fs.readFileSync(f, "utf8"));
-    let more = []; let second = false;
-    if (process.env.EXTRA) { try { more = JSON.parse(fs.readFileSync(process.env.EXTRA, "utf8")).rows || []; second = true; } catch { /* unreadable export: ignored */ } }
     for (const r of d.rows) r.machine = 1;
-    for (const r of more) { r.machine = 2; r.rep = r.rep + 3; }
-    d.rows = d.rows.concat(more);
-    for (const r of d.rows) r.planned_trajs = second ? 18 : 9;
-    if (second) d.meta.push({ label: "Second machine", value: "repetitions 4 to 6, read from branch no-net-data-2 (" + more.length + " closed steps)" });
-    fs.writeFileSync(f, JSON.stringify(d)); console.log("merged: " + d.rows.length + " closed steps, second machine " + (second ? more.length : "not yet"));'
+    let machines = 1; const notes = [];
+    for (const n of [2, 3]) {
+      let more; try { more = JSON.parse(fs.readFileSync(".bench/dashboard/steps-" + n + ".json", "utf8")).rows; } catch { continue; }
+      if (!Array.isArray(more)) continue;
+      for (const r of more) { r.machine = n; r.rep = r.rep + 3 * (n - 1); }
+      d.rows = d.rows.concat(more); machines += 1; notes.push("machine " + n + ": " + more.length);
+      d.meta.push({ label: "Machine " + n, value: "repetitions " + (3 * n - 2) + " to " + (3 * n) + ", read from branch no-net-data-" + n + " (" + more.length + " closed steps)" });
+    }
+    for (const r of d.rows) r.planned_trajs = 9 * machines;
+    fs.writeFileSync(f, JSON.stringify(d)); console.log("merged: " + d.rows.length + " closed steps; " + (notes.join(", ") || "other machines: nothing yet"));'
 fi

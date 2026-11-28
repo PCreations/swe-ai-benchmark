@@ -71,6 +71,24 @@
     <div class="nn-card" id="c-tests"><h2>Lignes de test dans le dépôt</h2><p class="note">Contrôle de manipulation : le bras ATDD doit s'en détacher.</p><div class="nn-chart dash-skeleton" data-draw="ch-tests" data-source="series"></div></div>
   </section>
 
+  <section class="nn-card" id="tokens">
+    <h2>Où passent les tokens, bras par bras</h2>
+    <p class="note">Tokens des sessions de découpage, d'implémentation et de correction. Entrée fraîche : tokens d'entrée hors cache. Écriture de cache : contexte mis en cache pour la première fois. Lecture de cache : contexte relu à chaque tour, facturé au dixième du prix d'entrée. Sortie : ce que le modèle écrit, réflexion comprise.</p>
+    <div class="nn-scroll">
+      <table data-source="tokens" data-row-key="arm">
+        <thead><tr><th data-field="name">Bras</th><th data-field="tok_input">Entrée fraîche</th><th data-field="tok_cache_write">Écriture de cache</th><th data-field="tok_cache_read">Lecture de cache</th><th data-field="tok_output">Sortie</th><th data-field="total">Total</th><th data-field="read_share">Part de relecture</th><th data-field="per_ticket">Total par ticket</th><th data-field="out_per_ticket">Sortie par ticket</th></tr></thead>
+        <tbody data-draw="tokens-body"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="nn-grid" id="courbes-tokens">
+    <div class="nn-card" id="c-tok-total"><h2>Tokens par ticket au fil des étapes</h2><p class="note">Tous types confondus, moyenne des répétitions closes à cette étape.</p><div class="nn-chart dash-skeleton" data-draw="ch-tok-total" data-source="series"></div></div>
+    <div class="nn-card" id="c-tok-read"><h2>Lecture de cache par ticket</h2><p class="note">Le volume de contexte relu : c'est lui qui grossit avec le dépôt.</p><div class="nn-chart dash-skeleton" data-draw="ch-tok-read" data-source="series"></div></div>
+    <div class="nn-card" id="c-tok-write"><h2>Écriture de cache par ticket</h2><p class="note">Contexte nouveau lu ou produit pendant le ticket.</p><div class="nn-chart dash-skeleton" data-draw="ch-tok-write" data-source="series"></div></div>
+    <div class="nn-card" id="c-tok-out"><h2>Sortie par ticket</h2><p class="note">Ce que le modèle écrit : code, tests, réflexion.</p><div class="nn-chart dash-skeleton" data-draw="ch-tok-out" data-source="series"></div></div>
+  </section>
+
   <section class="nn-card" id="trajectoires">
     <h2>Avancement par trajectoire</h2>
     <div class="nn-scroll">
@@ -145,10 +163,24 @@
       for (const [arm, byStep] of d3.groups(sorted, (r) => r.arm, (r) => r.step)) for (const [step, v] of byStep) {
         const measured = v.filter((r) => r.http_failed != null);
         out.push({ id: arm + '-' + step, arm, step, n: v.length, type: v[0].type, cost_per_ticket: d3.mean(v, (r) => r.cost_per_ticket), cum_cost: d3.mean(v, (r) => r._cum),
+          tok_total: d3.mean(v, (r) => (r.tok_input + r.tok_cache_write + r.tok_cache_read + r.tok_output) / Math.max(r.tickets, 1)),
+          tok_read: d3.mean(v, (r) => r.tok_cache_read / Math.max(r.tickets, 1)), tok_write: d3.mean(v, (r) => r.tok_cache_write / Math.max(r.tickets, 1)),
+          tok_out: d3.mean(v, (r) => r.tok_output / Math.max(r.tickets, 1)),
           defects: measured.length ? d3.mean(measured, (r) => r.http_failed + r.ui_failed) : null, test_lines: d3.mean(v, (r) => r.test_lines) });
       }
       return out;
     } });
+
+  dash.calc('tokens', { inputs: ['steps'], title: 'Tokens par bras', description: 'Tokens des sessions de développement par type, part de relecture de cache et tokens par ticket, par bras.',
+    fn: (steps) => ['T', 'D', 'V'].map((arm) => {
+      const names = { T: 'Témoin', D: 'ATDD (skills)', V: 'Vérification navigateur' };
+      const rows = steps.filter((r) => r.arm === arm);
+      const s = (f) => d3.sum(rows, (r) => r[f] || 0);
+      const tok_input = s('tok_input'), tok_cache_write = s('tok_cache_write'), tok_cache_read = s('tok_cache_read'), tok_output = s('tok_output');
+      const total = tok_input + tok_cache_write + tok_cache_read + tok_output, tickets = s('tickets');
+      return { arm, name: names[arm], tok_input, tok_cache_write, tok_cache_read, tok_output, total, read_share: total ? tok_cache_read / total : null,
+        per_ticket: tickets ? total / tickets : null, out_per_ticket: tickets ? tok_output / tickets : null };
+    }) });
 
   dash.calc('trajs', { inputs: ['steps'], title: 'Avancement par trajectoire', description: 'Étapes closes, coût et minutes d\'agent par trajectoire.',
     fn: (steps) => d3.groups(steps, (r) => r.arm + ' · rép. ' + r.rep).map(([traj, v]) => {
@@ -189,6 +221,8 @@
     el.replaceChildren(...rows.map((r) => { const tr = document.createElement('tr'); tr.append(...cols.map((c) => cell(c(r)))); return tr; }));
   });
   body('arms-body', 'arms', [(r) => r.name, (r) => int(r.steps), (r) => usd(r.cost), (r) => usd(r.cost_per_ticket), (r) => usd(r.cost_per_step), (r) => pct(r.green_first_pct), (r) => int(r.defects), (r) => pct(r.test_share), (r) => int(r.questions)]);
+  const tok = (v) => (v == null || isNaN(v) ? '—' : d3.format('.3~s')(v).replace('.', ','));
+  body('tokens-body', 'tokens', [(r) => r.name, (r) => tok(r.tok_input), (r) => tok(r.tok_cache_write), (r) => tok(r.tok_cache_read), (r) => tok(r.tok_output), (r) => tok(r.total), (r) => pct(r.read_share), (r) => tok(r.per_ticket), (r) => tok(r.out_per_ticket)]);
   body('trajs-body', 'trajs', [(r) => r.traj, (r) => int(r.steps) + ' / ' + STEPS_PER_TRAJ, (r) => r.last, (r) => usd(r.cost), (r) => int(Math.round(r.minutes)), (r) => int(r.incidents)]);
   body('probes-body', 'probes', [(r) => r.traj, (r) => int(r.step), (r) => usd(r.debt_usd), (r) => int(r.debt_fix_turns), (r) => usd(r.next_usd)]);
   dash.draw('probes-empty', (el) => {
@@ -240,5 +274,10 @@
   lineChart('ch-ticket', 'cost_per_ticket', (v) => '$' + d3.format('.2f')(v));
   lineChart('ch-cum', 'cum_cost', (v) => '$' + d3.format(',.0f')(v));
   lineChart('ch-def', 'defects', (v) => d3.format('.1f')(v));
+  const tokFmt = (v) => d3.format('.2~s')(v);
+  lineChart('ch-tok-total', 'tok_total', tokFmt);
+  lineChart('ch-tok-read', 'tok_read', tokFmt);
+  lineChart('ch-tok-write', 'tok_write', tokFmt);
+  lineChart('ch-tok-out', 'tok_out', tokFmt);
   lineChart('ch-tests', 'test_lines', (v) => d3.format(',.0f')(v));
 </script>

@@ -17,6 +17,13 @@ WITH s AS (
     sum(duration_ms) FILTER (WHERE scope = 'trajectory') / 60000.0 AS agent_min,
     count(*) FILTER (WHERE scope = 'po') AS po_questions
   FROM sf_sessions GROUP BY 1, 2),
+u AS (
+  SELECT se.trajectory_id, se.step,
+    sum((mu.value->>'inputTokens')::bigint) AS tok_input,
+    sum((mu.value->>'cacheCreationInputTokens')::bigint) AS tok_cache_write,
+    sum((mu.value->>'cacheReadInputTokens')::bigint) AS tok_cache_read,
+    sum((mu.value->>'outputTokens')::bigint) AS tok_output
+  FROM sf_sessions se, jsonb_each(se.usage) mu WHERE se.scope = 'trajectory' AND jsonb_typeof(se.usage) = 'object' GROUP BY 1, 2),
 m AS (
   SELECT trajectory_id, step,
     count(*) FILTER (WHERE channel = 'http' AND NOT passed) AS http_failed,
@@ -40,6 +47,7 @@ r AS (
     round(coalesce(s.cost_qa, 0)::numeric, 4)::float AS cost_qa,
     round(coalesce(s.agent_min, 0)::numeric, 1)::float AS agent_min,
     coalesce(s.po_questions, 0) AS po_questions,
+    coalesce(u.tok_input, 0) AS tok_input, coalesce(u.tok_cache_write, 0) AS tok_cache_write, coalesce(u.tok_cache_read, 0) AS tok_cache_read, coalesce(u.tok_output, 0) AS tok_output,
     st.acceptance, st.fix_turns, (st.acceptance_green AND st.fix_turns = 0) AS green_first, st.acceptance_green AS green_final,
     CASE WHEN mr.step IS NULL THEN NULL ELSE coalesce(m.http_failed, 0) END AS http_failed,
     CASE WHEN mr.step IS NULL THEN NULL ELSE coalesce(m.ui_failed, 0) END AS ui_failed,
@@ -49,7 +57,7 @@ r AS (
     to_char(st.closed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS closed_at,
     to_char(t.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS traj_started_at
   FROM sf_steps st JOIN sf_trajectories t USING (trajectory_id)
-  LEFT JOIN s USING (trajectory_id, step) LEFT JOIN m USING (trajectory_id, step) LEFT JOIN mr USING (trajectory_id, step)
+  LEFT JOIN s USING (trajectory_id, step) LEFT JOIN u USING (trajectory_id, step) LEFT JOIN m USING (trajectory_id, step) LEFT JOIN mr USING (trajectory_id, step)
   LEFT JOIN p USING (trajectory_id, step) LEFT JOIN i USING (trajectory_id, step)
   WHERE st.closed_at IS NOT NULL
   ORDER BY t.repetition, t.arm, st.step)

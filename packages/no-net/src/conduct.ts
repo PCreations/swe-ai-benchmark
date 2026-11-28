@@ -479,7 +479,12 @@ function readTree(dir: string): Record<string, string> {
       if (e.name === '.git' || e.name === 'node_modules') continue
       const p = path.join(d, e.name)
       if (e.isDirectory()) walk(p)
-      else if (e.isFile() && fs.statSync(p).size < 1_000_000) out[path.relative(dir, p)] = fs.readFileSync(p, 'utf8')
+      else if (e.isFile() && fs.statSync(p).size < 1_000_000) {
+        // A binary file (a screenshot left by the QA agent) read as text holds NUL, which PostgreSQL refuses in jsonb:
+        // the whole row would be lost. Keep a marker instead of its content.
+        const text = fs.readFileSync(p, 'utf8')
+        out[path.relative(dir, p)] = text.includes('\u0000') ? `[binary file, ${String(fs.statSync(p).size)} bytes, content not stored]` : text
+      }
     }
   }
   walk(dir)

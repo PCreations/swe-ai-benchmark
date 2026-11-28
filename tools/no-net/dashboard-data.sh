@@ -59,7 +59,7 @@ r AS (
   FROM sf_steps st JOIN sf_trajectories t USING (trajectory_id)
   LEFT JOIN s USING (trajectory_id, step) LEFT JOIN u USING (trajectory_id, step) LEFT JOIN m USING (trajectory_id, step) LEFT JOIN mr USING (trajectory_id, step)
   LEFT JOIN p USING (trajectory_id, step) LEFT JOIN i USING (trajectory_id, step)
-  WHERE st.closed_at IS NOT NULL
+  WHERE st.closed_at IS NOT NULL AND t.arm <> 'D'   -- arm D: first wording of the ATDD arm, abandoned (PROTOCOL.md 4.7)
   ORDER BY t.repetition, t.arm, st.step)
 SELECT json_build_object(
   'rows', coalesce((SELECT json_agg(r) FROM r), '[]'::json),

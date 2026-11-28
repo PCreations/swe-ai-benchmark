@@ -149,7 +149,8 @@ the tracker, costed apart, and counted per ticket and per arm.
 | Arm | Content |
 |---|---|
 | **T** | Delivery instruction only |
-| **D** | ATDD with the owner's `acceptance-testing` and `coding-acceptance-tests` skills installed in the session; invoking both skills and following the workflow is mandatory (smoke test: with a mere "use the skills" sentence, no session invoked them) |
+| **A** | ATDD with the owner's `acceptance-testing` and `coding-acceptance-tests` skills installed in the session. Invoking both skills and following the workflow is mandatory, and three points of the skills are stated as non-optional: every scenario runs in-process on simple shared in-memory stubs; the API and UI channels replay only a small representative subset; one representative example per rule at acceptance level, variants in unit tests |
+| ~~D~~ | First wording of the ATDD arm, abandoned on 28 November after about 12 steps per machine: the agent recorded the in-process channel as not applicable, played every scenario through the real service and a real browser, and kept every variant at acceptance level (823 tests and 4 minutes per run at step 10). Its data is kept, labelled as such, and is not part of the comparison |
 | **V** | Verify in a real browser before delivering; no obligation to write or keep automated tests |
 
 Sonnet 5.5 or Opus 5.5 for every role, declared explicitly in the manifest;

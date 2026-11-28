@@ -37,13 +37,13 @@
     <h1>Pilote No-net</h1>
     <p class="lede"><b data-draw="t-steps" data-source="totals" data-field="steps" data-where="id=all">—</b> étapes closes sur <b data-draw="t-total" data-source="totals" data-field="steps_total" data-where="id=all">—</b>, pour <b data-draw="t-cost" data-source="totals" data-field="cost" data-where="id=all">—</b> de développement. Bras au ticket le moins cher jusqu'ici : <b data-draw="t-cheapest">—</b>.</p>
     <p class="note">La fin estimée prolonge le rythme observé jusqu'ici, bras par bras. Elle est optimiste : les étapes tardives portent sur un produit plus gros et les sondes de dette s'allongent.</p>
-    <p class="note">Trois bras, trois répétitions, 29 étapes par trajectoire, Sonnet 5.5 en effort medium. Témoin : consigne de livraison seule. ATDD : skills d'acceptance obligatoires. Vérification : contrôle dans un navigateur avant de livrer. Une étape est une demande, découpée en tickets par l'agent ; les étapes ne sont pas alignées dans le temps entre trajectoires.</p>
+    <p class="note">Trois bras, 29 étapes par trajectoire, Sonnet 5.5 en effort medium. Répétitions 1 à 3 sur une machine, 4 à 6 sur une seconde, lancée plus tard. Témoin : consigne de livraison seule. ATDD : skills d'acceptance obligatoires. Vérification : contrôle dans un navigateur avant de livrer. Une étape est une demande, découpée en tickets par l'agent ; les étapes ne sont pas alignées dans le temps entre trajectoires.</p>
   </header>
 
   <section class="nn-tiles" id="tuiles">
-    <div class="nn-tile"><span class="lab">Avancement</span><span class="val" data-draw="k-pct" data-source="totals" data-field="completion" data-where="id=all">—</span><span class="note">des 261 étapes, après <span data-draw="k-elapsed" data-source="totals" data-field="elapsed_hours" data-where="id=all">—</span></span></div>
+    <div class="nn-tile"><span class="lab">Avancement</span><span class="val" data-draw="k-pct" data-source="totals" data-field="completion" data-where="id=all">—</span><span class="note">des <span data-draw="k-total" data-source="totals" data-field="steps_total" data-where="id=all">—</span> étapes, après <span data-draw="k-elapsed" data-source="totals" data-field="elapsed_hours" data-where="id=all">—</span></span></div>
     <div class="nn-tile"><span class="lab">Fin estimée</span><span class="val" data-draw="k-eta" data-source="totals" data-field="eta" data-where="id=all">—</span><span class="note">heure UTC, au rythme du bras le plus lent</span></div>
-    <div class="nn-tile"><span class="lab">Trajectoires terminées</span><span class="val" data-draw="k-done" data-source="totals" data-field="trajs_done" data-where="id=all">—</span><span class="note">sur 9</span></div>
+    <div class="nn-tile"><span class="lab">Trajectoires terminées</span><span class="val" data-draw="k-done" data-source="totals" data-field="trajs_done" data-where="id=all">—</span><span class="note">sur <span data-draw="k-planned" data-source="totals" data-field="planned" data-where="id=all">—</span></span></div>
     <div class="nn-tile"><span class="lab">Tickets livrés</span><span class="val" data-draw="k-tickets" data-source="totals" data-field="tickets" data-where="id=all">—</span><span class="note">tous bras confondus</span></div>
     <div class="nn-tile"><span class="lab">Recette API verte du premier coup</span><span class="val" data-draw="k-green" data-source="totals" data-field="green_first_pct" data-where="id=all">—</span><span class="note">des étapes avec recette</span></div>
     <div class="nn-tile"><span class="lab">Dernière étape close</span><span class="val" data-draw="k-last" data-source="steps">—</span><span class="note">heure UTC</span></div>
@@ -116,7 +116,7 @@
   const ARMS = [['T', 'Témoin'], ['D', 'ATDD (skills)'], ['V', 'Vérification navigateur']];
   const armName = (a) => (ARMS.find((x) => x[0] === a) || [a, a])[1];
   const armColor = (a) => dash.colors[Math.max(0, ARMS.findIndex((x) => x[0] === a)) % dash.colors.length];
-  const STEPS_PER_TRAJ = 29, TRAJS = 9;
+  const STEPS_PER_TRAJ = 29;
   const usd = (v) => (v == null || isNaN(v) ? '—' : '$' + d3.format(v >= 100 ? ',.0f' : ',.2f')(v));
   const pct = (v) => (v == null || isNaN(v) ? '—' : d3.format('.0%')(v));
   const int = (v) => (v == null || isNaN(v) ? '—' : d3.format(',d')(v));
@@ -125,18 +125,26 @@
   dash.calc('totals', { inputs: ['steps'], title: 'Totaux du pilote', description: 'Étapes closes, tickets et coût de développement, tous bras confondus.',
     fn: (steps) => {
       const withAcc = steps.filter((r) => r.acceptance !== 'none');
-      const done = d3.rollups(steps, (v) => v.length, (r) => r.arm + r.rep).filter((d) => d[1] >= 29).length;
+      const done = d3.rollups(steps, (v) => v.length, (r) => r.arm + r.rep).filter((d) => d[1] >= 29).length /* finished trajectories */;
       // Completion and estimated end. Each arm has 87 steps (3 repetitions of 29) and the arms run side by side, one
       // trajectory each, so the pilot ends when the slowest arm does: for each arm, steps left divided by its pace so far.
       const t0 = steps.length ? d3.min(steps, (r) => +new Date(r.traj_started_at)) : null;
       const t1 = steps.length ? d3.max(steps, (r) => +new Date(r.closed_at)) : null;
+      // Two machines may run side by side (repetitions 1-3 and 4-6), each with its own start: the estimate is made per
+      // machine and per arm, and the latest one wins.
+      const planned = steps.length ? d3.max(steps, (r) => r.planned_trajs || 9) : 9;
       let eta = null;
       if (t0 != null && t1 > t0) {
-        const ends = ['T', 'D', 'V'].map((a) => { const n = steps.filter((r) => r.arm === a).length; return n ? t1 + (87 - n) * (t1 - t0) / n : null; });
-        eta = ends.every((e) => e != null) ? new Date(d3.max(ends)).toISOString() : null;
+        const ends = [];
+        for (const [, rows] of d3.groups(steps, (r) => r.machine || 1)) {
+          const m0 = d3.min(rows, (r) => +new Date(r.traj_started_at)), m1 = d3.max(rows, (r) => +new Date(r.closed_at));
+          for (const a of ['T', 'D', 'V']) { const n = rows.filter((r) => r.arm === a).length; ends.push(n && m1 > m0 ? m1 + (87 - n) * (m1 - m0) / n : null); }
+        }
+        const machines = new Set(steps.map((r) => r.machine || 1)).size;
+        eta = ends.every((e) => e != null) && machines * 9 >= planned ? new Date(d3.max(ends)).toISOString() : null;
       }
-      return [{ id: 'all', steps: steps.length, steps_total: 261, cost: sum(steps, (r) => r.cost_dev), tickets: sum(steps, (r) => r.tickets), trajs_done: done,
-        completion: steps.length / 261, eta, elapsed_hours: t0 != null ? (t1 - t0) / 3600000 : null,
+      return [{ id: 'all', steps: steps.length, steps_total: planned * 29, planned, cost: sum(steps, (r) => r.cost_dev), tickets: sum(steps, (r) => r.tickets), trajs_done: done,
+        completion: steps.length / (planned * 29), eta, elapsed_hours: t0 != null ? (t1 - t0) / 3600000 : null,
         green_first_pct: withAcc.length ? withAcc.filter((r) => r.green_first).length / withAcc.length : null }];
     } });
 
@@ -197,6 +205,8 @@
   text('t-total', 'totals', (r) => int(r.steps_total));
   text('t-cost', 'totals', (r) => usd(r.cost));
   text('k-done', 'totals', (r) => int(r.trajs_done));
+  text('k-total', 'totals', (r) => int(r.steps_total));
+  text('k-planned', 'totals', (r) => int(r.planned));
   text('k-pct', 'totals', (r) => (r.completion == null ? '—' : d3.format('.1%')(r.completion).replace('.', ',')));
   text('k-elapsed', 'totals', (r) => (r.elapsed_hours == null ? '—' : d3.format('.1f')(r.elapsed_hours).replace('.', ',') + ' h'));
   text('k-eta', 'totals', (r) => (r.eta ? d3.utcFormat('%d/%m %H:%M')(new Date(r.eta)) : '—'));

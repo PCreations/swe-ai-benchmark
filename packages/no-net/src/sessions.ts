@@ -452,6 +452,10 @@ export async function runSession(db: string, spec: SessionSpec): Promise<Session
       )
       event(db, spec.trajectoryId, 'session_failed', { step: spec.step, scope: spec.scope, kind: spec.kind, turn: spec.turn, attempt, error, reason: lastReason })
       log(`${label}: failed (${lastReason}), attempt ${String(attempt)}`)
+      // A session that fails outright (the CLI exits non-zero within seconds: an outage of the service, a usage limit)
+      // is not replayed at once: three attempts in ten seconds all meet the same outage and stop the trajectory.
+      // Pause 1, then 5, then 15 minutes. Other errors (model, ledger, skills) are replayed immediately.
+      if (error === 'SESSION_FAILED' && attempt <= spec.retries) await new Promise((r) => setTimeout(r, [60_000, 300_000, 900_000][Math.min(attempt - 1, 2)]))
       continue
     }
     if (status === null) throw new Error(`${label}: no status and no error`)

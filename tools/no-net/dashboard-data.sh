@@ -60,4 +60,4 @@ SELECT json_build_object(
     json_build_object('label', 'Generated', 'value', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'))));
 SQL
 node -e 'const d=JSON.parse(require("fs").readFileSync(".bench/dashboard/steps.json","utf8"));console.log(d.rows.length+" closed steps")'
-psql -d "$db" -AtXc "select (select count(*) from sf_steps where closed_at is not null) || '/' || (select count(*) from sf_probes where status is not null) || '/' || (select count(*) from sf_measure_runs where status = 'done')" > .bench/dashboard/last-signature
+psql -d "$db" -AtXc "select (select count(*) from sf_steps where closed_at is not null) || '/' || (select count(*) from sf_probes where status is not null)" > .bench/dashboard/last-signature

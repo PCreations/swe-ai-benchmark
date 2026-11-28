@@ -88,6 +88,7 @@ if [ "$db" = "sf_pilot" ]; then
     for (const n of [2, 3]) {
       let more; try { more = JSON.parse(fs.readFileSync(".bench/dashboard/steps-" + n + ".json", "utf8")).rows; } catch { continue; }
       if (!Array.isArray(more)) continue;
+      more = more.filter((r) => r.arm !== "D");
       for (const r of more) { r.machine = n; r.rep = r.rep + 3 * (n - 1); }
       d.rows = d.rows.concat(more); machines += 1; notes.push("machine " + n + ": " + more.length);
       d.meta.push({ label: "Machine " + n, value: "repetitions " + (3 * n - 2) + " to " + (3 * n) + ", read from branch no-net-data-" + n + " (" + more.length + " closed steps)" });

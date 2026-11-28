@@ -300,10 +300,43 @@ function commitAll(dir: string, message: string): string {
   return git(dir, ['rev-parse', 'HEAD'])
 }
 
+/**
+ * Settings passed to every session (`--settings`, one line): the skills that ship with the CLI are removed, so that
+ * a session sees the skills of its arm and no other. `disableBundledSkills` (and its environment twin) removes the
+ * bundled ones; the few that survive that switch, and the built-in prompt commands the model could otherwise invoke,
+ * are turned off by name. Checked after every session against the runtime's own list (SKILLS_LEAK).
+ */
+export const HIDE_OTHER_SKILLS_SETTINGS = JSON.stringify({
+  disableBundledSkills: true,
+  env: { CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1' },
+  skillOverrides: { design: 'off', doctor: 'off', 'plugin-authoring': 'off', init: 'off', 'security-review': 'off' },
+})
+export const SKILLS_LEAK = 'SKILLS_LEAK'
+
+/** Skills the runtime announces to the session (init event of the stream), or null when the stream has no init event. */
+export function visibleSkills(raw: string): string[] | null {
+  for (const line of raw.split('\n')) {
+    if (!line.includes('"init"')) continue
+    try {
+      const v = JSON.parse(line) as unknown
+      if (isObj(v) && v['subtype'] === 'init' && Array.isArray(v['skills'])) return (v['skills'] as unknown[]).map(String).sort()
+    } catch {
+      /* truncated line */
+    }
+  }
+  return null
+}
+
+/** Names of the skills installed for an arm (`<name>/SKILL.md` directories), sorted; none without a skills folder. */
+export function armSkillNames(skillsDir: string | null): string[] {
+  if (skillsDir === null) return []
+  return fs.readdirSync(skillsDir, { withFileTypes: true }).filter((e) => e.isDirectory() && fs.existsSync(path.join(skillsDir, e.name, 'SKILL.md'))).map((e) => e.name).sort()
+}
+
 /** Arguments the `claude` relay appends to the session (one per line), and the PID-namespace flag. */
 function writeGuardFiles(claudeConfigDir: string, guard: Guard, pidNamespace: boolean, extraTools: readonly string[]): void {
   fs.mkdirSync(claudeConfigDir, { recursive: true })
-  fs.writeFileSync(path.join(claudeConfigDir, 'sf-session.args'), `--max-turns\n${String(guard.max_turns)}\n--max-budget-usd\n${String(guard.max_usd)}\n`)
+  fs.writeFileSync(path.join(claudeConfigDir, 'sf-session.args'), `--max-turns\n${String(guard.max_turns)}\n--max-budget-usd\n${String(guard.max_usd)}\n--settings\n${HIDE_OTHER_SKILLS_SETTINGS}\n`)
   const tools = path.join(claudeConfigDir, 'sf-session.tools')
   if (extraTools.length > 0) fs.writeFileSync(tools, `${extraTools.join(',')}\n`)
   else fs.rmSync(tools, { force: true })
@@ -392,6 +425,9 @@ export async function runSession(db: string, spec: SessionSpec): Promise<Session
     const perModel = servedModelDetail(mu0.usage)
     const requestedShare = perModel.find((x) => x.model === spec.model)?.share ?? 0
     let error: string | null = null
+    const seenSkills = visibleSkills(raw)
+    const allowedSkills = armSkillNames(spec.skillsDir ?? null)
+    const leaked = seenSkills === null ? null : seenSkills.filter((n) => !allowedSkills.includes(n))
     // (No model at all in a session that failed anyway is a plain failure, not a mismatch.)
     if (result !== null && (served.length !== 1 || served[0] !== spec.model) && (served.length > 0 || session.ok)) {
       error = MODEL_MISMATCH
@@ -399,6 +435,10 @@ export async function runSession(db: string, spec: SessionSpec): Promise<Session
       lastReason =
         `${MODEL_MISMATCH}: requested ${spec.model} carries ${(requestedShare * 100).toFixed(2)}% of the tokens; ` +
         (others.length === 0 ? 'the runtime reports no model' : `other models: ${others.map((x) => `${x.model} (${String(x.total_tokens)} tokens, ${(x.share * 100).toFixed(2)}%, ${x.allowlisted ? 'on' : 'NOT on'} the allowlist)`).join(', ')}`)
+    } else if (result !== null && session.ok && leaked !== null && leaked.length > 0) {
+      // A session must see the skills of its arm and no other: otherwise the attempt is invalid and is not used.
+      error = SKILLS_LEAK
+      lastReason = `${SKILLS_LEAK}: the session saw skills that are not those of its arm: ${leaked.join(', ')}`
     } else if (status === null) {
       error = session.ok ? 'LEDGER_NOT_RECONCILED' : 'SESSION_FAILED'
       lastReason = session.ok ? `token ledger not reconciled (${String(ledgerStatus)})` : session.reason

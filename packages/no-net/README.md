@@ -12,7 +12,7 @@ candidate service, session launcher, token ledger); nothing in `packages/oracle`
 pnpm build                                          # root packages
 (cd packages/scenario-en && node ../../node_modules/typescript/bin/tsc -p .)   # English overlay
 pnpm exec tsc --build packages/no-net           # this package (not in the root tsconfig references)
-eval "$(tools/no-net/up.sh)"                   # PostgreSQL + Kafka (work package A)
+eval "$(tools/no-net/up.sh | grep "^export ")"   # PostgreSQL + Kafka (work package A)
 
 node packages/no-net/dist/cli.js run    --manifest <file>            # conduct, or resume, every trajectory
 node packages/no-net/dist/cli.js status --manifest <file> [--json]

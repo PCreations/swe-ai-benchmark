@@ -59,7 +59,7 @@ r AS (
   FROM sf_steps st JOIN sf_trajectories t USING (trajectory_id)
   LEFT JOIN s USING (trajectory_id, step) LEFT JOIN u USING (trajectory_id, step) LEFT JOIN m USING (trajectory_id, step) LEFT JOIN mr USING (trajectory_id, step)
   LEFT JOIN p USING (trajectory_id, step) LEFT JOIN i USING (trajectory_id, step)
-  WHERE st.closed_at IS NOT NULL AND t.arm <> 'D'   -- arm D: first wording of the ATDD arm, abandoned (PROTOCOL.md 4.7)
+  WHERE st.closed_at IS NOT NULL AND t.arm NOT IN ('D', 'A')   -- arms D and A: earlier wordings of the ATDD arm, abandoned (PROTOCOL.md 4.7)
   ORDER BY t.repetition, t.arm, st.step)
 SELECT json_build_object(
   'rows', coalesce((SELECT json_agg(r) FROM r), '[]'::json),
@@ -88,7 +88,7 @@ if [ "$db" = "sf_pilot" ]; then
     for (const n of [2, 3]) {
       let more; try { more = JSON.parse(fs.readFileSync(".bench/dashboard/steps-" + n + ".json", "utf8")).rows; } catch { continue; }
       if (!Array.isArray(more)) continue;
-      more = more.filter((r) => r.arm !== "D");
+      more = more.filter((r) => r.arm !== "D" && r.arm !== "A");
       for (const r of more) { r.machine = n; r.rep = r.rep + 3 * (n - 1); }
       d.rows = d.rows.concat(more); machines += 1; notes.push("machine " + n + ": " + more.length);
       d.meta.push({ label: "Machine " + n, value: "repetitions " + (3 * n - 2) + " to " + (3 * n) + ", read from branch no-net-data-" + n + " (" + more.length + " closed steps)" });

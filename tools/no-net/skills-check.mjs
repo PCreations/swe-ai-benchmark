@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 const db = process.argv[2] ?? 'sf_pilot'
-const arm = process.argv[3] ?? 'A'
+const arm = process.argv[3] ?? 'B'
 const env = { ...process.env, PGHOST: process.env.PGHOST ?? '/var/run/postgresql', PGUSER: process.env.PGUSER ?? 'root' }
 const q = (sql) => execFileSync('psql', ['-d', db, '-AtX', '-F', '\x1f', '-c', sql], { env, maxBuffer: 1 << 30 }).toString()
 const MAX_RUN_SECONDS = 90

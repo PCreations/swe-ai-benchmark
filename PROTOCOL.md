@@ -149,7 +149,8 @@ the tracker, costed apart, and counted per ticket and per arm.
 | Arm | Content |
 |---|---|
 | **T** | Delivery instruction only |
-| **A** | ATDD with the owner's `acceptance-testing` and `coding-acceptance-tests` skills installed in the session. Invoking both skills and following the workflow is mandatory, and three points of the skills are stated as non-optional: every scenario runs in-process on simple shared in-memory stubs; the API and UI channels replay only a small representative subset; one representative example per rule at acceptance level, variants in unit tests |
+| **B** | ATDD with the owner's `acceptance-testing` and `coding-acceptance-tests` skills installed in the session, invoked in every session. Stated in every session as non-optional: acceptance scenarios cover behaviours only, the happy path(s) and one sad path per behaviour, every other case in unit tests; every scenario runs in-process on simple shared in-memory stubs; the API and UI channels replay only a few scenarios |
+| ~~A~~ | Second wording, stopped on 28 November after one or two steps at the owner's request: it still allowed "one representative example per rule", which left too many acceptance scenarios. Data kept, not part of the comparison |
 | ~~D~~ | First wording of the ATDD arm, abandoned on 28 November after about 12 steps per machine: the agent recorded the in-process channel as not applicable, played every scenario through the real service and a real browser, and kept every variant at acceptance level (823 tests and 4 minutes per run at step 10). Its data is kept, labelled as such, and is not part of the comparison |
 | **V** | Verify in a real browser before delivering; no obligation to write or keep automated tests |
 

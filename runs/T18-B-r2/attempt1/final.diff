@@ -1,0 +1,305 @@
+diff --git a/CHANGES.rst b/CHANGES.rst
+index 6c575e4..af6e2b0 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -18,6 +18,7 @@ Improvements
+ - Redact session cookie value in error emails (:pr:`6666`)
+ - Allow creating a new local account during password reset if the user does not have
+   one yet (:pr:`6688`)
++- Support highlighting text in Markdown (e.g. in minutes) using the ``==highlighted==`` syntax
+ - Set session cookies with ``SameSite=Lax`` so they are not sent when Indico is embedded
+   in a third-party iframe (:pr:`6690`)
+ - Make the event export/import util much more flexible to support exporting whole
+diff --git a/indico/modules/events/notes/acceptance/__init__.py b/indico/modules/events/notes/acceptance/__init__.py
+new file mode 100644
+index 0000000..d986f08
+--- /dev/null
++++ b/indico/modules/events/notes/acceptance/__init__.py
+@@ -0,0 +1,6 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
+diff --git a/indico/modules/events/notes/acceptance/drivers/__init__.py b/indico/modules/events/notes/acceptance/drivers/__init__.py
+new file mode 100644
+index 0000000..d986f08
+--- /dev/null
++++ b/indico/modules/events/notes/acceptance/drivers/__init__.py
+@@ -0,0 +1,6 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
+diff --git a/indico/modules/events/notes/acceptance/drivers/in_process.py b/indico/modules/events/notes/acceptance/drivers/in_process.py
+new file mode 100644
+index 0000000..c2c7dee
+--- /dev/null
++++ b/indico/modules/events/notes/acceptance/drivers/in_process.py
+@@ -0,0 +1,51 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""In-process channel: drives the real request handlers through the Flask test client, no server or browser."""
++
++
++class InProcessMinutesDriver:
++    def __init__(self, *, test_client, event, create_user):
++        self._client = test_client
++        self._event = event
++        self._create_user = create_user
++        self._users = {}
++        self._last_html = None
++
++    def _log_in(self, name):
++        with self._client.session_transaction() as sess:
++            sess.set_session_user(self._users[name])
++
++    def given_event_manager(self, *, name):
++        user = self._create_user(1000 + len(self._users), first_name=name)
++        self._event.update_principal(user, full_access=True)
++        self._users[name] = user
++
++    def write_markdown_minutes(self, *, author, source):
++        self._log_in(author)
++        resp = self._client.post(f'/event/{self._event.id}/api/note',
++                                 json={'render_mode': 'markdown', 'source': source})
++        assert resp.status_code == 200, f'{author} could not save the minutes (HTTP {resp.status_code})'
++        self._last_html = resp.json['html']
++
++    def open_minutes_page(self, *, reader):
++        self._log_in(reader)
++        resp = self._client.get(f'/event/{self._event.id}/note/')
++        assert resp.status_code == 200, f'{reader} could not open the minutes (HTTP {resp.status_code})'
++        self._page_html = resp.get_data(as_text=True)
++
++    def expect_minutes_show_highlighted(self, *, text):
++        expected = f'<mark>{text}</mark>'
++        assert expected in self._last_html, f'saved minutes do not highlight {text!r}: {self._last_html!r}'
++
++    def expect_minutes_page_shows_highlighted(self, *, text):
++        expected = f'<mark>{text}</mark>'
++        assert expected in self._page_html, f'minutes page does not highlight {text!r}: {self._page_html!r}'
++
++    def expect_minutes_show_nothing_highlighted(self):
++        assert '<mark>' not in self._last_html, f'minutes unexpectedly highlight text: {self._last_html!r}'
++        assert '==' in self._last_html, f'the marker text was lost: {self._last_html!r}'
+diff --git a/indico/modules/events/notes/acceptance/dsl.py b/indico/modules/events/notes/acceptance/dsl.py
+new file mode 100644
+index 0000000..4c8a365
+--- /dev/null
++++ b/indico/modules/events/notes/acceptance/dsl.py
+@@ -0,0 +1,53 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""DSL of the minutes acceptance suite: friendly names are aliased, unstated values are defaulted."""
++
++from typing import Protocol
++
++
++class MinutesDriver(Protocol):
++    """Contract implemented by each channel (same abstraction level as the DSL)."""
++
++    def given_event_manager(self, *, name: str) -> None: ...
++    def write_markdown_minutes(self, *, author: str, source: str) -> None: ...
++    def open_minutes_page(self, *, reader: str) -> None: ...
++    def expect_minutes_show_highlighted(self, *, text: str) -> None: ...
++    def expect_minutes_page_shows_highlighted(self, *, text: str) -> None: ...
++    def expect_minutes_show_nothing_highlighted(self) -> None: ...
++
++
++class MinutesDsl:
++    def __init__(self, driver: MinutesDriver, scope: str):
++        self._driver = driver
++        self._scope = scope
++
++    def _alias(self, name):
++        # temporal isolation: run-unique identity behind a friendly name
++        return f'{name}-{self._scope}'
++
++    def given_event_manager(self, *, name):
++        self._driver.given_event_manager(name=self._alias(name))
++
++    def write_markdown_minutes(self, *, author, source):
++        self._driver.write_markdown_minutes(author=self._alias(author), source=source)
++
++    def open_minutes_page(self, *, reader):
++        self._driver.open_minutes_page(reader=self._alias(reader))
++
++    def expect_minutes_show_highlighted(self, *, text):
++        self._driver.expect_minutes_show_highlighted(text=text)
++
++    def expect_minutes_page_shows_highlighted(self, *, text):
++        self._driver.expect_minutes_page_shows_highlighted(text=text)
++
++    def expect_minutes_show_nothing_highlighted(self):
++        self._driver.expect_minutes_show_nothing_highlighted()
++
++
++def create_minutes_dsl(driver: MinutesDriver, scope: str) -> MinutesDsl:
++    return MinutesDsl(driver, scope)
+diff --git a/indico/modules/events/notes/acceptance/minutes_acceptance_test.py b/indico/modules/events/notes/acceptance/minutes_acceptance_test.py
+new file mode 100644
+index 0000000..dfcab40
+--- /dev/null
++++ b/indico/modules/events/notes/acceptance/minutes_acceptance_test.py
+@@ -0,0 +1,23 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""Runner binding: replays the shared minutes scenarios in-process."""
++
++from uuid import uuid4
++
++import pytest
++
++from indico.modules.events.notes.acceptance.drivers.in_process import InProcessMinutesDriver
++from indico.modules.events.notes.acceptance.dsl import create_minutes_dsl
++from indico.modules.events.notes.acceptance.scenarios import SCENARIOS
++
++
++@pytest.mark.usefixtures('no_csrf_check')
++@pytest.mark.parametrize('scenario', SCENARIOS, ids=lambda s: s.__name__)
++def test_minutes_scenario(scenario, test_client, dummy_event, create_user):
++    driver = InProcessMinutesDriver(test_client=test_client, event=dummy_event, create_user=create_user)
++    scenario(create_minutes_dsl(driver, scope=uuid4().hex[:8]))
+diff --git a/indico/modules/events/notes/acceptance/scenarios.py b/indico/modules/events/notes/acceptance/scenarios.py
+new file mode 100644
+index 0000000..fd200f7
+--- /dev/null
++++ b/indico/modules/events/notes/acceptance/scenarios.py
+@@ -0,0 +1,46 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""Executable specification of highlighting in Markdown-formatted minutes.
++
++Runner-agnostic: each scenario is a function taking a DSL. No channel, no transport, no test runner here.
++"""
++
++
++def saving_minutes_with_highlighted_text_shows_it_highlighted(dsl):
++    # given
++    dsl.given_event_manager(name='Alice')
++    # when
++    dsl.write_markdown_minutes(author='Alice', source='normal and ==highlighted== text')
++    # then
++    dsl.expect_minutes_show_highlighted(text='highlighted')
++
++
++def published_minutes_page_shows_highlighted_text(dsl):
++    # given
++    dsl.given_event_manager(name='Alice')
++    dsl.write_markdown_minutes(author='Alice', source='normal and ==highlighted== text')
++    # when
++    dsl.open_minutes_page(reader='Alice')
++    # then
++    dsl.expect_minutes_page_shows_highlighted(text='highlighted')
++
++
++def unclosed_highlight_marker_is_left_as_plain_text(dsl):
++    # given
++    dsl.given_event_manager(name='Alice')
++    # when
++    dsl.write_markdown_minutes(author='Alice', source='normal and ==unfinished text')
++    # then
++    dsl.expect_minutes_show_nothing_highlighted()
++
++
++SCENARIOS = (
++    saving_minutes_with_highlighted_text_shows_it_highlighted,
++    published_minutes_page_shows_highlighted_text,
++    unclosed_highlight_marker_is_left_as_plain_text,
++)
+diff --git a/indico/util/string.py b/indico/util/string.py
+index 3d1c9c1..81ded38 100644
+--- a/indico/util/string.py
++++ b/indico/util/string.py
+@@ -74,6 +74,14 @@ class TildeStrikeExtension(markdown.extensions.Extension):
+         md.inlinePatterns.register(TildeStrikeInlineProcessor(r'~~(.*?)~~', md), 'del', 175)
+ 
+ 
++class HighlightExtension(markdown.extensions.Extension):
++    """Highlight text enclosed in double equal signs (``==text==``) using ``<mark>``."""
++
++    def extendMarkdown(self, md):  # noqa: N802
++        pattern = r'(==)(?!\s)(.+?)(?<!\s)=='
++        md.inlinePatterns.register(markdown.inlinepatterns.SimpleTagInlineProcessor(pattern, 'mark'), 'mark', 175)
++
++
+ class HTMLLinker:
+     """An HTML parser which applies autolinker rules."""
+ 
+@@ -136,7 +144,7 @@ class HTMLLinker:
+ # basic list of tags, used for markdown content
+ BLEACH_ALLOWED_TAGS = bleach.ALLOWED_TAGS | {
+     'sup', 'sub', 'small', 'br', 'p', 'table', 'thead', 'tbody', 'th', 'tr', 'td', 'img', 'hr', 'h1', 'h2', 'h3', 'h4',
+-    'h5', 'h6', 'pre', 'dl', 'dd', 'dt', 'figure', 'blockquote', 'del'
++    'h5', 'h6', 'pre', 'dl', 'dd', 'dt', 'figure', 'blockquote', 'del', 'mark'
+ }
+ BLEACH_ALLOWED_ATTRIBUTES = {**bleach.ALLOWED_ATTRIBUTES, 'img': ['src', 'alt', 'style']}
+ # extended list of tags, used for HTML content
+@@ -265,6 +273,7 @@ def render_markdown(text, escape_latex_math=True, md=None, extra_html=False, **k
+         extensions = set(kwargs.pop('extensions', ()))
+         extensions.add('fenced_code')
+         extensions.add(TildeStrikeExtension())
++        extensions.add(HighlightExtension())
+         result = markdown.markdown(text, extensions=tuple(extensions), **kwargs)
+         if extra_html:
+             result = sanitize_html(result)
+diff --git a/indico/util/string_test.py b/indico/util/string_test.py
+index e16da4a..3599991 100644
+--- a/indico/util/string_test.py
++++ b/indico/util/string_test.py
+@@ -232,6 +232,31 @@ def test_markdown(input, output):
+     assert render_markdown(input, extensions=('tables',)) == output
+ 
+ 
++@pytest.mark.parametrize(('input', 'output'), (
++    ('normal and ==highlighted== text', '<p>normal and <mark>highlighted</mark> text</p>'),
++    ('==one== and ==two==', '<p><mark>one</mark> and <mark>two</mark></p>'),
++    ('==**bold** inside==', '<p><mark><strong>bold</strong> inside</mark></p>'),
++    ('**==bold highlight==**', '<p><strong><mark>bold highlight</mark></strong></p>'),
++    ('==multi word highlight==', '<p><mark>multi word highlight</mark></p>'),
++    ('unclosed ==marker', '<p>unclosed ==marker</p>'),
++    ('====', '<p>====</p>'),
++    ('==  ==', '<p>==  ==</p>'),
++    ('a == b == c', '<p>a == b == c</p>'),
++    ('`==code==`', '<p><code>==code==</code></p>'),
++    ('```\n==fenced==\n```', '<pre><code>==fenced==\n</code></pre>'),
++))
++def test_markdown_highlight(input, output):
++    assert render_markdown(input) == output
++
++
++def test_markdown_highlight_sanitized():
++    assert render_markdown('==<script>x</script>==') == '<p><mark>&lt;script&gt;x&lt;/script&gt;</mark></p>'
++
++
++def test_markdown_highlight_extra_html():
++    assert render_markdown('==hi==', extra_html=True) == '<p><mark>hi</mark></p>'
++
++
+ def test_markdown_sanitize_css():
+     input = '<img src="foo.png" style="wtf: isthis; text-align: center;"> **test**'
+     output = '<p><img src="foo.png" style="text-align: center;"> <strong>test</strong></p>'

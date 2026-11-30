@@ -15,7 +15,8 @@ def run(ws, db_uri, junit, tests=(), timeout=2400, extra_env=None):
     basetemp = Path(tempfile.mkdtemp(prefix='ib-', dir='/tmp')) / 't'
     env = {**os.environ, 'INDICO_TEST_DATABASE_URI': db_uri, **(extra_env or {})}
     env.pop('INDICO_TEST_DATABASE_HAS_TABLES', None)
-    cmd = [str(ws / '.venv/bin/pytest'), '-q', '-p', 'no:cacheprovider', f'--basetemp={basetemp}', f'--junitxml={junit}', *tests]
+    # A test module that no longer imports (a renamed name) must fail alone, not abort the whole session.
+    cmd = [str(ws / '.venv/bin/pytest'), '-q', '-p', 'no:cacheprovider', '--continue-on-collection-errors', f'--basetemp={basetemp}', f'--junitxml={junit}', *tests]
     t0 = time.time()
     p = subprocess.run(cmd, cwd=ws, env=env, capture_output=True, text=True, timeout=timeout)
     dur = time.time() - t0

@@ -1,0 +1,240 @@
+diff --git a/CHANGES.rst b/CHANGES.rst
+index d53828f..fae57a2 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -15,6 +15,7 @@ Improvements
+ Bugfixes
+ ^^^^^^^^
+ 
++- Keep the order of the keywords and label fields the same when editing an event's keywords and label
+ - Make picture field more resilient when uploading and resizing pictures close to
+   the max upload file size (:pr:`6530`, thanks :user:`SegiNyn`)
+ 
+diff --git a/indico/modules/events/management/acceptance/__init__.py b/indico/modules/events/management/acceptance/__init__.py
+new file mode 100644
+index 0000000..975ae2e
+--- /dev/null
++++ b/indico/modules/events/management/acceptance/__init__.py
+@@ -0,0 +1,6 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
+diff --git a/indico/modules/events/management/acceptance/classification_test.py b/indico/modules/events/management/acceptance/classification_test.py
+new file mode 100644
+index 0000000..d274641
+--- /dev/null
++++ b/indico/modules/events/management/acceptance/classification_test.py
+@@ -0,0 +1,17 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++import pytest
++
++from indico.modules.events.management.acceptance.driver import InProcessClassificationDriver
++from indico.modules.events.management.acceptance.dsl import ClassificationDsl
++from indico.modules.events.management.acceptance.scenarios import SCENARIOS
++
++
++@pytest.mark.parametrize('scenario', SCENARIOS, ids=lambda s: s.__name__)
++def test_classification_scenarios(scenario, db, app, create_event):
++    scenario(ClassificationDsl(InProcessClassificationDriver(app, create_event)))
+diff --git a/indico/modules/events/management/acceptance/driver.py b/indico/modules/events/management/acceptance/driver.py
+new file mode 100644
+index 0000000..f2b4b68
+--- /dev/null
++++ b/indico/modules/events/management/acceptance/driver.py
+@@ -0,0 +1,41 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""In-process driver: builds the real edit form of the request handler, with no browser or server."""
++
++from indico.core.db import db
++from indico.modules.events.models.labels import EventLabel
++from indico.modules.events.management.controllers.settings import RHEditEventClassification
++from indico.modules.events.management.settings import global_event_settings
++
++
++class InProcessClassificationDriver:
++    def __init__(self, app, create_event):
++        self._app = app
++        self._create_event = create_event
++        self._event = None
++        self._form = None
++
++    def create_event(self, label_titles):
++        self._event = self._create_event(1)
++        for title in label_titles:
++            db.session.add(EventLabel(title=title, color='red'))
++        db.session.flush()
++
++    def restrict_keywords(self, keywords):
++        global_event_settings.set('allowed_keywords', keywords)
++
++    def open_classification_editor(self):
++        rh = RHEditEventClassification()
++        rh.event = self._event
++        with self._app.test_request_context():
++            self._form = rh.form_class(event=self._event)
++            self._field_names = [field.short_name for field in self._form]
++
++    def expect_classification_fields_in_order(self, field_names):
++        shown = [name for name in self._field_names if name in field_names]
++        assert shown == field_names, f'Classification fields shown as {shown}, expected {field_names}'
+diff --git a/indico/modules/events/management/acceptance/dsl.py b/indico/modules/events/management/acceptance/dsl.py
+new file mode 100644
+index 0000000..75e0e57
+--- /dev/null
++++ b/indico/modules/events/management/acceptance/dsl.py
+@@ -0,0 +1,30 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""DSL of the classification section: names the verbs, relays them to a driver."""
++
++
++class ClassificationDsl:
++    """Domain verbs of the scenarios. Defaults live here; the driver only does the mechanics."""
++
++    def __init__(self, driver):
++        self._driver = driver
++
++    def given_an_event_with_labels_available(self):
++        self._driver.create_event(label_titles=['Cancelled'])
++
++    def given_an_event_without_any_label_available(self):
++        self._driver.create_event(label_titles=[])
++
++    def given_keywords_are_restricted_to_a_list(self):
++        self._driver.restrict_keywords(['alpha', 'beta'])
++
++    def when_the_organizer_edits_the_classification(self):
++        self._driver.open_classification_editor()
++
++    def expect_classification_fields_in_order(self, field_names):
++        self._driver.expect_classification_fields_in_order(field_names=field_names)
+diff --git a/indico/modules/events/management/acceptance/scenarios.py b/indico/modules/events/management/acceptance/scenarios.py
+new file mode 100644
+index 0000000..2ae7e09
+--- /dev/null
++++ b/indico/modules/events/management/acceptance/scenarios.py
+@@ -0,0 +1,46 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""Executable specification: the classification section of event management.
++
++Domain language only: no form, field class, URL or test runner appears here.
++"""
++
++
++def keywords_come_before_label_when_editing_classification(dsl):
++    # given
++    dsl.given_an_event_with_labels_available()
++    # when
++    dsl.when_the_organizer_edits_the_classification()
++    # then
++    dsl.expect_classification_fields_in_order(['keywords', 'label', 'label_message'])
++
++
++def keywords_come_before_label_when_keywords_are_restricted(dsl):
++    # given
++    dsl.given_an_event_with_labels_available()
++    dsl.given_keywords_are_restricted_to_a_list()
++    # when
++    dsl.when_the_organizer_edits_the_classification()
++    # then
++    dsl.expect_classification_fields_in_order(['keywords', 'label', 'label_message'])
++
++
++def label_fields_are_absent_when_no_label_exists(dsl):
++    # given
++    dsl.given_an_event_without_any_label_available()
++    # when
++    dsl.when_the_organizer_edits_the_classification()
++    # then
++    dsl.expect_classification_fields_in_order(['keywords'])
++
++
++SCENARIOS = (
++    keywords_come_before_label_when_editing_classification,
++    keywords_come_before_label_when_keywords_are_restricted,
++    label_fields_are_absent_when_no_label_exists,
++)
+diff --git a/indico/modules/events/management/controllers/settings.py b/indico/modules/events/management/controllers/settings.py
+index 7415b47..f6e6b01 100644
+--- a/indico/modules/events/management/controllers/settings.py
++++ b/indico/modules/events/management/controllers/settings.py
+@@ -33,7 +33,7 @@ from indico.util.i18n import _
+ from indico.util.signals import values_from_signal
+ from indico.web.flask.templating import get_template_module
+ from indico.web.forms.base import FormDefaults
+-from indico.web.forms.fields import IndicoStrictKeywordsField, IndicoTagListField
++from indico.web.forms.fields import IndicoStrictKeywordsField
+ from indico.web.util import jsonify_data, jsonify_form, jsonify_template
+ 
+ 
+@@ -156,11 +156,12 @@ class RHEditEventClassification(RHEditEventDataBase):
+ 
+     @property
+     def form_class(self):
+-        if allowed_keywords := global_event_settings.get('allowed_keywords'):
+-            choices = [{'id': kw, 'name': kw} for kw in (set(allowed_keywords) | set(self.event.keywords))]
+-            keywords = IndicoStrictKeywordsField(_('Keywords'), choices=choices)
+-        else:
+-            keywords = IndicoTagListField(_('Keywords'))
++        if not (allowed_keywords := global_event_settings.get('allowed_keywords')):
++            return EventClassificationForm
++        choices = [{'id': kw, 'name': kw} for kw in (set(allowed_keywords) | set(self.event.keywords))]
++        keywords = IndicoStrictKeywordsField(_('Keywords'), choices=choices)
++        # keep the field in the position where it is declared in the base form
++        keywords.creation_counter = EventClassificationForm.keywords.creation_counter
+         return type('_EventClassificationForm', (EventClassificationForm,), {'keywords': keywords})
+ 
+ 
+diff --git a/indico/modules/events/management/forms.py b/indico/modules/events/management/forms.py
+index d8d8558..2496ebc 100644
+--- a/indico/modules/events/management/forms.py
++++ b/indico/modules/events/management/forms.py
+@@ -42,8 +42,9 @@ from indico.web.flask.util import url_for
+ from indico.web.forms.base import IndicoForm
+ from indico.web.forms.fields import (IndicoDateField, IndicoDateTimeField, IndicoEnumSelectField, IndicoLocationField,
+                                      IndicoPasswordField, IndicoProtectionField, IndicoRadioField,
+-                                     IndicoSelectMultipleCheckboxField, IndicoTimezoneSelectField,
+-                                     IndicoWeekDayRepetitionField, MultiStringField, RelativeDeltaField)
++                                     IndicoSelectMultipleCheckboxField, IndicoTagListField,
++                                     IndicoTimezoneSelectField, IndicoWeekDayRepetitionField, MultiStringField,
++                                     RelativeDeltaField)
+ from indico.web.forms.fields.principals import PermissionsField
+ from indico.web.forms.fields.simple import IndicoLinkListField
+ from indico.web.forms.validators import HiddenUnless, LinkedDateTime
+@@ -216,7 +217,9 @@ class EventContactInfoForm(IndicoForm):
+ 
+ 
+ class EventClassificationForm(IndicoForm):
+-    # The 'keywords' field is dynamically added when creating the form.
++    # The field is replaced with a strict one when keywords are restricted; see `RHEditEventClassification`.
++    # It is declared here (before the others) so that it keeps its position in the form.
++    keywords = IndicoTagListField(_('Keywords'))
+     references = ReferencesField(_('External IDs'), reference_class=EventReference)
+     label = QuerySelectField(_('Label'), allow_blank=True, get_label='title')
+     label_message = TextAreaField(_('Label message'),

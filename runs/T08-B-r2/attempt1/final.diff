@@ -1,0 +1,243 @@
+diff --git a/.gitignore b/.gitignore
+index 33e70cc..5cbb1b1 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -48,3 +48,4 @@ htmlcov/
+ # node/webpack
+ webpack-build-config.json
+ *.lock
++.claude/work/
+diff --git a/CHANGES.rst b/CHANGES.rst
+index d53828f..13b600e 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -17,6 +17,8 @@ Bugfixes
+ 
+ - Make picture field more resilient when uploading and resizing pictures close to
+   the max upload file size (:pr:`6530`, thanks :user:`SegiNyn`)
++- Show the fields in the same order (keywords, label) when editing the keywords and label
++  of an event as on the event settings page
+ 
+ Accessibility
+ ^^^^^^^^^^^^^
+diff --git a/indico/modules/events/management/acceptance/__init__.py b/indico/modules/events/management/acceptance/__init__.py
+new file mode 100644
+index 0000000..975ae2e
+--- /dev/null
++++ b/indico/modules/events/management/acceptance/__init__.py
+@@ -0,0 +1,6 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
+diff --git a/indico/modules/events/management/acceptance/classification_test.py b/indico/modules/events/management/acceptance/classification_test.py
+new file mode 100644
+index 0000000..16e6be5
+--- /dev/null
++++ b/indico/modules/events/management/acceptance/classification_test.py
+@@ -0,0 +1,18 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++import pytest
++
++from indico.modules.events.management.acceptance.dsl import ClassificationDsl
++from indico.modules.events.management.acceptance.in_process_driver import InProcessClassificationDriver
++from indico.modules.events.management.acceptance.scenarios import SCENARIOS
++
++
++@pytest.mark.usefixtures('request_context')
++@pytest.mark.parametrize('scenario', SCENARIOS, ids=lambda s: s.__name__)
++def test_classification_editor_in_process(scenario, create_event, create_label):
++    scenario(ClassificationDsl(InProcessClassificationDriver(create_event, create_label)))
+diff --git a/indico/modules/events/management/acceptance/dsl.py b/indico/modules/events/management/acceptance/dsl.py
+new file mode 100644
+index 0000000..8bc591c
+--- /dev/null
++++ b/indico/modules/events/management/acceptance/dsl.py
+@@ -0,0 +1,36 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""DSL for the event classification editor, and the driver contract it relies on."""
++
++from typing import Protocol
++
++
++class ClassificationDriver(Protocol):
++    def create_event(self, *, kind: str): ...
++    def define_label(self, *, title: str): ...
++    def open_classification_editor(self): ...
++    def expect_editor_fields(self, *, fields: list[str]): ...
++
++
++class ClassificationDsl:
++    """Fills defaults and relays to the driver; holds no assertion."""
++
++    def __init__(self, driver: ClassificationDriver):
++        self._driver = driver
++
++    def create_event(self, *, kind='lecture'):
++        self._driver.create_event(kind=kind)
++
++    def define_label(self, *, title='Cancelled'):
++        self._driver.define_label(title=title)
++
++    def open_classification_editor(self):
++        self._driver.open_classification_editor()
++
++    def expect_editor_fields(self, fields):
++        self._driver.expect_editor_fields(fields=fields)
+diff --git a/indico/modules/events/management/acceptance/in_process_driver.py b/indico/modules/events/management/acceptance/in_process_driver.py
+new file mode 100644
+index 0000000..2f7be4c
+--- /dev/null
++++ b/indico/modules/events/management/acceptance/in_process_driver.py
+@@ -0,0 +1,38 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""In-process protocol driver: builds the form of the request handler, no browser, no server."""
++
++from indico.modules.events.management.controllers.settings import RHEditEventClassification
++from indico.modules.events.models.events import EventType
++
++# domain identifier -> name of the form field
++_FIELDS = {'keywords': 'keywords', 'external_ids': 'references', 'label': 'label', 'label_message': 'label_message'}
++
++
++class InProcessClassificationDriver:
++    def __init__(self, create_event, create_label):
++        self._create_event = create_event
++        self._create_label = create_label
++        self._event = None
++        self._form = None
++
++    def create_event(self, *, kind):
++        self._event = self._create_event(1, type_=EventType[kind])
++
++    def define_label(self, *, title):
++        self._create_label(title)
++
++    def open_classification_editor(self):
++        rh = RHEditEventClassification()
++        rh.event = self._event
++        self._form = rh.form_class(event=self._event)
++
++    def expect_editor_fields(self, *, fields):
++        names = {v: k for k, v in _FIELDS.items()}
++        shown = [names[f.name] for f in self._form if f.name in names]
++        assert shown == fields, f'The editor should show the fields {fields} in this order, but showed {shown}'
+diff --git a/indico/modules/events/management/acceptance/scenarios.py b/indico/modules/events/management/acceptance/scenarios.py
+new file mode 100644
+index 0000000..a2b1b5f
+--- /dev/null
++++ b/indico/modules/events/management/acceptance/scenarios.py
+@@ -0,0 +1,33 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""Executable specification: the order of the fields when editing keywords and label.
++
++Domain language only; the scenarios call DSL verbs and know no channel and no runner.
++"""
++
++
++def editor_follows_page_order_when_labels_exist(dsl):
++    # given
++    dsl.create_event(kind='lecture')
++    dsl.define_label()
++    # when
++    dsl.open_classification_editor()
++    # then
++    dsl.expect_editor_fields(['keywords', 'label', 'label_message'])
++
++
++def editor_offers_only_keywords_when_no_label_exists(dsl):
++    # given
++    dsl.create_event(kind='lecture')
++    # when
++    dsl.open_classification_editor()
++    # then
++    dsl.expect_editor_fields(['keywords'])
++
++
++SCENARIOS = [editor_follows_page_order_when_labels_exist, editor_offers_only_keywords_when_no_label_exists]
+diff --git a/indico/modules/events/management/forms.py b/indico/modules/events/management/forms.py
+index d8d8558..821c490 100644
+--- a/indico/modules/events/management/forms.py
++++ b/indico/modules/events/management/forms.py
+@@ -226,6 +226,10 @@ class EventClassificationForm(IndicoForm):
+     def __init__(self, *args, **kwargs):
+         event = kwargs.pop('event')
+         super().__init__(*args, **kwargs)
++        # the 'keywords' field is added dynamically so it would be rendered last; show it first,
++        # like on the event settings page
++        if 'keywords' in self._fields:
++            self._fields.move_to_end('keywords', last=False)
+         if event.type_ != EventType.meeting or not ReferenceType.query.has_rows():
+             del self.references
+         self.label.query = EventLabel.query.order_by(db.func.lower(EventLabel.title))
+diff --git a/indico/modules/events/management/forms_test.py b/indico/modules/events/management/forms_test.py
+new file mode 100644
+index 0000000..dd38862
+--- /dev/null
++++ b/indico/modules/events/management/forms_test.py
+@@ -0,0 +1,39 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++import pytest
++
++from indico.modules.events.management.forms import EventClassificationForm
++from indico.modules.events.models.events import EventType
++from indico.modules.events.models.references import ReferenceType
++from indico.web.forms.fields import IndicoTagListField
++
++
++def _names(form):
++    return [f.name for f in form if f.name != 'csrf_token']
++
++
++def _form(event):
++    cls = type('_Form', (EventClassificationForm,), {'keywords': IndicoTagListField('Keywords')})
++    return cls(event=event)
++
++
++@pytest.mark.usefixtures('request_context')
++def test_classification_form_field_order(db, create_event, create_label):
++    create_label('Cancelled')
++    event = create_event(1, type_=EventType.meeting)
++    assert _names(_form(event)) == ['keywords', 'label', 'label_message']
++
++
++@pytest.mark.usefixtures('request_context')
++def test_classification_form_field_order_with_external_ids(db, create_event, create_label):
++    create_label('Cancelled')
++    db.session.add(ReferenceType(name='foo'))
++    db.session.flush()
++    event = create_event(1, type_=EventType.meeting)
++    assert _names(_form(event)) == ['keywords', 'references', 'label', 'label_message']
++

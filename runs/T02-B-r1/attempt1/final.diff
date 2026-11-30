@@ -1,0 +1,304 @@
+diff --git a/CHANGES.rst b/CHANGES.rst
+index d0aba25..5387bd1 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -11,6 +11,7 @@ Improvements
+ ^^^^^^^^^^^^
+ 
+ - Only allow logged-in users to generate contribution PDFs (:pr:`7836`)
++- Include the categories of an event (``CATEGORIES``) in iCal exports
+ 
+ Bugfixes
+ ^^^^^^^^
+diff --git a/indico/modules/categories/serialize.py b/indico/modules/categories/serialize.py
+index 10da7c2..d338d97 100644
+--- a/indico/modules/categories/serialize.py
++++ b/indico/modules/categories/serialize.py
+@@ -58,7 +58,7 @@ def serialize_categories_ical(category_ids, user, event_filter=True, event_filte
+     # make sure the parent categories are in sqlalchemy's identity cache.
+     # this avoids query spam from `protection_parent` lookups
+     _parent_categs = (Category._get_chain_query(Category.id.in_({e.category_id for e in events}))  # noqa: F841,RUF100
+-                      .options(load_only('id', 'parent_id', 'protection_mode'),
++                      .options(load_only('id', 'parent_id', 'title', 'protection_mode'),
+                                joinedload('acl_entries'))
+                       .all())
+ 
+diff --git a/indico/modules/events/acceptance/__init__.py b/indico/modules/events/acceptance/__init__.py
+new file mode 100644
+index 0000000..ef5b99e
+--- /dev/null
++++ b/indico/modules/events/acceptance/__init__.py
+@@ -0,0 +1,6 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2026 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
+diff --git a/indico/modules/events/acceptance/ical_cases.py b/indico/modules/events/acceptance/ical_cases.py
+new file mode 100644
+index 0000000..62c30cc
+--- /dev/null
++++ b/indico/modules/events/acceptance/ical_cases.py
+@@ -0,0 +1,53 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2026 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""Acceptance scenarios: category information in iCal exports (runner- and channel-agnostic)."""
++
++SCENARIOS = [
++    {
++        'name': 'an exported event is labelled with the categories it sits in',
++        'run': lambda dsl: _event_export_lists_its_categories(dsl),
++    },
++    {
++        'name': 'events of a category feed are labelled with their categories',
++        'run': lambda dsl: _category_feed_lists_categories(dsl),
++    },
++    {
++        'name': 'an event directly in the root category is exported without categories',
++        'run': lambda dsl: _root_event_has_no_categories(dsl),
++    },
++]
++
++
++def _event_export_lists_its_categories(dsl):
++    # given
++    dsl.category(name='Physics')
++    dsl.category(name='Seminars', parent='Physics')
++    dsl.event(name='Weekly talk', category='Seminars')
++    # when
++    dsl.export_event_to_ical(event='Weekly talk')
++    # then
++    dsl.expect_exported_event_categories(event='Weekly talk', categories=['Physics', 'Seminars'])
++
++
++def _category_feed_lists_categories(dsl):
++    # given
++    dsl.category(name='Physics')
++    dsl.event(name='Colloquium', category='Physics')
++    # when
++    dsl.export_category_feed(category='Physics')
++    # then
++    dsl.expect_exported_event_categories(event='Colloquium', categories=['Physics'])
++
++
++def _root_event_has_no_categories(dsl):
++    # given
++    dsl.event(name='Town hall')
++    # when
++    dsl.export_event_to_ical(event='Town hall')
++    # then
++    dsl.expect_exported_event_categories(event='Town hall', categories=[])
+diff --git a/indico/modules/events/acceptance/ical_dsl.py b/indico/modules/events/acceptance/ical_dsl.py
+new file mode 100644
+index 0000000..c35fba4
+--- /dev/null
++++ b/indico/modules/events/acceptance/ical_dsl.py
+@@ -0,0 +1,55 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2026 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""DSL for the iCal export scenarios: defaults and aliasing live here, mechanics in the drivers."""
++
++import itertools
++from typing import Protocol
++
++_counter = itertools.count(1)
++
++
++class IcalDriver(Protocol):
++    """Contract implemented by each channel; same abstraction level as the DSL, identities already aliased."""
++
++    def category(self, *, name: str, parent: str | None) -> None: ...
++    def event(self, *, name: str, category: str | None) -> None: ...
++    def export_event_to_ical(self, *, event: str) -> None: ...
++    def export_category_feed(self, *, category: str) -> None: ...
++    def expect_exported_event_categories(self, *, event: str, categories: list[str]) -> None: ...
++
++
++class DslContext:
++    """Per-scenario context: gives each named entity a run-unique identity."""
++
++    def __init__(self):
++        self._suffix = f'-{next(_counter)}'
++
++    def alias(self, name):
++        return None if name is None else f'{name}{self._suffix}'
++
++
++class IcalDsl:
++    def __init__(self, driver: IcalDriver, context: DslContext):
++        self._driver = driver
++        self._ctx = context
++
++    def category(self, *, name, parent=None):
++        self._driver.category(name=self._ctx.alias(name), parent=self._ctx.alias(parent))
++
++    def event(self, *, name, category=None):
++        self._driver.event(name=self._ctx.alias(name), category=self._ctx.alias(category))
++
++    def export_event_to_ical(self, *, event):
++        self._driver.export_event_to_ical(event=self._ctx.alias(event))
++
++    def export_category_feed(self, *, category):
++        self._driver.export_category_feed(category=self._ctx.alias(category))
++
++    def expect_exported_event_categories(self, *, event, categories):
++        self._driver.expect_exported_event_categories(
++            event=self._ctx.alias(event), categories=[self._ctx.alias(c) for c in categories])
+diff --git a/indico/modules/events/acceptance/ical_inprocess_driver.py b/indico/modules/events/acceptance/ical_inprocess_driver.py
+new file mode 100644
+index 0000000..94429ed
+--- /dev/null
++++ b/indico/modules/events/acceptance/ical_inprocess_driver.py
+@@ -0,0 +1,51 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2026 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""In-process driver: calls the functions behind the iCal request handlers, against the test database."""
++
++import icalendar
++
++from indico.modules.categories.models.categories import Category
++from indico.modules.categories.serialize import serialize_categories_ical
++from indico.modules.events.ical import event_to_ical
++
++
++class InProcessIcalDriver:
++    def __init__(self, *, create_category, create_event, user):
++        self._create_category = create_category
++        self._create_event = create_event
++        self._user = user
++        self._categories = {}
++        self._events = {}
++        self._exported = None
++
++    def category(self, *, name, parent):
++        parent_cat = self._categories[parent] if parent else Category.get_root()
++        self._categories[name] = self._create_category(title=name, parent=parent_cat)
++
++    def event(self, *, name, category):
++        kwargs = {'category': self._categories[category]} if category else {'category': Category.get_root()}
++        self._events[name] = self._create_event(title=name, **kwargs)
++
++    def export_event_to_ical(self, *, event):
++        self._exported = event_to_ical(self._events[event], skip_access_check=True)
++
++    def export_category_feed(self, *, category):
++        self._exported = serialize_categories_ical([self._categories[category].id], self._user).read()
++
++    def expect_exported_event_categories(self, *, event, categories):
++        assert self._exported is not None, 'nothing was exported'
++        components = [c for c in icalendar.Calendar.from_ical(self._exported).walk('VEVENT')
++                      if str(c['summary']) == event]
++        assert len(components) == 1, f'expected {event!r} once in the export, found {len(components)}'
++        component = components[0]
++        actual = []
++        if 'categories' in component:
++            cats = component['categories']
++            cats = cats if isinstance(cats, list) else [cats]
++            actual = [str(c) for vcat in cats for c in vcat.cats]
++        assert actual == categories, f'{event!r} was exported with categories {actual}, expected {categories}'
+diff --git a/indico/modules/events/acceptance/ical_test.py b/indico/modules/events/acceptance/ical_test.py
+new file mode 100644
+index 0000000..a494830
+--- /dev/null
++++ b/indico/modules/events/acceptance/ical_test.py
+@@ -0,0 +1,26 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2026 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""Runner binding: replays the shared iCal scenarios on the in-process channel (one context each)."""
++
++import pytest
++
++from indico.modules.events.acceptance.ical_cases import SCENARIOS
++from indico.modules.events.acceptance.ical_dsl import DslContext, IcalDsl
++from indico.modules.events.acceptance.ical_inprocess_driver import InProcessIcalDriver
++
++
++@pytest.fixture
++def driver_factory(create_category, create_event, dummy_user):
++    def _build():
++        return InProcessIcalDriver(create_category=create_category, create_event=create_event, user=dummy_user)
++    return _build
++
++
++@pytest.mark.parametrize('scenario', SCENARIOS, ids=[s['name'] for s in SCENARIOS])
++def test_ical_scenario(scenario, driver_factory):
++    scenario['run'](IcalDsl(driver_factory(), DslContext()))
+diff --git a/indico/modules/events/ical.py b/indico/modules/events/ical.py
+index 421013c..1bb55a9 100644
+--- a/indico/modules/events/ical.py
++++ b/indico/modules/events/ical.py
+@@ -123,6 +123,10 @@ def generate_event_component(
+     uid = event.ical_uid
+     component = generate_basic_component(event, uid, organizer=organizer)
+ 
++    # add the titles of the categories the event is in (the root category is not interesting)
++    if categories := event.category.chain_titles[1:]:
++        component.add('categories', categories)
++
+     # add contact information
+     contact_info = event.contact_emails + event.contact_phones
+     if contact_info:
+diff --git a/indico/modules/events/ical_test.py b/indico/modules/events/ical_test.py
+new file mode 100644
+index 0000000..f4dda2e
+--- /dev/null
++++ b/indico/modules/events/ical_test.py
+@@ -0,0 +1,37 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2026 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++
++import icalendar
++import pytest
++
++from indico.modules.categories.models.categories import Category
++from indico.modules.events.ical import generate_event_component
++
++
++def _categories(component):
++    if 'categories' not in component:
++        return None
++    return [str(c) for c in component['categories'].cats]
++
++
++def test_event_component_categories_follow_the_chain_without_root(create_category, create_event):
++    a = create_category(title='A')
++    b = create_category(title='B', parent=a)
++    c = create_category(title='C', parent=b)
++    assert _categories(generate_event_component(create_event(category=c))) == ['A', 'B', 'C']
++
++
++def test_event_component_has_no_categories_in_root(create_event):
++    assert _categories(generate_event_component(create_event(category=Category.get_root()))) is None
++
++
++@pytest.mark.parametrize('title', ('Physics, Nuclear', 'A;B', 'Quote "x"'))
++def test_event_component_categories_special_characters_roundtrip(create_category, create_event, title):
++    event = create_event(category=create_category(title=title))
++    ical = icalendar.Event.from_ical(generate_event_component(event).to_ical())
++    assert _categories(ical) == [title]

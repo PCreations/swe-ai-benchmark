@@ -1,0 +1,551 @@
+diff --git a/.gitignore b/.gitignore
+index 9bf0c26..b76e5fc 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -52,3 +52,4 @@ htmlcov/
+ # node/webpack
+ webpack-build-config.json
+ *.lock
++.claude/work/
+diff --git a/CHANGES.rst b/CHANGES.rst
+index 7ad8c02..908f1fd 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -38,6 +38,8 @@ Improvements
+   tags when cloning registrations (:issue:`6820`, :pr:`6964`)
+ - Allow restricting reminder recipients by registration form and tags (:pr:`6877`,
+   thanks :user:`tomako, unconventionaldotdev`)
++- Only show bookings relevant to the event when linking an existing booking, and allow
++  linking bookings made up to one day before or after the event
+ - Searching existing Indico users can be restricted to managers by setting
+   :data:`ALLOW_PUBLIC_USER_SEARCH` to ``False``. This also limits the verbosity of email
+   status checks while registering for events and disallows registering on behalf
+diff --git a/indico/modules/rb/acceptance/__init__.py b/indico/modules/rb/acceptance/__init__.py
+new file mode 100644
+index 0000000..d986f08
+--- /dev/null
++++ b/indico/modules/rb/acceptance/__init__.py
+@@ -0,0 +1,6 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
+diff --git a/indico/modules/rb/acceptance/booking_linking_test.py b/indico/modules/rb/acceptance/booking_linking_test.py
+new file mode 100644
+index 0000000..93d6193
+--- /dev/null
++++ b/indico/modules/rb/acceptance/booking_linking_test.py
+@@ -0,0 +1,30 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""Runner binding: replays the shared scenarios on the in-process channel."""
++
++import pytest
++
++from indico.modules.rb.acceptance.drivers.in_process import InProcessBookingLinkingDriver
++from indico.modules.rb.acceptance.dsl import BookingLinkingDsl, DslContext
++from indico.modules.rb.acceptance.scenarios import SCENARIOS
++
++
++@pytest.fixture
++def make_driver(test_client, dummy_user, create_event, create_reservation, no_csrf_check):
++    def _make():
++        with test_client.session_transaction() as sess:
++            sess.set_session_user(dummy_user)
++        return InProcessBookingLinkingDriver(test_client=test_client, create_event=create_event,
++                                             create_reservation=create_reservation)
++    return _make
++
++
++@pytest.mark.usefixtures('request_context')
++@pytest.mark.parametrize('scenario', SCENARIOS, ids=lambda s: s.__name__)
++def test_booking_linking(make_driver, scenario):
++    scenario(BookingLinkingDsl(make_driver(), DslContext()))
+diff --git a/indico/modules/rb/acceptance/drivers/__init__.py b/indico/modules/rb/acceptance/drivers/__init__.py
+new file mode 100644
+index 0000000..d986f08
+--- /dev/null
++++ b/indico/modules/rb/acceptance/drivers/__init__.py
+@@ -0,0 +1,6 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
+diff --git a/indico/modules/rb/acceptance/drivers/in_process.py b/indico/modules/rb/acceptance/drivers/in_process.py
+new file mode 100644
+index 0000000..dc73912
+--- /dev/null
++++ b/indico/modules/rb/acceptance/drivers/in_process.py
+@@ -0,0 +1,68 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""In-process channel: the real request handlers, through Flask's test client, on the test database."""
++
++from datetime import date, datetime, timedelta
++
++import pytz
++from flask import url_for
++
++
++class InProcessBookingLinkingDriver:
++    def __init__(self, *, test_client, create_event, create_reservation):
++        self._client = test_client
++        self._create_event = create_event
++        self._create_reservation = create_reservation
++        self._events = {}
++        self._bookings = {}
++        self._response = None
++        self._offered = None
++
++    @staticmethod
++    def _at(day, time_):
++        hour, minute = map(int, time_.split(':'))
++        return datetime.combine(date.today() + timedelta(days=day), datetime.min.time()).replace(hour=hour,
++                                                                                                  minute=minute)
++
++    def managed_event(self, *, name, day, start_time, end_time):
++        self._events[name] = self._create_event(title=name, creator_has_privileges=True,
++                                                start_dt=pytz.utc.localize(self._at(day, start_time)),
++                                                end_dt=pytz.utc.localize(self._at(day, end_time)))
++
++    def my_booking(self, *, name, day, start_time, end_time):
++        self._bookings[name] = self._create_reservation(booking_reason=name,
++                                                        start_dt=self._at(day, start_time),
++                                                        end_dt=self._at(day, end_time))
++
++    def link_booking_to_event(self, *, booking, event):
++        resv = self._bookings[booking]
++        url = url_for('rb.booking_occurrence_link', booking_id=resv.id, date=resv.start_dt.date().isoformat(),
++                      event_id=self._events[event].id)
++        self._response = self._client.post(url)
++
++    def expect_booking_linked_to_event(self, *, booking, event):
++        assert self._response.status_code == 200, (f'Linking {booking!r} to {event!r} failed: '
++                                                   f'{self._response.status_code}')
++        occurrence = self._bookings[booking].occurrences[0]
++        assert occurrence.link is not None, f'{booking!r} is not linked to anything'
++        assert occurrence.link.event == self._events[event], f'{booking!r} is not linked to {event!r}'
++
++    def expect_link_refused(self, *, booking, event):
++        assert self._response.status_code == 400, f'Linking {booking!r} to {event!r} was not refused'
++        assert self._bookings[booking].occurrences[0].link is None, f'{booking!r} got linked to {event!r}'
++
++    def look_for_bookings_to_link(self, *, event):
++        url = url_for('rb.active_bookings', link_type='event', link_id=self._events[event].id)
++        response = self._client.post(url, json={'room_ids': None, 'limit': 100})
++        assert response.status_code == 200, f'Listing bookings for {event!r} failed: {response.status_code}'
++        self._offered = [occ['reservation']['booking_reason']
++                         for day in sorted(response.json['bookings'])
++                         for occ in response.json['bookings'][day]]
++
++    def expect_offered_bookings(self, *, bookings):
++        assert sorted(self._offered) == sorted(bookings), f'Offered {self._offered!r}, expected {bookings!r}'
+diff --git a/indico/modules/rb/acceptance/dsl.py b/indico/modules/rb/acceptance/dsl.py
+new file mode 100644
+index 0000000..715935c
+--- /dev/null
++++ b/indico/modules/rb/acceptance/dsl.py
+@@ -0,0 +1,77 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""DSL for the event/booking linking scenarios, and the driver contract it relays to."""
++
++import re
++import uuid
++from typing import Protocol
++
++
++class DslContext:
++    """Per-scenario alias table: friendly names -> run-unique identities."""
++
++    def __init__(self):
++        self._run = uuid.uuid4().hex[:8]
++        self._aliases = {}
++
++    def alias(self, name):
++        return self._aliases.setdefault(name, f'{name} [{self._run}]')
++
++    def alias_all(self, names):
++        return [self.alias(n) for n in names]
++
++
++class BookingLinkingDriver(Protocol):
++    """Same level of abstraction as the DSL; every default filled, every identity aliased."""
++
++    def managed_event(self, *, name, day, start_time, end_time): ...
++    def my_booking(self, *, name, day, start_time, end_time): ...
++    def link_booking_to_event(self, *, booking, event): ...
++    def expect_booking_linked_to_event(self, *, booking, event): ...
++    def expect_link_refused(self, *, booking, event): ...
++    def look_for_bookings_to_link(self, *, event): ...
++    def expect_offered_bookings(self, *, bookings): ...
++
++
++_WHEN = re.compile(r'^day (\d+) at (\d\d:\d\d)$')
++
++
++def _when(text):
++    day, time_ = _WHEN.match(text).groups()
++    return int(day), time_
++
++
++class BookingLinkingDsl:
++    def __init__(self, driver, context=None):
++        self._driver = driver
++        self._ctx = context or DslContext()
++
++    def managed_event(self, *, name, starts, ends):
++        day, start_time = _when(starts)
++        _day, end_time = _when(ends)
++        self._driver.managed_event(name=self._ctx.alias(name), day=day, start_time=start_time, end_time=end_time)
++
++    def my_booking(self, *, name, starts, ends):
++        day, start_time = _when(starts)
++        _day, end_time = _when(ends)
++        self._driver.my_booking(name=self._ctx.alias(name), day=day, start_time=start_time, end_time=end_time)
++
++    def link_booking_to_event(self, *, booking, event):
++        self._driver.link_booking_to_event(booking=self._ctx.alias(booking), event=self._ctx.alias(event))
++
++    def expect_booking_linked_to_event(self, *, booking, event):
++        self._driver.expect_booking_linked_to_event(booking=self._ctx.alias(booking), event=self._ctx.alias(event))
++
++    def expect_link_refused(self, *, booking, event):
++        self._driver.expect_link_refused(booking=self._ctx.alias(booking), event=self._ctx.alias(event))
++
++    def look_for_bookings_to_link(self, *, event):
++        self._driver.look_for_bookings_to_link(event=self._ctx.alias(event))
++
++    def expect_offered_bookings(self, bookings):
++        self._driver.expect_offered_bookings(bookings=self._ctx.alias_all(bookings))
+diff --git a/indico/modules/rb/acceptance/scenarios.py b/indico/modules/rb/acceptance/scenarios.py
+new file mode 100644
+index 0000000..8854ad0
+--- /dev/null
++++ b/indico/modules/rb/acceptance/scenarios.py
+@@ -0,0 +1,61 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""Executable specification: linking existing bookings to an event.
++
++Runner-agnostic: each scenario is a function of a DSL. No transport, no fixtures.
++"""
++
++
++def link_a_booking_made_before_the_event_starts(dsl):
++    # given
++    dsl.managed_event(name='conference', starts='day 10 at 10:00', ends='day 10 at 18:00')
++    dsl.my_booking(name='equipment setup', starts='day 9 at 16:00', ends='day 9 at 18:00')
++    # when
++    dsl.link_booking_to_event(booking='equipment setup', event='conference')
++    # then
++    dsl.expect_booking_linked_to_event(booking='equipment setup', event='conference')
++
++
++def cannot_link_a_booking_made_long_after_the_event(dsl):
++    # given
++    dsl.managed_event(name='conference', starts='day 10 at 10:00', ends='day 10 at 18:00')
++    dsl.my_booking(name='unrelated meeting', starts='day 20 at 10:00', ends='day 20 at 12:00')
++    # when
++    dsl.link_booking_to_event(booking='unrelated meeting', event='conference')
++    # then
++    dsl.expect_link_refused(booking='unrelated meeting', event='conference')
++
++
++def only_bookings_relevant_to_the_event_are_offered_for_linking(dsl):
++    # given
++    dsl.managed_event(name='conference', starts='day 10 at 10:00', ends='day 10 at 18:00')
++    dsl.my_booking(name='equipment setup', starts='day 9 at 16:00', ends='day 9 at 18:00')
++    dsl.my_booking(name='main hall', starts='day 10 at 10:00', ends='day 10 at 18:00')
++    dsl.my_booking(name='unrelated meeting', starts='day 20 at 10:00', ends='day 20 at 12:00')
++    # when
++    dsl.look_for_bookings_to_link(event='conference')
++    # then
++    dsl.expect_offered_bookings(['equipment setup', 'main hall'])
++
++
++def no_booking_is_offered_when_none_is_near_the_event(dsl):
++    # given
++    dsl.managed_event(name='conference', starts='day 10 at 10:00', ends='day 10 at 18:00')
++    dsl.my_booking(name='unrelated meeting', starts='day 20 at 10:00', ends='day 20 at 12:00')
++    # when
++    dsl.look_for_bookings_to_link(event='conference')
++    # then
++    dsl.expect_offered_bookings([])
++
++
++SCENARIOS = (
++    link_a_booking_made_before_the_event_starts,
++    cannot_link_a_booking_made_long_after_the_event,
++    only_bookings_relevant_to_the_event_are_offered_for_linking,
++    no_booking_is_offered_when_none_is_near_the_event,
++)
+diff --git a/indico/modules/rb/client/js/common/linking/actions.js b/indico/modules/rb/client/js/common/linking/actions.js
+index a0a4007..12ec8e4 100644
+--- a/indico/modules/rb/client/js/common/linking/actions.js
++++ b/indico/modules/rb/client/js/common/linking/actions.js
+@@ -47,6 +47,8 @@ export function setObjectFromURL(queryString) {
+       ownRoomName: data.ownRoomName,
+       startDt: data.startDt,
+       endDt: data.endDt,
++      linkableStartDt: data.linkableStartDt,
++      linkableEndDt: data.linkableEndDt,
+     });
+   };
+ }
+diff --git a/indico/modules/rb/client/js/common/linking/reducers.js b/indico/modules/rb/client/js/common/linking/reducers.js
+index dd8a9ee..91f7011 100644
+--- a/indico/modules/rb/client/js/common/linking/reducers.js
++++ b/indico/modules/rb/client/js/common/linking/reducers.js
+@@ -32,6 +32,8 @@ export default (state = initialState, action) => {
+         ownRoomName: action.ownRoomName,
+         startDt: action.startDt,
+         endDt: action.endDt,
++        linkableStartDt: action.linkableStartDt,
++        linkableEndDt: action.linkableEndDt,
+       };
+     case linkingActions.CLEAR_OBJECT:
+     case bookRoomActions.CREATE_BOOKING_SUCCESS:
+diff --git a/indico/modules/rb/client/js/modules/calendar/CalendarListView.jsx b/indico/modules/rb/client/js/modules/calendar/CalendarListView.jsx
+index 0453a0c..650ac13 100644
+--- a/indico/modules/rb/client/js/modules/calendar/CalendarListView.jsx
++++ b/indico/modules/rb/client/js/modules/calendar/CalendarListView.jsx
+@@ -148,7 +148,7 @@ class CalendarListView extends React.Component {
+     }
+     const {linkingConfirm} = this.state;
+     const {reservation} = booking;
+-    const boundaries = [moment(linkData.startDt), moment(linkData.endDt)];
++    const boundaries = [moment(linkData.linkableStartDt), moment(linkData.linkableEndDt)];
+     const datesMatch =
+       moment(booking.startDt).isBetween(...boundaries, undefined, '[]') &&
+       moment(booking.endDt).isBetween(...boundaries, undefined, '[]');
+diff --git a/indico/modules/rb/client/js/modules/calendar/actions.js b/indico/modules/rb/client/js/modules/calendar/actions.js
+index 0d8169f..0ebfc4c 100644
+--- a/indico/modules/rb/client/js/modules/calendar/actions.js
++++ b/indico/modules/rb/client/js/modules/calendar/actions.js
+@@ -130,7 +130,13 @@ export function fetchActiveBookings(limit, fetchRooms = true) {
+       }
+     }
+ 
++    const {type: linkType, id: linkId} = state.linking;
+     const params = preProcessParameters({myBookings, text}, ajaxRules);
++    if (linkType !== null) {
++      // only show bookings which can be linked to the object we are linking to
++      params.link_type = _.snakeCase(linkType);
++      params.link_id = linkId;
++    }
+     const body = {room_ids: newRoomIds, limit};
+ 
+     if (Object.keys(data).length) {
+diff --git a/indico/modules/rb/controllers/backend/bookings.py b/indico/modules/rb/controllers/backend/bookings.py
+index c361b68..f6be550 100644
+--- a/indico/modules/rb/controllers/backend/bookings.py
++++ b/indico/modules/rb/controllers/backend/bookings.py
+@@ -37,7 +37,8 @@ from indico.modules.rb.schemas import (CreateBookingSchema, ReservationOccurrenc
+                                        reservation_linked_object_data_schema, reservation_occurrences_schema,
+                                        reservation_occurrences_schema_with_ownership, reservation_user_event_schema)
+ from indico.modules.rb.util import (WEEKDAYS, check_impossible_repetition, check_repeat_frequency,
+-                                    generate_spreadsheet_from_occurrences, get_linked_object, get_prebooking_collisions,
++                                    generate_spreadsheet_from_occurrences, get_linkable_period, get_linked_object,
++                                    get_prebooking_collisions,
+                                     group_by_occurrence_date, is_booking_start_within_grace_period,
+                                     serialize_availability, serialize_booking_details, serialize_occurrences)
+ from indico.util.date_time import now_utc, overlaps, server_to_utc, utc_to_server
+@@ -120,20 +121,30 @@ class RHActiveBookings(RHRoomBookingBase):
+         'last_reservation_id': fields.Int(load_default=None),
+         'my_bookings': fields.Bool(load_default=False),
+         'limit': fields.Int(load_default=40),
+-        'text': fields.String(load_default=None)
++        'text': fields.String(load_default=None),
++        'link_type': fields.Enum(LinkType, load_default=None),
++        'link_id': fields.Int(load_default=None),
+     }, location='query')
+     @use_kwargs({
+         'room_ids': fields.List(fields.Int(), load_default=None),
+     })
+-    def _process(self, room_ids, start_dt, last_reservation_id, my_bookings, limit, text):
++    def _process(self, room_ids, start_dt, last_reservation_id, my_bookings, limit, text, link_type, link_id):
+         start_dt = start_dt or datetime.combine(date.today(), time(0, 0))
+         booked_for_user = session.user if my_bookings else None
++        linkable_period = None
++        if link_type is not None and link_id is not None:
++            # only list bookings which could be linked to the given object
++            obj = get_linked_object(link_type, link_id)
++            if obj is None or not obj.can_access(session.user):
++                raise NotFound
++            linkable_period = tuple(utc_to_server(dt).replace(tzinfo=None) for dt in get_linkable_period(obj))
+         bookings, rows_left = get_active_bookings(limit=limit,
+                                                   start_dt=start_dt,
+                                                   last_reservation_id=last_reservation_id,
+                                                   room_ids=room_ids,
+                                                   booked_for_user=booked_for_user,
+-                                                  text=text)
++                                                  text=text,
++                                                  linkable_period=linkable_period)
+         return jsonify(bookings=serialize_occurrences(bookings, schema=reservation_occurrences_schema_with_ownership),
+                        rows_left=rows_left)
+ 
+@@ -450,7 +461,7 @@ class RHBookingOccurrenceLink(RHBookingBase):
+         self.admin_override_enabled = admin_override_enabled
+         if self.occurrence.link is not None:
+             raise BadRequest('This booking occurrence is already linked')
+-        if not overlaps((self.event.start_dt, self.event.end_dt),
++        if not overlaps(get_linkable_period(self.event),
+                         (server_to_utc(self.occurrence.start_dt), server_to_utc(self.occurrence.end_dt)),
+                         inclusive=True):
+             raise BadRequest('The event and booking occurrence times do not overlap')
+diff --git a/indico/modules/rb/operations/bookings.py b/indico/modules/rb/operations/bookings.py
+index 77c9203..0feb54e 100644
+--- a/indico/modules/rb/operations/bookings.py
++++ b/indico/modules/rb/operations/bookings.py
+@@ -193,6 +193,13 @@ def _bookings_query(filters, *, noload_room=False, load_room_acl=False):
+     if filters.get('end_dt'):
+         query = query.filter(ReservationOccurrence.end_dt <= filters['end_dt'])
+ 
++    linkable_period = filters.get('linkable_period')
++    if linkable_period:
++        # occurrences overlapping the given period (given in the server's timezone)
++        period_start, period_end = linkable_period
++        query = query.filter(ReservationOccurrence.start_dt <= period_end,
++                             ReservationOccurrence.end_dt >= period_start)
++
+     booked_for_user = filters.get('booked_for_user')
+     if booked_for_user:
+         query = query.filter(db.or_(Reservation.booked_for_user == booked_for_user,
+diff --git a/indico/modules/rb/operations/bookings_test.py b/indico/modules/rb/operations/bookings_test.py
+index a494286..6e95651 100644
+--- a/indico/modules/rb/operations/bookings_test.py
++++ b/indico/modules/rb/operations/bookings_test.py
+@@ -70,3 +70,21 @@ def past_booking_occurrences_are_cancelled(dummy_user, create_reservation):
+     number_of_cancelled_occurrences = [occ for occ in reservation.occurrences if occ.is_cancelled]
+     assert number_of_cancelled_occurrences == 2
+     assert len(new_reservation.occurrences) == 4
++
++
++@pytest.mark.parametrize(('start_dt', 'end_dt', 'listed'), (
++    (datetime(2030, 1, 10, 6), datetime(2030, 1, 10, 8), True),     # ends exactly when the period starts
++    (datetime(2030, 1, 9, 6), datetime(2030, 1, 9, 7, 59), False),  # ends just before the period
++    (datetime(2030, 1, 12, 8), datetime(2030, 1, 12, 9), True),     # starts exactly when the period ends
++    (datetime(2030, 1, 12, 8, 1), datetime(2030, 1, 12, 9), False),  # starts just after the period
++    (datetime(2030, 1, 9, 6), datetime(2030, 1, 13, 9), True),      # spans the whole period
++))
++def test_active_bookings_limited_to_linkable_period(create_reservation, start_dt, end_dt, listed):
++    from indico.modules.rb.operations.bookings import get_active_bookings
++
++    reservation = create_reservation(start_dt=start_dt, end_dt=end_dt, repeat_frequency=RepeatFrequency.DAY,
++                                     repeat_interval=1)
++    period = (datetime(2030, 1, 10, 8), datetime(2030, 1, 12, 8))
++    bookings, __ = get_active_bookings(100, datetime(2030, 1, 1), linkable_period=period)
++    found = {occ.reservation_id for occs in bookings.values() for occ in occs}
++    assert (reservation.id in found) == listed
+diff --git a/indico/modules/rb/schemas.py b/indico/modules/rb/schemas.py
+index 7beda93..015718c 100644
+--- a/indico/modules/rb/schemas.py
++++ b/indico/modules/rb/schemas.py
+@@ -35,7 +35,7 @@ from indico.modules.rb.models.room_bookable_hours import BookableHours
+ from indico.modules.rb.models.room_features import RoomFeature
+ from indico.modules.rb.models.room_nonbookable_periods import NonBookablePeriod
+ from indico.modules.rb.models.rooms import Room
+-from indico.modules.rb.util import WEEKDAYS, rb_is_admin
++from indico.modules.rb.util import WEEKDAYS, get_linkable_period, rb_is_admin
+ from indico.modules.users.schemas import UserSchema
+ from indico.util.i18n import _
+ from indico.util.marshmallow import (ModelList, NaiveDateTime, Principal, PrincipalList, PrincipalPermissionList,
+@@ -174,6 +174,8 @@ class ReservationLinkedObjectDataSchema(mm.Schema):
+     own_room_name = Function(lambda obj: (obj.own_room.name if obj.own_room else obj.own_room_name) or None)
+     start_dt = DateTime()
+     end_dt = DateTime()
++    linkable_start_dt = Function(lambda obj: get_linkable_period(obj)[0].isoformat())
++    linkable_end_dt = Function(lambda obj: get_linkable_period(obj)[1].isoformat())
+ 
+     def _get_title(self, obj):
+         if isinstance(obj, SessionBlock):
+diff --git a/indico/modules/rb/util.py b/indico/modules/rb/util.py
+index 961412a..4f026d2 100644
+--- a/indico/modules/rb/util.py
++++ b/indico/modules/rb/util.py
+@@ -180,6 +180,23 @@ def get_linked_object(type_, id_):
+                 .first())
+ 
+ 
++#: How long before the start and after the end of an event a booking may still be linked to it
++#: (e.g. for setting up equipment the day before or cleaning up the day after).
++EVENT_LINKING_MARGIN = timedelta(days=1)
++
++
++def get_linkable_period(obj):
++    """Get the period (UTC datetimes) in which bookings may be linked to an object.
++
++    For an event this is the event's own period extended by `EVENT_LINKING_MARGIN`
++    on both sides; contributions and session blocks only accept bookings overlapping
++    their own period.
++    """
++    if isinstance(obj, Event):
++        return obj.start_dt - EVENT_LINKING_MARGIN, obj.end_dt + EVENT_LINKING_MARGIN
++    return obj.start_dt, obj.end_dt
++
++
+ def is_booking_start_within_grace_period(start_dt, user, allow_admin=False):
+     from indico.modules.rb import rb_settings
+ 
+diff --git a/indico/modules/rb/util_test.py b/indico/modules/rb/util_test.py
+index c932c94..0291101 100644
+--- a/indico/modules/rb/util_test.py
++++ b/indico/modules/rb/util_test.py
+@@ -6,13 +6,15 @@
+ # LICENSE file for more details.
+ 
+ from datetime import date, datetime, time, timedelta
++from types import SimpleNamespace
+ 
+ import pytest
+ import pytz
+ 
+ from indico.modules.rb import rb_settings
+ from indico.modules.rb.models.reservations import ReservationState
+-from indico.modules.rb.util import (format_weekdays, get_booking_params_for_event, get_prebooking_collisions,
++from indico.modules.rb.util import (EVENT_LINKING_MARGIN, format_weekdays,
++                                    get_booking_params_for_event, get_linkable_period, get_prebooking_collisions,
+                                     rb_check_user_access, rb_is_admin)
+ from indico.testing.util import bool_matrix
+ 
+@@ -151,3 +153,15 @@ def test_get_prebooking_collisions(create_reservation, dummy_user, freeze_time):
+ ))
+ def test_format_weekdays(weekdays, expected):
+     assert format_weekdays(weekdays) == expected
++
++
++def test_linkable_period_of_event_has_margin(create_event):
++    start_dt = pytz.utc.localize(datetime(2019, 8, 16, 10, 0))
++    end_dt = pytz.utc.localize(datetime(2019, 8, 17, 18, 0))
++    event = create_event(start_dt=start_dt, end_dt=end_dt)
++    assert get_linkable_period(event) == (start_dt - EVENT_LINKING_MARGIN, end_dt + EVENT_LINKING_MARGIN)
++
++
++def test_linkable_period_of_other_objects_has_no_margin():
++    obj = SimpleNamespace(start_dt=datetime(2019, 8, 16, 10, 0), end_dt=datetime(2019, 8, 16, 11, 0))
++    assert get_linkable_period(obj) == (obj.start_dt, obj.end_dt)

@@ -1,0 +1,60 @@
+diff --git a/CHANGES.rst b/CHANGES.rst
+index 227ba5a..97e247d 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -67,6 +67,7 @@ Bugfixes
+ 
+ - Correctly restrict user access to their logs (:pr:`7404`)
+ - Correctly restrict access to draft contribution list (:pr:`7408`)
++- Fix date formats rendering "dde" instead of "de" in Portuguese and other locales with quoted literals
+ - Use new MS Outlook URL in the share widget (:pr:`7424`, thanks :user:`hirishh`)
+ - Fix editing contribution time from timetable bubbles when the CSP is enabled
+   (:pr:`7432`)
+diff --git a/indico/util/date_time.py b/indico/util/date_time.py
+index c204b64..f8b5c5b 100644
+--- a/indico/util/date_time.py
++++ b/indico/util/date_time.py
+@@ -170,8 +170,13 @@ def _adjust_skeleton(format, skeleton):
+ 
+     See: https://cldr-smoke.unicode.org/spec/main/ldml/tr35-dates.html#Matching_Skeletons
+     """
++    # split the format into quoted literals (e.g. the "de" in "d 'de' MMM") and actual pattern
++    # parts; only the latter may be adjusted
++    parts = re.split(r"('(?:[^']|'')*')", format)
++    unquoted = ''.join(part for i, part in enumerate(parts) if i % 2 == 0)
++
+     skeleton_counter = Counter(skeleton)
+-    format_counter = Counter(format)
++    format_counter = Counter(unquoted)
+ 
+     for char in skeleton_counter:
+         skeleton_count = skeleton_counter[char]
+@@ -182,9 +187,12 @@ def _adjust_skeleton(format, skeleton):
+             continue
+ 
+         if (format_count <= 2 and skeleton_count <= 2) or (format_count > 2 and skeleton_count > 2):
+-            format = re.sub(fr'{re.escape(char)}+', char * skeleton_count, format)
++            parts = [
++                part if i % 2 else re.sub(fr'{re.escape(char)}+', char * skeleton_count, part)
++                for i, part in enumerate(parts)
++            ]
+ 
+-    return format
++    return ''.join(parts)
+ 
+ 
+ def format_skeleton(dt, skeleton, locale=None, timezone=None):
+diff --git a/indico/util/date_time_test.py b/indico/util/date_time_test.py
+index 3effa06..2d78090 100644
+--- a/indico/util/date_time_test.py
++++ b/indico/util/date_time_test.py
+@@ -88,7 +88,8 @@ def test_iterdays(from_, to, skip_weekends, day_whitelist, day_blacklist, expect
+     ('MMM', 'M', 'M'),  # Cannot expand numeric fields to alphabetic ones
+     ('ss', 's', 's'),  # Hours, minutes and seconds should never be expanded
+     ('MMdd', 'Md', 'MMdd'),  # Expand numeric fields
+-    ('MMMMdddd', 'MMMddd', 'MMMMdddd')  # Expand alphabetic fields
++    ('MMMMdddd', 'MMMddd', 'MMMMdddd'),  # Expand alphabetic fields
++    ('MMMdd', "d 'de' MMM", "dd 'de' MMM"),  # Do not touch quoted literals
+ ))
+ def test__adjust_skeleton_skeleton(skeleton, format, expected):
+     assert _adjust_skeleton(format, skeleton) == expected

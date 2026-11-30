@@ -1,0 +1,250 @@
+diff --git a/CHANGES.rst b/CHANGES.rst
+index 7ad8c02..02b2ef6 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -15,6 +15,9 @@ Improvements
+ - Set reasonable maximum lengths on signup form fields (:pr:`6724`)
+ - Preserve the selected day when switching between room booking calendar view modes
+   (:pr:`6817`)
++- When linking an existing booking to an event, show only bookings on the days of the
++  event (starting from the first day) and allow linking bookings up to a week before
++  or after the event
+ - Notify room moderators about new pending bookings in their rooms (:pr:`6823`)
+ - Show moderated rooms as "mine" and enable "bookings in my rooms" etc. for room
+   moderators (:pr:`6823`)
+diff --git a/indico/modules/rb/client/js/modules/calendar/CalendarListView.jsx b/indico/modules/rb/client/js/modules/calendar/CalendarListView.jsx
+index 0453a0c..0906d6f 100644
+--- a/indico/modules/rb/client/js/modules/calendar/CalendarListView.jsx
++++ b/indico/modules/rb/client/js/modules/calendar/CalendarListView.jsx
+@@ -15,6 +15,7 @@ import LazyScroll from 'redux-lazy-scroll';
+ import {
+   Button,
+   Card,
++  Checkbox,
+   Confirm,
+   Divider,
+   Header,
+@@ -63,6 +64,7 @@ class CalendarListView extends React.Component {
+ 
+   state = {
+     linkingConfirm: null,
++    showOutsideEvent: false,
+   };
+ 
+   componentDidMount() {
+@@ -77,11 +79,13 @@ class CalendarListView extends React.Component {
+       datePicker: {selectedDate: prevDate, mode: prevMode},
+       roomFilters: prevRoomFilters,
+       calendarFilters: prevCalendarFilters,
++      linkData: prevLinkData,
+     } = prevProps;
+     const {
+       datePicker: {selectedDate, mode},
+       roomFilters,
+       calendarFilters,
++      linkData,
+     } = this.props;
+ 
+     const roomFiltersChanged = !_.isEqual(prevRoomFilters, roomFilters);
+@@ -89,6 +93,7 @@ class CalendarListView extends React.Component {
+     if (
+       prevDate !== selectedDate ||
+       mode !== prevMode ||
++      (prevLinkData && prevLinkData.id) !== (linkData && linkData.id) ||
+       roomFiltersChanged ||
+       calendarFiltersChanged
+     ) {
+@@ -108,14 +113,18 @@ class CalendarListView extends React.Component {
+       actions: {fetchActiveBookings, clearActiveBookings},
+     } = this.props;
+     clearActiveBookings();
+-    fetchActiveBookings(ACTIVE_BOOKINGS_LIMIT, roomFiltersChanged);
++    fetchActiveBookings(ACTIVE_BOOKINGS_LIMIT, roomFiltersChanged, this.state.showOutsideEvent);
+   }
+ 
+   fetchMoreBookings = () => {
+     const {
+       actions: {fetchActiveBookings},
+     } = this.props;
+-    fetchActiveBookings(ACTIVE_BOOKINGS_LIMIT, false);
++    fetchActiveBookings(ACTIVE_BOOKINGS_LIMIT, false, this.state.showOutsideEvent);
++  };
++
++  handleShowOutsideEventChange = (__, {checked}) => {
++    this.setState({showOutsideEvent: checked}, () => this.refetchActiveBookings(false));
+   };
+ 
+   renderDayBookings = (day, bookings) => {
+@@ -148,12 +157,9 @@ class CalendarListView extends React.Component {
+     }
+     const {linkingConfirm} = this.state;
+     const {reservation} = booking;
+-    const boundaries = [moment(linkData.startDt), moment(linkData.endDt)];
+-    const datesMatch =
+-      moment(booking.startDt).isBetween(...boundaries, undefined, '[]') &&
+-      moment(booking.endDt).isBetween(...boundaries, undefined, '[]');
++    // bookings are filtered by date when linking, so everything shown here is linkable
+     const canLink = isAdminOverrideEnabled || reservation.bookedBySelf || reservation.bookedForSelf;
+-    if (booking.linkId || !datesMatch || !canLink) {
++    if (booking.linkId || !canLink) {
+       return;
+     }
+     const linkBtn = (
+@@ -267,12 +273,21 @@ class CalendarListView extends React.Component {
+   };
+ 
+   render() {
+-    const {bookings, rowsLeft, isFetchingActiveBookings} = this.props;
++    const {bookings, rowsLeft, isFetchingActiveBookings, linkData} = this.props;
++    const {showOutsideEvent} = this.state;
+     const sortedEntries = _.sortBy(Object.entries(bookings), item => item[0]);
+     const hasData = Object.keys(sortedEntries).length !== 0;
+ 
+     return (
+       <div styleName="active-bookings">
++        {linkData && (
++          <Checkbox
++            styleName="show-outside-event"
++            label={Translate.string('Also show bookings before and after the event')}
++            checked={showOutsideEvent}
++            onChange={this.handleShowOutsideEventChange}
++          />
++        )}
+         {(isFetchingActiveBookings || hasData) && (
+           <LazyScroll
+             hasMore={rowsLeft > 0}
+diff --git a/indico/modules/rb/client/js/modules/calendar/CalendarListView.module.scss b/indico/modules/rb/client/js/modules/calendar/CalendarListView.module.scss
+index c3cca91..6a071e5 100644
+--- a/indico/modules/rb/client/js/modules/calendar/CalendarListView.module.scss
++++ b/indico/modules/rb/client/js/modules/calendar/CalendarListView.module.scss
+@@ -8,6 +8,10 @@
+ .active-bookings {
+   margin-top: 15px;
+ 
++  .show-outside-event {
++    margin-bottom: 1em;
++  }
++
+   :global(.redux-lazy-scroll) {
+     overflow: unset !important;
+   }
+diff --git a/indico/modules/rb/client/js/modules/calendar/actions.js b/indico/modules/rb/client/js/modules/calendar/actions.js
+index 0d8169f..b99f820 100644
+--- a/indico/modules/rb/client/js/modules/calendar/actions.js
++++ b/indico/modules/rb/client/js/modules/calendar/actions.js
+@@ -16,6 +16,7 @@ import {indicoAxios, handleAxiosError} from 'indico/utils/axios';
+ import {ajaxAction} from 'indico/utils/redux';
+ 
+ import {ajaxRules as roomSearchAjaxRules} from '../../common/roomSearch';
++import {selectors as linkingSelectors} from '../../common/linking';
+ import {selectors as userSelectors} from '../../common/user';
+ import {preProcessParameters} from '../../util';
+ 
+@@ -109,7 +110,11 @@ export function fetchCalendar(fetchRooms = true) {
+   };
+ }
+ 
+-export function fetchActiveBookings(limit, fetchRooms = true) {
++// keep in sync with LINKABLE_BOOKING_MARGIN_DAYS in indico/modules/rb/util.py
++const LINKABLE_BOOKING_MARGIN_DAYS = 7;
++const DT_FORMAT = 'YYYY-MM-DDTHH:mm:ss';
++
++export function fetchActiveBookings(limit, fetchRooms = true, showOutsideEvent = false) {
+   return async (dispatch, getState) => {
+     dispatch({type: FETCH_ACTIVE_BOOKINGS_REQUEST});
+ 
+@@ -132,6 +137,24 @@ export function fetchActiveBookings(limit, fetchRooms = true) {
+ 
+     const params = preProcessParameters({myBookings, text}, ajaxRules);
+     const body = {room_ids: newRoomIds, limit};
++    const linkData = linkingSelectors.getLinkObject(state);
++
++    if (linkData) {
++      // when linking to an event, only show bookings that can be linked to it: those on the
++      // days of the event (or a few days around it, if requested)
++      const margin = showOutsideEvent ? LINKABLE_BOOKING_MARGIN_DAYS : 0;
++      params.start_dt = moment(linkData.startDt)
++        .startOf('day')
++        .subtract(margin, 'days')
++        .format(DT_FORMAT);
++      params.end_dt = moment(linkData.endDt)
++        .endOf('day')
++        .add(margin, 'days')
++        .format(DT_FORMAT);
++    } else {
++      // start from the date selected in the date picker (which defaults to today)
++      params.start_dt = `${state.calendar.datePicker.selectedDate}T00:00:00`;
++    }
+ 
+     if (Object.keys(data).length) {
+       const lastDt = Object.keys(data).reverse()[0];
+diff --git a/indico/modules/rb/controllers/backend/bookings.py b/indico/modules/rb/controllers/backend/bookings.py
+index c361b68..8b875fa 100644
+--- a/indico/modules/rb/controllers/backend/bookings.py
++++ b/indico/modules/rb/controllers/backend/bookings.py
+@@ -6,7 +6,7 @@
+ # LICENSE file for more details.
+ 
+ import uuid
+-from datetime import date, datetime, time
++from datetime import date, datetime, time, timedelta
+ 
+ import dateutil
+ from flask import jsonify, request, session
+@@ -36,8 +36,9 @@ from indico.modules.rb.operations.suggestions import get_suggestions
+ from indico.modules.rb.schemas import (CreateBookingSchema, ReservationOccurrenceLinkSchema, reservation_details_schema,
+                                        reservation_linked_object_data_schema, reservation_occurrences_schema,
+                                        reservation_occurrences_schema_with_ownership, reservation_user_event_schema)
+-from indico.modules.rb.util import (WEEKDAYS, check_impossible_repetition, check_repeat_frequency,
+-                                    generate_spreadsheet_from_occurrences, get_linked_object, get_prebooking_collisions,
++from indico.modules.rb.util import (LINKABLE_BOOKING_MARGIN_DAYS, WEEKDAYS, check_impossible_repetition,
++                                    check_repeat_frequency, generate_spreadsheet_from_occurrences,
++                                    get_linked_object, get_prebooking_collisions,
+                                     group_by_occurrence_date, is_booking_start_within_grace_period,
+                                     serialize_availability, serialize_booking_details, serialize_occurrences)
+ from indico.util.date_time import now_utc, overlaps, server_to_utc, utc_to_server
+@@ -117,6 +118,7 @@ class RHCalendar(RHRoomBookingBase):
+ class RHActiveBookings(RHRoomBookingBase):
+     @use_kwargs({
+         'start_dt': fields.DateTime(load_default=None),
++        'end_dt': fields.DateTime(load_default=None),
+         'last_reservation_id': fields.Int(load_default=None),
+         'my_bookings': fields.Bool(load_default=False),
+         'limit': fields.Int(load_default=40),
+@@ -125,11 +127,12 @@ class RHActiveBookings(RHRoomBookingBase):
+     @use_kwargs({
+         'room_ids': fields.List(fields.Int(), load_default=None),
+     })
+-    def _process(self, room_ids, start_dt, last_reservation_id, my_bookings, limit, text):
++    def _process(self, room_ids, start_dt, end_dt, last_reservation_id, my_bookings, limit, text):
+         start_dt = start_dt or datetime.combine(date.today(), time(0, 0))
+         booked_for_user = session.user if my_bookings else None
+         bookings, rows_left = get_active_bookings(limit=limit,
+                                                   start_dt=start_dt,
++                                                  end_dt=end_dt,
+                                                   last_reservation_id=last_reservation_id,
+                                                   room_ids=room_ids,
+                                                   booked_for_user=booked_for_user,
+@@ -450,7 +453,8 @@ class RHBookingOccurrenceLink(RHBookingBase):
+         self.admin_override_enabled = admin_override_enabled
+         if self.occurrence.link is not None:
+             raise BadRequest('This booking occurrence is already linked')
+-        if not overlaps((self.event.start_dt, self.event.end_dt),
++        margin = timedelta(days=LINKABLE_BOOKING_MARGIN_DAYS)
++        if not overlaps((self.event.start_dt - margin, self.event.end_dt + margin),
+                         (server_to_utc(self.occurrence.start_dt), server_to_utc(self.occurrence.end_dt)),
+                         inclusive=True):
+             raise BadRequest('The event and booking occurrence times do not overlap')
+diff --git a/indico/modules/rb/util.py b/indico/modules/rb/util.py
+index 961412a..b59f855 100644
+--- a/indico/modules/rb/util.py
++++ b/indico/modules/rb/util.py
+@@ -37,6 +37,8 @@ from indico.web.util import ExpectedError
+ 
+ WEEKDAYS = ('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun')
+ ROOM_PHOTO_DIMENSIONS = (290, 170)
++# how many days before/after an event a booking can still be linked to it
++LINKABLE_BOOKING_MARGIN_DAYS = 7
+ TempReservationOccurrence = namedtuple('ReservationOccurrenceTmp', ('start_dt', 'end_dt', 'reservation'))
+ TempReservationConcurrentOccurrence = namedtuple('ReservationOccurrenceTmp', ('start_dt', 'end_dt', 'reservations'))
+ 

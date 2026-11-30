@@ -1,0 +1,160 @@
+diff --git a/indico/modules/rb/client/js/modules/calendar/CalendarListView.jsx b/indico/modules/rb/client/js/modules/calendar/CalendarListView.jsx
+index 0453a0c..0b027e4 100644
+--- a/indico/modules/rb/client/js/modules/calendar/CalendarListView.jsx
++++ b/indico/modules/rb/client/js/modules/calendar/CalendarListView.jsx
+@@ -77,11 +77,13 @@ class CalendarListView extends React.Component {
+       datePicker: {selectedDate: prevDate, mode: prevMode},
+       roomFilters: prevRoomFilters,
+       calendarFilters: prevCalendarFilters,
++      linkData: prevLinkData,
+     } = prevProps;
+     const {
+       datePicker: {selectedDate, mode},
+       roomFilters,
+       calendarFilters,
++      linkData,
+     } = this.props;
+ 
+     const roomFiltersChanged = !_.isEqual(prevRoomFilters, roomFilters);
+@@ -89,6 +91,7 @@ class CalendarListView extends React.Component {
+     if (
+       prevDate !== selectedDate ||
+       mode !== prevMode ||
++      !_.isEqual(prevLinkData, linkData) ||
+       roomFiltersChanged ||
+       calendarFiltersChanged
+     ) {
+@@ -148,7 +151,10 @@ class CalendarListView extends React.Component {
+     }
+     const {linkingConfirm} = this.state;
+     const {reservation} = booking;
+-    const boundaries = [moment(linkData.startDt), moment(linkData.endDt)];
++    const boundaries = [
++      moment(linkData.startDt).subtract(1, 'day'),
++      moment(linkData.endDt).add(1, 'day'),
++    ];
+     const datesMatch =
+       moment(booking.startDt).isBetween(...boundaries, undefined, '[]') &&
+       moment(booking.endDt).isBetween(...boundaries, undefined, '[]');
+diff --git a/indico/modules/rb/client/js/modules/calendar/actions.js b/indico/modules/rb/client/js/modules/calendar/actions.js
+index 0d8169f..928dab0 100644
+--- a/indico/modules/rb/client/js/modules/calendar/actions.js
++++ b/indico/modules/rb/client/js/modules/calendar/actions.js
+@@ -16,12 +16,16 @@ import {indicoAxios, handleAxiosError} from 'indico/utils/axios';
+ import {ajaxAction} from 'indico/utils/redux';
+ 
+ import {ajaxRules as roomSearchAjaxRules} from '../../common/roomSearch';
++import {selectors as linkingSelectors} from '../../common/linking';
+ import {selectors as userSelectors} from '../../common/user';
+ import {preProcessParameters} from '../../util';
+ 
+ import {getRoomFilters, getCalendarFilters} from './selectors';
+ import {ajax as ajaxRules} from './serializers';
+ 
++const LINK_BOOKING_BUFFER_DAYS = 1; // keep in sync with LINK_BOOKING_BUFFER in rb/util.py
++const getLinkObject = linkingSelectors.getLinkObject;
++
+ export const CHANGE_VIEW = 'calendar/CHANGE_VIEW';
+ export const SET_DATE = 'calendar/SET_DATE';
+ export const SET_MODE = 'calendar/SET_MODE';
+@@ -132,6 +136,22 @@ export function fetchActiveBookings(limit, fetchRooms = true) {
+ 
+     const params = preProcessParameters({myBookings, text}, ajaxRules);
+     const body = {room_ids: newRoomIds, limit};
++    const linkData = getLinkObject(state);
++
++    if (linkData && linkData.startDt && linkData.endDt) {
++      // when linking to an event, only show bookings close to the event (+/- 1 day)
++      const buffer = LINK_BOOKING_BUFFER_DAYS;
++      params.start_dt = moment
++        .parseZone(linkData.startDt)
++        .startOf('day')
++        .subtract(buffer, 'days')
++        .format('YYYY-MM-DDTHH:mm:ss');
++      params.end_dt = moment
++        .parseZone(linkData.endDt)
++        .endOf('day')
++        .add(buffer, 'days')
++        .format('YYYY-MM-DDTHH:mm:ss');
++    }
+ 
+     if (Object.keys(data).length) {
+       const lastDt = Object.keys(data).reverse()[0];
+diff --git a/indico/modules/rb/controllers/backend/bookings.py b/indico/modules/rb/controllers/backend/bookings.py
+index c361b68..496c4c7 100644
+--- a/indico/modules/rb/controllers/backend/bookings.py
++++ b/indico/modules/rb/controllers/backend/bookings.py
+@@ -36,9 +36,9 @@ from indico.modules.rb.operations.suggestions import get_suggestions
+ from indico.modules.rb.schemas import (CreateBookingSchema, ReservationOccurrenceLinkSchema, reservation_details_schema,
+                                        reservation_linked_object_data_schema, reservation_occurrences_schema,
+                                        reservation_occurrences_schema_with_ownership, reservation_user_event_schema)
+-from indico.modules.rb.util import (WEEKDAYS, check_impossible_repetition, check_repeat_frequency,
+-                                    generate_spreadsheet_from_occurrences, get_linked_object, get_prebooking_collisions,
+-                                    group_by_occurrence_date, is_booking_start_within_grace_period,
++from indico.modules.rb.util import (LINK_BOOKING_BUFFER, WEEKDAYS, check_impossible_repetition,
++                                    check_repeat_frequency, generate_spreadsheet_from_occurrences, get_linked_object,
++                                    get_prebooking_collisions, group_by_occurrence_date, is_booking_start_within_grace_period,
+                                     serialize_availability, serialize_booking_details, serialize_occurrences)
+ from indico.util.date_time import now_utc, overlaps, server_to_utc, utc_to_server
+ from indico.util.i18n import _
+@@ -117,6 +117,7 @@ class RHCalendar(RHRoomBookingBase):
+ class RHActiveBookings(RHRoomBookingBase):
+     @use_kwargs({
+         'start_dt': fields.DateTime(load_default=None),
++        'end_dt': fields.DateTime(load_default=None),
+         'last_reservation_id': fields.Int(load_default=None),
+         'my_bookings': fields.Bool(load_default=False),
+         'limit': fields.Int(load_default=40),
+@@ -125,11 +126,12 @@ class RHActiveBookings(RHRoomBookingBase):
+     @use_kwargs({
+         'room_ids': fields.List(fields.Int(), load_default=None),
+     })
+-    def _process(self, room_ids, start_dt, last_reservation_id, my_bookings, limit, text):
++    def _process(self, room_ids, start_dt, end_dt, last_reservation_id, my_bookings, limit, text):
+         start_dt = start_dt or datetime.combine(date.today(), time(0, 0))
+         booked_for_user = session.user if my_bookings else None
+         bookings, rows_left = get_active_bookings(limit=limit,
+                                                   start_dt=start_dt,
++                                                  end_dt=end_dt,
+                                                   last_reservation_id=last_reservation_id,
+                                                   room_ids=room_ids,
+                                                   booked_for_user=booked_for_user,
+@@ -450,10 +452,11 @@ class RHBookingOccurrenceLink(RHBookingBase):
+         self.admin_override_enabled = admin_override_enabled
+         if self.occurrence.link is not None:
+             raise BadRequest('This booking occurrence is already linked')
+-        if not overlaps((self.event.start_dt, self.event.end_dt),
++        buffer = LINK_BOOKING_BUFFER
++        if not overlaps((self.event.start_dt - buffer, self.event.end_dt + buffer),
+                         (server_to_utc(self.occurrence.start_dt), server_to_utc(self.occurrence.end_dt)),
+                         inclusive=True):
+-            raise BadRequest('The event and booking occurrence times do not overlap')
++            raise BadRequest('The booking occurrence is too far from the event')
+ 
+     def _check_access(self):
+         RHBookingBase._check_access(self)
+diff --git a/indico/modules/rb/operations/bookings.py b/indico/modules/rb/operations/bookings.py
+index 77c9203..5dafce9 100644
+--- a/indico/modules/rb/operations/bookings.py
++++ b/indico/modules/rb/operations/bookings.py
+@@ -350,6 +350,7 @@ def create_booking_for_event(room_id, event):
+ 
+ 
+ def get_active_bookings(limit, start_dt, last_reservation_id=None, **filters):
++    # `start_dt` is exclusive and used for pagination; `end_dt` (in filters) is an upper bound
+     criteria = [ReservationOccurrence.start_dt > start_dt]
+     if last_reservation_id is not None:
+         criteria.append(db.and_(db.cast(ReservationOccurrence.start_dt, db.Date) >= start_dt,
+diff --git a/indico/modules/rb/util.py b/indico/modules/rb/util.py
+index 961412a..677a728 100644
+--- a/indico/modules/rb/util.py
++++ b/indico/modules/rb/util.py
+@@ -37,6 +37,8 @@ from indico.web.util import ExpectedError
+ 
+ WEEKDAYS = ('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun')
+ ROOM_PHOTO_DIMENSIONS = (290, 170)
++# how far outside of an event's time bookings may be linked to it
++LINK_BOOKING_BUFFER = timedelta(days=1)
+ TempReservationOccurrence = namedtuple('ReservationOccurrenceTmp', ('start_dt', 'end_dt', 'reservation'))
+ TempReservationConcurrentOccurrence = namedtuple('ReservationOccurrenceTmp', ('start_dt', 'end_dt', 'reservations'))
+ 

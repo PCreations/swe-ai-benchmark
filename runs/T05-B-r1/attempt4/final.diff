@@ -1,0 +1,286 @@
+diff --git a/.gitignore b/.gitignore
+index 9bf0c26..b76e5fc 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -52,3 +52,4 @@ htmlcov/
+ # node/webpack
+ webpack-build-config.json
+ *.lock
++.claude/work/
+diff --git a/CHANGES.rst b/CHANGES.rst
+index 227ba5a..58bb250 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -65,6 +65,7 @@ Improvements
+ Bugfixes
+ ^^^^^^^^
+ 
++- Fix dates in the Portuguese locale being shown as e.g. "30 dde jun." instead of "30 de jun."
+ - Correctly restrict user access to their logs (:pr:`7404`)
+ - Correctly restrict access to draft contribution list (:pr:`7408`)
+ - Use new MS Outlook URL in the share widget (:pr:`7424`, thanks :user:`hirishh`)
+diff --git a/indico/modules/categories/acceptance/__init__.py b/indico/modules/categories/acceptance/__init__.py
+new file mode 100644
+index 0000000..ef5b99e
+--- /dev/null
++++ b/indico/modules/categories/acceptance/__init__.py
+@@ -0,0 +1,6 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2026 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
+diff --git a/indico/modules/categories/acceptance/category_event_list_test.py b/indico/modules/categories/acceptance/category_event_list_test.py
+new file mode 100644
+index 0000000..0db76bc
+--- /dev/null
++++ b/indico/modules/categories/acceptance/category_event_list_test.py
+@@ -0,0 +1,28 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2026 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""Runner binding (pytest): replays the shared scenarios on the in-process channel, one fresh context each."""
++
++import pytest
++
++from indico.modules.categories.acceptance.drivers import InProcessCategoryEventListDriver
++from indico.modules.categories.acceptance.dsl import CategoryEventListDsl, DslContext
++from indico.modules.categories.acceptance.specs import SCENARIOS
++
++
++@pytest.fixture
++def make_dsl(dummy_category, create_event, mocker):
++    def _make():
++        driver = InProcessCategoryEventListDriver(category=dummy_category, create_event=create_event, mocker=mocker)
++        return CategoryEventListDsl(driver, DslContext())
++
++    return _make
++
++
++@pytest.mark.parametrize('scenario', SCENARIOS, ids=lambda s: s.__name__)
++def test_category_event_list_scenarios(scenario, make_dsl):
++    scenario(make_dsl())
+diff --git a/indico/modules/categories/acceptance/drivers.py b/indico/modules/categories/acceptance/drivers.py
+new file mode 100644
+index 0000000..a594a55
+--- /dev/null
++++ b/indico/modules/categories/acceptance/drivers.py
+@@ -0,0 +1,41 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2026 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""In-process protocol driver: the category list's date formatting, called directly, on the test database."""
++
++from datetime import datetime
++
++from indico.modules.categories.controllers.util import make_format_event_date_func
++from indico.util.date_time import as_utc
++from indico.util.i18n import IndicoLocale
++
++
++class InProcessCategoryEventListDriver:
++    def __init__(self, *, category, create_event, mocker):
++        self._category = category
++        self._create_event = create_event
++        self._mocker = mocker
++        self._events = {}
++        self._shown = {}
++
++    def given_language(self, *, language):
++        self._mocker.patch('indico.util.date_time.get_current_locale', return_value=IndicoLocale.parse(language))
++
++    def given_event(self, *, name, starts, ends):
++        def at_noon(day):
++            return as_utc(datetime.strptime(day, '%Y-%m-%d').replace(hour=12))
++
++        self._events[name] = self._create_event(title=name, category=self._category, start_dt=at_noon(starts),
++                                                end_dt=at_noon(ends))
++
++    def when_category_event_list_is_displayed(self):
++        format_event_date = make_format_event_date_func(self._category)
++        self._shown = {name: format_event_date(event) for name, event in self._events.items()}
++
++    def expect_event_date_shown(self, *, event, date):
++        assert event in self._shown, f'event {event!r} is not in the displayed list'
++        assert self._shown[event] == date, f'expected {event!r} to be shown as {date!r}, got {self._shown[event]!r}'
+diff --git a/indico/modules/categories/acceptance/dsl.py b/indico/modules/categories/acceptance/dsl.py
+new file mode 100644
+index 0000000..d55c810
+--- /dev/null
++++ b/indico/modules/categories/acceptance/dsl.py
+@@ -0,0 +1,51 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2026 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""DSL for the category event list: defaults and aliasing live here, never in a driver."""
++
++import uuid
++from typing import Protocol
++
++
++class CategoryEventListDriver(Protocol):
++    """Driver contract, same abstraction level as the DSL (defaulted fields required, identities aliased)."""
++
++    def given_language(self, *, language: str) -> None: ...
++    def given_event(self, *, name: str, starts: str, ends: str) -> None: ...
++    def when_category_event_list_is_displayed(self) -> None: ...
++    def expect_event_date_shown(self, *, event: str, date: str) -> None: ...
++
++
++DEFAULT_LANGUAGE = 'en_GB'
++
++
++class DslContext:
++    """Scenario-scoped alias registry (temporal isolation): one fresh instance per scenario."""
++
++    def __init__(self):
++        self._token = uuid.uuid4().hex[:8]
++
++    def alias(self, name):
++        return f'{name}-{self._token}'
++
++
++class CategoryEventListDsl:
++    def __init__(self, driver: CategoryEventListDriver, context: DslContext):
++        self._driver = driver
++        self._context = context
++
++    def given_language(self, *, language=DEFAULT_LANGUAGE):
++        self._driver.given_language(language=language)
++
++    def given_event(self, *, name, starts, ends=None):
++        self._driver.given_event(name=self._context.alias(name), starts=starts, ends=ends or starts)
++
++    def when_category_event_list_is_displayed(self):
++        self._driver.when_category_event_list_is_displayed()
++
++    def expect_event_date_shown(self, *, event, date):
++        self._driver.expect_event_date_shown(event=self._context.alias(event), date=date)
+diff --git a/indico/modules/categories/acceptance/specs.py b/indico/modules/categories/acceptance/specs.py
+new file mode 100644
+index 0000000..0afdd47
+--- /dev/null
++++ b/indico/modules/categories/acceptance/specs.py
+@@ -0,0 +1,40 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2026 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""Executable specification: how event dates are shown in a category's event list.
++
++Runner-agnostic: scenarios only call DSL verbs. Which channel runs them is the binding's concern.
++"""
++
++
++def single_day_event_date_in_portuguese(dsl):
++    dsl.given_language(language='pt_BR')
++    dsl.given_event(name='Congresso', starts='2025-06-30', ends='2025-06-30')
++    dsl.when_category_event_list_is_displayed()
++    dsl.expect_event_date_shown(event='Congresso', date='30 de jun.')
++
++
++def multi_day_event_dates_in_portuguese(dsl):
++    dsl.given_language(language='pt_BR')
++    dsl.given_event(name='Congresso', starts='2025-06-30', ends='2025-07-02')
++    dsl.when_category_event_list_is_displayed()
++    dsl.expect_event_date_shown(event='Congresso', date='30 de jun. - 02 de jul.')
++
++
++def event_spanning_two_years_shows_full_dates(dsl):
++    """Sad path: no short day/month form is possible when the event crosses a year boundary."""
++    dsl.given_language(language='en_GB')
++    dsl.given_event(name='Congress', starts='2025-12-30', ends='2026-01-02')
++    dsl.when_category_event_list_is_displayed()
++    dsl.expect_event_date_shown(event='Congress', date='30 Dec 2025 - 2 Jan 2026')
++
++
++SCENARIOS = (
++    single_day_event_date_in_portuguese,
++    multi_day_event_dates_in_portuguese,
++    event_spanning_two_years_shows_full_dates,
++)
+diff --git a/indico/util/date_time.py b/indico/util/date_time.py
+index c204b64..de6fef2 100644
+--- a/indico/util/date_time.py
++++ b/indico/util/date_time.py
+@@ -166,12 +166,17 @@ def _adjust_skeleton(format, skeleton):
+ 
+     For example, 'MM' cannot be expanded to 'MMMM'.
+ 
+-    Fields for hours, minutes and seconds should not be expanded at all.
++    Fields for hours, minutes and seconds should not be expanded at all, and quoted literal
++    text in the format is left untouched.
+ 
+     See: https://cldr-smoke.unicode.org/spec/main/ldml/tr35-dates.html#Matching_Skeletons
+     """
++    # Quoted literal text (e.g. the ``'de'`` in Portuguese ``d 'de' MMM``) is not a pattern field
++    # and must be neither counted nor expanded.
++    parts = re.split(r"('(?:[^']|'')*')", format)
++    unquoted = ''.join(part for part in parts[::2])
+     skeleton_counter = Counter(skeleton)
+-    format_counter = Counter(format)
++    format_counter = Counter(unquoted)
+ 
+     for char in skeleton_counter:
+         skeleton_count = skeleton_counter[char]
+@@ -182,9 +187,9 @@ def _adjust_skeleton(format, skeleton):
+             continue
+ 
+         if (format_count <= 2 and skeleton_count <= 2) or (format_count > 2 and skeleton_count > 2):
+-            format = re.sub(fr'{re.escape(char)}+', char * skeleton_count, format)
++            parts[::2] = [re.sub(fr'{re.escape(char)}+', char * skeleton_count, part) for part in parts[::2]]
+ 
+-    return format
++    return ''.join(parts)
+ 
+ 
+ def format_skeleton(dt, skeleton, locale=None, timezone=None):
+diff --git a/indico/util/date_time_test.py b/indico/util/date_time_test.py
+index 3effa06..958ddc8 100644
+--- a/indico/util/date_time_test.py
++++ b/indico/util/date_time_test.py
+@@ -88,7 +88,10 @@ def test_iterdays(from_, to, skip_weekends, day_whitelist, day_blacklist, expect
+     ('MMM', 'M', 'M'),  # Cannot expand numeric fields to alphabetic ones
+     ('ss', 's', 's'),  # Hours, minutes and seconds should never be expanded
+     ('MMdd', 'Md', 'MMdd'),  # Expand numeric fields
+-    ('MMMMdddd', 'MMMddd', 'MMMMdddd')  # Expand alphabetic fields
++    ('MMMMdddd', 'MMMddd', 'MMMMdddd'),  # Expand alphabetic fields
++    ('ddMMM', "d 'de' MMM", "dd 'de' MMM"),  # Quoted literals are left alone
++    ('MMMMdd', "d 'de' MMMM", "dd 'de' MMMM"),
++    ('ddMMM', "d 'o''clock d' MMM", "dd 'o''clock d' MMM"),
+ ))
+ def test__adjust_skeleton_skeleton(skeleton, format, expected):
+     assert _adjust_skeleton(format, skeleton) == expected
+@@ -103,6 +106,16 @@ def test_format_skeleton(skeleton, expected):
+     assert format_skeleton(dt, skeleton, 'en_GB', 'Europe/Zurich') == expected
+ 
+ 
++@pytest.mark.parametrize(('locale', 'skeleton', 'expected'), (
++    ('pt_BR', 'ddMMM', '08 de fev.'),  # the literal 'de' must not become 'dde'
++    ('pt_BR', 'MMMMd', '8 de fevereiro'),
++    ('pt_BR', 'EEEEdMMMM', 'seg., 8 de fevereiro'),
++))
++def test_format_skeleton_literal_text(locale, skeleton, expected):
++    dt = as_utc(datetime(2021, 2, 8)).astimezone(timezone('Europe/Zurich'))
++    assert format_skeleton(dt, skeleton, locale, 'Europe/Zurich') == expected
++
++
+ @pytest.mark.parametrize(('py_weekdays', 'expected_js_weekdays'), (
+     ([0], [1]),
+     ([6], [0]),

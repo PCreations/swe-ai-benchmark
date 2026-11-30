@@ -30,6 +30,9 @@
   .nn td { text-align: right; padding: 6px 10px; border-bottom: 1px solid var(--color-border-line); white-space: nowrap; }
   .nn th:first-child, .nn td:first-child { text-align: left; }
   .nn .empty { color: var(--color-fg-muted); font-size: var(--cds-font-size-caption); }
+  .nn-controls { display: flex; flex-wrap: wrap; gap: var(--cds-gap-md); align-items: end; }
+  .nn-controls label { display: grid; gap: 4px; color: var(--color-fg-muted); font-size: var(--cds-font-size-caption); }
+  .nn-input { font: inherit; font-size: var(--cds-font-size-body); font-variant-numeric: tabular-nums; width: 9em; padding: 4px 8px; border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); background-color: var(--color-bg); color: var(--color-fg); }
 </style>
 
 <div class="nn">
@@ -69,6 +72,27 @@
     <div class="nn-card" id="c-cumul"><h2>Coût cumulé de développement</h2><p class="note">Dollars cumulés par trajectoire, moyenne des répétitions.</p><div class="nn-chart dash-skeleton" data-draw="ch-cum" data-source="series"></div></div>
     <div class="nn-card" id="c-defauts"><h2>Stock de défauts</h2><p class="note">Règles en échec à la mesure cachée, API et interface, moyenne des répétitions mesurées.</p><div class="nn-chart dash-skeleton" data-draw="ch-def" data-source="series"></div></div>
     <div class="nn-card" id="c-tests"><h2>Lignes de test dans le dépôt</h2><p class="note">Contrôle de manipulation : le bras ATDD doit s'en détacher.</p><div class="nn-chart dash-skeleton" data-draw="ch-tests" data-source="series"></div></div>
+  </section>
+
+  <section class="nn-card" id="prix">
+    <h2>Ce que coûtent les défauts</h2>
+    <p class="note">Le coût de développement ne compte que les tokens de l'agent. Cette section ajoute un prix à chaque défaut, au choix du lecteur. Un incident est un défaut qu'un utilisateur a signalé : sa correction par l'agent est déjà dans le coût de développement, son prix ici ne couvre que ce qu'il coûte au métier (support, gêne, réputation). Un défaut latent est une règle en échec à la mesure cachée à la clôture d'une étape, compté à chaque étape où il reste présent.</p>
+    <div class="nn-controls">
+      <label>Prix d'un incident ($)<input type="number" class="nn-input" min="0" step="1" data-price="price_incident" aria-label="Prix d'un incident, en dollars"></label>
+      <label>Prix d'un défaut latent par étape ($)<input type="number" class="nn-input" min="0" step="0.5" data-price="price_defect" aria-label="Prix d'un défaut latent par étape, en dollars"></label>
+      <label>Étapes prises en compte<select class="dash-select" data-price="price_phase" aria-label="Étapes prises en compte"><option value="all">toutes</option><option value="late">22 à 29 (fin de vie)</option></select></label>
+    </div>
+    <p>Avec ces prix, le bras le moins cher au total est <b data-draw="p-best">—</b>. L'ATDD rattrape le témoin dès qu'un incident coûte plus de <b data-draw="p-be-b" data-source="pricing" data-field="breakeven_inc" data-where="arm=B">—</b>, au prix choisi pour un défaut latent.</p>
+    <div class="nn-scroll">
+      <table data-source="pricing" data-row-key="arm">
+        <thead><tr>
+          <th data-field="name">Bras</th><th data-field="dev_per_step">Développement par étape</th><th data-field="inc_per_step">Incidents par étape</th><th data-field="def_per_step">Défauts latents par étape</th><th data-field="defects_cost">Prix des défauts par étape</th><th data-field="total_per_step">Coût total par étape</th><th data-field="breakeven_inc">Seuil d'un incident face au témoin</th>
+        </tr></thead>
+        <tbody data-draw="pricing-body"></tbody>
+      </table>
+    </div>
+    <div class="nn-chart dash-skeleton" id="c-prix" data-draw="ch-price" data-source="pricing"></div>
+    <p class="note">Coût total par étape selon le prix d'un incident, au prix choisi pour un défaut latent ; le trait vertical marque le prix choisi. Le calcul se fait par étape et non par ticket : chaque bras reçoit les mêmes demandes, mais les découpe en un nombre de tickets différent. Le seuil est le prix d'un incident au-delà duquel le bras coûte moins cher au total que le témoin ; « jamais » quand il ne reçoit pas moins d'incidents que lui.</p>
   </section>
 
   <section class="nn-card" id="tokens">
@@ -199,6 +223,47 @@
   dash.calc('probes', { inputs: ['steps'], title: 'Sondes de dette', description: 'Prix du retour au vert et de la demande suivante sur une copie du dépôt, par un agent neutre.',
     fn: (steps) => steps.filter((r) => r.debt_usd != null || r.next_usd != null).map((r) => ({ id: r.arm + r.rep + '-' + r.step, traj: r.arm + ' · rép. ' + r.rep, arm: r.arm, step: r.step, debt_usd: r.debt_usd, debt_fix_turns: r.debt_fix_turns, next_usd: r.next_usd })) });
 
+  // Price of defects. The prices are the reader's choice (page filters that no query uses), read by the calc below.
+  const PRICE_DEFAULTS = { price_incident: 20, price_defect: 0, price_phase: 'all' };
+  const priceParams = () => {
+    const p = dash.params() || {};
+    const num = (v, d) => (v === '' || v == null || isNaN(+v) ? d : Math.max(0, +v));
+    return { inc: num(p.price_incident, PRICE_DEFAULTS.price_incident), def: num(p.price_defect, PRICE_DEFAULTS.price_defect), phase: p.price_phase === 'late' ? 'late' : 'all' };
+  };
+  dash.calc('pricing', { inputs: ['steps'], title: 'Prix des défauts', description: 'Par bras et par étape : coût de développement, incidents reçus, défauts latents (règles en échec à la mesure cachée), leur prix aux valeurs choisies sur la page, coût total, et prix d\'un incident au-delà duquel le bras coûte moins cher que le témoin.',
+    fn: (steps) => {
+      const { inc, def, phase } = priceParams();
+      const rows = steps.filter((r) => phase === 'all' || r.step >= 22);
+      const base = ['T', 'B', 'V'].map((arm) => {
+        const v = rows.filter((r) => r.arm === arm);
+        const m = v.filter((r) => r.http_failed != null && r.ui_failed != null);
+        return { arm, name: armName(arm), steps: v.length, dev_per_step: v.length ? d3.mean(v, (r) => r.cost_dev) : null,
+          inc_per_step: v.length ? d3.mean(v, (r) => r.incidents_received || 0) : null, def_per_step: m.length ? d3.mean(m, (r) => r.http_failed + r.ui_failed) : null };
+      });
+      const t = base.find((r) => r.arm === 'T');
+      return base.map((r) => {
+        const defects_cost = r.inc_per_step == null ? null : inc * r.inc_per_step + def * (r.def_per_step || 0);
+        const gap = t && r.arm !== 'T' && t.inc_per_step != null && r.inc_per_step != null ? t.inc_per_step - r.inc_per_step : null;
+        const be = gap != null && gap > 0 ? (r.dev_per_step - t.dev_per_step + def * ((r.def_per_step || 0) - (t.def_per_step || 0))) / gap : null;
+        return { ...r, price_incident: inc, price_defect: def, phase, defects_cost, total_per_step: r.dev_per_step == null ? null : r.dev_per_step + defects_cost, breakeven_inc: be == null ? null : Math.max(0, be) };
+      });
+    } });
+
+  dash.onData(() => {
+    const p = dash.params() || {};
+    document.querySelectorAll('[data-price]').forEach((el) => {
+      const k = el.dataset.price;
+      if (document.activeElement !== el) el.value = String(p[k] ?? PRICE_DEFAULTS[k]);
+      if (!el._nnBound) {
+        el._nnBound = true;
+        el.addEventListener('change', () => {
+          const v = k === 'price_phase' ? el.value : (el.value === '' || isNaN(+el.value) ? PRICE_DEFAULTS[k] : Math.max(0, +el.value));
+          dash.setParams({ [k]: v });
+        });
+      }
+    });
+  });
+
   const one = (id) => { const g = dash.data(id); return g.status === 'ok' && g.data && g.data.length ? g.data[0] : null; };
   const text = (name, id, f) => dash.draw(name, (el) => { const r = one(id); el.textContent = r ? f(r) : '—'; });
   text('t-steps', 'totals', (r) => int(r.steps));
@@ -290,4 +355,62 @@
   lineChart('ch-tok-write', 'tok_write', tokFmt);
   lineChart('ch-tok-out', 'tok_out', tokFmt);
   lineChart('ch-tests', 'test_lines', (v) => d3.format(',.0f')(v));
+
+  const pricing = () => { const g = dash.data('pricing'); return { g, rows: g.status === 'ok' && Array.isArray(g.data) ? g.data : [] }; };
+  dash.draw('p-best', (el) => {
+    const rows = pricing().rows.filter((r) => r.total_per_step != null);
+    if (!rows.length) { el.textContent = '—'; return; }
+    const b = rows[d3.minIndex(rows, (r) => r.total_per_step)];
+    el.textContent = b.name + ' (' + usd(b.total_per_step) + ' par étape)';
+  });
+  dash.draw('p-be-b', (el) => {
+    const r = pricing().rows.find((x) => x.arm === 'B');
+    el.textContent = !r ? '—' : r.breakeven_inc == null ? 'aucun prix (il ne reçoit pas moins d\'incidents)' : usd(r.breakeven_inc);
+  });
+  dash.draw('pricing-body', (el) => {
+    const f1 = (v) => (v == null || isNaN(v) ? '—' : d3.format('.1f')(v).replace('.', ','));
+    el.replaceChildren(...pricing().rows.map((r) => {
+      const tr = document.createElement('tr'); tr.dataset.key = r.arm;
+      tr.append(...[r.name, usd(r.dev_per_step), f1(r.inc_per_step), f1(r.def_per_step), usd(r.defects_cost), usd(r.total_per_step),
+        r.arm === 'T' ? 'référence' : r.breakeven_inc == null ? 'jamais' : usd(r.breakeven_inc)].map(cell));
+      return tr;
+    }));
+  });
+  dash.draw('ch-price', (el) => {
+    const { g, rows: all } = pricing();
+    if (g.status === 'loading') return;
+    el.classList.remove('dash-skeleton');
+    const rows = all.filter((r) => r.dev_per_step != null && r.inc_per_step != null);
+    if (!rows.length) { const p = document.createElement('p'); p.className = 'empty'; p.textContent = g.status === 'error' ? 'Les données n\'ont pas pu être chargées.' : 'Pas encore de données.'; el.replaceChildren(p); return; }
+    const chosen = rows[0].price_incident, L = rows[0].price_defect;
+    const bes = rows.map((r) => r.breakeven_inc).filter((v) => v != null);
+    const total = (r, p) => r.dev_per_step + p * r.inc_per_step + L * (r.def_per_step || 0);
+    const W = el.clientWidth || 320, H = 240, m = { t: 10, r: 14, b: 34, l: 48 };
+    const x = d3.scaleLinear().domain([0, Math.max(10, chosen * 1.25, ...bes.map((v) => v * 3))]).nice().range([m.l, W - m.r]);
+    const xmax = x.domain()[1];
+    const y = d3.scaleLinear().domain([0, (d3.max(rows, (r) => total(r, xmax)) || 1) * 1.05]).nice().range([H - m.b, m.t]);
+    const svg = d3.create('svg').attr('viewBox', `0 0 ${W} ${H}`).attr('role', 'img').attr('aria-label', 'Coût total par étape de chaque bras selon le prix d\'un incident');
+    svg.append('g').attr('transform', `translate(0,${H - m.b})`).call(d3.axisBottom(x).ticks(Math.min(8, Math.floor(W / 70))).tickFormat((v) => '$' + d3.format('~f')(v)).tickSizeOuter(0));
+    svg.append('g').attr('transform', `translate(${m.l},0)`).call(d3.axisLeft(y).ticks(5).tickFormat((v) => '$' + d3.format('~f')(v)).tickSize(-(W - m.l - m.r))).call((s) => s.select('.domain').remove());
+    svg.append('text').attr('class', 'axl').attr('x', W - m.r).attr('y', H - 4).attr('text-anchor', 'end').text('prix d\'un incident');
+    if (chosen <= xmax) svg.append('line').attr('x1', x(chosen)).attr('x2', x(chosen)).attr('y1', m.t).attr('y2', H - m.b).attr('stroke-dasharray', '4 3').style('stroke', 'var(--cds-chart-reference)');
+    for (const r of rows) {
+      svg.append('line').attr('x1', x(0)).attr('y1', y(total(r, 0))).attr('x2', x(xmax)).attr('y2', y(total(r, xmax))).attr('stroke-width', 2).style('stroke', armColor(r.arm));
+      if (chosen <= xmax) svg.append('circle').attr('cx', x(chosen)).attr('cy', y(total(r, chosen))).attr('r', 3.5).style('fill', armColor(r.arm));
+    }
+    const tip = document.createElement('div'); tip.className = 'nn-tip'; tip.hidden = true;
+    const node = svg.node();
+    node.addEventListener('pointermove', (ev) => {
+      const box = node.getBoundingClientRect(); const px = (ev.clientX - box.left) * (W / box.width);
+      const p = Math.max(0, Math.min(xmax, x.invert(px)));
+      tip.replaceChildren();
+      const head = document.createElement('div'); const b = document.createElement('b'); b.textContent = 'Incident à ' + usd(p); head.append(b); tip.append(head);
+      for (const [a, nm] of ARMS) { const r = rows.find((q) => q.arm === a); if (!r) continue; const d = document.createElement('div'); d.textContent = nm + ' : ' + usd(total(r, p)) + ' par étape'; tip.append(d); }
+      tip.hidden = false;
+      const left = Math.min(Math.max(0, ev.clientX - box.left + 12), Math.max(0, el.clientWidth - tip.offsetWidth - 4));
+      tip.style.left = left + 'px'; tip.style.top = Math.max(0, ev.clientY - box.top - tip.offsetHeight - 8) + 'px';
+    });
+    node.addEventListener('pointerleave', () => { tip.hidden = true; });
+    el.replaceChildren(node, tip);
+  });
 </script>

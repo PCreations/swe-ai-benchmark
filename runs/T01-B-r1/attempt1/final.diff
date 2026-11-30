@@ -1,0 +1,277 @@
+diff --git a/CHANGES.rst b/CHANGES.rst
+index 1c76c98..67440eb 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -23,6 +23,8 @@ Improvements
+ - Add support for showing registration pictures in the check-in app (:pr:`7099`)
+ - Support post-event reminders relative to the event end time (:pr:`7094`)
+ - Log local group membership changes of users (:pr:`7122`, thanks :user:`tomako`)
++- Add :data:`SMTP_USE_SSL` setting to connect to the SMTP server using SSL/TLS
++  instead of STARTTLS
+ - Warn when downloading files from an editable not assigned to you (:issue:`7131`,
+   :pr:`7132`)
+ - Add URL args to set the default view and date of the cataegory calendar view
+diff --git a/docs/source/config/settings.rst b/docs/source/config/settings.rst
+index b93248c..d845f8a 100644
+--- a/docs/source/config/settings.rst
++++ b/docs/source/config/settings.rst
+@@ -586,6 +586,15 @@ Emails
+ 
+     Default: ``False``
+ 
++.. data:: SMTP_USE_SSL
++
++    If enabled, an implicit SSL/TLS connection will be used to talk to the
++    SMTP server (usually on port 465) instead of upgrading a plain connection
++    using STARTTLS. This cannot be enabled together with :data:`SMTP_USE_TLS`.
++    It does not apply to the emails sent by the error logger.
++
++    Default: ``False``
++
+ .. data:: SMTP_CERTFILE
+ 
+     If provided, this certificate file will be used for certificate-based
+diff --git a/indico/core/config.py b/indico/core/config.py
+index 1cf83af..762a9dd 100644
+--- a/indico/core/config.py
++++ b/indico/core/config.py
+@@ -102,6 +102,7 @@ DEFAULTS = {
+     'SMTP_SERVER': ('localhost', 25),
+     'SMTP_TIMEOUT': 30,
+     'SMTP_USE_CELERY': True,
++    'SMTP_USE_SSL': False,
+     'SMTP_USE_TLS': False,
+     'SQLALCHEMY_DATABASE_URI': None,
+     'SQLALCHEMY_MAX_OVERFLOW': 3,
+diff --git a/indico/testing/acceptance/__init__.py b/indico/testing/acceptance/__init__.py
+new file mode 100644
+index 0000000..d986f08
+--- /dev/null
++++ b/indico/testing/acceptance/__init__.py
+@@ -0,0 +1,6 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
+diff --git a/indico/testing/acceptance/email_transport_cases.py b/indico/testing/acceptance/email_transport_cases.py
+new file mode 100644
+index 0000000..9ee7e77
+--- /dev/null
++++ b/indico/testing/acceptance/email_transport_cases.py
+@@ -0,0 +1,47 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""Executable specification: how Indico connects to the mail server.
++
++Domain language only: calls DSL verbs, knows no Flask, config key or SMTP class.
++"""
++
++
++def _a_mail_server_requiring_ssl_is_connected_to_over_ssl(mail):
++    # given
++    mail.given_mail_server(ssl=True)
++    # when
++    mail.when_indico_connects_to_the_mail_server()
++    # then
++    mail.expect_connection_over_ssl()
++
++
++def _a_mail_server_is_connected_to_without_ssl_by_default(mail):
++    # given
++    mail.given_mail_server()
++    # when
++    mail.when_indico_connects_to_the_mail_server()
++    # then
++    mail.expect_connection_without_ssl()
++
++
++def _a_mail_server_configured_for_both_ssl_and_starttls_is_refused(mail):
++    # given
++    mail.given_mail_server(ssl=True, starttls=True)
++    # when
++    mail.when_indico_connects_to_the_mail_server()
++    # then
++    mail.expect_connection_refused_as_ssl_and_starttls_are_exclusive()
++
++
++#: scenario name -> body; the consumer binding replays each on its channel
++EMAIL_TRANSPORT_SCENARIOS = {
++    'a mail server requiring SSL is connected to over SSL': _a_mail_server_requiring_ssl_is_connected_to_over_ssl,
++    'a mail server is connected to without SSL by default': _a_mail_server_is_connected_to_without_ssl_by_default,
++    'a mail server configured for both SSL and STARTTLS is refused':
++        _a_mail_server_configured_for_both_ssl_and_starttls_is_refused,
++}
+diff --git a/indico/testing/acceptance/email_transport_dsl.py b/indico/testing/acceptance/email_transport_dsl.py
+new file mode 100644
+index 0000000..28b4412
+--- /dev/null
++++ b/indico/testing/acceptance/email_transport_dsl.py
+@@ -0,0 +1,47 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""DSL (and driver contract) of the mail-server connection behaviour."""
++
++from typing import Protocol
++
++
++class EmailTransportDriver(Protocol):
++    """Same level of abstraction as the DSL, every defaulted value required."""
++
++    def given_mail_server(self, *, ssl: bool, starttls: bool): ...
++    def when_indico_connects_to_the_mail_server(self): ...
++    def expect_connection_over_ssl(self): ...
++    def expect_connection_without_ssl(self): ...
++    def expect_connection_refused_as_ssl_and_starttls_are_exclusive(self): ...
++
++
++_DEFAULTS = {'ssl': False, 'starttls': False}
++
++
++class EmailTransportDsl:
++    """Fills defaults and relays to the driver; no assertion, no branching on outcomes."""
++
++    def __init__(self, driver: EmailTransportDriver):
++        self._driver = driver
++
++    def given_mail_server(self, *, ssl=None, starttls=None):
++        stated = {'ssl': ssl, 'starttls': starttls}
++        filled = {k: _DEFAULTS[k] if v is None else v for k, v in stated.items()}
++        self._driver.given_mail_server(**filled)
++
++    def when_indico_connects_to_the_mail_server(self):
++        self._driver.when_indico_connects_to_the_mail_server()
++
++    def expect_connection_over_ssl(self):
++        self._driver.expect_connection_over_ssl()
++
++    def expect_connection_without_ssl(self):
++        self._driver.expect_connection_without_ssl()
++
++    def expect_connection_refused_as_ssl_and_starttls_are_exclusive(self):
++        self._driver.expect_connection_refused_as_ssl_and_starttls_are_exclusive()
+diff --git a/indico/web/flask/app.py b/indico/web/flask/app.py
+index df27546..a5212d5 100644
+--- a/indico/web/flask/app.py
++++ b/indico/web/flask/app.py
+@@ -154,7 +154,7 @@ def configure_emails(app, config):
+     app.config['EMAIL_HOST_USER'] = config.SMTP_LOGIN
+     app.config['EMAIL_HOST_PASSWORD'] = config.SMTP_PASSWORD
+     app.config['EMAIL_USE_TLS'] = config.SMTP_USE_TLS
+-    app.config['EMAIL_USE_SSL'] = False
++    app.config['EMAIL_USE_SSL'] = config.SMTP_USE_SSL
+     app.config['EMAIL_TIMEOUT'] = config.SMTP_TIMEOUT
+     app.config['EMAIL_SSL_CERTFILE'] = config.SMTP_CERTFILE
+     app.config['EMAIL_SSL_KEYFILE'] = config.SMTP_KEYFILE
+diff --git a/indico/web/flask/app_test.py b/indico/web/flask/app_test.py
+new file mode 100644
+index 0000000..9608e8b
+--- /dev/null
++++ b/indico/web/flask/app_test.py
+@@ -0,0 +1,34 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++import pytest
++from flask import Flask
++
++from indico.core.config import DEFAULTS, IndicoConfig, load_config
++from indico.web.flask.app import configure_emails
++
++
++def _configure(**override):
++    app = Flask('test')
++    data = load_config(only_defaults=True, override={'BASE_URL': 'http://localhost', **override})
++    configure_emails(app, IndicoConfig(data))
++    return app.config
++
++
++def test_smtp_use_ssl_default():
++    assert DEFAULTS['SMTP_USE_SSL'] is False
++
++
++@pytest.mark.parametrize(('ssl', 'tls'), ((False, False), (True, False), (False, True)))
++def test_configure_emails_ssl_tls(ssl, tls):
++    config = _configure(SMTP_USE_SSL=ssl, SMTP_USE_TLS=tls)
++    assert config['EMAIL_USE_SSL'] is ssl
++    assert config['EMAIL_USE_TLS'] is tls
++
++
++def test_configure_emails_ssl_default():
++    assert _configure()['EMAIL_USE_SSL'] is False
+diff --git a/indico/web/flask/email_acceptance_test.py b/indico/web/flask/email_acceptance_test.py
+new file mode 100644
+index 0000000..3ce170c
+--- /dev/null
++++ b/indico/web/flask/email_acceptance_test.py
+@@ -0,0 +1,55 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++import pytest
++from flask import Flask
++
++from indico.core.config import IndicoConfig, load_config
++from indico.testing.acceptance.email_transport_cases import EMAIL_TRANSPORT_SCENARIOS
++from indico.testing.acceptance.email_transport_dsl import EmailTransportDsl
++from indico.vendor.django_mail import get_connection
++from indico.web.flask.app import configure_emails
++
++
++class InProcessEmailTransportDriver:
++    """Drives the app's mail setup and the mail backend in-process (no server, no network)."""
++
++    def __init__(self):
++        self._settings = None
++        self._backend = None
++        self._refusal = None
++
++    def given_mail_server(self, *, ssl, starttls):
++        self._settings = {'SMTP_USE_SSL': ssl, 'SMTP_USE_TLS': starttls}
++
++    def when_indico_connects_to_the_mail_server(self):
++        app = Flask('email-acceptance')
++        override = {'BASE_URL': 'http://localhost', **self._settings}
++        app.config['INDICO'] = load_config(only_defaults=True, override=override)
++        configure_emails(app, IndicoConfig(app.config['INDICO']))
++        with app.app_context():
++            try:
++                self._backend = get_connection()
++            except ValueError as exc:  # the backend's native refusal
++                self._refusal = exc
++
++    def expect_connection_over_ssl(self):
++        assert self._refusal is None, f'the connection was refused: {self._refusal}'
++        assert self._backend.use_ssl, 'Indico did not connect to the mail server over SSL'
++
++    def expect_connection_without_ssl(self):
++        assert self._refusal is None, f'the connection was refused: {self._refusal}'
++        assert not self._backend.use_ssl, 'Indico connected to the mail server over SSL'
++
++    def expect_connection_refused_as_ssl_and_starttls_are_exclusive(self):
++        assert self._refusal is not None, 'Indico accepted SSL and STARTTLS at the same time'
++        assert 'mutually exclusive' in str(self._refusal)
++
++
++@pytest.mark.parametrize('name', list(EMAIL_TRANSPORT_SCENARIOS))
++def test_email_transport_scenario(name):
++    EMAIL_TRANSPORT_SCENARIOS[name](EmailTransportDsl(InProcessEmailTransportDriver()))

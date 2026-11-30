@@ -1,0 +1,245 @@
+diff --git a/.gitignore b/.gitignore
+index 33e70cc..5cbb1b1 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -48,3 +48,4 @@ htmlcov/
+ # node/webpack
+ webpack-build-config.json
+ *.lock
++.claude/work/
+diff --git a/CHANGES.rst b/CHANGES.rst
+index b1f1fce..6f3d623 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -32,7 +32,8 @@ Accessibility
+ Internal Changes
+ ^^^^^^^^^^^^^^^^
+ 
+-- Nothing so far
++- Fix ``indico i18n check-format-strings`` not detecting removed empty ``{}`` placeholders,
++  and extend it to also check ``%(name)s`` placeholders
+ 
+ 
+ Version 3.3.4
+diff --git a/indico/cli/i18n.py b/indico/cli/i18n.py
+index 3b86f14..3a5a121 100644
+--- a/indico/cli/i18n.py
++++ b/indico/cli/i18n.py
+@@ -659,8 +659,12 @@ def check_html_tags():
+     sys.exit(0 if all_valid else 1)
+ 
+ 
++# brace placeholders, including empty ones (`{}`), and named percent placeholders (`%(name)s`)
++_PLACEHOLDER_RE = re.compile(r'(\{[^}]*\}|%\([^)]+\)[-#0 +]*\d*(?:\.\d+)?[a-zA-Z])')
++
++
+ def _extract_placeholders(string):
+-    return set(re.findall(r'(\{[^}]+\})', string))
++    return set(_PLACEHOLDER_RE.findall(string))
+ 
+ 
+ def _get_invalid_po_format_strings(path):
+@@ -670,10 +674,10 @@ def _get_invalid_po_format_strings(path):
+     invalid = []
+     for msg_pairs in _iter_msg_pairs(catalog):
+         for orig, trans in msg_pairs:
+-            # brace format only; python-format (%s etc) is too vague
+-            # since there are many strings containing e.g. just `%`
+-            # which are never used for formatting, and babel's
+-            # `_validate_format` checker fails on those too
++            # brace format and named percent format (`%(name)s`) only; positional
++            # python-format (`%s` etc) is too vague since there are many strings
++            # containing e.g. just `%` which are never used for formatting, and
++            # babel's `_validate_format` checker fails on those too
+             orig_placeholders = _extract_placeholders(orig)
+             trans_placeholders = _extract_placeholders(trans)
+             if orig_placeholders != trans_placeholders:
+diff --git a/indico/cli/i18n_acceptance/__init__.py b/indico/cli/i18n_acceptance/__init__.py
+new file mode 100644
+index 0000000..a5b3833
+--- /dev/null
++++ b/indico/cli/i18n_acceptance/__init__.py
+@@ -0,0 +1,7 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
+diff --git a/indico/cli/i18n_acceptance/drivers.py b/indico/cli/i18n_acceptance/drivers.py
+new file mode 100644
+index 0000000..e4a9f1a
+--- /dev/null
++++ b/indico/cli/i18n_acceptance/drivers.py
+@@ -0,0 +1,42 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++from click.testing import CliRunner
++
++from indico.cli.i18n import check_format_strings
++
++
++def _po_quote(value):
++    return value.replace('\\', '\\\\').replace('"', '\\"')
++
++
++class InProcessTranslationCheckDriver:
++    """Run the command in-process (click's CliRunner) on .po files written to a temporary directory."""
++
++    def __init__(self, tmp_path, monkeypatch):
++        self._root = tmp_path
++        self._result = None
++        monkeypatch.chdir(tmp_path)
++
++    def translate(self, *, locale, message, translation):
++        po_dir = self._root / 'indico' / 'translations' / locale / 'LC_MESSAGES'
++        po_dir.mkdir(parents=True, exist_ok=True)
++        (po_dir / 'messages.po').write_text(
++            'msgid ""\nmsgstr ""\n"Content-Type: text/plain; charset=UTF-8\\n"\n\n'
++            f'msgid "{_po_quote(message)}"\nmsgstr "{_po_quote(translation)}"\n',
++            encoding='utf-8')
++
++    def check_format_strings(self):
++        self._result = CliRunner().invoke(check_format_strings)
++
++    def expect_no_issues(self):
++        assert self._result.exit_code == 0, f'expected no issues but the check failed:\n{self._result.output}'
++        assert 'No issues found!' in self._result.output
++
++    def expect_issue_reported(self, *, message):
++        assert self._result.exit_code == 1, f'expected the check to fail but it passed:\n{self._result.output}'
++        assert message in self._result.output, f'{message!r} not reported:\n{self._result.output}'
+diff --git a/indico/cli/i18n_acceptance/dsl.py b/indico/cli/i18n_acceptance/dsl.py
+new file mode 100644
+index 0000000..ae8b759
+--- /dev/null
++++ b/indico/cli/i18n_acceptance/dsl.py
+@@ -0,0 +1,41 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++from typing import Protocol
++
++
++DEFAULT_LOCALE = 'fr_FR'
++
++
++class TranslationCheckDriver(Protocol):
++    def translate(self, *, locale: str, message: str, translation: str) -> None: ...
++    def check_format_strings(self) -> None: ...
++    def expect_no_issues(self) -> None: ...
++    def expect_issue_reported(self, *, message: str) -> None: ...
++
++
++class TranslationCheckDsl:
++    """Vocabulary for scenarios about the ``indico i18n check-format-strings`` command."""
++
++    def __init__(self, driver: TranslationCheckDriver):
++        self._driver = driver
++
++    def translate(self, *, message, translation, locale=DEFAULT_LOCALE):
++        self._driver.translate(locale=locale, message=message, translation=translation)
++
++    def check_format_strings(self):
++        self._driver.check_format_strings()
++
++    def expect_no_issues(self):
++        self._driver.expect_no_issues()
++
++    def expect_issue_reported(self, *, message):
++        self._driver.expect_issue_reported(message=message)
++
++
++def create_translation_check_dsl(driver):
++    return TranslationCheckDsl(driver)
+diff --git a/indico/cli/i18n_acceptance_test.py b/indico/cli/i18n_acceptance_test.py
+new file mode 100644
+index 0000000..533f176
+--- /dev/null
++++ b/indico/cli/i18n_acceptance_test.py
+@@ -0,0 +1,43 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++import pytest
++
++from indico.cli.i18n_acceptance.dsl import create_translation_check_dsl
++from indico.cli.i18n_acceptance.drivers import InProcessTranslationCheckDriver
++
++
++@pytest.fixture
++def dsl(tmp_path, monkeypatch):
++    return create_translation_check_dsl(InProcessTranslationCheckDriver(tmp_path, monkeypatch))
++
++
++def test_translation_keeping_its_placeholders_passes_the_check(dsl):
++    # given
++    dsl.translate(message='Hello {} and %(name)s', translation='Bonjour {} et %(name)s')
++    # when
++    dsl.check_format_strings()
++    # then
++    dsl.expect_no_issues()
++
++
++def test_translation_dropping_empty_braces_is_reported(dsl):
++    # given
++    dsl.translate(message='Hello {}', translation='Bonjour')
++    # when
++    dsl.check_format_strings()
++    # then
++    dsl.expect_issue_reported(message='Hello {}')
++
++
++def test_translation_dropping_a_named_percent_placeholder_is_reported(dsl):
++    # given
++    dsl.translate(message='Hello %(name)s', translation='Bonjour')
++    # when
++    dsl.check_format_strings()
++    # then
++    dsl.expect_issue_reported(message='Hello %(name)s')
+diff --git a/indico/cli/i18n_test.py b/indico/cli/i18n_test.py
+new file mode 100644
+index 0000000..7d278b9
+--- /dev/null
++++ b/indico/cli/i18n_test.py
+@@ -0,0 +1,26 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++import pytest
++
++from indico.cli.i18n import _extract_placeholders
++
++
++@pytest.mark.parametrize(('string', 'expected'), (
++    ('', set()),
++    ('no placeholders', set()),
++    ('Hello {}', {'{}'}),
++    ('Hello {name}', {'{name}'}),
++    ('{} and {name} and {0}', {'{}', '{name}', '{0}'}),
++    ('Hello %(name)s', {'%(name)s'}),
++    ('%(count)d items, %(price).2f each', {'%(count)d', '%(price).2f'}),
++    ('%(a)s {} {b}', {'%(a)s', '{}', '{b}'}),
++    ('100% sure', set()),  # a lone percent sign is not a placeholder
++    ('%s and %d', set()),  # positional percent format is deliberately ignored
++))
++def test_extract_placeholders(string, expected):
++    assert _extract_placeholders(string) == expected

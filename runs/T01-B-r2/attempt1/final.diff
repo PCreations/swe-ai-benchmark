@@ -1,0 +1,287 @@
+diff --git a/.gitignore b/.gitignore
+index 9bf0c26..b76e5fc 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -52,3 +52,4 @@ htmlcov/
+ # node/webpack
+ webpack-build-config.json
+ *.lock
++.claude/work/
+diff --git a/CHANGES.rst b/CHANGES.rst
+index 1c76c98..47f69ba 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -28,6 +28,7 @@ Improvements
+ - Add URL args to set the default view and date of the cataegory calendar view
+   (:pr:`7144`)
+ - Allow changing review tags in the editing timeline (:issue:`7133`, :pr:`7134`)
++- Add :data:`SMTP_USE_SSL` setting to connect to the SMTP server using implicit SSL/TLS
+ - Add an option to request changes in bulk on the editable list (:issue:`7062`,
+   :pr:`7100`)
+ - Clone persons settings when cloning an event (:pr:`7158`)
+diff --git a/docs/source/config/settings.rst b/docs/source/config/settings.rst
+index b93248c..71cc22f 100644
+--- a/docs/source/config/settings.rst
++++ b/docs/source/config/settings.rst
+@@ -586,6 +586,14 @@ Emails
+ 
+     Default: ``False``
+ 
++.. data:: SMTP_USE_SSL
++
++    If enabled, an implicit SSL/TLS connection will be used to talk to the
++    SMTP server (usually on port 465). This cannot be combined with
++    :data:`SMTP_USE_TLS`, which uses STARTTLS instead.
++
++    Default: ``False``
++
+ .. data:: SMTP_CERTFILE
+ 
+     If provided, this certificate file will be used for certificate-based
+diff --git a/indico/core/config.py b/indico/core/config.py
+index 1cf83af..762a9dd 100644
+--- a/indico/core/config.py
++++ b/indico/core/config.py
+@@ -102,6 +102,7 @@ DEFAULTS = {
+     'SMTP_SERVER': ('localhost', 25),
+     'SMTP_TIMEOUT': 30,
+     'SMTP_USE_CELERY': True,
++    'SMTP_USE_SSL': False,
+     'SMTP_USE_TLS': False,
+     'SQLALCHEMY_DATABASE_URI': None,
+     'SQLALCHEMY_MAX_OVERFLOW': 3,
+diff --git a/indico/core/emails_test.py b/indico/core/emails_test.py
+index 80f42a3..6f9efda 100644
+--- a/indico/core/emails_test.py
++++ b/indico/core/emails_test.py
+@@ -60,3 +60,37 @@ def test_smtp_sender_config_notset(mocker, sender_email, result):
+     core_settings.set('site_title', 'Indico')
+     assert get_actual_sender_address(sender_email, set()) == result
+     assert get_actual_sender_address(sender_email, {'reply@whatever.com'}) == (result[0], {'reply@whatever.com'})
++
++
++def _email_config(**overrides):
++    from types import SimpleNamespace
++
++    from indico.core.config import DEFAULTS
++
++    settings = {k: v for k, v in DEFAULTS.items() if k.startswith(('SMTP_', 'EMAIL_'))}
++    settings.update(overrides)
++    return SimpleNamespace(**settings)
++
++
++def test_smtp_use_ssl_default_is_disabled():
++    from indico.core.config import DEFAULTS
++
++    assert DEFAULTS['SMTP_USE_SSL'] is False
++
++
++@pytest.mark.parametrize(('use_tls', 'use_ssl'), ((False, False), (True, False), (False, True)))
++def test_configure_emails_security_flags(app, use_tls, use_ssl):
++    from indico.web.flask.app import configure_emails
++
++    configure_emails(app, _email_config(SMTP_USE_TLS=use_tls, SMTP_USE_SSL=use_ssl))
++    assert app.config['EMAIL_USE_TLS'] is use_tls
++    assert app.config['EMAIL_USE_SSL'] is use_ssl
++
++
++def test_email_backend_rejects_tls_and_ssl_together(app):
++    from indico.vendor.django_mail import get_connection
++    from indico.web.flask.app import configure_emails
++
++    configure_emails(app, _email_config(SMTP_USE_TLS=True, SMTP_USE_SSL=True))
++    with app.app_context(), pytest.raises(ValueError, match='mutually exclusive'):
++        get_connection()
+diff --git a/indico/core/mail_server_acceptance_test.py b/indico/core/mail_server_acceptance_test.py
+new file mode 100644
+index 0000000..ae35807
+--- /dev/null
++++ b/indico/core/mail_server_acceptance_test.py
+@@ -0,0 +1,37 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++import pytest
++
++from indico.testing.acceptance.mail_server_dsl import create_mail_server_dsl
++from indico.testing.acceptance.mail_server_inprocess import InProcessMailServerDriver
++
++
++# Binding: one fresh driver and DSL per scenario. The only place naming the channel.
++@pytest.fixture
++def mail_server(app, monkeypatch):
++    return create_mail_server_dsl(InProcessMailServerDriver(app, monkeypatch))
++
++
++# Scenarios (domain language only)
++
++def test_administrator_secures_the_mail_server_connection_with_ssl(mail_server):
++    # given
++    mail_server.configure(secured_with='ssl')
++    # when
++    mail_server.send_an_email()
++    # then
++    mail_server.expect_connection_secured_with('ssl')
++
++
++def test_administrator_cannot_enable_both_ssl_and_starttls(mail_server):
++    # given
++    mail_server.configure(secured_with='ssl and starttls')
++    # when
++    mail_server.send_an_email()
++    # then
++    mail_server.expect_email_not_sent_because('conflicting security settings')
+diff --git a/indico/testing/acceptance/__init__.py b/indico/testing/acceptance/__init__.py
+new file mode 100644
+index 0000000..d986f08
+--- /dev/null
++++ b/indico/testing/acceptance/__init__.py
+@@ -0,0 +1,6 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
+diff --git a/indico/testing/acceptance/mail_server_dsl.py b/indico/testing/acceptance/mail_server_dsl.py
+new file mode 100644
+index 0000000..880cae6
+--- /dev/null
++++ b/indico/testing/acceptance/mail_server_dsl.py
+@@ -0,0 +1,37 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++from typing import Protocol
++
++
++class MailServerDriver(Protocol):
++    def configure(self, *, secured_with: str) -> None: ...
++    def send_an_email(self) -> None: ...
++    def expect_connection_secured_with(self, security: str) -> None: ...
++    def expect_email_not_sent_because(self, reason: str) -> None: ...
++
++
++class MailServerDsl:
++    """Vocabulary to describe how Indico talks to the mail server."""
++
++    def __init__(self, driver: MailServerDriver):
++        self._driver = driver
++
++    def configure(self, *, secured_with='nothing'):
++        self._driver.configure(secured_with=secured_with)
++
++    def send_an_email(self):
++        self._driver.send_an_email()
++
++    def expect_connection_secured_with(self, security):
++        self._driver.expect_connection_secured_with(security)
++
++    def expect_email_not_sent_because(self, reason):
++        self._driver.expect_email_not_sent_because(reason)
++
++
++def create_mail_server_dsl(driver: MailServerDriver) -> MailServerDsl:
++    return MailServerDsl(driver)
+diff --git a/indico/testing/acceptance/mail_server_inprocess.py b/indico/testing/acceptance/mail_server_inprocess.py
+new file mode 100644
+index 0000000..ee13bc0
+--- /dev/null
++++ b/indico/testing/acceptance/mail_server_inprocess.py
+@@ -0,0 +1,76 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++import smtplib
++from types import SimpleNamespace
++
++from indico.core.config import DEFAULTS, config
++from indico.vendor.django_mail import get_connection
++from indico.web.flask.app import configure_emails
++
++
++class FakeSMTP:
++    """Home-made stand-in for smtplib.SMTP: records how it was opened, never touches the network."""
++
++    kind = 'starttls-capable plain connection'
++    opened: list = []
++
++    def __init__(self, host, port, **kwargs):
++        type(self).opened.append(self)
++        self.starttls_called = False
++
++    def starttls(self, **kwargs):
++        self.starttls_called = True
++
++    def login(self, *args):
++        pass
++
++    def quit(self):
++        pass
++
++    def close(self):
++        pass
++
++
++class FakeSMTPSSL(FakeSMTP):
++    kind = 'ssl'
++
++
++class InProcessMailServerDriver:
++    def __init__(self, app, monkeypatch):
++        self._app = app
++        self._flags = {}
++        self._error = None
++        FakeSMTP.opened = []
++        monkeypatch.setattr(smtplib, 'SMTP', FakeSMTP)
++        monkeypatch.setattr(smtplib, 'SMTP_SSL', FakeSMTPSSL)
++
++    def configure(self, *, secured_with):
++        ssl = 'ssl' in secured_with
++        starttls = 'starttls' in secured_with
++        # Same settings an administrator would put in indico.conf
++        settings = {k: getattr(config, k) for k in DEFAULTS if k.startswith(('SMTP_', 'EMAIL_'))}
++        settings.update(SMTP_USE_TLS=starttls, SMTP_USE_SSL=ssl)
++        configure_emails(self._app, SimpleNamespace(**settings))
++
++    def send_an_email(self):
++        with self._app.app_context():
++            try:
++                connection = get_connection()
++                connection.open()
++                connection.close()
++            except ValueError as exc:
++                self._error = exc
++
++    def expect_connection_secured_with(self, security):
++        assert self._error is None, f'the email could not be sent: {self._error}'
++        assert FakeSMTP.opened, 'no connection to the mail server was opened'
++        used = FakeSMTP.opened[-1]
++        assert used.kind == security, f'expected a {security} connection, got: {used.kind}'
++
++    def expect_email_not_sent_because(self, reason):
++        assert self._error is not None, f'the email was sent although of {reason}'
++        assert not FakeSMTP.opened, 'a connection to the mail server was opened'
+diff --git a/indico/web/flask/app.py b/indico/web/flask/app.py
+index df27546..a5212d5 100644
+--- a/indico/web/flask/app.py
++++ b/indico/web/flask/app.py
+@@ -154,7 +154,7 @@ def configure_emails(app, config):
+     app.config['EMAIL_HOST_USER'] = config.SMTP_LOGIN
+     app.config['EMAIL_HOST_PASSWORD'] = config.SMTP_PASSWORD
+     app.config['EMAIL_USE_TLS'] = config.SMTP_USE_TLS
+-    app.config['EMAIL_USE_SSL'] = False
++    app.config['EMAIL_USE_SSL'] = config.SMTP_USE_SSL
+     app.config['EMAIL_TIMEOUT'] = config.SMTP_TIMEOUT
+     app.config['EMAIL_SSL_CERTFILE'] = config.SMTP_CERTFILE
+     app.config['EMAIL_SSL_KEYFILE'] = config.SMTP_KEYFILE

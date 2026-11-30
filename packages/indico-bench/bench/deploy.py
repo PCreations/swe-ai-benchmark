@@ -116,10 +116,18 @@ def node_modules_cache(ws):
 
 
 class Deployment:
+    # The QA's Bash runs in a sandbox with its own network; it reaches the deployment through the sandbox's proxy,
+    # which runs on the host. So the deployment is addressed by a host name (in the host's /etc/hosts), the only domain
+    # the QA's sandbox allows.
+    # The sandbox proxy refuses names that resolve to a loopback address, so the name points at the Docker bridge
+    # address (172.17.0.1 in /etc/hosts) and the server listens there.
+    HOST = 'indico-qa.test'
+    LISTEN = '172.17.0.1'
+
     def __init__(self, ws, name, port, smtp_port):
         self.ws, self.name, self.port, self.smtp_port = Path(ws), name, port, smtp_port
         self.dir = DATA / 'deploy' / name
-        self.url = f'http://127.0.0.1:{port}'
+        self.url = f'http://{self.HOST}:{port}'
         self.procs = []
         self.seed = None
 
@@ -167,11 +175,12 @@ LOCAL_MODERATION = False
                                             'aiosmtpd.handlers.Mailbox', str(self.dir / 'mailbox' / 'maildir')],
                                            stdout=logf, stderr=subprocess.STDOUT, start_new_session=True))
         logw = (self.dir / 'log' / 'server.log').open('w')
-        self.procs.append(subprocess.Popen([str(self.ws / '.venv/bin/indico'), 'run', '-h', '127.0.0.1', '-p', str(self.port), '-q'],
+        self.procs.append(subprocess.Popen([str(self.ws / '.venv/bin/indico'), 'run', '-h', self.LISTEN, '-p', str(self.port), '--url', self.url, '-q'],
                                            cwd=self.ws, env=env, stdout=logw, stderr=subprocess.STDOUT, start_new_session=True))
         for _ in range(120):
             try:
-                with urllib.request.urlopen(self.url + '/', timeout=5) as r:
+                req = urllib.request.Request(f'http://{self.LISTEN}:{self.port}/', headers={'Host': f'{self.HOST}:{self.port}'})
+                with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=5) as r:
                     if r.status == 200:
                         return self.info()
             except Exception:  # noqa: BLE001 - server not up yet

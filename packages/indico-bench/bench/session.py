@@ -42,7 +42,7 @@ SESSION_FAILED, MODEL_MISMATCH, VISIBILITY_MISMATCH = 'SESSION_FAILED', 'MODEL_M
 USAGE_LIMIT = 'USAGE_LIMIT'  # the plan's usage limit is reached: stop launching, never retry in a loop
 
 
-def settings_for(extra_deny=()):
+def settings_for(extra_deny=(), allowed_domains=()):
     deny = [*DENIED_PATHS, *extra_deny]
     rules = [f'{tool}(/{p}/**)' for p in deny for tool in ('Read', 'Edit')]
     return {
@@ -57,7 +57,7 @@ def settings_for(extra_deny=()):
             # /tmp is the session's own (see PRIVATE_TMP): pytest.ini hard-codes --basetemp=/tmp/pytest-indico.
             'filesystem': {'denyRead': deny, 'allowWrite': ['/tmp']},
             # No domain at all. Unix sockets are needed for PostgreSQL; /run and /var/run (Docker) are denied above.
-            'network': {'allowedDomains': [], 'allowAllUnixSockets': True},
+            'network': {'allowedDomains': list(allowed_domains), 'allowAllUnixSockets': True, 'allowLocalBinding': bool(allowed_domains)},
         },
     }
 
@@ -76,6 +76,8 @@ class Spec:
     out_dir: Path
     extra_env: dict = field(default_factory=dict)
     extra_deny: tuple = ()
+    root: Path = BENCH_ROOT  # where the config dir, HOME and /tmp of the session live
+    allowed_domains: tuple = ()  # network for Bash: none for implementers; the deployment's host for the QA
 
 
 @dataclass
@@ -132,7 +134,7 @@ def visibility(init):
 def launch(spec):
     if spec.model not in ALLOWED_MODELS:
         raise ValueError(f'model {spec.model} is not allowed')
-    cfg, home, tmp = (BENCH_ROOT / d / spec.run_id for d in ('cfg', 'home', 'tmp'))
+    cfg, home, tmp = (spec.root / d / spec.run_id for d in ('cfg', 'home', 'tmp'))
     for d in (cfg, home, tmp):
         shutil.rmtree(d, ignore_errors=True)
         d.mkdir(parents=True)
@@ -142,7 +144,7 @@ def launch(spec):
     argv = ['claude', '-p', spec.prompt, '--output-format', 'stream-json', '--verbose', '--no-session-persistence',
             '--permission-mode', 'dontAsk', '--allowedTools', tools, '--tools', tools, '--model', spec.model,
             '--effort', spec.effort, '--max-turns', str(spec.max_turns), '--max-budget-usd', str(spec.max_usd),
-            '--settings', json.dumps(settings_for(spec.extra_deny))]
+            '--settings', json.dumps(settings_for(spec.extra_deny, spec.allowed_domains))]
     (spec.out_dir / 'argv.json').write_text(json.dumps(argv[:2] + ['<prompt>'] + argv[3:], indent=1))
     env = build_env(spec, cfg, home, tmp)
     t0 = time.time()

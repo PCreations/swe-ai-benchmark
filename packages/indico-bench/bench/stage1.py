@@ -4,7 +4,10 @@ Definition (fixed before the main batch): one stage-1 defect is one episode wher
   1. a pytest run of the agent reports failing tests (FAILED/ERROR lines of pytest's summary),
   2. the agent then edits application code (a non-test file),
   3. a later pytest run no longer reports at least one of those failures while reporting passes.
-Consecutive failing runs with no application edit in between belong to the same episode. A failure the agent "fixes"
+Consecutive failing runs with no application edit in between belong to the same episode. An edit is an Edit/Write
+call, or a Bash command that writes files (sed -i, perl -i, redirection, tee, patch, git apply/checkout, mv/cp, a
+script that opens a file for writing); a Bash edit counts as an application edit unless every path it names is a test
+path. A failure the agent "fixes"
 by editing only tests is not counted: the code was not wrong, or the defect was hidden rather than fixed.
 """
 import json
@@ -12,6 +15,9 @@ import re
 
 from .oracle import is_test_path
 
+WRITE_RE = re.compile(r"(\bsed\b[^|;&]*\s-i|\bperl\b[^|;&]*\s-p?i|(?<![0-9&2])>{1,2}\s*(?!/dev/null|&)\S|\btee\b|\bpatch\b|"
+                      r"\bgit\s+(apply|checkout|restore)\b|\b(mv|cp)\s|open\([^)]*['\"][wa]['\"]|write_text\(|\.write\()")
+PATH_RE = re.compile(r'[\w./-]+\.(?:py|js|jsx|ts|tsx|html|txt|tpl|tex|scss|yaml|json|rst|cfg|ini)\b')
 FAIL_RE = re.compile(r'^(?:FAILED|ERROR)\s+(\S+?::\S+?)(?:\s+-\s|$)', re.M)
 PASS_RE = re.compile(r'\b\d+ passed\b')
 
@@ -50,6 +56,11 @@ def analyse(raw, workspace=''):
             tid, cmd = payload
             if 'pytest' in cmd:
                 pytest_ids.add(tid)
+            elif WRITE_RE.search(cmd):
+                paths = PATH_RE.findall(cmd)
+                edits.append(f'bash:{cmd[:80]}')
+                if not paths or not all(is_test_path(p.lstrip('./')) for p in paths):
+                    app_edit_since = True
         elif kind == 'edit':
             rel = payload[len(workspace):].lstrip('/') if workspace and payload.startswith(workspace) else payload
             edits.append(rel)
@@ -72,4 +83,5 @@ def analyse(raw, workspace=''):
                     open_failures |= failing
                 app_edit_since = False
     return {'defects_stage1': episodes, 'pytest_runs': len(runs), 'pytest_runs_failing': sum(1 for r in runs if r['failing']),
-            'edits': len(edits), 'test_edits': sum(1 for e in edits if is_test_path(e))}
+            'edits': len(edits), 'bash_edits': sum(1 for e in edits if e.startswith('bash:')),
+            'test_edits': sum(1 for e in edits if not e.startswith('bash:') and is_test_path(e))}

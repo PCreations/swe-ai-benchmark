@@ -49,6 +49,10 @@ def install_venv(dest):
     # The interpreter must live where the agent's sandbox can read it (not under /root).
     sh('uv', 'venv', '-q', '-p', PYTHON, str(venv))
     sh('uv', 'pip', 'install', '-q', '-r', 'requirements.dev.txt', '-e', '.', cwd=dest, env={'VIRTUAL_ENV': str(venv)})
+    # Older commits (pywebpack 2.0, 2024) import pkg_resources, which a Python 3.12 venv no longer ships. A pip-made
+    # venv had setuptools in those days; add it only when it is needed.
+    if sh(str(venv / 'bin/python'), '-c', 'import pywebpack', cwd=dest, check=False).returncode != 0:
+        sh('uv', 'pip', 'install', '-q', 'setuptools<81', cwd=dest, env={'VIRTUAL_ENV': str(venv)})
     return venv
 
 

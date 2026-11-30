@@ -4,6 +4,7 @@ Usage:
   python -m bench.runner run <task-id> <arm> <repetition>      # one run (skipped if already recorded)
   python -m bench.runner batch <run-list.json> [--limit N]      # a shuffled run list, in order, stopping on failures
   python -m bench.runner list <name> <seed> <rep> <task-id>...  # writes runs/<name>.json, arms interleaved by the seed
+  python -m bench.runner rescore <task-id> <attempt-dir> [label] # oracles again on start + final.diff
 """
 import csv
 import json
@@ -30,7 +31,8 @@ DEFAULT_CAPS = {'turns': 150, 'minutes': 60, 'usd': 15}
 
 
 def load_task(task_id):
-    d = TASKS / task_id
+    # Frozen tasks live in tasks/Txx; a candidate (candidates/pr<N>) can be run for the dry run only.
+    d = TASKS / task_id if not task_id.startswith('pr') else PKG / 'candidates' / task_id
     task = json.loads((d / 'task.json').read_text())
     task['ticket'] = (d / 'ticket.md').read_text()
     o = json.loads((d / 'oracle.json').read_text())
@@ -152,6 +154,27 @@ def run_one(task_id, arm_name, rep, attempt=1):
     return 'done', row
 
 
+def rescore(task_id, attempt_dir, label='rescore'):
+    """Re-runs the hidden-test and regression oracles on a recorded run: start commit + final.diff. Used to check that
+    the oracles give the same result twice, and to rescore after an oracle fix. Writes <attempt>/oracle-<label>.json."""
+    attempt_dir = Path(attempt_dir)
+    task, task_dir, orc = load_task(task_id)
+    ws = BENCH_ROOT / 'ws' / f'{label}-{attempt_dir.parent.name}'
+    workspace.export_tree(task['start'], ws)
+    workspace.init_repo(ws)
+    diff = attempt_dir / 'final.diff'
+    if diff.stat().st_size:
+        subprocess.run(['git', '-C', str(ws), 'apply', '--binary', str(diff)], check=True)
+    sh(ws, 'add', '-A')
+    sh(ws, '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'rescore')
+    db = f'{label}_{attempt_dir.parent.name.replace("-", "_").lower()}'
+    scored = oracle.score(oracle.oracle_run(ws, task, task_dir, attempt_dir / f'oracle-{label}', db), task,
+                          {'regression_set': orc['regression_set']})
+    shutil.rmtree(ws, ignore_errors=True)
+    (attempt_dir / f'oracle-{label}.json').write_text(json.dumps(scored, indent=1))
+    return scored
+
+
 PAUSES = (60, 300, 900)  # after a session that failed outright: 1, 5, then 15 minutes (as packages/no-net)
 
 
@@ -200,5 +223,8 @@ if __name__ == '__main__':
     elif cmd == 'batch':
         lim = int(args[args.index('--limit') + 1]) if '--limit' in args else None
         sys.exit(batch(args[0], lim))
+    elif cmd == 'rescore':
+        r = rescore(args[0], args[1], args[2] if len(args) > 2 else 'rescore')
+        print(json.dumps({k: v for k, v in r.items() if k != 'regression_tests'}, indent=1))
     elif cmd == 'list':
         print(make_list(args[0], int(args[1]), int(args[2]), args[3:]))

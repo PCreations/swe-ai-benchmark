@@ -38,7 +38,8 @@ def main():
             o = d / 'oracle.json'
             if a.exists() and json.loads(a.read_text())['status'] == 'accepted' and o.exists() and json.loads(o.read_text())['valid']:
                 accepted.append((t, pr))
-    targets = draw['task_targets']
+    tf = PKG / 'records/phase1/targets.json'
+    targets = {k: v for k, v in json.loads(tf.read_text()).items() if not k.startswith('$')} if tf.exists() else draw['task_targets']
     chosen, per_type = [], {}
     for t, pr in accepted:
         if per_type.get(t, 0) < targets[t]:

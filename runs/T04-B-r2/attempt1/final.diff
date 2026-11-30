@@ -1,0 +1,270 @@
+diff --git a/.gitignore b/.gitignore
+index 9bf0c26..b76e5fc 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -52,3 +52,4 @@ htmlcov/
+ # node/webpack
+ webpack-build-config.json
+ *.lock
++.claude/work/
+diff --git a/CHANGES.rst b/CHANGES.rst
+index b9b4c38..c90a670 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -43,6 +43,7 @@ Improvements
+ Bugfixes
+ ^^^^^^^^
+ 
++- Show the event label (e.g. "Cancelled") in the title of events in the dashboard calendar export
+ - Fix error when using the "Request approval" editing action on an editable that
+   does not have publishable files (:pr:`6186`)
+ - Do not fail if a user has an invalid timezone stored in the database (:pr:`6647`)
+diff --git a/indico/modules/events/util.py b/indico/modules/events/util.py
+index 9366610..aee0854 100644
+--- a/indico/modules/events/util.py
++++ b/indico/modules/events/util.py
+@@ -552,10 +552,14 @@ def register_location_change(entry):
+ 
+ 
+ def serialize_event_for_ical(event):
++    title = event.title
++    if event.label:
++        # same convention as in `generate_basic_component`, e.g. "[Cancelled]"
++        title += f' [{event.label.title}]'
+     return {
+         '_fossil': 'conferenceMetadata',
+         'id': event.id,
+-        'title': event.title,
++        'title': title,
+         'description': event.description,
+         'startDate': event.start_dt,
+         'endDate': event.end_dt,
+diff --git a/indico/modules/events/util_test.py b/indico/modules/events/util_test.py
+index 8837339..f98f966 100644
+--- a/indico/modules/events/util_test.py
++++ b/indico/modules/events/util_test.py
+@@ -7,7 +7,9 @@
+ 
+ import pytest
+ 
+-from indico.modules.events.util import get_event_from_url
++from indico.core.db import db
++from indico.modules.events.models.labels import EventLabel
++from indico.modules.events.util import get_event_from_url, serialize_event_for_ical
+ 
+ 
+ @pytest.mark.parametrize(('url', 'asserted_error_message'), (
+@@ -23,3 +25,19 @@ def test_get_event_from_url_raises_value_error(url, asserted_error_message):
+ def test_get_event_from_url_returns_event(dummy_event):
+     event = get_event_from_url(f'http://localhost/event/{dummy_event.id}')
+     assert event == dummy_event
++
++
++def test_serialize_event_for_ical_without_label(dummy_event):
++    assert serialize_event_for_ical(dummy_event)['title'] == dummy_event.title
++
++
++@pytest.mark.parametrize(('label_title', 'not_happening'), (
++    ('Cancelled', True),
++    ('Postponed', True),
++    ('Confirmed', False),
++))
++def test_serialize_event_for_ical_appends_label(dummy_event, label_title, not_happening):
++    dummy_event.title = 'Forum'
++    dummy_event.label = EventLabel(title=label_title, color='red', is_event_not_happening=not_happening)
++    db.session.flush()
++    assert serialize_event_for_ical(dummy_event)['title'] == f'Forum [{label_title}]'
+diff --git a/indico/modules/users/acceptance/__init__.py b/indico/modules/users/acceptance/__init__.py
+new file mode 100644
+index 0000000..d986f08
+--- /dev/null
++++ b/indico/modules/users/acceptance/__init__.py
+@@ -0,0 +1,6 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
+diff --git a/indico/modules/users/acceptance/dashboard_calendar_test.py b/indico/modules/users/acceptance/dashboard_calendar_test.py
+new file mode 100644
+index 0000000..de3b73b
+--- /dev/null
++++ b/indico/modules/users/acceptance/dashboard_calendar_test.py
+@@ -0,0 +1,20 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""Runner binding: plays the shared dashboard calendar scenarios in-process."""
++
++import pytest
++
++from indico.modules.users.acceptance.driver import InProcessDashboardCalendarDriver
++from indico.modules.users.acceptance.dsl import DslContext, create_dashboard_calendar_dsl
++from indico.modules.users.acceptance.scenarios import SCENARIOS
++
++
++@pytest.mark.parametrize('scenario', SCENARIOS, ids=lambda s: s.__name__)
++def test_dashboard_calendar(scenario, dummy_user, create_event, test_client):
++    driver = InProcessDashboardCalendarDriver(dummy_user, create_event, test_client)
++    scenario(create_dashboard_calendar_dsl(driver, DslContext()))
+diff --git a/indico/modules/users/acceptance/driver.py b/indico/modules/users/acceptance/driver.py
+new file mode 100644
+index 0000000..a4d28df
+--- /dev/null
++++ b/indico/modules/users/acceptance/driver.py
+@@ -0,0 +1,49 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""In-process protocol driver: the dashboard.ics request handler through the Flask test client."""
++
++from indico.core.db import db
++from indico.modules.events.models.labels import EventLabel
++
++
++CANCELLED_LABEL_TITLE = 'Cancelled'
++
++
++class InProcessDashboardCalendarDriver:
++    def __init__(self, user, create_event, test_client):
++        self._user = user
++        self._create_event = create_event
++        self._client = test_client
++        self._calendar = None
++
++    def user_has_event(self, *, title, cancelled):
++        event = self._create_event(title=title, creator=self._user, creator_has_privileges=True)
++        if cancelled:
++            label = EventLabel(title=CANCELLED_LABEL_TITLE, color='red', is_event_not_happening=True)
++            db.session.add(label)
++            event.label = label
++        db.session.flush()
++
++    def export_dashboard_calendar(self):
++        with self._client.session_transaction() as sess:
++            sess.set_session_user(self._user)
++        resp = self._client.get('/user/dashboard.ics')
++        assert resp.status_code == 200, f'exporting the dashboard calendar failed with {resp.status_code}'
++        self._calendar = resp.get_data(as_text=True)
++        resp.close()
++
++    def expect_calendar_lists_event_as_cancelled(self, *, title):
++        self._expect_summary(f'{title} [{CANCELLED_LABEL_TITLE}]', f'event "{title}" is not listed as cancelled')
++
++    def expect_calendar_lists_event_as_scheduled(self, *, title):
++        self._expect_summary(title, f'event "{title}" is not listed under its plain title')
++
++    def _expect_summary(self, summary, message):
++        lines = self._calendar.replace('\r\n ', '').splitlines()
++        assert f'SUMMARY:{summary}' in lines, f'{message}; calendar summaries: ' + str(
++            [line for line in lines if line.startswith('SUMMARY:')])
+diff --git a/indico/modules/users/acceptance/dsl.py b/indico/modules/users/acceptance/dsl.py
+new file mode 100644
+index 0000000..2a36833
+--- /dev/null
++++ b/indico/modules/users/acceptance/dsl.py
+@@ -0,0 +1,57 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""DSL for the dashboard calendar scenarios: verbs, driver contract and factory.
++
++Imports nothing from the app, a transport or the test runner.
++"""
++
++from itertools import count
++from typing import Protocol
++
++
++class DslContext:
++    """Per-scenario context: aliases the identities a scenario names."""
++
++    def __init__(self):
++        self._run = next(_runs)
++        self._aliases = {}
++
++    def alias(self, name):
++        return self._aliases.setdefault(name, f'{name} #{self._run}')
++
++
++_runs = count(1)
++
++
++class DashboardCalendarDriver(Protocol):
++    def user_has_event(self, *, title: str, cancelled: bool) -> None: ...
++    def export_dashboard_calendar(self) -> None: ...
++    def expect_calendar_lists_event_as_cancelled(self, *, title: str) -> None: ...
++    def expect_calendar_lists_event_as_scheduled(self, *, title: str) -> None: ...
++
++
++class DashboardCalendarDsl:
++    def __init__(self, driver: DashboardCalendarDriver, context: DslContext):
++        self._driver = driver
++        self._context = context
++
++    def user_has_event(self, *, title, cancelled=False):
++        self._driver.user_has_event(title=self._context.alias(title), cancelled=cancelled)
++
++    def export_dashboard_calendar(self):
++        self._driver.export_dashboard_calendar()
++
++    def expect_calendar_lists_event_as_cancelled(self, *, title):
++        self._driver.expect_calendar_lists_event_as_cancelled(title=self._context.alias(title))
++
++    def expect_calendar_lists_event_as_scheduled(self, *, title):
++        self._driver.expect_calendar_lists_event_as_scheduled(title=self._context.alias(title))
++
++
++def create_dashboard_calendar_dsl(driver, context):
++    return DashboardCalendarDsl(driver, context)
+diff --git a/indico/modules/users/acceptance/scenarios.py b/indico/modules/users/acceptance/scenarios.py
+new file mode 100644
+index 0000000..1c67621
+--- /dev/null
++++ b/indico/modules/users/acceptance/scenarios.py
+@@ -0,0 +1,32 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""Executable specification: events in the exported dashboard calendar.
++
++Runner-agnostic scenarios in domain language. They only call DSL verbs.
++"""
++
++
++def cancelled_event_is_flagged_as_cancelled(dsl):
++    # given
++    dsl.user_has_event(title='Compute Accelerator Forum', cancelled=True)
++    # when
++    dsl.export_dashboard_calendar()
++    # then
++    dsl.expect_calendar_lists_event_as_cancelled(title='Compute Accelerator Forum')
++
++
++def scheduled_event_keeps_its_title(dsl):
++    # given
++    dsl.user_has_event(title='Compute Accelerator Forum')
++    # when
++    dsl.export_dashboard_calendar()
++    # then
++    dsl.expect_calendar_lists_event_as_scheduled(title='Compute Accelerator Forum')
++
++
++SCENARIOS = [cancelled_event_is_flagged_as_cancelled, scheduled_event_keeps_its_title]

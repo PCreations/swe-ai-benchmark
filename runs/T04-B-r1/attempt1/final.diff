@@ -1,0 +1,257 @@
+diff --git a/.gitignore b/.gitignore
+index 9bf0c26..b76e5fc 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -52,3 +52,4 @@ htmlcov/
+ # node/webpack
+ webpack-build-config.json
+ *.lock
++.claude/work/
+diff --git a/CHANGES.rst b/CHANGES.rst
+index b9b4c38..24eb497 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -43,6 +43,7 @@ Improvements
+ Bugfixes
+ ^^^^^^^^
+ 
++- Include the event label (e.g. "Cancelled") in the event title in the dashboard iCal export
+ - Fix error when using the "Request approval" editing action on an editable that
+   does not have publishable files (:pr:`6186`)
+ - Do not fail if a user has an invalid timezone stored in the database (:pr:`6647`)
+diff --git a/indico/modules/events/util.py b/indico/modules/events/util.py
+index 9366610..c5e9973 100644
+--- a/indico/modules/events/util.py
++++ b/indico/modules/events/util.py
+@@ -552,10 +552,14 @@ def register_location_change(entry):
+ 
+ 
+ def serialize_event_for_ical(event):
++    title = event.title
++    if event.label:
++        # same convention as the category/event iCal exports
++        title += f' [{event.label.title}]'
+     return {
+         '_fossil': 'conferenceMetadata',
+         'id': event.id,
+-        'title': event.title,
++        'title': title,
+         'description': event.description,
+         'startDate': event.start_dt,
+         'endDate': event.end_dt,
+diff --git a/indico/modules/events/util_test.py b/indico/modules/events/util_test.py
+index 8837339..920e339 100644
+--- a/indico/modules/events/util_test.py
++++ b/indico/modules/events/util_test.py
+@@ -7,7 +7,7 @@
+ 
+ import pytest
+ 
+-from indico.modules.events.util import get_event_from_url
++from indico.modules.events.util import get_event_from_url, serialize_event_for_ical
+ 
+ 
+ @pytest.mark.parametrize(('url', 'asserted_error_message'), (
+@@ -23,3 +23,18 @@ def test_get_event_from_url_raises_value_error(url, asserted_error_message):
+ def test_get_event_from_url_returns_event(dummy_event):
+     event = get_event_from_url(f'http://localhost/event/{dummy_event.id}')
+     assert event == dummy_event
++
++
++def test_serialize_event_for_ical_without_label(dummy_event):
++    assert serialize_event_for_ical(dummy_event)['title'] == dummy_event.title
++
++
++def test_serialize_event_for_ical_with_label(dummy_event, create_label):
++    dummy_event.label = create_label('Cancelled')
++    assert serialize_event_for_ical(dummy_event)['title'] == f'{dummy_event.title} [Cancelled]'
++
++
++def test_serialize_event_for_ical_label_matches_category_export(dummy_event, create_label):
++    from indico.modules.events.ical import generate_basic_component
++    dummy_event.label = create_label('Postponed')
++    assert str(generate_basic_component(dummy_event)['summary']) == serialize_event_for_ical(dummy_event)['title']
+diff --git a/indico/modules/users/acceptance/__init__.py b/indico/modules/users/acceptance/__init__.py
+new file mode 100644
+index 0000000..d986f08
+--- /dev/null
++++ b/indico/modules/users/acceptance/__init__.py
+@@ -0,0 +1,6 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
+diff --git a/indico/modules/users/acceptance/dashboard_export_test.py b/indico/modules/users/acceptance/dashboard_export_test.py
+new file mode 100644
+index 0000000..0bad76e
+--- /dev/null
++++ b/indico/modules/users/acceptance/dashboard_export_test.py
+@@ -0,0 +1,20 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++import uuid
++
++import pytest
++
++from indico.modules.users.acceptance.drivers import InProcessDashboardExportDriver
++from indico.modules.users.acceptance.dsl import DashboardExportDsl
++from indico.modules.users.acceptance.scenarios import SCENARIOS
++
++
++@pytest.mark.parametrize('scenario', SCENARIOS, ids=lambda s: s.__name__)
++def test_dashboard_export(scenario, db, test_client, dummy_user, dummy_category, create_event):
++    driver = InProcessDashboardExportDriver(db, test_client, dummy_user, dummy_category, create_event)
++    scenario(DashboardExportDsl(driver, uuid.uuid4().hex[:6]))
+diff --git a/indico/modules/users/acceptance/drivers.py b/indico/modules/users/acceptance/drivers.py
+new file mode 100644
+index 0000000..dedbc61
+--- /dev/null
++++ b/indico/modules/users/acceptance/drivers.py
+@@ -0,0 +1,53 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""In-process driver: the dashboard export through the Flask test client."""
++
++from datetime import timedelta
++
++import icalendar
++
++from indico.modules.events.models.labels import EventLabel
++from indico.util.date_time import now_utc
++
++
++class InProcessDashboardExportDriver:
++    def __init__(self, db, test_client, user, category, create_event):
++        self._db = db
++        self._client = test_client
++        self._user = user
++        self._category = category
++        self._create_event = create_event
++        self._events = {}
++        self._labels = {}
++        self._response = None
++
++    def a_favourite_category_with_an_event(self, *, event, start_in_days):
++        self._user.favorite_categories.add(self._category)
++        start = now_utc(False) + timedelta(days=start_in_days)
++        self._events[event] = self._create_event(title=event, category=self._category, start_dt=start,
++                                                 end_dt=start + timedelta(hours=1))
++        self._db.session.flush()
++
++    def the_event_is_labelled(self, *, event, label):
++        label_obj = self._labels.get(label)
++        if label_obj is None:
++            label_obj = self._labels[label] = EventLabel(title=label, color='red')
++            self._db.session.add(label_obj)
++        self._events[event].label = label_obj
++        self._db.session.flush()
++
++    def the_user_exports_their_dashboard_calendar(self):
++        with self._client.session_transaction() as sess:
++            sess.set_session_user(self._user)
++        self._response = self._client.get('/user/dashboard.ics')
++        assert self._response.status_code == 200, 'the dashboard calendar export did not succeed'
++
++    def expect_calendar_entry(self, *, title):
++        cal = icalendar.Calendar.from_ical(self._response.data)
++        summaries = [str(c['summary']) for c in cal.walk('VEVENT')]
++        assert title in summaries, f'expected a calendar entry titled {title!r}, got {summaries}'
+diff --git a/indico/modules/users/acceptance/dsl.py b/indico/modules/users/acceptance/dsl.py
+new file mode 100644
+index 0000000..6f2a55d
+--- /dev/null
++++ b/indico/modules/users/acceptance/dsl.py
+@@ -0,0 +1,45 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""DSL of the dashboard calendar export: defaults and aliasing only, no assertions."""
++
++from typing import Protocol
++
++
++class DashboardExportDriver(Protocol):
++    def a_favourite_category_with_an_event(self, *, event: str, start_in_days: int) -> None: ...
++    def the_event_is_labelled(self, *, event: str, label: str) -> None: ...
++    def the_user_exports_their_dashboard_calendar(self) -> None: ...
++    def expect_calendar_entry(self, *, title: str) -> None: ...
++
++
++class DashboardExportDsl:
++    def __init__(self, driver: DashboardExportDriver, run_id: str):
++        self._driver = driver
++        self._run_id = run_id
++
++    def _alias(self, name):
++        # each run gets its own names (temporal isolation); the test keeps the friendly one
++        return f'{name} {self._run_id}'
++
++    def a_favourite_category_with_an_event(self, *, event, start_in_days=1):
++        self._driver.a_favourite_category_with_an_event(event=self._alias(event), start_in_days=start_in_days)
++
++    def the_event_is_labelled(self, *, event, label):
++        self._driver.the_event_is_labelled(event=self._alias(event), label=self._alias(label))
++
++    def the_user_exports_their_dashboard_calendar(self):
++        self._driver.the_user_exports_their_dashboard_calendar()
++
++    def expect_calendar_entry(self, *, title):
++        # a title may mention a label: alias each known name inside it
++        self._driver.expect_calendar_entry(title=self._alias_title(title))
++
++    def _alias_title(self, title):
++        # titles are "<event>" or "<event> [<label>]"
++        event, sep, label = title.partition(' [')
++        return self._alias(event) + (f' [{self._alias(label[:-1])}]' if sep else '')
+diff --git a/indico/modules/users/acceptance/scenarios.py b/indico/modules/users/acceptance/scenarios.py
+new file mode 100644
+index 0000000..3fb3f52
+--- /dev/null
++++ b/indico/modules/users/acceptance/scenarios.py
+@@ -0,0 +1,30 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""Executable specification: events in the user's dashboard calendar export."""
++
++
++def labelled_event_shows_its_label(dsl):
++    # given
++    dsl.a_favourite_category_with_an_event(event='Compute Forum')
++    dsl.the_event_is_labelled(event='Compute Forum', label='Cancelled')
++    # when
++    dsl.the_user_exports_their_dashboard_calendar()
++    # then
++    dsl.expect_calendar_entry(title='Compute Forum [Cancelled]')
++
++
++def unlabelled_event_keeps_its_title(dsl):
++    # given
++    dsl.a_favourite_category_with_an_event(event='Compute Forum')
++    # when
++    dsl.the_user_exports_their_dashboard_calendar()
++    # then
++    dsl.expect_calendar_entry(title='Compute Forum')
++
++
++SCENARIOS = [labelled_event_shows_its_label, unlabelled_event_keeps_its_title]

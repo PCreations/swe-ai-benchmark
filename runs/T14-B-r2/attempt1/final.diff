@@ -1,0 +1,648 @@
+diff --git a/.gitignore b/.gitignore
+index 9bf0c26..b76e5fc 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -52,3 +52,4 @@ htmlcov/
+ # node/webpack
+ webpack-build-config.json
+ *.lock
++.claude/work/
+diff --git a/CHANGES.rst b/CHANGES.rst
+index 569da75..9ff1df8 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -26,6 +26,8 @@ Improvements
+ - Add placeholders for contribution link and board number for emailing contributions
+   (:pr:`7525`, thanks :user:`duartegalvao`)
+ - Add a weekday option to the contribution schedule email placeholder (:pr:`7526`)
++- Allow managers to ignore the date range of accommodation fields when creating or editing
++  a registration
+ 
+ Bugfixes
+ ^^^^^^^^
+diff --git a/indico/modules/events/registration/acceptance/__init__.py b/indico/modules/events/registration/acceptance/__init__.py
+new file mode 100644
+index 0000000..ef5b99e
+--- /dev/null
++++ b/indico/modules/events/registration/acceptance/__init__.py
+@@ -0,0 +1,6 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2026 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
+diff --git a/indico/modules/events/registration/acceptance/accommodation_override_test.py b/indico/modules/events/registration/acceptance/accommodation_override_test.py
+new file mode 100644
+index 0000000..165e9e6
+--- /dev/null
++++ b/indico/modules/events/registration/acceptance/accommodation_override_test.py
+@@ -0,0 +1,22 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2026 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++import pytest
++
++from indico.modules.events.registration.acceptance.driver_in_process import InProcessAccommodationDriver
++from indico.modules.events.registration.acceptance.dsl import create_accommodation_dsl
++from indico.modules.events.registration.acceptance.scenarios import SCENARIOS
++
++
++pytest_plugins = 'indico.modules.events.registration.testing.fixtures'
++
++
++@pytest.mark.usefixtures('smtp')
++@pytest.mark.parametrize('scenario', SCENARIOS, ids=lambda s: s.__name__)
++def test_accommodation_override_in_process(scenario, db, dummy_regform, app_context):
++    driver = InProcessAccommodationDriver(db=db, regform=dummy_regform, app_context=app_context)
++    scenario(create_accommodation_dsl(driver))
+diff --git a/indico/modules/events/registration/acceptance/driver_in_process.py b/indico/modules/events/registration/acceptance/driver_in_process.py
+new file mode 100644
+index 0000000..954517e
+--- /dev/null
++++ b/indico/modules/events/registration/acceptance/driver_in_process.py
+@@ -0,0 +1,115 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2026 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""In-process driver: calls the real request handlers under Flask test request contexts."""
++
++from datetime import date
++
++import pytest
++from werkzeug.exceptions import UnprocessableEntity
++
++from indico.modules.events.registration.controllers.display import RHRegistrationDisplayEdit
++from indico.modules.events.registration.controllers.management.reglists import RHRegistrationEdit
++from indico.modules.events.registration.models.form_fields import RegistrationFormField
++from indico.modules.events.registration.models.forms import ModificationMode
++from indico.modules.events.registration.models.registrations import Registration
++from indico.modules.events.registration.util import create_registration
++
++
++NO_ACCOMMODATION = '00000000-0000-0000-0000-000000000001'
++ACCOMMODATION = '00000000-0000-0000-0000-000000000002'
++
++
++class InProcessAccommodationDriver:
++    def __init__(self, *, db, regform, app_context):
++        self._db = db
++        self._regform = regform
++        self._app_context = app_context
++        self._field = None
++        self._last_error = None
++
++    def _stay(self, arrival, departure):
++        return {'choice': ACCOMMODATION, 'isNoAccommodation': False, 'arrivalDate': arrival,
++                'departureDate': departure}
++
++    def _registration(self, email):
++        reg = Registration.query.filter_by(registration_form_id=self._regform.id, email=email).first()
++        assert reg is not None, f'There is no registration for {email}'
++        return reg
++
++    def _stay_of(self, email):
++        data = self._registration(email).data_by_field[self._field.id].data
++        return data['arrival_date'], data['departure_date']
++
++    def accommodation_form(self, *, arrival_between, departure_between):
++        self._regform.modification_mode = ModificationMode.allowed_always
++        self._field = RegistrationFormField(
++            input_type='accommodation', title='Accommodation', parent=self._regform.sections[0],
++            registration_form=self._regform,
++            data={'arrival_date_from': arrival_between[0], 'arrival_date_to': arrival_between[1],
++                  'departure_date_from': departure_between[0], 'departure_date_to': departure_between[1],
++                  'captions': {NO_ACCOMMODATION: 'No accommodation', ACCOMMODATION: 'Hotel'}},
++            versioned_data={'choices': [
++                {'id': NO_ACCOMMODATION, 'price': 0, 'is_enabled': True, 'places_limit': 0,
++                 'is_no_accommodation': True},
++                {'id': ACCOMMODATION, 'price': 0, 'is_enabled': True, 'places_limit': 0,
++                 'is_no_accommodation': False},
++            ]})
++        self._db.session.flush()
++
++    def registrant_registered(self, *, email, first_name, arrival, departure):
++        data = {'email': email, 'first_name': first_name, 'last_name': 'Registrant',
++                self._field.html_field_name: self._stay(date.fromisoformat(arrival), date.fromisoformat(departure))}
++        create_registration(self._regform, data, invitation=None, management=False, notify_user=False)
++
++    def _manager_edit(self, email, payload):
++        reg = self._registration(email)
++        url = f'/event/{self._regform.event_id}/manage/registration/{self._regform.id}/registrations/{reg.id}/edit'
++        with self._app_context.test_request_context(url, json=payload):
++            from flask import request
++            request.view_args = {'registration_id': reg.id, 'reg_form_id': self._regform.id,
++                                 'event_id': self._regform.event_id}
++            rh = RHRegistrationEdit()
++            rh._process_args()
++            rh._process_POST()
++
++    def manager_changes_stay(self, *, email, arrival, departure, override_date_range):
++        payload = {self._field.html_field_name: self._stay(arrival, departure)}
++        if override_date_range:
++            payload['override_date_range'] = True
++        self._manager_edit(email, payload)
++
++    def manager_changes_first_name(self, *, email, first_name):
++        self._manager_edit(email, {'first_name': first_name})
++
++    def registrant_changes_stay(self, *, email, arrival, departure, override_date_range):
++        reg = self._registration(email)
++        payload = {self._field.html_field_name: self._stay(arrival, departure)}
++        if override_date_range:
++            payload['override_date_range'] = True
++        url = f'/event/{self._regform.event_id}/registrations/{self._regform.id}/edit?token={reg.uuid}'
++        with self._app_context.test_request_context(url, json=payload):
++            rh = RHRegistrationDisplayEdit()
++            rh._process_args()
++            rh._check_access()
++            try:
++                rh._process_POST()
++            except UnprocessableEntity as exc:
++                self._last_error = exc
++
++    def expect_stay(self, *, email, arrival, departure):
++        actual = self._stay_of(email)
++        assert actual == (arrival, departure), (
++            f'Expected the stay of {email} to be {arrival} - {departure} but it is {actual[0]} - {actual[1]}')
++
++    def expect_first_name(self, *, email, first_name):
++        actual = self._registration(email).first_name
++        assert actual == first_name, f'Expected the first name to be {first_name} but it is {actual}'
++
++    def expect_change_rejected(self, *, email):
++        if self._last_error is None:
++            pytest.fail(f'Expected the change requested by {email} to be rejected but it was accepted')
+diff --git a/indico/modules/events/registration/acceptance/dsl.py b/indico/modules/events/registration/acceptance/dsl.py
+new file mode 100644
+index 0000000..8e81435
+--- /dev/null
++++ b/indico/modules/events/registration/acceptance/dsl.py
+@@ -0,0 +1,78 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2026 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""DSL of the accommodation scenarios, and the contract the protocol drivers implement.
++
++The DSL fills defaults and aliases identities, then relays to the driver. It holds no
++assertion and no waiting.
++"""
++
++import uuid
++from typing import Protocol
++
++
++class AccommodationDriver(Protocol):
++    """Same level of abstraction as the DSL: every default is filled, every identity aliased."""
++
++    def accommodation_form(self, *, arrival_between, departure_between): ...
++    def registrant_registered(self, *, email, first_name, arrival, departure): ...
++    def manager_changes_stay(self, *, email, arrival, departure, override_date_range): ...
++    def manager_changes_first_name(self, *, email, first_name): ...
++    def registrant_changes_stay(self, *, email, arrival, departure, override_date_range): ...
++    def expect_stay(self, *, email, arrival, departure): ...
++    def expect_first_name(self, *, email, first_name): ...
++    def expect_change_rejected(self, *, email): ...
++
++
++class DslContext:
++    """Per-scenario context: aliases friendly names to run-unique identities."""
++
++    def __init__(self):
++        self._run = uuid.uuid4().hex[:8]
++        self._names = {}
++
++    def email_of(self, name):
++        self._names.setdefault(name, f'{name.lower()}-{self._run}@example.test')
++        return self._names[name]
++
++
++class AccommodationDsl:
++    def __init__(self, driver: AccommodationDriver, context: DslContext):
++        self._driver = driver
++        self._context = context
++
++    def accommodation_form(self, *, arrival_between=('2025-11-20', '2025-11-22'),
++                           departure_between=('2025-11-22', '2025-11-24')):
++        self._driver.accommodation_form(arrival_between=arrival_between, departure_between=departure_between)
++
++    def registrant_registered(self, *, name, arrival='2025-11-21', departure='2025-11-23', first_name=None):
++        self._driver.registrant_registered(email=self._context.email_of(name), first_name=first_name or name,
++                                           arrival=arrival, departure=departure)
++
++    def manager_changes_stay(self, *, registrant, arrival, departure, override_date_range=False):
++        self._driver.manager_changes_stay(email=self._context.email_of(registrant), arrival=arrival,
++                                          departure=departure, override_date_range=override_date_range)
++
++    def manager_changes_first_name(self, *, registrant, first_name):
++        self._driver.manager_changes_first_name(email=self._context.email_of(registrant), first_name=first_name)
++
++    def registrant_changes_stay(self, *, registrant, arrival, departure, override_date_range=False):
++        self._driver.registrant_changes_stay(email=self._context.email_of(registrant), arrival=arrival,
++                                             departure=departure, override_date_range=override_date_range)
++
++    def expect_stay(self, *, registrant, arrival, departure):
++        self._driver.expect_stay(email=self._context.email_of(registrant), arrival=arrival, departure=departure)
++
++    def expect_first_name(self, *, registrant, first_name):
++        self._driver.expect_first_name(email=self._context.email_of(registrant), first_name=first_name)
++
++    def expect_change_rejected(self, *, registrant):
++        self._driver.expect_change_rejected(email=self._context.email_of(registrant))
++
++
++def create_accommodation_dsl(driver, context=None):
++    return AccommodationDsl(driver, context or DslContext())
+diff --git a/indico/modules/events/registration/acceptance/scenarios.py b/indico/modules/events/registration/acceptance/scenarios.py
+new file mode 100644
+index 0000000..b6310f1
+--- /dev/null
++++ b/indico/modules/events/registration/acceptance/scenarios.py
+@@ -0,0 +1,56 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2026 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""Acceptance scenarios: managers overriding the accommodation date range.
++
++Domain language only: every scenario is a function of a DSL. How the system is driven
++(which channel, which request handler) is decided by the binding and the driver.
++"""
++
++# Dates the accommodation field accepts in all the scenarios (stated in each Given):
++# arrival between 2025-11-20 and 2025-11-22, departure between 2025-11-22 and 2025-11-24.
++
++
++def manager_records_a_stay_outside_the_configured_range(dsl):
++    # given
++    dsl.accommodation_form(arrival_between=('2025-11-20', '2025-11-22'), departure_between=('2025-11-22', '2025-11-24'))
++    dsl.registrant_registered(name='Dave', arrival='2025-11-21', departure='2025-11-23')
++    # when
++    dsl.manager_changes_stay(registrant='Dave', arrival='2025-11-18', departure='2025-11-26', override_date_range=True)
++    # then
++    dsl.expect_stay(registrant='Dave', arrival='2025-11-18', departure='2025-11-26')
++
++
++def manager_edits_another_detail_of_a_registration_whose_stay_is_outside_the_range(dsl):
++    # given
++    dsl.accommodation_form(arrival_between=('2025-11-20', '2025-11-22'), departure_between=('2025-11-22', '2025-11-24'))
++    dsl.registrant_registered(name='Dave', arrival='2025-11-21', departure='2025-11-23')
++    dsl.manager_changes_stay(registrant='Dave', arrival='2025-11-18', departure='2025-11-26', override_date_range=True)
++    # when
++    dsl.manager_changes_first_name(registrant='Dave', first_name='David')
++    # then
++    dsl.expect_first_name(registrant='Dave', first_name='David')
++    dsl.expect_stay(registrant='Dave', arrival='2025-11-18', departure='2025-11-26')
++
++
++def registrant_cannot_move_their_stay_outside_the_configured_range(dsl):
++    # given
++    dsl.accommodation_form(arrival_between=('2025-11-20', '2025-11-22'), departure_between=('2025-11-22', '2025-11-24'))
++    dsl.registrant_registered(name='Dave', arrival='2025-11-21', departure='2025-11-23')
++    # when
++    dsl.registrant_changes_stay(registrant='Dave', arrival='2025-11-18', departure='2025-11-26',
++                                override_date_range=True)
++    # then
++    dsl.expect_change_rejected(registrant='Dave')
++    dsl.expect_stay(registrant='Dave', arrival='2025-11-21', departure='2025-11-23')
++
++
++SCENARIOS = [
++    manager_records_a_stay_outside_the_configured_range,
++    manager_edits_another_detail_of_a_registration_whose_stay_is_outside_the_range,
++    registrant_cannot_move_their_stay_outside_the_configured_range,
++]
+diff --git a/indico/modules/events/registration/client/js/form/fields/AccommodationInput.jsx b/indico/modules/events/registration/client/js/form/fields/AccommodationInput.jsx
+index 6d3edbc..a038955 100644
+--- a/indico/modules/events/registration/client/js/form/fields/AccommodationInput.jsx
++++ b/indico/modules/events/registration/client/js/form/fields/AccommodationInput.jsx
+@@ -9,6 +9,7 @@ import _ from 'lodash';
+ import moment from 'moment';
+ import PropTypes from 'prop-types';
+ import React from 'react';
++import {useFormState} from 'react-final-form';
+ import {useSelector} from 'react-redux';
+ import {Label} from 'semantic-ui-react';
+ 
+@@ -48,6 +49,9 @@ function AccommodationInputComponent({
+ }) {
+   const paid = useSelector(getPaid);
+   const management = useSelector(getManagement);
++  const {values: formValues} = useFormState({subscription: {values: true}});
++  // managers can explicitly ignore the configured date range
++  const overrideDateRange = management && !!formValues.override_date_range;
+   const formatPrice = useSelector(getPriceFormatter);
+   const selectedChoice = choices.find(c => c.id === value.choice);
+ 
+@@ -136,10 +140,10 @@ function AccommodationInputComponent({
+             }}
+             rangeStartLabel={Translate.string('Arrival')}
+             rangeEndLabel={Translate.string('Departure')}
+-            rangeStartMin={arrival.startDate}
+-            rangeStartMax={arrival.endDate}
+-            rangeEndMin={departure.startDate}
+-            rangeEndMax={departure.endDate}
++            rangeStartMin={overrideDateRange ? undefined : arrival.startDate}
++            rangeStartMax={overrideDateRange ? undefined : arrival.endDate}
++            rangeEndMin={overrideDateRange ? undefined : departure.startDate}
++            rangeEndMax={overrideDateRange ? undefined : departure.endDate}
+           />
+           {!!selectedChoice.price && (
+             <Label pointing="left" styleName="price-tag">
+@@ -242,6 +246,9 @@ export default function AccommodationInput({
+   placesUsed,
+ }) {
+   const existingValue = useSelector(state => getFieldValue(state, fieldId)) || {choice: null};
++  const management = useSelector(getManagement);
++  const {values: formValues} = useFormState({subscription: {values: true}});
++  const overrideDateRange = management && !!formValues.override_date_range;
+   return (
+     <FinalField
+       id={htmlId}
+@@ -261,7 +268,12 @@ export default function AccommodationInput({
+         } else if (!value.isNoAccommodation && (!value.arrivalDate || !value.departureDate)) {
+           return Translate.string('You must select the arrival and departure date');
+         }
+-        if (!value.isNoAccommodation) {
++        // the range is not enforced when a manager overrides it, nor for dates which were
++        // already stored (e.g. set by a manager) and are not being changed
++        const unchanged =
++          value.arrivalDate === existingValue.arrivalDate &&
++          value.departureDate === existingValue.departureDate;
++        if (!value.isNoAccommodation && !overrideDateRange && !unchanged) {
+           const rangeValidators = makeAccommodationRangeValidators({
+             required: true,
+             rangeStartMin: arrival.startDate,
+diff --git a/indico/modules/events/registration/client/js/form_submission/RegistrationFormSubmission.jsx b/indico/modules/events/registration/client/js/form_submission/RegistrationFormSubmission.jsx
+index 3b9433f..32adfba 100644
+--- a/indico/modules/events/registration/client/js/form_submission/RegistrationFormSubmission.jsx
++++ b/indico/modules/events/registration/client/js/form_submission/RegistrationFormSubmission.jsx
+@@ -93,6 +93,12 @@ function ManagementOptions({isUpdateMode}) {
+             showAsToggle
+           />
+         )}
++        <FinalCheckbox
++          fieldProps={{style: {marginTop: 10}}}
++          label={Translate.string('Ignore the date range of accommodation fields')}
++          name="override_date_range"
++          showAsToggle
++        />
+       </div>
+     </Message>
+   );
+diff --git a/indico/modules/events/registration/controllers/__init__.py b/indico/modules/events/registration/controllers/__init__.py
+index d4438a6..973b145 100644
+--- a/indico/modules/events/registration/controllers/__init__.py
++++ b/indico/modules/events/registration/controllers/__init__.py
+@@ -69,7 +69,8 @@ class RegistrationEditMixin:
+             self.regform,
+             management=self.management,
+             registration=self.registration,
+-            override_required=self.management
++            override_required=self.management,
++            override_date_range=self.management and bool(request.json.get('override_date_range', False)),
+         )
+         form_data = load_registration_schema(self.regform, schema_cls, registration=self.registration,
+                                              partial_fields=optional_fields)
+diff --git a/indico/modules/events/registration/controllers/management/reglists.py b/indico/modules/events/registration/controllers/management/reglists.py
+index 9d65fb6..835608f 100644
+--- a/indico/modules/events/registration/controllers/management/reglists.py
++++ b/indico/modules/events/registration/controllers/management/reglists.py
+@@ -408,7 +408,9 @@ class RHRegistrationCreate(RHManageRegFormBase):
+         if self.regform.is_purged:
+             raise Forbidden(_('Registration is disabled due to an expired retention period'))
+         override_required = request.json.get('override_required', False)
+-        schema_cls = make_registration_schema(self.regform, management=True, override_required=override_required)
++        override_date_range = request.json.get('override_date_range', False)
++        schema_cls = make_registration_schema(self.regform, management=True, override_required=override_required,
++                                              override_date_range=override_date_range)
+         form_data = load_registration_schema(self.regform, schema_cls)
+         session['registration_notify_user_default'] = notify_user = form_data.pop('notify_user', False)
+         create_registration(self.regform, form_data, management=True, notify_user=notify_user)
+diff --git a/indico/modules/events/registration/fields/base.py b/indico/modules/events/registration/fields/base.py
+index bfa9efc..c758ddb 100644
+--- a/indico/modules/events/registration/fields/base.py
++++ b/indico/modules/events/registration/fields/base.py
+@@ -50,6 +50,8 @@ class RegistrationFormFieldBase:
+     name = None
+     #: the data fields that need to be versioned
+     versioned_data_fields = frozenset({'price'})
++    #: whether managers can skip the date range validation of this field (see ``create_mm_field``)
++    supports_date_range_override = False
+     #: the marshmallow field class for regform submission
+     mm_field_class = None
+     #: positional arguments for the marshmallow field
+@@ -155,7 +157,7 @@ class RegistrationFormFieldBase:
+         schema = self.setup_schema_base_cls.from_dict(self.setup_schema_fields, name=name)
+         return schema(context=context)
+ 
+-    def create_mm_field(self, registration=None, override_required=False):
++    def create_mm_field(self, registration=None, override_required=False, override_date_range=False):
+         """
+         Create a marshmallow field.
+         When modifying an existing registration, the `registration` parameter is
+@@ -163,8 +165,14 @@ class RegistrationFormFieldBase:
+         some field validators need the old data.
+ 
+         :param registration: The previous registration if modifying an existing one, otherwise none
++        :param override_required: Do not require fields that are marked as required
++        :param override_date_range: Skip the date range validation (only for fields which
++                                    set ``supports_date_range_override``)
+         """
+-        validators = self.get_validators(registration) or []
++        if override_date_range and self.supports_date_range_override:
++            validators = self.get_validators(registration, override_date_range=True) or []
++        else:
++            validators = self.get_validators(registration) or []
+         if not isinstance(validators, list):
+             validators = [validators]
+ 
+@@ -345,5 +353,5 @@ class InvalidRegistrationFormField(RegistrationFormFieldBase):
+ 
+     is_invalid_field = True
+ 
+-    def create_mm_field(self, registration=None, override_required=False):
++    def create_mm_field(self, registration=None, override_required=False, override_date_range=False):
+         return None
+diff --git a/indico/modules/events/registration/fields/choices.py b/indico/modules/events/registration/fields/choices.py
+index 5859266..19c9c61 100644
+--- a/indico/modules/events/registration/fields/choices.py
++++ b/indico/modules/events/registration/fields/choices.py
+@@ -477,6 +477,7 @@ class AccommodationField(RegistrationFormBillableItemsField):
+     mm_field_class = fields.Nested
+     mm_field_args = (AccommodationSchema,)
+     allow_condition = True
++    supports_date_range_override = True
+ 
+     def _get_default_value(self, *, ui):
+         versioned_data = self.form_item.versioned_data
+@@ -541,7 +542,18 @@ class AccommodationField(RegistrationFormBillableItemsField):
+         data['choices'] = items
+         return data
+ 
+-    def get_validators(self, existing_registration):
++    def _is_unchanged(self, existing_registration, new_data):
++        if not existing_registration:
++            return False
++        old_data = existing_registration.data_by_field.get(self.form_item.id)
++        if not old_data:
++            return False
++        stored = old_data.data
++        return (stored.get('choice') == new_data.get('choice') and
++                stored.get('arrival_date') == new_data['arrival_date'].isoformat() and
++                stored.get('departure_date') == new_data['departure_date'].isoformat())
++
++    def get_validators(self, existing_registration, override_date_range=False):
+         def _check_choice_data(new_data):
+             item = None
+             if existing_registration:
+@@ -573,6 +585,10 @@ class AccommodationField(RegistrationFormBillableItemsField):
+                     raise ValidationError(_('Arrival/departure date is missing'))
+                 if arrival_date > departure_date:
+                     raise ValidationError(_("Arrival date can't be set after the departure date."))
++                if override_date_range or self._is_unchanged(existing_registration, data):
++                    # managers may go outside the range, and dates that were already stored
++                    # (e.g. set by a manager) are not validated again when they are not modified
++                    return
+                 arrival_date_from = date.fromisoformat(self.form_item.data['arrival_date_from'])
+                 arrival_date_to = date.fromisoformat(self.form_item.data['arrival_date_to'])
+                 departure_date_from = date.fromisoformat(self.form_item.data['departure_date_from'])
+diff --git a/indico/modules/events/registration/fields/choices_test.py b/indico/modules/events/registration/fields/choices_test.py
+index 310d025..4c9d0c7 100644
+--- a/indico/modules/events/registration/fields/choices_test.py
++++ b/indico/modules/events/registration/fields/choices_test.py
+@@ -323,3 +323,65 @@ def test_accommodation_validators(dummy_accommodation_field, value, error):
+         with pytest.raises(ValidationError) as exc_info:
+             _validate(value)
+         assert exc_info.value.messages == [error]
++
++
++@pytest.mark.parametrize(('value', 'error'), (
++    # outside the range on either side, or both: accepted
++    ({'choice': _id(1), 'arrivalDate': '2025-11-01', 'departureDate': '2025-11-22'}, None),
++    ({'choice': _id(1), 'arrivalDate': '2025-11-20', 'departureDate': '2025-12-01'}, None),
++    ({'choice': _id(1), 'arrivalDate': '2025-11-01', 'departureDate': '2025-12-01'}, None),
++    # everything else is still validated
++    ({'choice': _id(1), 'arrivalDate': '2025-12-01', 'departureDate': '2025-11-01'},
++     "Arrival date can't be set after the departure date."),
++    ({'choice': _id(1), 'arrivalDate': '2025-11-01'}, 'Arrival/departure date is missing'),
++    ({'choice': _id(2), 'arrivalDate': '2025-11-01', 'departureDate': '2025-12-01'}, 'Invalid choice'),
++))
++@pytest.mark.usefixtures('request_context')
++def test_accommodation_validators_override_date_range(dummy_accommodation_field, value, error):
++    validators = dummy_accommodation_field.field_impl.get_validators(None, override_date_range=True)
++    value['isNoAccommodation'] = False
++    for key in ('arrivalDate', 'departureDate'):
++        if value.get(key):
++            value[key] = date.fromisoformat(value[key])
++    if error is None:
++        for validator in validators:
++            validator(value)
++    else:
++        with pytest.raises(ValidationError) as exc_info:
++            _validate_all(validators, value)
++        assert exc_info.value.messages == [error]
++
++
++@pytest.mark.parametrize(('arrival', 'departure', 'error'), (
++    # unchanged out-of-range data is not validated again
++    ('2025-11-01', '2025-12-01', None),
++    # changing it re-enables the range validation
++    ('2025-11-02', '2025-12-01', 'Arrival date is not within the required range.'),
++    ('2025-11-01', '2025-12-02', 'Arrival date is not within the required range.'),
++    ('2025-11-21', '2025-12-02', 'Departure date is not within the required range.'),
++))
++@pytest.mark.usefixtures('request_context')
++def test_accommodation_validators_keep_stored_out_of_range_dates(dummy_accommodation_field, dummy_reg, db,
++                                                                 arrival, departure, error):
++    dummy_accommodation_field.field_impl  # noqa: B018
++    db.session.add(dummy_accommodation_field)
++    db.session.flush()
++    stored = {'choice': _id(1), 'is_no_accommodation': False, 'arrival_date': '2025-11-01',
++              'departure_date': '2025-12-01'}
++    dummy_reg.data.append(RegistrationData(field_data=dummy_accommodation_field.current_data, data=stored))
++    db.session.flush()
++    validators = dummy_accommodation_field.field_impl.get_validators(dummy_reg)
++    value = {'choice': _id(1), 'isNoAccommodation': False, 'arrivalDate': date.fromisoformat(arrival),
++             'departureDate': date.fromisoformat(departure)}
++    if error is None:
++        for validator in validators:
++            validator(value)
++    else:
++        with pytest.raises(ValidationError) as exc_info:
++            _validate_all(validators, value)
++        assert exc_info.value.messages == [error]
++
++
++def _validate_all(validators, value):
++    for validator in validators:
++        validator(value)
+diff --git a/indico/modules/events/registration/util.py b/indico/modules/events/registration/util.py
+index 840c463..c59e5d2 100644
+--- a/indico/modules/events/registration/util.py
++++ b/indico/modules/events/registration/util.py
+@@ -354,6 +354,7 @@ def make_registration_schema(
+     *,
+     management=False,
+     override_required=False,
++    override_date_range=False,
+     registration=None,
+     captcha_required=False,
+ ):
+@@ -362,6 +363,8 @@ def make_registration_schema(
+     :param regform: The registration form
+     :param management: True if this registration is with manager privileges
+     :param override_required: True if the registration manager requested to override required fields
++    :param override_date_range: True if the registration manager requested to skip the date range
++                                validation of accommodation fields
+     :param registration: The existing registration, if it exists
+     :param captcha_required: True if a captcha is present on the registration form
+     """
+@@ -377,6 +380,7 @@ def make_registration_schema(
+     if management:
+         schema['notify_user'] = fields.Boolean()
+         schema['override_required'] = fields.Boolean()
++        schema['override_date_range'] = fields.Boolean()
+     elif regform.needs_publish_consent:
+         schema['consent_to_publish'] = fields.Enum(RegistrationVisibility)
+ 
+@@ -389,7 +393,8 @@ def make_registration_schema(
+ 
+         if mm_field := form_item.field_impl.create_mm_field(
+             registration=registration,
+-            override_required=(management and override_required)
++            override_required=(management and override_required),
++            override_date_range=(management and override_date_range),
+         ):
+             schema[form_item.html_field_name] = mm_field
+ 
+diff --git a/indico/modules/events/registration/util_test.py b/indico/modules/events/registration/util_test.py
+index f108fc8..7b3875a 100644
+--- a/indico/modules/events/registration/util_test.py
++++ b/indico/modules/events/registration/util_test.py
+@@ -1031,3 +1031,10 @@ def test_generate_spreadsheet_no_extra_columns_backward_compat(dummy_reg):
+     headers, rows = generate_spreadsheet_from_registrations([dummy_reg], [], set())
+     assert 'ID' in headers
+     assert len(rows) == 1
++
++
++def test_schema_override_date_range_is_manager_only(dummy_regform):
++    from indico.modules.events.registration.util import make_registration_schema
++    assert 'override_date_range' in make_registration_schema(dummy_regform, management=True)().fields
++    assert 'override_date_range' not in make_registration_schema(dummy_regform)().fields
++    assert 'override_date_range' not in make_registration_schema(dummy_regform, override_date_range=True)().fields

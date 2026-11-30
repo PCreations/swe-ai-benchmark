@@ -10,4 +10,4 @@
 - Modules touched by the reference solution: events, categories
 - Touches code the ticket does not name: yes
 - Caps: 150 turns, 60 minutes, 15 dollars
-- Oracle validation: 3 hidden tests (3 fail at start, all pass with the reference, stable over 3+2 runs); regression set of 3384 tests
+- Oracle validation: 3 hidden tests (3 fail at start, all pass with the reference, stable over 3+2 runs); regression set of 3383 tests

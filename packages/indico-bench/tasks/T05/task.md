@@ -10,4 +10,4 @@
 - Modules touched by the reference solution: util/date_time
 - Touches code the ticket does not name: yes
 - Caps: 150 turns, 60 minutes, 15 dollars
-- Oracle validation: 3 hidden tests (1 fail at start, all pass with the reference, stable over 3+2 runs); regression set of 3308 tests
+- Oracle validation: 3 hidden tests (1 fail at start, all pass with the reference, stable over 3+2 runs); regression set of 3307 tests

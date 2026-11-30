@@ -39,6 +39,7 @@ HIDE_OTHER_SKILLS = {
 PRIVATE_TMP = 'mount --bind "$0" /tmp && cd "$1" && shift && exec "$@"'
 
 SESSION_FAILED, MODEL_MISMATCH, VISIBILITY_MISMATCH = 'SESSION_FAILED', 'MODEL_MISMATCH', 'VISIBILITY_MISMATCH'
+USAGE_LIMIT = 'USAGE_LIMIT'  # the plan's usage limit is reached: stop launching, never retry in a loop
 
 
 def settings_for(extra_deny=()):
@@ -174,7 +175,10 @@ def launch(spec):
         status, error, reason = 'ok', None, subtype
     else:
         status, error = 'error', SESSION_FAILED
-        reason = f'exit {p.returncode}, subtype {subtype!r}, {(spec.out_dir / "stderr.txt").read_text()[-400:]!r}'
+        reason = (f'exit {p.returncode}, subtype {subtype!r}, api status {result.get("api_error_status")}, '
+                  f'{str(result.get("result", ""))[:200]!r}, {(spec.out_dir / "stderr.txt").read_text()[-300:]!r}')
+        if result.get('api_error_status') == 429:
+            error = USAGE_LIMIT
     if result and served and served != [spec.model]:
         status, error, reason = 'error', MODEL_MISMATCH, f'requested {spec.model}, served {served}'
     return Outcome(status, error, reason, init, result, served, round(duration, 1), raw_path)

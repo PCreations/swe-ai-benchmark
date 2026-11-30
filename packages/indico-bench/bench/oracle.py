@@ -1,8 +1,9 @@
 """Oracles 6.1 (hidden acceptance tests) and 6.2 (regression suite), run by script after the session.
 
 For each task there is one ORACLE TEST TREE: the test files of the start commit, where the test files the reference PR
-changed are taken at the PR's version (those changes are part of the task), plus the bench's own hidden test files
-(`tasks/<id>/hidden/`, for tasks whose PR has no test). Every oracle run lays that tree over some code:
+changed are taken at the PR's version when the PR's tests are the hidden tests (those changes are part of the task),
+plus the bench's own hidden test files (`tasks/<id>/hidden/`) when the bench wrote them; in that case the PR's test
+changes are left out. Every oracle run lays that tree over some code:
 
   - baseline:   start code     + tree, 3 runs -> the regression set: tests that pass in all three;
   - validation: reference code + tree, 2 runs -> every hidden test passes (and fails at start: see the baseline);
@@ -71,7 +72,10 @@ def lay_test_tree(ws, task, task_dir):
             (ws / p).unlink(missing_ok=True)
     start_tests = subprocess.run(['git', '-C', str(INDICO), 'ls-tree', '-r', '--name-only', task['start']], check=True,
                                  capture_output=True, text=True).stdout.split('\n')
-    pr_changed = set(pr_test_files(task))
+    # The PR's own test changes belong to the task only when they are its hidden tests. When the bench replaced them
+    # (they encoded the PR's design: names, separators, options the ticket does not state), the start versions stay,
+    # otherwise a correct solution written differently would show up as regressions.
+    pr_changed = set(pr_test_files(task)) if task.get('hidden_source', 'pr') == 'pr' else set()
     for p in [p for p in start_tests if p and is_test_path(p)] + sorted(pr_changed):
         data = git_show(task['reference'] if p in pr_changed else task['start'], p)
         if data is None:  # deleted by the PR

@@ -18,7 +18,7 @@ from pathlib import Path
 
 from . import arms, oracle, review, services, stage1, workspace
 from .config import BENCH_ROOT, DATA, EFFORT, MODEL, PKG
-from .session import MODEL_MISMATCH, SESSION_FAILED, VISIBILITY_MISMATCH, Spec, launch, visibility
+from .session import MODEL_MISMATCH, SESSION_FAILED, USAGE_LIMIT, VISIBILITY_MISMATCH, Spec, launch, visibility
 
 TASKS = PKG / 'tasks'
 RUNS = DATA / 'runs'
@@ -181,6 +181,29 @@ def rescore(task_id, attempt_dir, label='rescore'):
     return scored
 
 
+def apply_rescore(run_id, label):
+    """Replaces a run's oracle results by those of a rescore (after an oracle fix) and keeps the old ones."""
+    path = RUNS / run_id / 'result.json'
+    res = json.loads(path.read_text())
+    new = json.loads((RUNS / run_id / f'attempt{res["attempt"]}' / f'oracle-{label}.json').read_text())
+    res.setdefault('oracle_history', []).append(res['oracle'])
+    res['oracle'] = new
+    row = res['row']
+    row.update({'hidden_passed': new['hidden_passed'], 'hidden_total': new['hidden_total'], 'regressions': new['regressions'],
+                'defects_stage2': new['hidden_total'] - new['hidden_passed'], 'defects_stage3': new['regressions']})
+    row['note'] = (row.get('note', '') + f' rescored:{label}').strip()
+    path.write_text(json.dumps(res, indent=1))
+
+
+def rebuild_journal():
+    """journal.csv is derived: one line per recorded run, from its result.json, in start order."""
+    rows = sorted((json.loads(p.read_text())['row'] for p in RUNS.glob('*/result.json')), key=lambda r: r['start'])
+    JOURNAL.unlink(missing_ok=True)
+    for r in rows:
+        append_journal(r)
+    return len(rows)
+
+
 PAUSES = (60, 300, 900)  # after a session that failed outright: 1, 5, then 15 minutes (as packages/no-net)
 
 
@@ -190,13 +213,20 @@ def batch(run_list, limit=None, max_consecutive_failures=3, max_attempts=3):
     for r in runs:
         if limit is not None and done >= limit:
             break
-        for attempt in range(1, max_attempts + 1):
+        run_dir = RUNS / f'{r["task"]}-{r["arm"]}-r{r["rep"]}'
+        first = 1 + max((int(p.name[7:]) for p in run_dir.glob('attempt*') if p.name[7:].isdigit()), default=0)
+        if (run_dir / 'result.json').exists():
+            first = 1
+        for attempt in range(first, first + max_attempts):
             status, detail = run_one(r['task'], r['arm'], r['rep'], attempt)
             print(f'{datetime.now(UTC):%H:%M:%S} {r["task"]}-{r["arm"]}-r{r["rep"]} attempt {attempt}: {status} {detail if status != "done" else ""}', flush=True)
             if status != 'invalid':
                 consecutive = 0
                 break
             consecutive += 1
+            if detail[0] == USAGE_LIMIT:
+                print(f'STOP: usage limit reached ({detail[1][:200]}); not launching more.', flush=True)
+                return 4
             if consecutive >= max_consecutive_failures:
                 print(f'STOP: {consecutive} invalid sessions in a row; not launching more. Last: {detail}', flush=True)
                 return 2
@@ -232,5 +262,10 @@ if __name__ == '__main__':
     elif cmd == 'rescore':
         r = rescore(args[0], args[1], args[2] if len(args) > 2 else 'rescore')
         print(json.dumps({k: v for k, v in r.items() if k != 'regression_tests'}, indent=1))
+    elif cmd == 'apply-rescore':
+        apply_rescore(args[0], args[1])
+        print(rebuild_journal(), 'rows')
+    elif cmd == 'journal':
+        print(rebuild_journal(), 'rows')
     elif cmd == 'list':
         print(make_list(args[0], int(args[1]), int(args[2]), args[3:]))

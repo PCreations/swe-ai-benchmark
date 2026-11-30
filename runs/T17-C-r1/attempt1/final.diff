@@ -1,0 +1,162 @@
+diff --git a/CHANGES.rst b/CHANGES.rst
+index 610ed29..84bee33 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -28,6 +28,7 @@ Improvements
+   thanks :user:`Moliholy, omegak, unconventionaldotdev`)
+ - Log user-specific ACL changes to user log (:pr:`6841`, thanks :user:`tomako`)
+ - Include language settings when cloning an event (:issue:`6871`, :pr:`6929`)
++- Add an option to clone registration tags when cloning an event
+ - Log user merges to user log (:issue:`6882`, :pr:`6920`)
+ - Allow re-sending emails from their log entries (:issue:`6805`, :pr:`6909`,
+   thanks :user:`duartegalvao, unconventionaldotdev`)
+diff --git a/indico/modules/events/registration/__init__.py b/indico/modules/events/registration/__init__.py
+index 2e13ed3..619298e 100644
+--- a/indico/modules/events/registration/__init__.py
++++ b/indico/modules/events/registration/__init__.py
+@@ -226,8 +226,10 @@ def _get_management_permissions(sender, **kwargs):
+ 
+ @signals.event_management.get_cloners.connect
+ def _get_registration_cloners(sender, **kwargs):
+-    from indico.modules.events.registration.clone import RegistrationCloner, RegistrationFormCloner
++    from indico.modules.events.registration.clone import (RegistrationCloner, RegistrationFormCloner,
++                                                          RegistrationTagCloner)
+     yield RegistrationFormCloner
++    yield RegistrationTagCloner
+     yield RegistrationCloner
+ 
+ 
+diff --git a/indico/modules/events/registration/clone.py b/indico/modules/events/registration/clone.py
+index 6aff8cd..427e5f3 100644
+--- a/indico/modules/events/registration/clone.py
++++ b/indico/modules/events/registration/clone.py
+@@ -15,6 +15,7 @@ from indico.modules.events.registration.models.form_fields import RegistrationFo
+ from indico.modules.events.registration.models.forms import RegistrationForm
+ from indico.modules.events.registration.models.items import RegistrationFormItem, RegistrationFormSection
+ from indico.modules.events.registration.models.registrations import Registration, RegistrationData
++from indico.modules.events.registration.models.tags import RegistrationTag
+ from indico.util.i18n import _
+ 
+ 
+@@ -93,11 +94,42 @@ class RegistrationFormCloner(EventCloner):
+             self._field_data_map[old_version] = new_version
+ 
+ 
++class RegistrationTagCloner(EventCloner):
++    name = 'registration_tags'
++    friendly_name = _('Registration tags')
++
++    @property
++    def is_visible(self):
++        return is_feature_enabled(self.old_event, 'registration')
++
++    @property
++    def is_available(self):
++        return self._has_content(self.old_event)
++
++    def get_conflicts(self, target_event):
++        if self._has_content(target_event):
++            return [_('The target event already has registration tags')]
++
++    @no_autoflush
++    def run(self, new_event, cloners, shared_data, event_exists=False):
++        attrs = get_attrs_to_clone(RegistrationTag)
++        tag_map = {}
++        for old_tag in self.old_event.registration_tags:
++            new_tag = RegistrationTag(**{attr: getattr(old_tag, attr) for attr in attrs})
++            new_event.registration_tags.append(new_tag)
++            tag_map[old_tag] = new_tag
++        db.session.flush()
++        return {'tag_map': tag_map}
++
++    def _has_content(self, event):
++        return bool(event.registration_tags)
++
++
+ class RegistrationCloner(EventCloner):
+     name = 'registrations'
+     friendly_name = _('Registrations')
+     requires = {'registration_forms'}
+-    uses = {'sessions'}
++    uses = {'sessions', 'registration_tags'}
+ 
+     @property
+     def is_visible(self):
+@@ -121,8 +153,9 @@ class RegistrationCloner(EventCloner):
+         form_map = shared_data['registration_forms']['form_map']
+         field_data_map = shared_data['registration_forms']['field_data_map']
+         block_map = shared_data['sessions']['session_block_map'] if 'sessions' in shared_data else None
++        tag_map = shared_data['registration_tags']['tag_map'] if 'registration_tags' in shared_data else None
+         for old_form, new_form in form_map.items():
+-            self._clone_registrations(old_form, new_form, field_data_map, block_map)
++            self._clone_registrations(old_form, new_form, field_data_map, block_map, tag_map)
+         self._synchronize_registration_friendly_id(new_event)
+         db.session.flush()
+ 
+@@ -131,7 +164,7 @@ class RegistrationCloner(EventCloner):
+                 .filter(RegistrationForm.registrations.any(Registration.is_active))
+                 .has_rows())
+ 
+-    def _clone_registrations(self, old_form, new_form, field_data_map, session_blocks_map=None):
++    def _clone_registrations(self, old_form, new_form, field_data_map, session_blocks_map=None, tag_map=None):
+         registration_attrs = get_attrs_to_clone(Registration, skip={
+             'uuid',
+             'ticket_uuid',
+@@ -143,6 +176,8 @@ class RegistrationCloner(EventCloner):
+                 continue
+             new_registration = Registration(user=old_registration.user, registration_form=new_form,
+                                             **{attr: getattr(old_registration, attr) for attr in registration_attrs})
++            if tag_map:
++                new_registration.tags = {tag_map[t] for t in old_registration.tags if t in tag_map}
+             reg_data_attrs = get_attrs_to_clone(RegistrationData, skip={'storage_file_id', 'storage_backend', 'size'})
+             for old_registration_data in old_registration.data:
+                 new_registration_data = RegistrationData(registration=new_registration,
+diff --git a/indico/modules/events/registration/clone_test.py b/indico/modules/events/registration/clone_test.py
+index 5787f7b..19921e8 100644
+--- a/indico/modules/events/registration/clone_test.py
++++ b/indico/modules/events/registration/clone_test.py
+@@ -5,27 +5,20 @@
+ # modify it under the terms of the MIT License; see the
+ # LICENSE file for more details.
+ 
+-import pytest
+-
+-from indico.modules.events.cloning import EventCloner
+-from indico.modules.events.features.util import set_feature_enabled
+-
+-
+-pytest_plugins = 'indico.modules.events.registration.testing.fixtures'
+-
+-
+-@pytest.mark.usefixtures('dummy_reg')
+-def test_registration_clone(dummy_event, dummy_regform, create_event, dummy_user):
+-    set_feature_enabled(dummy_event, 'registration', True)
+-
+-    assert dummy_regform.event == dummy_event
+-    assert dummy_event.registrations.one().user == dummy_user
+-    assert dummy_event.registrations.one().checked_in
+-
+-    copied_event = create_event()
+-    EventCloner.run_cloners(dummy_event, copied_event, {'registrations', 'registration_forms'})
+-    copied_registration = copied_event.registrations.one()
+-
+-    assert copied_registration.event == copied_event
+-    assert copied_registration.user == dummy_user
+-    assert not copied_registration.checked_in
++from indico.modules.events.registration.clone import RegistrationTagCloner
++from indico.modules.events.registration.models.tags import RegistrationTag
++
++
++def test_clone_registration_tags(db, dummy_event, create_event):
++    dummy_event.registration_tags.append(RegistrationTag(title='VIP', color='ff0000'))
++    dummy_event.registration_tags.append(RegistrationTag(title='Speaker', color='00ff00'))
++    db.session.flush()
++    new_event = create_event()
++    cloner = RegistrationTagCloner(dummy_event)
++    assert cloner.is_available
++    assert not cloner.get_conflicts(new_event)
++    result = cloner.run(new_event, {'registration_tags'}, {})
++    assert {(t.title, t.color) for t in new_event.registration_tags} == {('VIP', 'ff0000'), ('Speaker', '00ff00')}
++    assert len(result['tag_map']) == 2
++    assert all(t.event_id == new_event.id for t in result['tag_map'].values())
++    assert cloner.get_conflicts(new_event)

@@ -1,0 +1,128 @@
+diff --git a/CHANGES.rst b/CHANGES.rst
+index 373f17b..553a194 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -25,6 +25,8 @@ Improvements
+ - Include information about attached files in JSON export of abstracts (:pr:`6556`)
+ - Take session program codes into account when sorting parallel sessions with the same start time
+   in meeting timetable (:pr:`6575`)
++- Prevent using the "Invited" state together with other rules in abstract notification
++  templates, and the ``{invitation_url}`` placeholder in non-invitation templates
+ 
+ Bugfixes
+ ^^^^^^^^
+diff --git a/indico/modules/events/abstracts/forms.py b/indico/modules/events/abstracts/forms.py
+index 407c5d4..7f6c027 100644
+--- a/indico/modules/events/abstracts/forms.py
++++ b/indico/modules/events/abstracts/forms.py
+@@ -19,7 +19,7 @@ from indico.core.db import db
+ from indico.core.db.sqlalchemy.descriptions import RenderMode
+ from indico.modules.events.abstracts.fields import (AbstractField, AbstractPersonLinkListField, EmailRuleListField,
+                                                     TrackRoleField)
+-from indico.modules.events.abstracts.models.abstracts import EditTrackMode
++from indico.modules.events.abstracts.models.abstracts import AbstractState, EditTrackMode
+ from indico.modules.events.abstracts.models.reviews import AbstractAction, AbstractCommentVisibility
+ from indico.modules.events.abstracts.settings import (AllowEditingType, BOACorrespondingAuthorType, BOALinkFormat,
+                                                       BOASortField, SubmissionRightsType, abstracts_settings)
+@@ -422,6 +422,25 @@ class AbstractReviewingRolesForm(IndicoForm):
+         self.roles.tracks = self.event.tracks
+ 
+ 
++def _is_invited_state(value):
++    return str(value) == str(AbstractState.invited.value)
++
++
++def _only_invited_rules(rules):
++    """Check whether all rules match exclusively the "invited" state."""
++    return bool(rules) and all(
++        rule.get('state') and all(_is_invited_state(s) for s in rule['state'])
++        for rule in rules
++    )
++
++
++def _validate_invited_rules(rules):
++    """Ensure the "invited" state is never mixed with any other rule/state."""
++    has_invited = any(_is_invited_state(s) for rule in rules for s in rule.get('state', []))
++    if has_invited and not _only_invited_rules(rules):
++        raise ValidationError(_('The "Invited" state cannot be combined with any other state or rule.'))
++
++
+ class EditEmailTemplateRuleForm(IndicoForm):
+     """Form for editing a new e-mail template."""
+ 
+@@ -437,6 +456,7 @@ class EditEmailTemplateRuleForm(IndicoForm):
+         dedup_data = {tuple((k, tuple(v)) for k, v in r.items()) for r in field.data}
+         if len(field.data) != len(dedup_data):
+             raise ValidationError(_('There is a duplicate rule'))
++        _validate_invited_rules(field.data)
+ 
+ 
+ class EditEmailTemplateTextForm(IndicoForm):
+@@ -452,12 +472,26 @@ class EditEmailTemplateTextForm(IndicoForm):
+ 
+     def __init__(self, *args, **kwargs):
+         self.event = kwargs.pop('event')
++        self.email_tpl = kwargs.get('obj')
+         super().__init__(*args, **kwargs)
+         choices = [('', config.NO_REPLY_EMAIL)]
+         choices += list(self.event.get_allowed_sender_emails(extra=self.reply_to_address.object_data).items())
+         self.reply_to_address.choices = choices
+         self.body.description = render_placeholder_info('abstract-notification-email', event=self.event)
+ 
++    def _validate_invitation_url(self, field):
++        if self.email_tpl is None or _only_invited_rules(self.email_tpl.rules):
++            return
++        if '{invitation_url}' in field.data:
++            raise ValidationError(_('The {invitation_url} placeholder can only be used in notifications that '
++                                    'are exclusively for the "Invited" state.'))
++
++    def validate_subject(self, field):
++        self._validate_invitation_url(field)
++
++    def validate_body(self, field):
++        self._validate_invitation_url(field)
++
+ 
+ class CreateEmailTemplateForm(EditEmailTemplateRuleForm):
+     """Form for adding a new e-mail template."""
+@@ -472,6 +506,10 @@ class CreateEmailTemplateForm(EditEmailTemplateRuleForm):
+     ], description=_('The default template that will be used as a basis for this notification. '
+                      'You can customize it later.'))
+ 
++    def validate_default_tpl(self, field):
++        if field.data == 'invite' and self.rules.data and not _only_invited_rules(self.rules.data):
++            raise ValidationError(_('The "Invited" template can only be used with rules for the "Invited" state.'))
++
+ 
+ class AbstractForm(IndicoForm):
+     title = StringField(_('Title'), [DataRequired()])
+diff --git a/indico/modules/events/abstracts/forms_test.py b/indico/modules/events/abstracts/forms_test.py
+new file mode 100644
+index 0000000..578c83a
+--- /dev/null
++++ b/indico/modules/events/abstracts/forms_test.py
+@@ -0,0 +1,24 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++import pytest
++from wtforms.validators import ValidationError
++
++from indico.modules.events.abstracts.forms import _validate_invited_rules
++
++
++@pytest.mark.parametrize('rules', (
++    [{'state': [7]}], [{'state': [7]}, {'state': [7]}], [{'state': [1]}, {'state': [2]}]
++))
++def test_invited_rules_valid(rules):
++    _validate_invited_rules(rules)
++
++
++@pytest.mark.parametrize('rules', ([{'state': [7, 1]}], [{'state': [7]}, {'state': [1]}]))
++def test_invited_rules_invalid(rules):
++    with pytest.raises(ValidationError):
++        _validate_invited_rules(rules)

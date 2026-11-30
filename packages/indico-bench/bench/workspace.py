@@ -1,0 +1,60 @@
+"""A ready workspace at any Indico commit: the tree only, as a fresh single-commit repository, with its venv.
+
+The agent finds no later history, no remote and no branch: `git archive` exports the tree, `git init` starts a new
+repository. Dependencies are installed before the session (uv, from its local cache), so the session downloads nothing.
+"""
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+from .config import BENCH_ROOT, INDICO
+
+PYTHON = str(next((BENCH_ROOT / 'python').glob('cpython-3.12*/bin/python3.12')))
+
+GIT_ID = {'GIT_AUTHOR_NAME': 'Indico', 'GIT_AUTHOR_EMAIL': 'indico@localhost', 'GIT_COMMITTER_NAME': 'Indico',
+          'GIT_COMMITTER_EMAIL': 'indico@localhost', 'GIT_AUTHOR_DATE': '2000-01-01T00:00:00Z',
+          'GIT_COMMITTER_DATE': '2000-01-01T00:00:00Z'}
+
+
+def sh(*args, cwd=None, env=None, check=True):
+    return subprocess.run(args, cwd=cwd, env={**os.environ, **(env or {})}, check=check, capture_output=True, text=True)
+
+
+def export_tree(commit, dest, repo=INDICO):
+    dest = Path(dest)
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.mkdir(parents=True)
+    archive = subprocess.Popen(['git', '-C', str(repo), 'archive', '--format=tar', commit], stdout=subprocess.PIPE)
+    subprocess.run(['tar', '-x', '-C', str(dest)], stdin=archive.stdout, check=True)
+    if archive.wait() != 0:
+        raise RuntimeError(f'git archive {commit} failed')
+    return dest
+
+
+def init_repo(dest):
+    sh('git', 'init', '-q', '-b', 'master', cwd=dest)
+    for k, v in (('user.name', 'Developer'), ('user.email', 'dev@localhost'), ('commit.gpgsign', 'false'),
+                 ('tag.gpgsign', 'false'), ('core.hooksPath', '/dev/null')):
+        sh('git', 'config', k, v, cwd=dest)
+    sh('git', 'add', '-A', cwd=dest)
+    sh('git', 'commit', '-q', '-m', 'Initial commit', cwd=dest, env=GIT_ID)
+    return sh('git', 'rev-parse', 'HEAD', cwd=dest).stdout.strip()
+
+
+def install_venv(dest):
+    """`.venv` with the pinned dev requirements and Indico itself in editable mode (as CONTRIBUTING describes)."""
+    venv = Path(dest) / '.venv'
+    # The interpreter must live where the agent's sandbox can read it (not under /root).
+    sh('uv', 'venv', '-q', '-p', PYTHON, str(venv))
+    sh('uv', 'pip', 'install', '-q', '-r', 'requirements.dev.txt', '-e', '.', cwd=dest, env={'VIRTUAL_ENV': str(venv)})
+    return venv
+
+
+def build(commit, dest, venv=True):
+    export_tree(commit, dest)
+    head = init_repo(dest)
+    if venv:
+        install_venv(dest)
+    return head

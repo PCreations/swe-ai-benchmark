@@ -1,0 +1,420 @@
+diff --git a/CHANGES.rst b/CHANGES.rst
+index 57a0442..3fbe413 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -14,6 +14,8 @@ Improvements
+   the changes proposed by the editor (:issue:`6185`, :pr:`6186`)
+ - Highlight editables in the editable list that have been updated since the last time
+   they were viewed (:pr:`6500`)
++- Use consistent naming for authors and co-authors: "Primary author" is now just "Author"
++  everywhere it is shown
+ 
+ Bugfixes
+ ^^^^^^^^
+diff --git a/indico/legacy/pdfinterface/latex_templates/inc/person_list.tex b/indico/legacy/pdfinterface/latex_templates/inc/person_list.tex
+index 15dc929..fe5bc66 100644
+--- a/indico/legacy/pdfinterface/latex_templates/inc/person_list.tex
++++ b/indico/legacy/pdfinterface/latex_templates/inc/person_list.tex
+@@ -23,7 +23,7 @@
+ 
+ 
+ \JINJA{macro render_person_lists(obj)}
+-    \VAR{render_person_list(ngettext('Primary author', 'Primary authors', obj.primary_authors|length), obj.primary_authors) | rawlatex}
++    \VAR{render_person_list(ngettext('Author', 'Authors', obj.primary_authors|length), obj.primary_authors) | rawlatex}
+     \VAR{render_person_list(ngettext('Co-author', 'Co-authors', obj.secondary_authors|length), obj.secondary_authors) | rawlatex}
+     \VAR{render_person_list(ngettext('Presenter', 'Presenters', obj.speakers|length), obj.speakers) | rawlatex}
+ \JINJA{endmacro}
+diff --git a/indico/modules/events/abstracts/acceptance/__init__.py b/indico/modules/events/abstracts/acceptance/__init__.py
+new file mode 100644
+index 0000000..975ae2e
+--- /dev/null
++++ b/indico/modules/events/abstracts/acceptance/__init__.py
+@@ -0,0 +1,6 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
+diff --git a/indico/modules/events/abstracts/acceptance/acceptance_test.py b/indico/modules/events/abstracts/acceptance/acceptance_test.py
+new file mode 100644
+index 0000000..fafd2a1
+--- /dev/null
++++ b/indico/modules/events/abstracts/acceptance/acceptance_test.py
+@@ -0,0 +1,21 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""Runner binding: replays the shared scenarios on the in-process channel (a fresh driver per scenario)."""
++
++import pytest
++
++from indico.modules.events.abstracts.acceptance.driver_inprocess import InProcessAbstractAuthorsDriver
++from indico.modules.events.abstracts.acceptance.dsl import create_abstract_authors_dsl
++from indico.modules.events.abstracts.acceptance.scenarios import SCENARIOS
++
++
++@pytest.mark.usefixtures('request_context')
++@pytest.mark.parametrize('scenario', SCENARIOS, ids=lambda s: s.__name__)
++def test_in_process(scenario, db, dummy_event, dummy_user, create_abstract, create_event_person):
++    driver = InProcessAbstractAuthorsDriver(db, dummy_event, dummy_user, create_abstract, create_event_person)
++    scenario(create_abstract_authors_dsl(driver))
+diff --git a/indico/modules/events/abstracts/acceptance/driver_inprocess.py b/indico/modules/events/abstracts/acceptance/driver_inprocess.py
+new file mode 100644
+index 0000000..b97dbaf
+--- /dev/null
++++ b/indico/modules/events/abstracts/acceptance/driver_inprocess.py
+@@ -0,0 +1,60 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""In-process driver: drives the real abstract code with the project's DB fixtures, no browser or server."""
++
++from indico.modules.events.abstracts.models.abstracts import AbstractState
++from indico.modules.events.abstracts.models.persons import AbstractPersonLink
++from indico.modules.events.abstracts.notifications import get_abstract_notification_tpl_module
++from indico.modules.events.abstracts.util import build_default_email_template, generate_spreadsheet_from_abstracts
++from indico.modules.events.contributions.models.persons import AuthorType
++from indico.modules.users.models.users import UserTitle
++
++
++class InProcessAbstractAuthorsDriver:
++    def __init__(self, db, event, submitter, create_abstract, create_event_person):
++        self._db = db
++        self._event = event
++        self._submitter = submitter
++        self._create_abstract = create_abstract
++        self._create_event_person = create_event_person
++        self._abstract = None
++        self._body = None
++        self._export = None
++
++    def given_abstract(self, *, authors):
++        abstract = self._create_abstract(self._event, 'Broken Symmetry', submitter=self._submitter)
++        for name in authors:
++            first, last = name.split(' ', 1)
++            person = self._create_event_person(self._event, first_name=first, last_name=last,
++                                               email=f'{first}.{last}@example.com'.lower(),
++                                               affiliation='ACME', title=UserTitle.dr)
++            abstract.person_links.append(AbstractPersonLink(person=person, author_type=AuthorType.primary))
++        self._db.session.flush()
++        self._abstract = abstract
++
++    def when_acceptance_notification_is_composed(self):
++        tpl = build_default_email_template(self._event, 'accept')
++        tpl.event = self._event
++        self._abstract.state = AbstractState.accepted
++        self._body = get_abstract_notification_tpl_module(tpl, self._abstract).get_body()
++
++    def when_abstracts_are_exported(self):
++        self._export = generate_spreadsheet_from_abstracts([self._abstract], ['authors'], [])
++
++    def expect_notification_lists_authors(self, *, authors):
++        lines = [line.strip() for line in self._body.splitlines()]
++        line = next((line for line in lines if line.startswith('Authors:')), None)
++        assert line is not None, f'Notification has no "Authors:" line:\n{self._body}'
++        assert line == 'Authors: ' + ', '.join(authors), f'Notification lists wrong authors: {line}'
++        assert 'Primary' not in self._body, 'Notification still talks about "Primary" authors'
++
++    def expect_export_lists_authors(self, *, authors):
++        field_names, rows = self._export
++        assert 'Authors' in field_names, f'Export has no "Authors" column: {field_names}'
++        assert not any('Primary' in name for name in field_names), f'Export still has a "Primary" column: {field_names}'
++        assert rows[0]['Authors'] == authors
+diff --git a/indico/modules/events/abstracts/acceptance/dsl.py b/indico/modules/events/abstracts/acceptance/dsl.py
+new file mode 100644
+index 0000000..423d1a3
+--- /dev/null
++++ b/indico/modules/events/abstracts/acceptance/dsl.py
+@@ -0,0 +1,47 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""The acceptance DSL for abstract authors and the driver contract it relays to."""
++
++from typing import Protocol
++
++
++class AbstractAuthorsDriver(Protocol):
++    def given_abstract(self, *, authors: list[str]) -> None: ...
++    def when_acceptance_notification_is_composed(self) -> None: ...
++    def when_abstracts_are_exported(self) -> None: ...
++    def expect_notification_lists_authors(self, authors: list[str]) -> None: ...
++    def expect_export_lists_authors(self, authors: list[str]) -> None: ...
++
++
++class AbstractAuthorsDsl:
++    """Verbs take keyword args only; defaults are filled here, drivers hold none."""
++
++    DEFAULT_AUTHORS = ('John Doe',)
++
++    def __init__(self, driver: AbstractAuthorsDriver):
++        self._driver = driver
++
++    def given_abstract(self, authors=None):
++        authors = list(self.DEFAULT_AUTHORS) if authors is None else authors
++        self._driver.given_abstract(authors=authors)
++
++    def when_acceptance_notification_is_composed(self):
++        self._driver.when_acceptance_notification_is_composed()
++
++    def when_abstracts_are_exported(self):
++        self._driver.when_abstracts_are_exported()
++
++    def expect_notification_lists_authors(self, authors):
++        self._driver.expect_notification_lists_authors(authors=authors)
++
++    def expect_export_lists_authors(self, authors):
++        self._driver.expect_export_lists_authors(authors=authors)
++
++
++def create_abstract_authors_dsl(driver):
++    return AbstractAuthorsDsl(driver)
+diff --git a/indico/modules/events/abstracts/acceptance/scenarios.py b/indico/modules/events/abstracts/acceptance/scenarios.py
+new file mode 100644
+index 0000000..3adf45a
+--- /dev/null
++++ b/indico/modules/events/abstracts/acceptance/scenarios.py
+@@ -0,0 +1,43 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""Executable specification: authors are called "Author", never "Primary author".
++
++Runner-agnostic scenarios; each takes a DSL and states one outcome in domain language.
++"""
++
++
++def accepted_abstract_notification_lists_authors(dsl):
++    # given
++    dsl.given_abstract(authors=['John Doe', 'Pocahontas Silva'])
++    # when
++    dsl.when_acceptance_notification_is_composed()
++    # then
++    dsl.expect_notification_lists_authors(['John Doe', 'Pocahontas Silva'])
++
++
++def abstract_export_names_authors_column_author(dsl):
++    # given
++    dsl.given_abstract(authors=['John Doe'])
++    # when
++    dsl.when_abstracts_are_exported()
++    # then
++    dsl.expect_export_lists_authors(['John Doe'])
++
++
++def abstract_without_authors_exports_empty_authors_column(dsl):
++    # given
++    dsl.given_abstract(authors=[])
++    # when
++    dsl.when_abstracts_are_exported()
++    # then
++    dsl.expect_export_lists_authors([])
++
++
++HAPPY_PATHS = [accepted_abstract_notification_lists_authors, abstract_export_names_authors_column_author]
++SAD_PATHS = [abstract_without_authors_exports_empty_authors_column]
++SCENARIOS = HAPPY_PATHS + SAD_PATHS
+diff --git a/indico/modules/events/abstracts/author_labels_test.py b/indico/modules/events/abstracts/author_labels_test.py
+new file mode 100644
+index 0000000..d452b6a
+--- /dev/null
++++ b/indico/modules/events/abstracts/author_labels_test.py
+@@ -0,0 +1,28 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++import pytest
++
++from indico.modules.events.abstracts.util import build_default_email_template, generate_spreadsheet_from_abstracts
++
++
++@pytest.mark.parametrize(('item', 'title'), (
++    ('authors', 'Authors'),
++    ('coauthors', 'Co-Authors'),
++))
++def test_export_column_titles(dummy_abstract, item, title):
++    field_names, rows = generate_spreadsheet_from_abstracts([dummy_abstract], [item], [])
++    assert title in field_names
++    assert f'{title} (affiliation)' in field_names
++    assert f'{title} (email)' in field_names
++    assert not any('Primary' in name for name in field_names)
++    assert set(rows[0]) == {'Id', 'Title', *field_names[2:]}
++
++
++def test_default_accept_template_has_no_primary_wording(dummy_event):
++    body = build_default_email_template(dummy_event, 'accept').body
++    assert 'Authors: {primary_authors}' in body
++    assert 'Primary' not in body
+diff --git a/indico/modules/events/abstracts/forms.py b/indico/modules/events/abstracts/forms.py
+index f510bc4..b2e65f5 100644
+--- a/indico/modules/events/abstracts/forms.py
++++ b/indico/modules/events/abstracts/forms.py
+@@ -447,7 +447,7 @@ class EditEmailTemplateTextForm(IndicoForm):
+ 
+     reply_to_address = SelectField(_('"Reply to" address'))
+     include_submitter = BooleanField(_('Send to submitter'), widget=SwitchWidget())
+-    include_authors = BooleanField(_('Send to primary authors'), widget=SwitchWidget())
++    include_authors = BooleanField(_('Send to authors'), widget=SwitchWidget())
+     include_coauthors = BooleanField(_('Send to co-authors'), widget=SwitchWidget())
+     extra_cc_emails = EmailListField(_('CC'), description=_('Additional CC e-mail addresses (one per line)'))
+     subject = StringField(_('Subject'), [DataRequired()])
+diff --git a/indico/modules/events/abstracts/lists.py b/indico/modules/events/abstracts/lists.py
+index 29e1ab8..9ff0bb1 100644
+--- a/indico/modules/events/abstracts/lists.py
++++ b/indico/modules/events/abstracts/lists.py
+@@ -42,7 +42,7 @@ class AbstractListGeneratorBase(ListGeneratorBase):
+             'state': {'title': _('State'), 'filter_choices': {state.value: state.title for state in AbstractState}},
+             'submitter': {'title': _('Submitter')},
+             'speakers': {'title': _('Speakers')},
+-            'authors': {'title': _('Primary authors')},
++            'authors': {'title': _('Authors')},
+             'coauthors': {'title': _('Co-authors')},
+             'accepted_track': {'title': _('Accepted track'), 'filter_choices': track_empty | track_choices},
+             'submitted_for_tracks': {'title': _('Submitted for tracks'), 'filter_choices': track_empty | track_choices},
+diff --git a/indico/modules/events/abstracts/notifications_test.py b/indico/modules/events/abstracts/notifications_test.py
+index 23b5e12..ede4c1c 100644
+--- a/indico/modules/events/abstracts/notifications_test.py
++++ b/indico/modules/events/abstracts/notifications_test.py
+@@ -199,7 +199,7 @@ def test_email_content(monkeypatch, abstract_objects, create_email_template, dum
+             Conference: {event.title}
+             Submitted by: Guinea Pig
+             Title: Broken Symmetry and the Mass of Gauge Vector Mesons
+-            Primary Authors: John Doe, Pocahontas Silva, John Smith
++            Authors: John Doe, Pocahontas Silva, John Smith
+             Co-authors:
+             Track classification: Dummy Track
+             Presentation type: Poster
+diff --git a/indico/modules/events/abstracts/placeholders.py b/indico/modules/events/abstracts/placeholders.py
+index 4712590..a210fde 100644
+--- a/indico/modules/events/abstracts/placeholders.py
++++ b/indico/modules/events/abstracts/placeholders.py
+@@ -115,7 +115,7 @@ class ContributionTypePlaceholder(Placeholder):
+ 
+ class PrimaryAuthorsPlaceholder(Placeholder):
+     name = 'primary_authors'
+-    description = _('The names of the primary authors (separated by commas)')
++    description = _('The names of the authors (separated by commas)')
+ 
+     @classmethod
+     def render(cls, abstract):
+diff --git a/indico/modules/events/abstracts/settings.py b/indico/modules/events/abstracts/settings.py
+index b0f7bab..bcced5a 100644
+--- a/indico/modules/events/abstracts/settings.py
++++ b/indico/modules/events/abstracts/settings.py
+@@ -83,8 +83,8 @@ BOALinkFormat.__titles__ = {
+ 
+ AllowEditingType.__titles__ = {
+     AllowEditingType.submitter_all: _('All involved people (submitter, authors, speakers)'),
+-    AllowEditingType.submitter_authors: _('Abstract submitter and all authors (primary and co-authors)'),
+-    AllowEditingType.submitter_primary: _('Abstract submitter and primary authors'),
++    AllowEditingType.submitter_authors: _('Abstract submitter and all authors and co-authors'),
++    AllowEditingType.submitter_primary: _('Abstract submitter and authors'),
+     AllowEditingType.submitter: _('Abstract submitter only')
+ }
+ 
+diff --git a/indico/modules/events/abstracts/templates/emails/default_accept_notification.txt b/indico/modules/events/abstracts/templates/emails/default_accept_notification.txt
+index 4459cf6..92d4c51 100644
+--- a/indico/modules/events/abstracts/templates/emails/default_accept_notification.txt
++++ b/indico/modules/events/abstracts/templates/emails/default_accept_notification.txt
+@@ -14,7 +14,7 @@
+         Conference: {event_title}{{ linebreak }}
+         Submitted by: {submitter_name}{{ linebreak }}
+         Title: {abstract_title}{{ linebreak }}
+-        Primary Authors: {primary_authors}{{ linebreak }}
++        Authors: {primary_authors}{{ linebreak }}
+         Co-authors: {co_authors}{{ linebreak }}
+         Track classification: {abstract_track}{{ linebreak }}
+         Presentation type: {contribution_type}
+diff --git a/indico/modules/events/abstracts/util.py b/indico/modules/events/abstracts/util.py
+index fa37ae1..c239631 100644
+--- a/indico/modules/events/abstracts/util.py
++++ b/indico/modules/events/abstracts/util.py
+@@ -71,10 +71,10 @@ def generate_spreadsheet_from_abstracts(abstracts, static_item_ids, dynamic_item
+         'speakers_affiliation': ('Speakers (affiliation)',
+                                  lambda x: [a.full_name_affiliation for a in x.speakers]),
+         'speakers_email': ('Speakers (email)', lambda x: _names_with_emails(x.speakers)),
+-        'authors': ('Primary authors', lambda x: [a.full_name for a in x.primary_authors]),
+-        'authors_affiliation': ('Primary authors (affiliation)',
++        'authors': ('Authors', lambda x: [a.full_name for a in x.primary_authors]),
++        'authors_affiliation': ('Authors (affiliation)',
+                                 lambda x: [a.full_name_affiliation for a in x.primary_authors]),
+-        'authors_email': ('Primary authors (email)', lambda x: _names_with_emails(x.primary_authors)),
++        'authors_email': ('Authors (email)', lambda x: _names_with_emails(x.primary_authors)),
+         'coauthors': ('Co-Authors', lambda x: [a.full_name for a in x.secondary_authors]),
+         'coauthors_affiliation': ('Co-Authors (affiliation)',
+                                   lambda x: [a.full_name_affiliation for a in x.secondary_authors]),
+diff --git a/indico/modules/events/contributions/templates/display/contribution_display.html b/indico/modules/events/contributions/templates/display/contribution_display.html
+index 57881ab..632b884 100644
+--- a/indico/modules/events/contributions/templates/display/contribution_display.html
++++ b/indico/modules/events/contributions/templates/display/contribution_display.html
+@@ -197,9 +197,9 @@
+                 <div class="header-row">
+                     <h3>
+                         {% trans count=contribution.primary_authors|length -%}
+-                            Primary author
++                            Author
+                         {%- pluralize -%}
+-                            Primary authors
++                            Authors
+                         {%- endtrans %}
+                     </h3>
+                 </div>
+diff --git a/indico/modules/events/contributions/templates/display/user_contribution_list.html b/indico/modules/events/contributions/templates/display/user_contribution_list.html
+index 4a5791c..c2600f9 100644
+--- a/indico/modules/events/contributions/templates/display/user_contribution_list.html
++++ b/indico/modules/events/contributions/templates/display/user_contribution_list.html
+@@ -7,7 +7,7 @@
+ 
+ {% block content -%}
+     {{ render_contribution_section(contributions.speaker, title=_('Speaker')) }}
+-    {{ render_contribution_section(contributions.primary, title=_('Primary author')) }}
++    {{ render_contribution_section(contributions.primary, title=_('Author')) }}
+     {{ render_contribution_section(contributions.secondary, title=_('Co-author')) }}
+     {{ render_contribution_section(contributions.submitter, title=_('Submitter')) }}
+     {% if event.type != 'conference' -%}
+diff --git a/indico/modules/events/persons/client/js/AuthorsList.jsx b/indico/modules/events/persons/client/js/AuthorsList.jsx
+index 0367e30..d285607 100644
+--- a/indico/modules/events/persons/client/js/AuthorsList.jsx
++++ b/indico/modules/events/persons/client/js/AuthorsList.jsx
+@@ -50,7 +50,7 @@ const FILTER_OPTIONS = {
+     isMatch: person => person.speaker,
+   },
+   primaryAuthor: {
+-    text: Translate.string('Primary authors'),
++    text: Translate.string('Authors'),
+     isMatch: person => person.primaryAuthor,
+   },
+   secondaryAuthor: {
+diff --git a/indico/modules/events/persons/client/js/PersonList.jsx b/indico/modules/events/persons/client/js/PersonList.jsx
+index 7aae4d0..37be0fe 100644
+--- a/indico/modules/events/persons/client/js/PersonList.jsx
++++ b/indico/modules/events/persons/client/js/PersonList.jsx
+@@ -48,7 +48,7 @@ function personListReducer(state, action) {
+ const makeAuthorType = ({primaryAuthor, secondaryAuthor}) => {
+   return (
+     [
+-      primaryAuthor && Translate.string('Primary', 'Author'),
++      primaryAuthor && Translate.string('Author'),
+       secondaryAuthor && Translate.string('Co-author'),
+     ]
+       .filter(t => t)

@@ -1,0 +1,338 @@
+diff --git a/CHANGES.rst b/CHANGES.rst
+index 8bfa6d3..221a424 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -22,6 +22,8 @@ Bugfixes
+ - Fix error when using the "Request approval" editing action on an editable that
+   does not have publishable files (:pr:`6186`)
+ - Do not fail if a user has an invalid timezone stored in the database (:pr:`6647`)
++- Show an error instead of failing when accepting an account request whose email address
++  has since been taken by another account
+ - Ensure the event name is correctly encoded to prevent issues with special characters
+   in the share event widget (:pr:`6649`)
+ 
+diff --git a/indico/modules/users/controllers.py b/indico/modules/users/controllers.py
+index d4898ab..47a99cc 100644
+--- a/indico/modules/users/controllers.py
++++ b/indico/modules/users/controllers.py
+@@ -49,10 +49,10 @@ from indico.modules.users.models.users import ProfilePictureSource, UserTitle
+ from indico.modules.users.operations import create_user
+ from indico.modules.users.schemas import (AffiliationSchema, BasicCategorySchema, FavoriteEventSchema,
+                                           UserPersonalDataSchema)
+-from indico.modules.users.util import (get_avatar_url_from_name, get_gravatar_for_user, get_linked_events,
+-                                       get_mastodon_server_name, get_related_categories, get_suggested_categories,
+-                                       get_unlisted_events, get_user_titles, merge_users, search_users, send_avatar,
+-                                       serialize_user, set_user_avatar)
++from indico.modules.users.util import (get_avatar_url_from_name, get_emails_in_use, get_gravatar_for_user,
++                                       get_linked_events, get_mastodon_server_name, get_related_categories,
++                                       get_suggested_categories, get_unlisted_events, get_user_titles, merge_users,
++                                       search_users, send_avatar, serialize_user, set_user_avatar)
+ from indico.modules.users.views import (WPUser, WPUserDashboard, WPUserDataExport, WPUserFavorites, WPUserPersonalData,
+                                         WPUserProfilePic, WPUsersAdmin)
+ from indico.util.date_time import now_utc
+@@ -854,6 +854,11 @@ class RHAcceptRegistrationRequest(RHRegistrationRequestBase):
+     """Accept a registration request."""
+ 
+     def _process(self):
++        emails_in_use = get_emails_in_use({self.request.email, *self.request.extra_emails})
++        if emails_in_use:
++            # the user may have changed or added an email address since the request was created
++            raise UserValueError(_('Cannot accept the request: the email address(es) {emails} are already in use '
++                                   'by another account.').format(emails=', '.join(sorted(emails_in_use))))
+         user = register_user(self.request.email, self.request.extra_emails, self.request.user_data,
+                              self.request.identity_data, self.request.settings)[0]
+         with user.force_user_locale():
+diff --git a/indico/modules/users/registration_requests_acceptance_test.py b/indico/modules/users/registration_requests_acceptance_test.py
+new file mode 100644
+index 0000000..3288900
+--- /dev/null
++++ b/indico/modules/users/registration_requests_acceptance_test.py
+@@ -0,0 +1,25 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++import pytest
++
++from indico.modules.users.testing.registration_requests.dsl import RegistrationRequestsDsl
++from indico.modules.users.testing.registration_requests.driver_inprocess import InProcessDriver
++from indico.modules.users.testing.registration_requests.scenarios import SCENARIOS
++
++
++@pytest.fixture
++def make_dsl(db, test_client, create_user, no_csrf_check, smtp):
++    def _make():
++        admin = create_user(1000, admin=True)
++        return RegistrationRequestsDsl(InProcessDriver(db, test_client, admin, create_user))
++    return _make
++
++
++@pytest.mark.parametrize('name', sorted(SCENARIOS))
++def test_registration_request_scenario(name, make_dsl):
++    SCENARIOS[name](make_dsl())
+diff --git a/indico/modules/users/testing/registration_requests/__init__.py b/indico/modules/users/testing/registration_requests/__init__.py
+new file mode 100644
+index 0000000..975ae2e
+--- /dev/null
++++ b/indico/modules/users/testing/registration_requests/__init__.py
+@@ -0,0 +1,6 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
+diff --git a/indico/modules/users/testing/registration_requests/driver_inprocess.py b/indico/modules/users/testing/registration_requests/driver_inprocess.py
+new file mode 100644
+index 0000000..5c72ef8
+--- /dev/null
++++ b/indico/modules/users/testing/registration_requests/driver_inprocess.py
+@@ -0,0 +1,61 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""In-process driver: the real request handlers through the Flask test client, on the test database."""
++
++from indico.modules.auth.models.registration_requests import RegistrationRequest
++from indico.modules.users import User
++from indico.modules.users.models.emails import UserEmail
++
++
++class InProcessDriver:
++    def __init__(self, db, test_client, admin, create_user):
++        self._db = db
++        self._client = test_client
++        self._create_user = create_user
++        self._requests = {}  # requester alias -> request id
++        self._emails = {}  # requester alias -> email
++        self._response = None
++        with test_client.session_transaction() as sess:
++            sess['_user_id'] = admin.id
++
++    def request_account(self, *, requester, email, first_name, last_name, comment):
++        req = RegistrationRequest(
++            email=email, comment=comment, extra_emails=[],
++            user_data={'first_name': first_name, 'last_name': last_name, 'affiliation': '', 'address': '',
++                       'phone': ''},
++            identity_data={'provider': 'indico', 'identifier': requester, 'password_hash': 'x'},
++            settings={})
++        self._db.session.add(req)
++        self._db.session.flush()
++        self._requests[requester] = req.id
++        self._emails[requester] = email
++
++    def have_account(self, *, owner, email, first_name, last_name):
++        user = User(first_name=first_name, last_name=last_name, email=email)
++        self._db.session.add(user)
++        self._db.session.flush()
++
++    def accept_request(self, *, requester):
++        self._response = self._client.post(f'/admin/users/registration-requests/{self._requests[requester]}/accept')
++
++    def expect_account_created(self, *, requester):
++        assert self._response.status_code == 200, f'accepting the request of {requester} failed'
++        assert User.query.filter(~User.is_pending, User.all_emails == self._emails[requester]).count() == 1, \
++            f'no account was created for {requester}'
++
++    def expect_request_closed(self, *, requester):
++        assert RegistrationRequest.get(self._requests[requester]) is None, \
++            f'the request of {requester} is still pending'
++
++    def expect_acceptance_refused_because_email_in_use(self, *, requester):
++        email = self._emails[requester]
++        assert self._response.status_code == 400, f'acceptance was not refused cleanly: {self._response.status_code}'
++        assert 'already in use' in self._response.get_data(as_text=True), 'no explanation about the email in use'
++        assert RegistrationRequest.get(self._requests[requester]) is not None, \
++            f'the request of {requester} was discarded'
++        assert UserEmail.query.filter_by(email=email).count() == 1, 'a second account took the email'
+diff --git a/indico/modules/users/testing/registration_requests/dsl.py b/indico/modules/users/testing/registration_requests/dsl.py
+new file mode 100644
+index 0000000..cbbf278
+--- /dev/null
++++ b/indico/modules/users/testing/registration_requests/dsl.py
+@@ -0,0 +1,50 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""DSL for registration requests: defaults and aliasing only, no assertions."""
++
++from uuid import uuid4
++
++
++class DslContext:
++    """Per-scenario context: aliases friendly names to run-unique identifiers."""
++
++    def __init__(self):
++        self._run = uuid4().hex[:8]
++
++    def alias(self, name):
++        return f'{name.lower()}-{self._run}'
++
++    def email(self, email):
++        local, domain = email.split('@')
++        return f'{local}.{self._run}@{domain}'
++
++
++class RegistrationRequestsDsl:
++    def __init__(self, driver, context=None):
++        self._driver = driver
++        self._ctx = context or DslContext()
++
++    def request_account(self, *, requester, email, comment='Please let me in'):
++        self._driver.request_account(requester=self._ctx.alias(requester), email=self._ctx.email(email),
++                                     first_name=requester, last_name='Simpson', comment=comment)
++
++    def have_account(self, *, owner, email):
++        self._driver.have_account(owner=self._ctx.alias(owner), email=self._ctx.email(email),
++                                  first_name=owner, last_name='Existing')
++
++    def accept_request(self, *, requester):
++        self._driver.accept_request(requester=self._ctx.alias(requester))
++
++    def expect_account_created(self, *, requester):
++        self._driver.expect_account_created(requester=self._ctx.alias(requester))
++
++    def expect_request_closed(self, *, requester):
++        self._driver.expect_request_closed(requester=self._ctx.alias(requester))
++
++    def expect_acceptance_refused_because_email_in_use(self, *, requester):
++        self._driver.expect_acceptance_refused_because_email_in_use(requester=self._ctx.alias(requester))
+diff --git a/indico/modules/users/testing/registration_requests/scenarios.py b/indico/modules/users/testing/registration_requests/scenarios.py
+new file mode 100644
+index 0000000..f2560ac
+--- /dev/null
++++ b/indico/modules/users/testing/registration_requests/scenarios.py
+@@ -0,0 +1,40 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""Executable specification: an admin processes account (registration) requests.
++
++Runner- and channel-agnostic: scenarios only talk to the DSL.
++"""
++
++SCENARIOS = {}
++
++
++def scenario(fn):
++    SCENARIOS[fn.__name__] = fn
++    return fn
++
++
++@scenario
++def admin_accepts_a_request_for_a_new_email(dsl):
++    # given
++    dsl.request_account(requester='Bart', email='bart@example.com')
++    # when
++    dsl.accept_request(requester='Bart')
++    # then
++    dsl.expect_account_created(requester='Bart')
++    dsl.expect_request_closed(requester='Bart')
++
++
++@scenario
++def admin_cannot_accept_a_request_whose_email_belongs_to_an_existing_account(dsl):
++    # given
++    dsl.request_account(requester='Bart', email='bart@example.com')
++    dsl.have_account(owner='Bart', email='bart@example.com')
++    # when
++    dsl.accept_request(requester='Bart')
++    # then
++    dsl.expect_acceptance_refused_because_email_in_use(requester='Bart')
+diff --git a/indico/modules/users/util.py b/indico/modules/users/util.py
+index ee2b852..7c884c3 100644
+--- a/indico/modules/users/util.py
++++ b/indico/modules/users/util.py
+@@ -328,6 +328,25 @@ def search_users(exact=False, include_deleted=False, include_pending=False, incl
+     return set(found_emails.values()) | system_user
+ 
+ 
++def get_emails_in_use(emails):
++    """Get the subset of the given emails that already belong to an account.
++
++    Pending users and deleted users are not considered, since a pending user
++    is reused when creating an account and the emails of deleted users do not
++    conflict with new ones.
++
++    :param emails: An iterable of email addresses.
++    :return: A set of the (lowercased) addresses that are in use.
++    """
++    emails = {e.lower().strip() for e in emails}
++    if not emails:
++        return set()
++    query = (db.session.query(UserEmail.email)
++             .join(User)
++             .filter(~User.is_pending, ~User.is_deleted, ~UserEmail.is_user_deleted, UserEmail.email.in_(emails)))
++    return {email for email, in query}
++
++
+ def get_user_by_email(email, create_pending=False):
+     """Find a user based on his email address.
+ 
+diff --git a/indico/modules/users/util_test.py b/indico/modules/users/util_test.py
+new file mode 100644
+index 0000000..d7b2f5f
+--- /dev/null
++++ b/indico/modules/users/util_test.py
+@@ -0,0 +1,46 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++import pytest
++
++from indico.modules.users import User
++from indico.modules.users.util import get_emails_in_use
++
++
++def test_emails_in_use_none(db):
++    assert get_emails_in_use({'free@example.com'}) == set()
++
++
++def test_emails_in_use_primary_and_secondary(db, create_user):
++    user = create_user(1, email='primary@example.com')
++    user.secondary_emails = {'secondary@example.com'}
++    db.session.flush()
++    emails = {'primary@example.com', 'secondary@example.com', 'free@example.com'}
++    assert get_emails_in_use(emails) == {'primary@example.com', 'secondary@example.com'}
++
++
++def test_emails_in_use_is_case_insensitive(db, create_user):
++    create_user(1, email='primary@example.com')
++    assert get_emails_in_use({'Primary@Example.com'}) == {'primary@example.com'}
++
++
++def test_emails_in_use_ignores_pending_users(db):
++    # a pending user is adopted when an account is created for its email
++    db.session.add(User(first_name='A', last_name='B', email='pending@example.com', is_pending=True))
++    db.session.flush()
++    assert get_emails_in_use({'pending@example.com'}) == set()
++
++
++def test_emails_in_use_ignores_deleted_users(db, create_user):
++    user = create_user(1, email='gone@example.com')
++    user.is_deleted = True
++    db.session.flush()
++    assert get_emails_in_use({'gone@example.com'}) == set()
++
++
++@pytest.mark.parametrize('emails', (set(), []))
++def test_emails_in_use_empty(db, emails):
++    assert get_emails_in_use(emails) == set()

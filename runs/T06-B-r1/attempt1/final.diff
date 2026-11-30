@@ -1,0 +1,260 @@
+diff --git a/.gitignore b/.gitignore
+index 9bf0c26..b76e5fc 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -52,3 +52,4 @@ htmlcov/
+ # node/webpack
+ webpack-build-config.json
+ *.lock
++.claude/work/
+diff --git a/CHANGES.rst b/CHANGES.rst
+index 2c3d97b..47b4e9c 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -32,6 +32,8 @@ Bugfixes
+ ^^^^^^^^
+ 
+ - Fix inconsistent page numbering in PDF timetable (:issue:`6824`, :pr:`6827`)
++- Clone the language settings (default, enforced and additional languages) of an event
++  when cloning it
+ - Do not log logins rejected by a plugin as errors (:pr:`6834`, thanks :user:`omegak`)
+ - Do not trigger notifications for withdrawn service requests when deleting past events
+   (:issue:`6700`, :pr:`6754`, thanks :user:`bhngupta`)
+diff --git a/indico/modules/events/acceptance/__init__.py b/indico/modules/events/acceptance/__init__.py
+new file mode 100644
+index 0000000..d986f08
+--- /dev/null
++++ b/indico/modules/events/acceptance/__init__.py
+@@ -0,0 +1,6 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
+diff --git a/indico/modules/events/acceptance/cloning_acceptance_test.py b/indico/modules/events/acceptance/cloning_acceptance_test.py
+new file mode 100644
+index 0000000..465816f
+--- /dev/null
++++ b/indico/modules/events/acceptance/cloning_acceptance_test.py
+@@ -0,0 +1,21 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""Runner binding: replays the shared cloning scenarios in-process (fast channel)."""
++
++import pytest
++
++from indico.modules.events.acceptance.cloning_scenarios import SCENARIOS
++from indico.modules.events.acceptance.dsl import EventCloningDsl
++from indico.modules.events.acceptance.in_process_driver import InProcessEventCloningDriver
++from flask import session
++
++
++@pytest.mark.parametrize('scenario', SCENARIOS, ids=lambda s: s.__name__)
++def test_event_cloning_scenario(scenario, request_context, create_event, dummy_user):
++    session.set_session_user(dummy_user)
++    scenario(EventCloningDsl(InProcessEventCloningDriver(create_event, dummy_user)))
+diff --git a/indico/modules/events/acceptance/cloning_scenarios.py b/indico/modules/events/acceptance/cloning_scenarios.py
+new file mode 100644
+index 0000000..d995079
+--- /dev/null
++++ b/indico/modules/events/acceptance/cloning_scenarios.py
+@@ -0,0 +1,30 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""Runner-agnostic scenarios: cloning an event keeps its language settings."""
++
++
++def clone_keeps_language_settings(dsl):
++    # given
++    dsl.given_event(name='lecture', default_locale='en_US', enforce_locale=True, supported_locales=['en_GB'])
++    # when
++    dsl.clone_event(name='lecture', clone='copy')
++    # then
++    dsl.expect_language_settings(name='copy', default_locale='en_US', enforce_locale=True,
++                                 supported_locales=['en_GB'])
++
++
++def clone_of_event_without_language_settings_has_none(dsl):
++    # given
++    dsl.given_event(name='lecture')
++    # when
++    dsl.clone_event(name='lecture', clone='copy')
++    # then
++    dsl.expect_no_language_settings(name='copy')
++
++
++SCENARIOS = (clone_keeps_language_settings, clone_of_event_without_language_settings_has_none)
+diff --git a/indico/modules/events/acceptance/dsl.py b/indico/modules/events/acceptance/dsl.py
+new file mode 100644
+index 0000000..1d08df5
+--- /dev/null
++++ b/indico/modules/events/acceptance/dsl.py
+@@ -0,0 +1,43 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""DSL for event cloning scenarios: defaults and aliasing, no assertions."""
++
++from dataclasses import dataclass, field
++from uuid import uuid4
++
++
++@dataclass
++class DslContext:
++    """Maps the names used by a scenario to run-unique identities."""
++
++    run_id: str = field(default_factory=lambda: uuid4().hex[:8])
++
++    def alias(self, name):
++        return f'{name}-{self.run_id}'
++
++
++class EventCloningDsl:
++    def __init__(self, driver, context=None):
++        self._driver = driver
++        self._ctx = context or DslContext()
++
++    def given_event(self, *, name, default_locale='', enforce_locale=False, supported_locales=()):
++        self._driver.given_event(title=self._ctx.alias(name), default_locale=default_locale,
++                                 enforce_locale=enforce_locale, supported_locales=list(supported_locales))
++
++    def clone_event(self, *, name, clone):
++        self._driver.clone_event(title=self._ctx.alias(name), clone_title=self._ctx.alias(clone),
++                                 contents=[])
++
++    def expect_language_settings(self, *, name, default_locale, enforce_locale, supported_locales):
++        self._driver.expect_language_settings(title=self._ctx.alias(name), default_locale=default_locale,
++                                              enforce_locale=enforce_locale,
++                                              supported_locales=list(supported_locales))
++
++    def expect_no_language_settings(self, *, name):
++        self.expect_language_settings(name=name, default_locale='', enforce_locale=False, supported_locales=())
+diff --git a/indico/modules/events/acceptance/in_process_driver.py b/indico/modules/events/acceptance/in_process_driver.py
+new file mode 100644
+index 0000000..7c3a54b
+--- /dev/null
++++ b/indico/modules/events/acceptance/in_process_driver.py
+@@ -0,0 +1,36 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""In-process driver: clones events through `clone_event`, with the test database."""
++
++from indico.modules.events.operations import clone_event
++
++
++class InProcessEventCloningDriver:
++    def __init__(self, create_event, user):
++        self._create_event = create_event
++        self._user = user
++        self._events = {}
++
++    def given_event(self, *, title, default_locale, enforce_locale, supported_locales):
++        event = self._create_event(title=title, creator=self._user)
++        event.default_locale = default_locale
++        event.enforce_locale = enforce_locale
++        event.supported_locales = supported_locales
++        self._events[title] = event
++
++    def clone_event(self, *, title, clone_title, contents):
++        source = self._events[title]
++        clone = clone_event(source, 0, source.start_dt, set(contents))
++        clone.title = clone_title
++        self._events[clone_title] = clone
++
++    def expect_language_settings(self, *, title, default_locale, enforce_locale, supported_locales):
++        event = self._events[title]
++        actual = (event.default_locale, event.enforce_locale, list(event.supported_locales))
++        expected = (default_locale, enforce_locale, supported_locales)
++        assert actual == expected, f'Event {title} has language settings {actual}, expected {expected}'
+diff --git a/indico/modules/events/operations.py b/indico/modules/events/operations.py
+index 5f7a548..6ef7df9 100644
+--- a/indico/modules/events/operations.py
++++ b/indico/modules/events/operations.py
+@@ -17,6 +17,7 @@ from indico.modules.categories.util import format_visibility
+ from indico.modules.events import Event, EventLogRealm, logger
+ from indico.modules.events.cloning import EventCloner, get_event_cloners
+ from indico.modules.events.features import features_event_settings
++from indico.modules.events.settings import event_language_settings
+ from indico.modules.events.layout import layout_settings
+ from indico.modules.events.management.settings import privacy_settings
+ from indico.modules.events.models.events import EventType
+@@ -166,6 +167,11 @@ def update_event(event, *, update_timetable=False, _extra_log_fields=None, **dat
+     _log_event_update(event, changes, _extra_log_fields, visible_person_link_changes=visible_person_link_changes)
+ 
+ 
++def _clone_language_settings(old_event, new_event):
++    """Copy the language settings; they are not tied to any cloner."""
++    event_language_settings.set_multi(new_event, event_language_settings.get_all(old_event, no_defaults=True))
++
++
+ def clone_event(event, n_occurrence, start_dt, cloners, category=None, refresh_users=False):
+     """Clone an event on a given date/time.
+ 
+@@ -190,6 +196,7 @@ def clone_event(event, n_occurrence, start_dt, cloners, category=None, refresh_u
+     new_event = create_event(category or event.category, event.type_, data,
+                              features=features_event_settings.get(event, 'enabled'),
+                              add_creator_as_manager=False, cloning=True)
++    _clone_language_settings(event, new_event)
+ 
+     # Run the modular cloning system
+     used_cloners, shared_data = EventCloner.run_cloners(event, new_event, cloners, n_occurrence)
+diff --git a/indico/modules/events/operations_test.py b/indico/modules/events/operations_test.py
+new file mode 100644
+index 0000000..6101099
+--- /dev/null
++++ b/indico/modules/events/operations_test.py
+@@ -0,0 +1,34 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++import pytest
++
++from indico.modules.events.operations import _clone_language_settings
++
++
++@pytest.mark.parametrize(('default', 'enforce', 'supported'), (
++    ('en_US', True, ['en_GB']),
++    ('en_US', False, []),
++    ('', True, ['fr_FR', 'en_GB']),
++    ('', False, []),
++))
++def test_clone_language_settings(create_event, default, enforce, supported):
++    old = create_event(1)
++    new = create_event(2)
++    old.default_locale = default
++    old.enforce_locale = enforce
++    old.supported_locales = supported
++    _clone_language_settings(old, new)
++    assert (new.default_locale, new.enforce_locale, list(new.supported_locales)) == (default, enforce, supported)
++
++
++def test_clone_language_settings_overwrites_nothing_on_source(create_event):
++    old = create_event(1)
++    new = create_event(2)
++    new.default_locale = 'de_DE'
++    _clone_language_settings(old, new)
++    assert old.default_locale == ''

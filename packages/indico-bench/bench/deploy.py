@@ -101,13 +101,14 @@ def build_assets(ws, node_modules_cache):
 def node_modules_cache(ws):
     """npm ci once per package-lock.json (done by the bench, with network), reused by hard links."""
     import hashlib
-    key = hashlib.sha256((Path(ws) / 'package-lock.json').read_bytes()).hexdigest()[:16]
+    files = [f for f in ('package.json', 'package-lock.json', '.npmrc') if (Path(ws) / f).exists()]
+    key = hashlib.sha256(b''.join((Path(ws) / f).read_bytes() for f in files)).hexdigest()[:16]
     cache = DATA / 'node_modules' / key
     if not (cache / 'node_modules').exists():
         tmp = cache / 'tmp'
         shutil.rmtree(tmp, ignore_errors=True)
         tmp.mkdir(parents=True)
-        for f in ('package.json', 'package-lock.json'):
+        for f in files:  # .npmrc holds legacy-peer-deps, without which npm ci refuses Indico's lock file
             shutil.copy(Path(ws) / f, tmp / f)
         subprocess.run(['npm', 'ci', '--no-audit', '--no-fund', '--ignore-scripts'], cwd=tmp, check=True, capture_output=True, timeout=1800)
         (tmp / 'node_modules').rename(cache / 'node_modules')

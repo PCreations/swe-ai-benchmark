@@ -1,0 +1,245 @@
+diff --git a/CHANGES.rst b/CHANGES.rst
+index 569da75..bc5b48b 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -26,6 +26,8 @@ Improvements
+ - Add placeholders for contribution link and board number for emailing contributions
+   (:pr:`7525`, thanks :user:`duartegalvao`)
+ - Add a weekday option to the contribution schedule email placeholder (:pr:`7526`)
++- Allow managers to ignore the date range of accommodation fields when creating or
++  editing a registration
+ 
+ Bugfixes
+ ^^^^^^^^
+diff --git a/indico/modules/events/registration/client/js/form/fields/AccommodationInput.jsx b/indico/modules/events/registration/client/js/form/fields/AccommodationInput.jsx
+index 6d3edbc..dda51ed 100644
+--- a/indico/modules/events/registration/client/js/form/fields/AccommodationInput.jsx
++++ b/indico/modules/events/registration/client/js/form/fields/AccommodationInput.jsx
+@@ -242,6 +242,7 @@ export default function AccommodationInput({
+   placesUsed,
+ }) {
+   const existingValue = useSelector(state => getFieldValue(state, fieldId)) || {choice: null};
++  const management = useSelector(getManagement);
+   return (
+     <FinalField
+       id={htmlId}
+@@ -255,13 +256,18 @@ export default function AccommodationInput({
+       arrival={arrival}
+       departure={departure}
+       placesUsed={placesUsed}
+-      validate={value => {
++      validate={(value, allValues) => {
+         if (value.choice === null) {
+           return isRequired ? Translate.string('You must select an option') : undefined;
+         } else if (!value.isNoAccommodation && (!value.arrivalDate || !value.departureDate)) {
+           return Translate.string('You must select the arrival and departure date');
+         }
+-        if (!value.isNoAccommodation) {
++        const overrideDates = management && !!allValues?.override_dates;
++        const unchanged =
++          existingValue.choice !== null &&
++          existingValue.arrivalDate === value.arrivalDate &&
++          existingValue.departureDate === value.departureDate;
++        if (!value.isNoAccommodation && !overrideDates && !(management && unchanged)) {
+           const rangeValidators = makeAccommodationRangeValidators({
+             required: true,
+             rangeStartMin: arrival.startDate,
+diff --git a/indico/modules/events/registration/client/js/form_submission/RegistrationFormSubmission.jsx b/indico/modules/events/registration/client/js/form_submission/RegistrationFormSubmission.jsx
+index 3b9433f..e4dde4c 100644
+--- a/indico/modules/events/registration/client/js/form_submission/RegistrationFormSubmission.jsx
++++ b/indico/modules/events/registration/client/js/form_submission/RegistrationFormSubmission.jsx
+@@ -93,6 +93,12 @@ function ManagementOptions({isUpdateMode}) {
+             showAsToggle
+           />
+         )}
++        <FinalCheckbox
++          fieldProps={{style: {marginTop: 10}}}
++          label={Translate.string('Ignore the date range of accommodation fields')}
++          name="override_dates"
++          showAsToggle
++        />
+       </div>
+     </Message>
+   );
+diff --git a/indico/modules/events/registration/controllers/__init__.py b/indico/modules/events/registration/controllers/__init__.py
+index d4438a6..238c679 100644
+--- a/indico/modules/events/registration/controllers/__init__.py
++++ b/indico/modules/events/registration/controllers/__init__.py
+@@ -69,11 +69,13 @@ class RegistrationEditMixin:
+             self.regform,
+             management=self.management,
+             registration=self.registration,
+-            override_required=self.management
++            override_required=self.management,
++            override_dates=bool(self.management and (request.json or {}).get('override_dates', False)),
+         )
+         form_data = load_registration_schema(self.regform, schema_cls, registration=self.registration,
+                                              partial_fields=optional_fields)
+ 
++        form_data.pop('override_dates', None)
+         notify_user = not self.management or form_data.pop('notify_user', False)
+         if self.management:
+             session['registration_notify_user_default'] = notify_user
+diff --git a/indico/modules/events/registration/controllers/management/reglists.py b/indico/modules/events/registration/controllers/management/reglists.py
+index 9d65fb6..4808406 100644
+--- a/indico/modules/events/registration/controllers/management/reglists.py
++++ b/indico/modules/events/registration/controllers/management/reglists.py
+@@ -408,8 +408,11 @@ class RHRegistrationCreate(RHManageRegFormBase):
+         if self.regform.is_purged:
+             raise Forbidden(_('Registration is disabled due to an expired retention period'))
+         override_required = request.json.get('override_required', False)
+-        schema_cls = make_registration_schema(self.regform, management=True, override_required=override_required)
++        override_dates = request.json.get('override_dates', False)
++        schema_cls = make_registration_schema(self.regform, management=True, override_required=override_required,
++                                              override_dates=override_dates)
+         form_data = load_registration_schema(self.regform, schema_cls)
++        form_data.pop('override_dates', None)
+         session['registration_notify_user_default'] = notify_user = form_data.pop('notify_user', False)
+         create_registration(self.regform, form_data, management=True, notify_user=notify_user)
+         flash(_('The registration was created.'), 'success')
+diff --git a/indico/modules/events/registration/fields/base.py b/indico/modules/events/registration/fields/base.py
+index bfa9efc..dffa0ae 100644
+--- a/indico/modules/events/registration/fields/base.py
++++ b/indico/modules/events/registration/fields/base.py
+@@ -5,6 +5,7 @@
+ # modify it under the terms of the MIT License; see the
+ # LICENSE file for more details.
+ 
++import inspect
+ from copy import deepcopy
+ from decimal import Decimal
+ 
+@@ -155,7 +156,7 @@ class RegistrationFormFieldBase:
+         schema = self.setup_schema_base_cls.from_dict(self.setup_schema_fields, name=name)
+         return schema(context=context)
+ 
+-    def create_mm_field(self, registration=None, override_required=False):
++    def create_mm_field(self, registration=None, override_required=False, override_dates=False):
+         """
+         Create a marshmallow field.
+         When modifying an existing registration, the `registration` parameter is
+@@ -163,8 +164,15 @@ class RegistrationFormFieldBase:
+         some field validators need the old data.
+ 
+         :param registration: The previous registration if modifying an existing one, otherwise none
++        :param override_required: Whether a manager asked to skip the "required" checks
++        :param override_dates: Whether a manager asked to skip date range checks (only passed to
++                               fields whose `get_validators` accepts it, i.e. accommodation)
+         """
+-        validators = self.get_validators(registration) or []
++        if 'override_dates' in inspect.signature(self.get_validators).parameters:
++            validators = self.get_validators(registration, override_dates=override_dates)
++        else:
++            validators = self.get_validators(registration)
++        validators = validators or []
+         if not isinstance(validators, list):
+             validators = [validators]
+ 
+@@ -345,5 +353,5 @@ class InvalidRegistrationFormField(RegistrationFormFieldBase):
+ 
+     is_invalid_field = True
+ 
+-    def create_mm_field(self, registration=None, override_required=False):
++    def create_mm_field(self, registration=None, override_required=False, override_dates=False):
+         return None
+diff --git a/indico/modules/events/registration/fields/choices.py b/indico/modules/events/registration/fields/choices.py
+index 5859266..eadbb21 100644
+--- a/indico/modules/events/registration/fields/choices.py
++++ b/indico/modules/events/registration/fields/choices.py
+@@ -541,7 +541,7 @@ class AccommodationField(RegistrationFormBillableItemsField):
+         data['choices'] = items
+         return data
+ 
+-    def get_validators(self, existing_registration):
++    def get_validators(self, existing_registration, override_dates=False):
+         def _check_choice_data(new_data):
+             item = None
+             if existing_registration:
+@@ -565,6 +565,11 @@ class AccommodationField(RegistrationFormBillableItemsField):
+             if not new_data:
+                 return True
+             data = snakify_keys(new_data)
++            if existing_registration:
++                old_data = existing_registration.data_by_field.get(self.form_item.id)
++                if old_data and not self.has_data_changed(data, old_data):
++                    # unchanged data (e.g. out-of-range dates set by a manager) is always accepted
++                    return
+             if not data.get('is_no_accommodation'):
+                 try:
+                     arrival_date = data['arrival_date']
+@@ -573,6 +578,8 @@ class AccommodationField(RegistrationFormBillableItemsField):
+                     raise ValidationError(_('Arrival/departure date is missing'))
+                 if arrival_date > departure_date:
+                     raise ValidationError(_("Arrival date can't be set after the departure date."))
++                if override_dates:
++                    return
+                 arrival_date_from = date.fromisoformat(self.form_item.data['arrival_date_from'])
+                 arrival_date_to = date.fromisoformat(self.form_item.data['arrival_date_to'])
+                 departure_date_from = date.fromisoformat(self.form_item.data['departure_date_from'])
+diff --git a/indico/modules/events/registration/fields/choices_test.py b/indico/modules/events/registration/fields/choices_test.py
+index 310d025..e3dfabf 100644
+--- a/indico/modules/events/registration/fields/choices_test.py
++++ b/indico/modules/events/registration/fields/choices_test.py
+@@ -323,3 +323,23 @@ def test_accommodation_validators(dummy_accommodation_field, value, error):
+         with pytest.raises(ValidationError) as exc_info:
+             _validate(value)
+         assert exc_info.value.messages == [error]
++
++
++@pytest.mark.parametrize(('override_dates', 'valid'), ((False, False), (True, True)))
++def test_accommodation_date_range_override(dummy_accommodation_field, override_dates, valid):
++    data = {'choice': _id(1), 'isNoAccommodation': False, 'arrivalDate': '2025-11-10',
++            'departureDate': '2025-11-30'}
++    field = dummy_accommodation_field.field_impl.create_mm_field(override_dates=override_dates)
++    if valid:
++        field.deserialize(data)
++    else:
++        with pytest.raises(ValidationError):
++            field.deserialize(data)
++
++
++def test_accommodation_date_range_override_arrival_after_departure(dummy_accommodation_field):
++    data = {'choice': _id(1), 'isNoAccommodation': False, 'arrivalDate': '2025-11-25',
++            'departureDate': '2025-11-12'}
++    field = dummy_accommodation_field.field_impl.create_mm_field(override_dates=True)
++    with pytest.raises(ValidationError):
++        field.deserialize(data)
+diff --git a/indico/modules/events/registration/util.py b/indico/modules/events/registration/util.py
+index 840c463..21fb485 100644
+--- a/indico/modules/events/registration/util.py
++++ b/indico/modules/events/registration/util.py
+@@ -354,6 +354,7 @@ def make_registration_schema(
+     *,
+     management=False,
+     override_required=False,
++    override_dates=False,
+     registration=None,
+     captcha_required=False,
+ ):
+@@ -362,6 +363,8 @@ def make_registration_schema(
+     :param regform: The registration form
+     :param management: True if this registration is with manager privileges
+     :param override_required: True if the registration manager requested to override required fields
++    :param override_dates: True if the registration manager requested to override date range
++                           validation (accommodation)
+     :param registration: The existing registration, if it exists
+     :param captcha_required: True if a captcha is present on the registration form
+     """
+@@ -377,6 +380,7 @@ def make_registration_schema(
+     if management:
+         schema['notify_user'] = fields.Boolean()
+         schema['override_required'] = fields.Boolean()
++        schema['override_dates'] = fields.Boolean()
+     elif regform.needs_publish_consent:
+         schema['consent_to_publish'] = fields.Enum(RegistrationVisibility)
+ 
+@@ -389,7 +393,8 @@ def make_registration_schema(
+ 
+         if mm_field := form_item.field_impl.create_mm_field(
+             registration=registration,
+-            override_required=(management and override_required)
++            override_required=(management and override_required),
++            override_dates=(management and override_dates),
+         ):
+             schema[form_item.html_field_name] = mm_field
+ 

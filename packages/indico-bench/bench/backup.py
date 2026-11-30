@@ -28,9 +28,10 @@ def main(message='backup'):
             git('checkout', '-q', '-b', BRANCH, 'FETCH_HEAD')
         else:
             git('checkout', '-q', '--orphan', BRANCH)
-    for name in ('runs',):
-        shutil.rmtree(CLONE / name, ignore_errors=True)
-        shutil.copytree(DATA / name, CLONE / name)
+    for name in ('runs', 'runs2'):
+        if (DATA / name).exists():
+            shutil.rmtree(CLONE / name, ignore_errors=True)
+            shutil.copytree(DATA / name, CLONE / name)
     for f in [*DATA.glob('*.csv'), *DATA.glob('*.log')]:
         shutil.copy(f, CLONE / f.name)
     git('add', '-A')

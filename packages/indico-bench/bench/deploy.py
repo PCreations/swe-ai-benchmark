@@ -187,11 +187,33 @@ LOCAL_MODERATION = False
                 time.sleep(1)
         raise RuntimeError(f'Indico did not start: {(self.dir / "log" / "server.log").read_text()[-2000:]}')
 
+    def attach_mailbox(self, target):
+        """Expose the SMTP catcher's messages to the QA as plain files in `target`: a symlink-free copy kept in sync
+        by a background thread (the QA's sandbox cannot read the deployment's own directory)."""
+        import threading
+        target = Path(target)
+        target.mkdir(parents=True, exist_ok=True)
+        src = self.dir / 'mailbox' / 'maildir'
+
+        def sync():
+            while not self._stop_sync.is_set():
+                for sub in ('new', 'cur'):
+                    for f in (src / sub).glob('*') if (src / sub).exists() else []:
+                        dest = target / (f.name.split(':')[0] + '.eml')
+                        if not dest.exists():
+                            shutil.copy(f, dest)
+                self._stop_sync.wait(2)
+
+        self._stop_sync = threading.Event()
+        threading.Thread(target=sync, daemon=True).start()
+
     def info(self):
         return {'url': self.url, 'password': PASSWORD, 'accounts': [dict(zip(('username', 'first_name', 'last_name', 'email', 'role'), a, strict=True)) for a in ACCOUNTS],
                 'mailbox': str(self.dir / 'mailbox' / 'maildir'), **(self.seed or {})}
 
     def stop(self):
+        if getattr(self, '_stop_sync', None):
+            self._stop_sync.set()
         for p in self.procs:
             try:
                 os.killpg(p.pid, signal.SIGTERM)

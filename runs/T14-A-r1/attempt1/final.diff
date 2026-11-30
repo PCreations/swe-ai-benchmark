@@ -1,0 +1,227 @@
+diff --git a/indico/modules/events/registration/client/js/form/fields/AccommodationInput.jsx b/indico/modules/events/registration/client/js/form/fields/AccommodationInput.jsx
+index 6d3edbc..698ada9 100644
+--- a/indico/modules/events/registration/client/js/form/fields/AccommodationInput.jsx
++++ b/indico/modules/events/registration/client/js/form/fields/AccommodationInput.jsx
+@@ -9,6 +9,7 @@ import _ from 'lodash';
+ import moment from 'moment';
+ import PropTypes from 'prop-types';
+ import React from 'react';
++import {useField} from 'react-final-form';
+ import {useSelector} from 'react-redux';
+ import {Label} from 'semantic-ui-react';
+ 
+@@ -34,6 +35,8 @@ import {PlacesLeft} from './PlacesLeftLabel';
+ import '../../../styles/regform.module.scss';
+ import './table.module.scss';
+ 
++export const OVERRIDE_DATES_FIELD = 'override_accommodation_dates';
++
+ function AccommodationInputComponent({
+   id,
+   existingValue,
+@@ -50,6 +53,10 @@ function AccommodationInputComponent({
+   const management = useSelector(getManagement);
+   const formatPrice = useSelector(getPriceFormatter);
+   const selectedChoice = choices.find(c => c.id === value.choice);
++  const {
++    input: {value: overrideDates},
++  } = useField(OVERRIDE_DATES_FIELD, {subscription: {value: true}});
++  const ignoreRange = management && !!overrideDates;
+ 
+   const makeHandleChange = choice => () => {
+     const newValue = {...value, choice: choice.id, isNoAccommodation: choice.isNoAccommodation};
+@@ -136,10 +143,10 @@ function AccommodationInputComponent({
+             }}
+             rangeStartLabel={Translate.string('Arrival')}
+             rangeEndLabel={Translate.string('Departure')}
+-            rangeStartMin={arrival.startDate}
+-            rangeStartMax={arrival.endDate}
+-            rangeEndMin={departure.startDate}
+-            rangeEndMax={departure.endDate}
++            rangeStartMin={ignoreRange ? undefined : arrival.startDate}
++            rangeStartMax={ignoreRange ? undefined : arrival.endDate}
++            rangeEndMin={ignoreRange ? undefined : departure.startDate}
++            rangeEndMax={ignoreRange ? undefined : departure.endDate}
+           />
+           {!!selectedChoice.price && (
+             <Label pointing="left" styleName="price-tag">
+@@ -242,6 +249,7 @@ export default function AccommodationInput({
+   placesUsed,
+ }) {
+   const existingValue = useSelector(state => getFieldValue(state, fieldId)) || {choice: null};
++  const management = useSelector(getManagement);
+   return (
+     <FinalField
+       id={htmlId}
+@@ -255,19 +263,24 @@ export default function AccommodationInput({
+       arrival={arrival}
+       departure={departure}
+       placesUsed={placesUsed}
+-      validate={value => {
++      validate={(value, allValues) => {
+         if (value.choice === null) {
+           return isRequired ? Translate.string('You must select an option') : undefined;
+         } else if (!value.isNoAccommodation && (!value.arrivalDate || !value.departureDate)) {
+           return Translate.string('You must select the arrival and departure date');
+         }
++        const unchanged =
++          existingValue.choice !== null &&
++          existingValue.arrivalDate === value.arrivalDate &&
++          existingValue.departureDate === value.departureDate;
++        const skipRange = (management && allValues?.[OVERRIDE_DATES_FIELD]) || unchanged;
+         if (!value.isNoAccommodation) {
+           const rangeValidators = makeAccommodationRangeValidators({
+             required: true,
+-            rangeStartMin: arrival.startDate,
+-            rangeStartMax: arrival.endDate,
+-            rangeEndMin: departure.startDate,
+-            rangeEndMax: departure.endDate,
++            rangeStartMin: skipRange ? undefined : arrival.startDate,
++            rangeStartMax: skipRange ? undefined : arrival.endDate,
++            rangeEndMin: skipRange ? undefined : departure.startDate,
++            rangeEndMax: skipRange ? undefined : departure.endDate,
+           });
+           return v.chain(...rangeValidators)(value);
+         }
+diff --git a/indico/modules/events/registration/client/js/form_submission/RegistrationFormSubmission.jsx b/indico/modules/events/registration/client/js/form_submission/RegistrationFormSubmission.jsx
+index 3b9433f..99790a7 100644
+--- a/indico/modules/events/registration/client/js/form_submission/RegistrationFormSubmission.jsx
++++ b/indico/modules/events/registration/client/js/form_submission/RegistrationFormSubmission.jsx
+@@ -85,6 +85,12 @@ function ManagementOptions({isUpdateMode}) {
+           name="notify_user"
+           showAsToggle
+         />
++        <FinalCheckbox
++          fieldProps={{style: {marginTop: 10}}}
++          label={Translate.string('Ignore date range restrictions for accommodation')}
++          name="override_accommodation_dates"
++          showAsToggle
++        />
+         {!isUpdateMode && (
+           <FinalCheckbox
+             fieldProps={{style: {marginTop: 10}}}
+@@ -175,7 +181,7 @@ export default function RegistrationFormSubmission() {
+     // Do not send data for hidden fields; they are cleared server-side.
+     data = _.omit(data, hiddenItemHTMLNames);
+     let resp;
+-    const formData = isUpdateMode ? getChangedValues(data, form, ['notify_user']) : data;
++    const formData = isUpdateMode ? getChangedValues(data, form, ['notify_user', 'override_accommodation_dates']) : data;
+     try {
+       resp = await indicoAxios.post(submitUrl, formData);
+     } catch (err) {
+diff --git a/indico/modules/events/registration/controllers/__init__.py b/indico/modules/events/registration/controllers/__init__.py
+index d4438a6..a730292 100644
+--- a/indico/modules/events/registration/controllers/__init__.py
++++ b/indico/modules/events/registration/controllers/__init__.py
+@@ -69,7 +69,8 @@ class RegistrationEditMixin:
+             self.regform,
+             management=self.management,
+             registration=self.registration,
+-            override_required=self.management
++            override_required=self.management,
++            override_accommodation_dates=self.management and bool(request.json.get('override_accommodation_dates')),
+         )
+         form_data = load_registration_schema(self.regform, schema_cls, registration=self.registration,
+                                              partial_fields=optional_fields)
+diff --git a/indico/modules/events/registration/controllers/management/reglists.py b/indico/modules/events/registration/controllers/management/reglists.py
+index 9d65fb6..a02170f 100644
+--- a/indico/modules/events/registration/controllers/management/reglists.py
++++ b/indico/modules/events/registration/controllers/management/reglists.py
+@@ -408,7 +408,9 @@ class RHRegistrationCreate(RHManageRegFormBase):
+         if self.regform.is_purged:
+             raise Forbidden(_('Registration is disabled due to an expired retention period'))
+         override_required = request.json.get('override_required', False)
+-        schema_cls = make_registration_schema(self.regform, management=True, override_required=override_required)
++        override_accommodation_dates = request.json.get('override_accommodation_dates', False)
++        schema_cls = make_registration_schema(self.regform, management=True, override_required=override_required,
++                                              override_accommodation_dates=override_accommodation_dates)
+         form_data = load_registration_schema(self.regform, schema_cls)
+         session['registration_notify_user_default'] = notify_user = form_data.pop('notify_user', False)
+         create_registration(self.regform, form_data, management=True, notify_user=notify_user)
+diff --git a/indico/modules/events/registration/fields/base.py b/indico/modules/events/registration/fields/base.py
+index bfa9efc..b853fa8 100644
+--- a/indico/modules/events/registration/fields/base.py
++++ b/indico/modules/events/registration/fields/base.py
+@@ -155,7 +155,7 @@ class RegistrationFormFieldBase:
+         schema = self.setup_schema_base_cls.from_dict(self.setup_schema_fields, name=name)
+         return schema(context=context)
+ 
+-    def create_mm_field(self, registration=None, override_required=False):
++    def create_mm_field(self, registration=None, override_required=False, **kwargs):
+         """
+         Create a marshmallow field.
+         When modifying an existing registration, the `registration` parameter is
+@@ -345,5 +345,5 @@ class InvalidRegistrationFormField(RegistrationFormFieldBase):
+ 
+     is_invalid_field = True
+ 
+-    def create_mm_field(self, registration=None, override_required=False):
++    def create_mm_field(self, registration=None, override_required=False, **kwargs):
+         return None
+diff --git a/indico/modules/events/registration/fields/choices.py b/indico/modules/events/registration/fields/choices.py
+index 5859266..4be4b2b 100644
+--- a/indico/modules/events/registration/fields/choices.py
++++ b/indico/modules/events/registration/fields/choices.py
+@@ -541,6 +541,10 @@ class AccommodationField(RegistrationFormBillableItemsField):
+         data['choices'] = items
+         return data
+ 
++    def create_mm_field(self, registration=None, override_required=False, override_accommodation_dates=False, **kwargs):
++        self._override_dates = bool(override_accommodation_dates)
++        return super().create_mm_field(registration, override_required, **kwargs)
++
+     def get_validators(self, existing_registration):
+         def _check_choice_data(new_data):
+             item = None
+@@ -573,6 +577,13 @@ class AccommodationField(RegistrationFormBillableItemsField):
+                     raise ValidationError(_('Arrival/departure date is missing'))
+                 if arrival_date > departure_date:
+                     raise ValidationError(_("Arrival date can't be set after the departure date."))
++                if getattr(self, '_override_dates', False):
++                    return
++                if existing_registration:
++                    old_data = existing_registration.data_by_field.get(self.form_item.id)
++                    if old_data and not self.has_data_changed(data, old_data):
++                        # keep previously stored (e.g. manager-set) out-of-range dates valid
++                        return
+                 arrival_date_from = date.fromisoformat(self.form_item.data['arrival_date_from'])
+                 arrival_date_to = date.fromisoformat(self.form_item.data['arrival_date_to'])
+                 departure_date_from = date.fromisoformat(self.form_item.data['departure_date_from'])
+diff --git a/indico/modules/events/registration/util.py b/indico/modules/events/registration/util.py
+index 840c463..6e82421 100644
+--- a/indico/modules/events/registration/util.py
++++ b/indico/modules/events/registration/util.py
+@@ -354,6 +354,7 @@ def make_registration_schema(
+     *,
+     management=False,
+     override_required=False,
++    override_accommodation_dates=False,
+     registration=None,
+     captcha_required=False,
+ ):
+@@ -362,6 +363,7 @@ def make_registration_schema(
+     :param regform: The registration form
+     :param management: True if this registration is with manager privileges
+     :param override_required: True if the registration manager requested to override required fields
++    :param override_accommodation_dates: True if the manager requested to ignore the accommodation date ranges
+     :param registration: The existing registration, if it exists
+     :param captcha_required: True if a captcha is present on the registration form
+     """
+@@ -377,6 +379,7 @@ def make_registration_schema(
+     if management:
+         schema['notify_user'] = fields.Boolean()
+         schema['override_required'] = fields.Boolean()
++        schema['override_accommodation_dates'] = fields.Boolean()
+     elif regform.needs_publish_consent:
+         schema['consent_to_publish'] = fields.Enum(RegistrationVisibility)
+ 
+@@ -389,7 +392,8 @@ def make_registration_schema(
+ 
+         if mm_field := form_item.field_impl.create_mm_field(
+             registration=registration,
+-            override_required=(management and override_required)
++            override_required=(management and override_required),
++            override_accommodation_dates=(management and override_accommodation_dates),
+         ):
+             schema[form_item.html_field_name] = mm_field
+ 

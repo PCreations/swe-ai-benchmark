@@ -1,0 +1,319 @@
+diff --git a/CHANGES.rst b/CHANGES.rst
+index 87afe86..364c09d 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -26,6 +26,8 @@ Bugfixes
+   (:pr:`7759`)
+ - Fix paper submission button not showing up for authorized late submitters (:pr:`7766`)
+ - Fix shift-click bulk selection in data tables misbehaving after sorting (:pr:`7777`)
++- Prevent reverse proxies and CDNs from caching the ``js-vars/user.js`` and ``js-vars/global.js``
++  scripts, which could disable user-specific features such as adding persons from the search
+ 
+ Accessibility
+ ^^^^^^^^^^^^^
+diff --git a/indico/web/assets/acceptance/__init__.py b/indico/web/assets/acceptance/__init__.py
+new file mode 100644
+index 0000000..ef5b99e
+--- /dev/null
++++ b/indico/web/assets/acceptance/__init__.py
+@@ -0,0 +1,6 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2026 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
+diff --git a/indico/web/assets/acceptance/acceptance_test.py b/indico/web/assets/acceptance/acceptance_test.py
+new file mode 100644
+index 0000000..917a039
+--- /dev/null
++++ b/indico/web/assets/acceptance/acceptance_test.py
+@@ -0,0 +1,18 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2026 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++import pytest
++
++from indico.web.assets.acceptance.cases import SCENARIOS
++from indico.web.assets.acceptance.drivers.in_process import InProcessAssetsDriver
++from indico.web.assets.acceptance.dsl import DslContext, create_assets_dsl
++
++
++@pytest.mark.parametrize('case', SCENARIOS, ids=lambda f: f.__name__)
++def test_assets_scenarios_in_process(case, app, test_client, create_user):
++    driver = InProcessAssetsDriver(app, test_client, create_user)  # fresh driver and context per scenario
++    case(create_assets_dsl(driver, DslContext()))
+diff --git a/indico/web/assets/acceptance/cases.py b/indico/web/assets/acceptance/cases.py
+new file mode 100644
+index 0000000..ed99a0c
+--- /dev/null
++++ b/indico/web/assets/acceptance/cases.py
+@@ -0,0 +1,49 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2026 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""Executable specification: JS variable scripts and shared (proxy) caches.
++
++Domain language only; the scenarios call DSL verbs and know nothing about
++HTTP, URLs or the test runner.
++"""
++
++SCENARIOS = []
++
++
++def scenario(func):
++    SCENARIOS.append(func)
++    return func
++
++
++@scenario
++def signed_in_users_variables_are_not_cached_by_shared_proxies(assets):
++    # given
++    assets.given_signed_in_user(name='Alice')
++    # when
++    assets.request_script(script='user variables')
++    # then
++    assets.expect_script_kept_out_of_shared_caches(script='user variables')
++
++
++@scenario
++def global_variables_are_not_cached_by_shared_proxies(assets):
++    # given
++    assets.given_signed_in_user(name='Alice')
++    # when
++    assets.request_script(script='global variables')
++    # then
++    assets.expect_script_kept_out_of_shared_caches(script='global variables')
++
++
++@scenario
++def anonymous_visitors_variables_are_not_cached_by_shared_proxies(assets):
++    # given
++    assets.given_anonymous_visitor()
++    # when
++    assets.request_script(script='user variables')
++    # then
++    assets.expect_script_kept_out_of_shared_caches(script='user variables')
+diff --git a/indico/web/assets/acceptance/drivers/__init__.py b/indico/web/assets/acceptance/drivers/__init__.py
+new file mode 100644
+index 0000000..ef5b99e
+--- /dev/null
++++ b/indico/web/assets/acceptance/drivers/__init__.py
+@@ -0,0 +1,6 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2026 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
+diff --git a/indico/web/assets/acceptance/drivers/in_process.py b/indico/web/assets/acceptance/drivers/in_process.py
+new file mode 100644
+index 0000000..d2cd296
+--- /dev/null
++++ b/indico/web/assets/acceptance/drivers/in_process.py
+@@ -0,0 +1,42 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2026 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""In-process driver: the Flask app through its test client (no browser, no server)."""
++
++_SCRIPT_URLS = {
++    'user variables': '/assets/js-vars/user.js',
++    'global variables': '/assets/js-vars/global.js',
++}
++
++
++class InProcessAssetsDriver:
++    def __init__(self, app, test_client, create_user):
++        # the web assets are not built: the (already mocked) webpack manifest lists no font bundle files
++        type(app).manifest.__getitem__.return_value._paths = []
++        self._client = test_client
++        self._create_user = create_user
++        self._responses = {}
++
++    def given_signed_in_user(self, *, name):
++        first_name = name.partition('-')[0]
++        user = self._create_user(1, first_name=first_name, last_name=name)
++        with self._client.session_transaction() as sess:
++            sess.set_session_user(user)
++
++    def given_anonymous_visitor(self):
++        pass  # a fresh client has no session
++
++    def request_script(self, *, script):
++        self._responses[script] = self._client.get(_SCRIPT_URLS[script])
++
++    def expect_script_kept_out_of_shared_caches(self, *, script):
++        resp = self._responses[script]
++        assert resp.status_code == 200, f'the {script} script could not be retrieved (HTTP {resp.status_code})'
++        cache_control = resp.cache_control
++        header = resp.headers.get('Cache-Control')
++        assert cache_control.private, f'the {script} script is not marked private: {header!r}'
++        assert not cache_control.public, f'the {script} script is marked public'
+diff --git a/indico/web/assets/acceptance/dsl.py b/indico/web/assets/acceptance/dsl.py
+new file mode 100644
+index 0000000..b0f776b
+--- /dev/null
++++ b/indico/web/assets/acceptance/dsl.py
+@@ -0,0 +1,64 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2026 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""DSL for the JS variable scripts: defaults and aliasing, no assertions, no transport."""
++
++import itertools
++from typing import Literal, Protocol
++
++
++Script = Literal[('user variables', 'global variables')]
++
++_run_ids = itertools.count(1)
++
++
++class DslContext:
++    """Per-scenario context; makes the identities named by a scenario unique."""
++
++    def __init__(self):
++        self.run_id = next(_run_ids)
++
++    def alias(self, name):
++        return f'{name}-{self.run_id}'
++
++
++class AssetsDsl(Protocol):
++    def given_signed_in_user(self, *, name: str): ...
++    def given_anonymous_visitor(self): ...
++    def request_script(self, *, script: Script): ...
++    def expect_script_kept_out_of_shared_caches(self, *, script: Script): ...
++
++
++class AssetsDriver(Protocol):
++    """Same level of abstraction as the DSL, with the identities already aliased."""
++
++    def given_signed_in_user(self, *, name: str): ...
++    def given_anonymous_visitor(self): ...
++    def request_script(self, *, script: Script): ...
++    def expect_script_kept_out_of_shared_caches(self, *, script: Script): ...
++
++
++class _AssetsDsl:
++    def __init__(self, driver, context):
++        self._driver = driver
++        self._context = context
++
++    def given_signed_in_user(self, *, name):
++        self._driver.given_signed_in_user(name=self._context.alias(name))
++
++    def given_anonymous_visitor(self):
++        self._driver.given_anonymous_visitor()
++
++    def request_script(self, *, script):
++        self._driver.request_script(script=script)
++
++    def expect_script_kept_out_of_shared_caches(self, *, script):
++        self._driver.expect_script_kept_out_of_shared_caches(script=script)
++
++
++def create_assets_dsl(driver, context) -> AssetsDsl:
++    return _AssetsDsl(driver, context)
+diff --git a/indico/web/assets/blueprint.py b/indico/web/assets/blueprint.py
+index 79f4857..2a9b8e6 100644
+--- a/indico/web/assets/blueprint.py
++++ b/indico/web/assets/blueprint.py
+@@ -51,6 +51,17 @@ def root(filename):
+     return send_from_directory(assets_dir, filename)
+ 
+ 
++def _make_private(response):
++    """Forbid shared caches (CDNs, reverse proxies) from storing the response.
++
++    Browsers may still cache it; without any `Cache-Control` header some proxies
++    (e.g. Cloudflare) cache `.js` files for hours, serving one user's variables to others.
++    """
++    response.cache_control.public = False
++    response.cache_control.private = True
++    return response
++
++
+ @assets_blueprint.route('/js-vars/global.js')
+ def js_vars_global():
+     """Provide a JS file with global definitions (all users).
+@@ -63,7 +74,8 @@ def js_vars_global():
+         data = generate_global_file()
+         cache_file.write_text(data)
+ 
+-    return send_file('global.js', cache_file, mimetype='application/javascript', conditional=True)
++    rv = send_file('global.js', cache_file, mimetype='application/javascript', conditional=True)
++    return _make_private(rv)
+ 
+ 
+ @assets_blueprint.route('/js-vars/user.js')
+@@ -72,7 +84,7 @@ def js_vars_user():
+ 
+     Useful for favorites, settings etc.
+     """
+-    return Response(generate_user_file(), mimetype='application/javascript')
++    return _make_private(Response(generate_user_file(), mimetype='application/javascript'))
+ 
+ 
+ @assets_blueprint.route('/i18n/<locale_name>.js')
+diff --git a/indico/web/assets/blueprint_test.py b/indico/web/assets/blueprint_test.py
+new file mode 100644
+index 0000000..7916bc1
+--- /dev/null
++++ b/indico/web/assets/blueprint_test.py
+@@ -0,0 +1,38 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2026 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++import pytest
++from flask import Response
++
++
++@pytest.fixture
++def make_private(app):
++    # imported lazily: importing the blueprint needs the app (and thus all models) loaded first
++    from indico.web.assets.blueprint import _make_private
++    return _make_private
++
++
++def test_make_private_sets_private(make_private):
++    rv = make_private(Response('x'))
++    assert rv.cache_control.private
++    assert rv.headers['Cache-Control'] == 'private'
++
++
++def test_make_private_replaces_public(make_private):
++    rv = Response('x')
++    rv.cache_control.public = True
++    rv = make_private(rv)
++    assert not rv.cache_control.public
++    assert rv.cache_control.private
++
++
++def test_make_private_keeps_other_directives(make_private):
++    rv = Response('x')
++    rv.cache_control.max_age = 60
++    rv = make_private(rv)
++    assert rv.cache_control.private
++    assert rv.cache_control.max_age == 60

@@ -86,6 +86,12 @@ def run_one(task_id, arm_name, rep, attempt=1):
     shutil.rmtree(att, ignore_errors=True)
     att.mkdir(parents=True)
     ws = BENCH_ROOT / 'ws' / run_id
+    # Nothing but this run may be visible under /srv/bench: another workspace (a probe at a newer commit, another
+    # run) could hold the solution or another arm's work.
+    for sub in ('ws', 'cfg', 'home', 'tmp'):
+        others = [p.name for p in (BENCH_ROOT / sub).glob('*') if p.name != run_id] if (BENCH_ROOT / sub).exists() else []
+        if others:
+            raise RuntimeError(f'{BENCH_ROOT / sub} holds other entries {others}: refusing to start {run_id}')
     workspace.build(task['start'], ws)
     initial = sh(ws, 'rev-parse', 'HEAD').strip()
     arms.install(a, ws)

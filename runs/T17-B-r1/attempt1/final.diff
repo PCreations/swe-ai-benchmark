@@ -1,0 +1,430 @@
+diff --git a/CHANGES.rst b/CHANGES.rst
+index 610ed29..2504357 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -28,6 +28,7 @@ Improvements
+   thanks :user:`Moliholy, omegak, unconventionaldotdev`)
+ - Log user-specific ACL changes to user log (:pr:`6841`, thanks :user:`tomako`)
+ - Include language settings when cloning an event (:issue:`6871`, :pr:`6929`)
++- Add an option to carry over registration tags when cloning an event
+ - Log user merges to user log (:issue:`6882`, :pr:`6920`)
+ - Allow re-sending emails from their log entries (:issue:`6805`, :pr:`6909`,
+   thanks :user:`duartegalvao, unconventionaldotdev`)
+diff --git a/indico/modules/events/registration/__init__.py b/indico/modules/events/registration/__init__.py
+index 2e13ed3..619298e 100644
+--- a/indico/modules/events/registration/__init__.py
++++ b/indico/modules/events/registration/__init__.py
+@@ -226,8 +226,10 @@ def _get_management_permissions(sender, **kwargs):
+ 
+ @signals.event_management.get_cloners.connect
+ def _get_registration_cloners(sender, **kwargs):
+-    from indico.modules.events.registration.clone import RegistrationCloner, RegistrationFormCloner
++    from indico.modules.events.registration.clone import (RegistrationCloner, RegistrationFormCloner,
++                                                          RegistrationTagCloner)
+     yield RegistrationFormCloner
++    yield RegistrationTagCloner
+     yield RegistrationCloner
+ 
+ 
+diff --git a/indico/modules/events/registration/acceptance/__init__.py b/indico/modules/events/registration/acceptance/__init__.py
+new file mode 100644
+index 0000000..d986f08
+--- /dev/null
++++ b/indico/modules/events/registration/acceptance/__init__.py
+@@ -0,0 +1,6 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
+diff --git a/indico/modules/events/registration/acceptance/clone_acceptance_test.py b/indico/modules/events/registration/acceptance/clone_acceptance_test.py
+new file mode 100644
+index 0000000..d38cd40
+--- /dev/null
++++ b/indico/modules/events/registration/acceptance/clone_acceptance_test.py
+@@ -0,0 +1,22 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++import pytest
++
++from indico.modules.events.registration.acceptance.dsl import DslContext, RegistrationTagCloningDsl
++from indico.modules.events.registration.acceptance.driver import InProcessDriver
++from indico.modules.events.registration.acceptance.scenarios import SCENARIOS
++
++
++pytest_plugins = 'indico.modules.events.registration.testing.fixtures'
++
++
++@pytest.mark.parametrize('scenario', SCENARIOS, ids=lambda s: s.__name__)
++def test_in_process(scenario, db, create_event, create_regform):
++    # fresh driver and context per scenario
++    driver = InProcessDriver(db=db, create_event=create_event, create_regform=create_regform)
++    scenario(RegistrationTagCloningDsl(driver, DslContext()))
+diff --git a/indico/modules/events/registration/acceptance/driver.py b/indico/modules/events/registration/acceptance/driver.py
+new file mode 100644
+index 0000000..8a8bf3b
+--- /dev/null
++++ b/indico/modules/events/registration/acceptance/driver.py
+@@ -0,0 +1,67 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""In-process driver: drives the cloning code directly, against the test database."""
++
++from indico.modules.events.cloning import EventCloner
++from indico.modules.events.features.util import set_feature_enabled
++from indico.modules.events.registration.models.registrations import Registration, RegistrationState
++from indico.modules.events.registration.models.tags import RegistrationTag
++
++
++class InProcessDriver:
++    def __init__(self, *, db, create_event, create_regform):
++        self._db = db
++        self._create_event = create_event
++        self._create_regform = create_regform
++        self._events = {}
++        self._clone_error = {}
++
++    def _event(self, name):
++        if name not in self._events:
++            event = self._create_event(title=name)
++            set_feature_enabled(event, 'registration', True)
++            self._events[name] = event
++        return self._events[name]
++
++    def event_exists(self, *, event):
++        self._event(event)
++
++    def event_has_registration_tag(self, *, event, title, color):
++        self._event(event).registration_tags.append(RegistrationTag(title=title, color=color))
++        self._db.session.flush()
++
++    def event_has_registration(self, *, event, attendee, tags):
++        event = self._event(event)
++        regform = event.registration_forms[0] if event.registration_forms else self._create_regform(event)
++        by_title = {t.title: t for t in event.registration_tags}
++        reg = Registration(registration_form=regform, first_name=attendee, last_name='Tester',
++                           state=RegistrationState.complete, currency='USD', email=f'{attendee.lower()}@example.test',
++                           tags={by_title[t] for t in tags})
++        event.registrations.append(reg)
++        self._db.session.flush()
++
++    def clone_event(self, *, source, target, include):
++        try:
++            EventCloner.run_cloners(self._event(source), self._event(target), set(include), event_exists=True)
++        except Exception as exc:  # the system's own refusal, normalised for the DSL
++            self._clone_error[target] = str(exc)
++        self._db.session.flush()
++
++    def expect_registration_tags(self, *, event, tags):
++        actual = {t.title: t.color for t in self._event(event).registration_tags}
++        assert actual == tags, f'Expected {event!r} to have registration tags {tags}, but it has {actual}'
++
++    def expect_registration_tagged(self, *, event, attendee, tags):
++        regs = [r for r in self._event(event).registrations if r.first_name == attendee]
++        assert len(regs) == 1, f'Expected one registration of {attendee} in {event!r}, found {len(regs)}'
++        actual = sorted(t.title for t in regs[0].tags)
++        assert actual == sorted(tags), f'Expected {attendee} to be tagged {sorted(tags)} in {event!r}, got {actual}'
++
++    def expect_clone_refused(self, *, event, reason):
++        assert event in self._clone_error, (f'Expected the clone into {event!r} to be refused ({reason}), '
++                                            'but it went through')
+diff --git a/indico/modules/events/registration/acceptance/dsl.py b/indico/modules/events/registration/acceptance/dsl.py
+new file mode 100644
+index 0000000..f19eecf
+--- /dev/null
++++ b/indico/modules/events/registration/acceptance/dsl.py
+@@ -0,0 +1,70 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""DSL and driver contract for the registration-tag cloning scenarios.
++
++The DSL fills defaults and aliases identities, then relays to the driver.
++It holds no assertion and no wait.
++"""
++
++import uuid
++from typing import Protocol
++
++
++DEFAULT_TAG_COLOR = 'cccccc'
++
++
++class RegistrationTagCloningDriver(Protocol):
++    """What the DSL needs from a channel (same level of abstraction as the DSL)."""
++
++    def event_exists(self, *, event: str) -> None: ...
++    def event_has_registration_tag(self, *, event: str, title: str, color: str) -> None: ...
++    def event_has_registration(self, *, event: str, attendee: str, tags: list[str]) -> None: ...
++    def clone_event(self, *, source: str, target: str, include: list[str]) -> None: ...
++    def expect_registration_tags(self, *, event: str, tags: dict[str, str]) -> None: ...
++    def expect_registration_tagged(self, *, event: str, attendee: str, tags: list[str]) -> None: ...
++    def expect_clone_refused(self, *, event: str, reason: str) -> None: ...
++
++
++class DslContext:
++    """Per-scenario context: gives every named identity a run-unique alias."""
++
++    def __init__(self):
++        self._run = uuid.uuid4().hex[:8]
++
++    def alias(self, name: str) -> str:
++        return f'{name} [{self._run}]'
++
++
++class RegistrationTagCloningDsl:
++    def __init__(self, driver: RegistrationTagCloningDriver, context: DslContext):
++        self._driver = driver
++        self._ctx = context
++
++    def event_exists(self, *, event):
++        self._driver.event_exists(event=self._ctx.alias(event))
++
++    def event_has_registration_tag(self, *, event, title, color=None):
++        self._driver.event_has_registration_tag(event=self._ctx.alias(event), title=title,
++                                                color=color or DEFAULT_TAG_COLOR)
++
++    def event_has_registration(self, *, event, attendee, tags=()):
++        self._driver.event_has_registration(event=self._ctx.alias(event), attendee=attendee, tags=list(tags))
++
++    def clone_event(self, *, source, target, include):
++        self._driver.clone_event(source=self._ctx.alias(source), target=self._ctx.alias(target),
++                                 include=list(include))
++
++    def expect_registration_tags(self, *, event, tags):
++        self._driver.expect_registration_tags(event=self._ctx.alias(event),
++                                              tags={t: c or DEFAULT_TAG_COLOR for t, c in tags.items()})
++
++    def expect_registration_tagged(self, *, event, attendee, tags):
++        self._driver.expect_registration_tagged(event=self._ctx.alias(event), attendee=attendee, tags=list(tags))
++
++    def expect_clone_refused(self, *, event, reason):
++        self._driver.expect_clone_refused(event=self._ctx.alias(event), reason=reason)
+diff --git a/indico/modules/events/registration/acceptance/scenarios.py b/indico/modules/events/registration/acceptance/scenarios.py
+new file mode 100644
+index 0000000..468ec28
+--- /dev/null
++++ b/indico/modules/events/registration/acceptance/scenarios.py
+@@ -0,0 +1,53 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""Acceptance scenarios: cloning registration tags.
++
++Runner-agnostic: each scenario receives a DSL and only states behaviour.
++"""
++
++
++def tags_are_carried_over_to_the_cloned_event(dsl):
++    # given
++    dsl.event_has_registration_tag(event='template', title='Speaker', color='ff0000')
++    dsl.event_has_registration_tag(event='template', title='VIP')
++    dsl.event_exists(event='new conference')
++    # when
++    dsl.clone_event(source='template', target='new conference', include=['registration_tags'])
++    # then
++    dsl.expect_registration_tags(event='new conference', tags={'Speaker': 'ff0000', 'VIP': None})
++
++
++def registrations_keep_their_tags_in_the_cloned_event(dsl):
++    # given
++    dsl.event_has_registration_tag(event='template', title='Speaker')
++    dsl.event_has_registration_tag(event='template', title='VIP')
++    dsl.event_has_registration(event='template', attendee='Alice', tags=['Speaker'])
++    dsl.event_exists(event='new conference')
++    # when
++    dsl.clone_event(source='template', target='new conference',
++                    include=['registration_forms', 'registration_tags', 'registrations'])
++    # then
++    dsl.expect_registration_tagged(event='new conference', attendee='Alice', tags=['Speaker'])
++
++
++def tags_are_not_cloned_into_an_event_that_already_has_tags(dsl):
++    # given
++    dsl.event_has_registration_tag(event='template', title='Speaker')
++    dsl.event_has_registration_tag(event='new conference', title='Organizer')
++    # when
++    dsl.clone_event(source='template', target='new conference', include=['registration_tags'])
++    # then
++    dsl.expect_clone_refused(event='new conference', reason='already has registration tags')
++    dsl.expect_registration_tags(event='new conference', tags={'Organizer': None})
++
++
++SCENARIOS = [
++    tags_are_carried_over_to_the_cloned_event,
++    registrations_keep_their_tags_in_the_cloned_event,
++    tags_are_not_cloned_into_an_event_that_already_has_tags,
++]
+diff --git a/indico/modules/events/registration/clone.py b/indico/modules/events/registration/clone.py
+index 6aff8cd..86ed212 100644
+--- a/indico/modules/events/registration/clone.py
++++ b/indico/modules/events/registration/clone.py
+@@ -15,6 +15,7 @@ from indico.modules.events.registration.models.form_fields import RegistrationFo
+ from indico.modules.events.registration.models.forms import RegistrationForm
+ from indico.modules.events.registration.models.items import RegistrationFormItem, RegistrationFormSection
+ from indico.modules.events.registration.models.registrations import Registration, RegistrationData
++from indico.modules.events.registration.models.tags import RegistrationTag
+ from indico.util.i18n import _
+ 
+ 
+@@ -93,11 +94,41 @@ class RegistrationFormCloner(EventCloner):
+             self._field_data_map[old_version] = new_version
+ 
+ 
++class RegistrationTagCloner(EventCloner):
++    name = 'registration_tags'
++    friendly_name = _('Registration tags')
++
++    @property
++    def is_visible(self):
++        return is_feature_enabled(self.old_event, 'registration')
++
++    @property
++    def is_available(self):
++        return self._has_content(self.old_event)
++
++    def get_conflicts(self, target_event):
++        if self._has_content(target_event):
++            return [_('The target event already has registration tags')]
++
++    @no_autoflush
++    def run(self, new_event, cloners, shared_data, event_exists=False):
++        tag_map = {}
++        for old_tag in self.old_event.registration_tags:
++            new_tag = RegistrationTag(title=old_tag.title, color=old_tag.color)
++            new_event.registration_tags.append(new_tag)
++            tag_map[old_tag] = new_tag
++        db.session.flush()
++        return {'tag_map': tag_map}
++
++    def _has_content(self, event):
++        return bool(event.registration_tags)
++
++
+ class RegistrationCloner(EventCloner):
+     name = 'registrations'
+     friendly_name = _('Registrations')
+     requires = {'registration_forms'}
+-    uses = {'sessions'}
++    uses = {'sessions', 'registration_tags'}
+ 
+     @property
+     def is_visible(self):
+@@ -121,8 +152,9 @@ class RegistrationCloner(EventCloner):
+         form_map = shared_data['registration_forms']['form_map']
+         field_data_map = shared_data['registration_forms']['field_data_map']
+         block_map = shared_data['sessions']['session_block_map'] if 'sessions' in shared_data else None
++        tag_map = shared_data['registration_tags']['tag_map'] if 'registration_tags' in shared_data else {}
+         for old_form, new_form in form_map.items():
+-            self._clone_registrations(old_form, new_form, field_data_map, block_map)
++            self._clone_registrations(old_form, new_form, field_data_map, block_map, tag_map)
+         self._synchronize_registration_friendly_id(new_event)
+         db.session.flush()
+ 
+@@ -131,7 +163,7 @@ class RegistrationCloner(EventCloner):
+                 .filter(RegistrationForm.registrations.any(Registration.is_active))
+                 .has_rows())
+ 
+-    def _clone_registrations(self, old_form, new_form, field_data_map, session_blocks_map=None):
++    def _clone_registrations(self, old_form, new_form, field_data_map, session_blocks_map=None, tag_map=None):
+         registration_attrs = get_attrs_to_clone(Registration, skip={
+             'uuid',
+             'ticket_uuid',
+@@ -143,6 +175,8 @@ class RegistrationCloner(EventCloner):
+                 continue
+             new_registration = Registration(user=old_registration.user, registration_form=new_form,
+                                             **{attr: getattr(old_registration, attr) for attr in registration_attrs})
++            if tag_map:
++                new_registration.tags = {tag_map[tag] for tag in old_registration.tags}
+             reg_data_attrs = get_attrs_to_clone(RegistrationData, skip={'storage_file_id', 'storage_backend', 'size'})
+             for old_registration_data in old_registration.data:
+                 new_registration_data = RegistrationData(registration=new_registration,
+diff --git a/indico/modules/events/registration/clone_test.py b/indico/modules/events/registration/clone_test.py
+index 5787f7b..a4a35d1 100644
+--- a/indico/modules/events/registration/clone_test.py
++++ b/indico/modules/events/registration/clone_test.py
+@@ -9,6 +9,8 @@ import pytest
+ 
+ from indico.modules.events.cloning import EventCloner
+ from indico.modules.events.features.util import set_feature_enabled
++from indico.modules.events.registration.clone import RegistrationTagCloner
++from indico.modules.events.registration.models.tags import RegistrationTag
+ 
+ 
+ pytest_plugins = 'indico.modules.events.registration.testing.fixtures'
+@@ -29,3 +31,56 @@ def test_registration_clone(dummy_event, dummy_regform, create_event, dummy_user
+     assert copied_registration.event == copied_event
+     assert copied_registration.user == dummy_user
+     assert not copied_registration.checked_in
++
++
++def test_registration_tag_cloner_copies_title_and_color(dummy_event, create_event):
++    set_feature_enabled(dummy_event, 'registration', True)
++    dummy_event.registration_tags.append(RegistrationTag(title='Speaker', color='ff0000'))
++    copied_event = create_event()
++    shared_data = EventCloner.run_cloners(dummy_event, copied_event, {'registration_tags'})[1]
++    # EventCloner.run_cloners(dummy_event, copied_event, {'registration_tags'})
++    new_tag = copied_event.registration_tags[0]
++    assert (new_tag.title, new_tag.color) == ('Speaker', 'ff0000')
++    assert new_tag.id != dummy_event.registration_tags[0].id
++    assert shared_data['registration_tags']['tag_map'] == {dummy_event.registration_tags[0]: new_tag}
++
++
++def test_registration_tag_cloner_availability_and_conflicts(dummy_event, create_event):
++    set_feature_enabled(dummy_event, 'registration', True)
++    target = create_event()
++    cloner = RegistrationTagCloner(dummy_event)
++    assert not cloner.is_available
++    assert cloner.is_visible
++    dummy_event.registration_tags.append(RegistrationTag(title='Speaker', color='ff0000'))
++    assert cloner.is_available
++    assert not cloner.get_conflicts(target)
++    target.registration_tags.append(RegistrationTag(title='Other', color='00ff00'))
++    assert cloner.get_conflicts(target)
++
++
++def test_registration_tag_cloner_hidden_without_registration_feature(dummy_event):
++    assert not RegistrationTagCloner(dummy_event).is_visible
++
++
++@pytest.mark.usefixtures('dummy_reg')
++def test_registrations_lose_tags_if_tags_are_not_cloned(dummy_event, dummy_reg, create_event):
++    set_feature_enabled(dummy_event, 'registration', True)
++    tag = RegistrationTag(title='Speaker', color='ff0000')
++    dummy_event.registration_tags.append(tag)
++    dummy_reg.tags = {tag}
++    copied_event = create_event()
++    EventCloner.run_cloners(dummy_event, copied_event, {'registrations', 'registration_forms'})
++    assert not copied_event.registration_tags
++    assert not copied_event.registrations.one().tags
++
++
++@pytest.mark.usefixtures('dummy_reg')
++def test_registrations_keep_only_their_own_tags(dummy_event, dummy_reg, create_event):
++    set_feature_enabled(dummy_event, 'registration', True)
++    speaker = RegistrationTag(title='Speaker', color='ff0000')
++    dummy_event.registration_tags.extend([speaker, RegistrationTag(title='VIP', color='00ff00')])
++    dummy_reg.tags = {speaker}
++    copied_event = create_event()
++    EventCloner.run_cloners(dummy_event, copied_event, {'registrations', 'registration_forms', 'registration_tags'})
++    assert {t.title for t in copied_event.registrations.one().tags} == {'Speaker'}
++    assert {t.title for t in copied_event.registration_tags} == {'Speaker', 'VIP'}

@@ -25,3 +25,15 @@
 2. Main batch approved: `runs/main-batch.json` (15 tasks x 3 arms x 2 repetitions = 90 runs, seed 20261201), one at
    a time, backup after each run.
 3. If a 200k-line project is not enough to draw conclusions, the next study moves to the owner's own ~1.5M-line project.
+
+## v2 decisions — 2026-11-30
+
+Small tickets do not discriminate; the owner asked for much larger tickets (`V2_PLAN.md`).
+1. Track L (large real tickets) and Track S (a chained feature) both, with browser QA in the loop: a QA agent tests
+   the running Indico and reports bugs as a human tester would (reproduction steps, expected, observed; no hint at the
+   solution); the implementer fixes from the report.
+2. Track S feature: (a) waiting list and seat transfers for registrations.
+3. Arm Q added: C + the three rules applied in Indico's own test idiom (no DSL or driver layer).
+4. Track L tickets are rewritten as product tickets with an "Expected interface" section (departure from v1 accepted).
+5. Budget accepted: a v2 in the hundreds of dollars at API prices, spanning several usage windows; measured at the v2
+   mini-pilot first.

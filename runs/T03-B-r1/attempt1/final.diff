@@ -1,0 +1,263 @@
+diff --git a/CHANGES.rst b/CHANGES.rst
+index 0e12226..c8468fa 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -37,6 +37,7 @@ Bugfixes
+ - Fix error when sending scheduled reminders using an event time placeholder (:pr:`7238`)
+ - Fix rendering static text/images in poster templates (:pr:`7239`)
+ - Do not revert to defaults when disabling all optional event cloners (:issue:`6833`, :pr:`7245`)
++- Fix assigning tracks to invited abstracts
+ 
+ Accessibility
+ ^^^^^^^^^^^^^
+diff --git a/indico/modules/events/abstracts/acceptance/__init__.py b/indico/modules/events/abstracts/acceptance/__init__.py
+new file mode 100644
+index 0000000..ef5b99e
+--- /dev/null
++++ b/indico/modules/events/abstracts/acceptance/__init__.py
+@@ -0,0 +1,6 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2026 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
+diff --git a/indico/modules/events/abstracts/acceptance/acceptance_test.py b/indico/modules/events/abstracts/acceptance/acceptance_test.py
+new file mode 100644
+index 0000000..9d847ae
+--- /dev/null
++++ b/indico/modules/events/abstracts/acceptance/acceptance_test.py
+@@ -0,0 +1,18 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2026 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++import pytest
++
++from indico.modules.events.abstracts.acceptance.driver import InProcessAbstractTrackDriver
++from indico.modules.events.abstracts.acceptance.dsl import create_abstract_track_dsl
++from indico.modules.events.abstracts.acceptance.scenarios import SCENARIOS
++
++
++@pytest.mark.usefixtures('request_context')
++@pytest.mark.parametrize('scenario', SCENARIOS, ids=lambda s: s.__name__)
++def test_abstract_track_scenarios_in_process(scenario, db, dummy_event, dummy_user):
++    scenario(create_abstract_track_dsl(InProcessAbstractTrackDriver(db, dummy_event, dummy_user)))
+diff --git a/indico/modules/events/abstracts/acceptance/driver.py b/indico/modules/events/abstracts/acceptance/driver.py
+new file mode 100644
+index 0000000..b3646a6
+--- /dev/null
++++ b/indico/modules/events/abstracts/acceptance/driver.py
+@@ -0,0 +1,52 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2026 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""In-process protocol driver: the abstract operations run against the test database."""
++
++from flask import session
++
++from indico.modules.events.abstracts.models.abstracts import AbstractState
++from indico.modules.events.abstracts.operations import create_abstract, update_abstract
++from indico.modules.events.tracks.models.tracks import Track
++from indico.util.date_time import now_utc
++
++
++class InProcessAbstractTrackDriver:
++    def __init__(self, db, event, user):
++        self._db = db
++        self._event = event
++        self._abstracts = {}
++        self._tracks = {}
++        session.set_session_user(user)
++
++    def create_event_with_tracks(self, *, tracks):
++        for title in tracks:
++            track = Track(title=title, event=self._event)
++            self._db.session.add(track)
++            self._tracks[title] = track
++        self._db.session.flush()
++
++    def invite_abstract(self, *, abstract):
++        self._abstracts[abstract] = create_abstract(self._event, {'title': abstract}, is_invited=True)[0]
++
++    def submit_abstract(self, *, abstract, track):
++        data = {'title': abstract, 'submitted_for_tracks': {self._tracks[track]}}
++        self._abstracts[abstract] = create_abstract(self._event, data)[0]
++
++    def accept_abstract(self, *, abstract):
++        target = self._abstracts[abstract]
++        target.state = AbstractState.accepted
++        target.judge = session.user
++        target.judgment_dt = now_utc()
++        self._db.session.flush()
++
++    def edit_abstract_track(self, *, abstract, track):
++        update_abstract(self._abstracts[abstract], {'submitted_for_tracks': {self._tracks[track]}})
++
++    def expect_abstract_in_track(self, *, abstract, track):
++        actual = {t.title for t in self._abstracts[abstract].submitted_for_tracks}
++        assert actual == {track}, f'Expected abstract {abstract!r} to be in track {track!r}, but it is in {actual}'
+diff --git a/indico/modules/events/abstracts/acceptance/dsl.py b/indico/modules/events/abstracts/acceptance/dsl.py
+new file mode 100644
+index 0000000..94255aa
+--- /dev/null
++++ b/indico/modules/events/abstracts/acceptance/dsl.py
+@@ -0,0 +1,58 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2026 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""DSL of the abstract track scenarios: aliasing of names, then relay to the driver."""
++
++from typing import Protocol
++from uuid import uuid4
++
++
++class AbstractTrackDriver(Protocol):
++    def create_event_with_tracks(self, *, tracks: list[str]): ...
++    def invite_abstract(self, *, abstract: str): ...
++    def submit_abstract(self, *, abstract: str, track: str): ...
++    def accept_abstract(self, *, abstract: str): ...
++    def edit_abstract_track(self, *, abstract: str, track: str): ...
++    def expect_abstract_in_track(self, *, abstract: str, track: str): ...
++
++
++class DslContext:
++    """Per-scenario run-unique aliases for the names a scenario uses."""
++
++    def __init__(self):
++        self._suffix = uuid4().hex[:8]
++
++    def alias(self, name):
++        return f'{name} [{self._suffix}]'
++
++
++class AbstractTrackDsl:
++    def __init__(self, driver: AbstractTrackDriver, context: DslContext):
++        self._driver = driver
++        self._ctx = context
++
++    def create_event_with_tracks(self, *, tracks):
++        self._driver.create_event_with_tracks(tracks=[self._ctx.alias(t) for t in tracks])
++
++    def invite_abstract(self, *, abstract):
++        self._driver.invite_abstract(abstract=self._ctx.alias(abstract))
++
++    def submit_abstract(self, *, abstract, track):
++        self._driver.submit_abstract(abstract=self._ctx.alias(abstract), track=self._ctx.alias(track))
++
++    def accept_abstract(self, *, abstract):
++        self._driver.accept_abstract(abstract=self._ctx.alias(abstract))
++
++    def edit_abstract_track(self, *, abstract, track):
++        self._driver.edit_abstract_track(abstract=self._ctx.alias(abstract), track=self._ctx.alias(track))
++
++    def expect_abstract_in_track(self, *, abstract, track):
++        self._driver.expect_abstract_in_track(abstract=self._ctx.alias(abstract), track=self._ctx.alias(track))
++
++
++def create_abstract_track_dsl(driver):
++    return AbstractTrackDsl(driver, DslContext())
+diff --git a/indico/modules/events/abstracts/acceptance/scenarios.py b/indico/modules/events/abstracts/acceptance/scenarios.py
+new file mode 100644
+index 0000000..51e1608
+--- /dev/null
++++ b/indico/modules/events/abstracts/acceptance/scenarios.py
+@@ -0,0 +1,38 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2026 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""Executable specification: managing the track of an abstract.
++
++Domain language only: no transport, no fixtures, no test runner.
++"""
++
++
++def manager_assigns_a_track_to_an_invited_abstract(dsl):
++    # given
++    dsl.create_event_with_tracks(tracks=['Track 1', 'Track 2'])
++    dsl.invite_abstract(abstract='Invited talk')
++    # when
++    dsl.edit_abstract_track(abstract='Invited talk', track='Track 1')
++    # then
++    dsl.expect_abstract_in_track(abstract='Invited talk', track='Track 1')
++
++
++def manager_cannot_change_the_track_of_an_accepted_abstract(dsl):
++    # given
++    dsl.create_event_with_tracks(tracks=['Track 1', 'Track 2'])
++    dsl.submit_abstract(abstract='Regular talk', track='Track 1')
++    dsl.accept_abstract(abstract='Regular talk')
++    # when
++    dsl.edit_abstract_track(abstract='Regular talk', track='Track 2')
++    # then
++    dsl.expect_abstract_in_track(abstract='Regular talk', track='Track 1')
++
++
++SCENARIOS = [
++    manager_assigns_a_track_to_an_invited_abstract,
++    manager_cannot_change_the_track_of_an_accepted_abstract,
++]
+diff --git a/indico/modules/events/abstracts/models/abstracts.py b/indico/modules/events/abstracts/models/abstracts.py
+index 91fc0eb..0f2bd69 100644
+--- a/indico/modules/events/abstracts/models/abstracts.py
++++ b/indico/modules/events/abstracts/models/abstracts.py
+@@ -409,6 +409,9 @@ class Abstract(ProposalMixin, ProposalRevisionMixin, DescriptionMixin, CustomFie
+     def edit_track_mode(self):
+         if not inspect(self).persistent:
+             return EditTrackMode.both
++        elif self.state == AbstractState.invited:
++            # invited abstracts are not reviewed, so managers can freely choose the tracks
++            return EditTrackMode.both
+         elif self.state not in {AbstractState.submitted, AbstractState.withdrawn}:
+             return EditTrackMode.none
+         elif (self.public_state in (AbstractPublicState.awaiting, AbstractPublicState.withdrawn) and
+diff --git a/indico/modules/events/abstracts/models/abstracts_test.py b/indico/modules/events/abstracts/models/abstracts_test.py
+new file mode 100644
+index 0000000..db23525
+--- /dev/null
++++ b/indico/modules/events/abstracts/models/abstracts_test.py
+@@ -0,0 +1,29 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2026 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++import pytest
++
++from indico.modules.events.abstracts.models.abstracts import Abstract, AbstractState, EditTrackMode
++
++
++@pytest.mark.parametrize(('state', 'expected'), (
++    (AbstractState.invited, EditTrackMode.both),
++    (AbstractState.submitted, EditTrackMode.both),
++    (AbstractState.withdrawn, EditTrackMode.both),
++    (AbstractState.accepted, EditTrackMode.none),
++    (AbstractState.rejected, EditTrackMode.none),
++    (AbstractState.merged, EditTrackMode.none),
++    (AbstractState.duplicate, EditTrackMode.none),
++))
++def test_edit_track_mode_by_state(dummy_abstract, state, expected):
++    dummy_abstract.state = state
++    assert dummy_abstract.edit_track_mode == expected
++
++
++def test_edit_track_mode_new_abstract(dummy_event):
++
++    assert Abstract(event=dummy_event).edit_track_mode == EditTrackMode.both

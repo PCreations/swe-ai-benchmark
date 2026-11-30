@@ -1,0 +1,453 @@
+diff --git a/.gitignore b/.gitignore
+index 33e70cc..5cbb1b1 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -48,3 +48,4 @@ htmlcov/
+ # node/webpack
+ webpack-build-config.json
+ *.lock
++.claude/work/
+diff --git a/CHANGES.rst b/CHANGES.rst
+index 373f17b..7fc0a31 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -29,6 +29,8 @@ Improvements
+ Bugfixes
+ ^^^^^^^^
+ 
++- Prevent using the ``{invitation_url}`` placeholder in abstract notification templates that are not
++  exclusively for the "Invited" state, and prevent mixing the "Invited" rule with other rules
+ - Make picture field more resilient when uploading and resizing pictures close to
+   the max upload file size (:pr:`6530`, thanks :user:`SegiNyn`)
+ - Fix the order of the event classifications in edit mode (:issue:`6531`, :pr:`6534`)
+diff --git a/indico/modules/events/abstracts/acceptance/__init__.py b/indico/modules/events/abstracts/acceptance/__init__.py
+new file mode 100644
+index 0000000..a5b3833
+--- /dev/null
++++ b/indico/modules/events/abstracts/acceptance/__init__.py
+@@ -0,0 +1,7 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
+diff --git a/indico/modules/events/abstracts/acceptance/driver_inprocess.py b/indico/modules/events/abstracts/acceptance/driver_inprocess.py
+new file mode 100644
+index 0000000..d2ff5e1
+--- /dev/null
++++ b/indico/modules/events/abstracts/acceptance/driver_inprocess.py
+@@ -0,0 +1,67 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++
++"""In-process driver: submits the real notification-template forms in a test request context."""
++
++import json
++
++from indico.modules.events.abstracts.forms import (CreateEmailTemplateForm, EditEmailTemplateRuleForm,
++                                                   EditEmailTemplateTextForm)
++from indico.modules.events.abstracts.models.abstracts import AbstractState
++from indico.modules.events.abstracts.util import build_default_email_template
++
++
++class InProcessNotificationTemplateDriver:
++    def __init__(self, app, db, event):
++        self._app = app
++        self._db = db
++        self._event = event
++        self._template = None
++        self._form = None
++
++    def _rules(self, states):
++        return json.dumps([{'state': [AbstractState[s].value for s in states]}])
++
++    def _submit(self, form_class, data, **kwargs):
++        with self._app.test_request_context('/', method='POST', data=data):
++            form = form_class(event=self._event, csrf_enabled=False, **kwargs)
++            valid = form.validate()
++            if valid:
++                form.populate_obj(kwargs['obj']) if 'obj' in kwargs else None
++        self._form = form
++        self._valid = valid
++        return form
++
++    def given_event(self):
++        pass  # the event is provided by the fixtures of the consumer
++
++    def given_notification_template(self, *, title, based_on, states):
++        tpl = build_default_email_template(self._event, based_on)
++        tpl.title = title
++        tpl.rules = [{'state': [AbstractState[s].value for s in states]}]
++        self._event.abstract_email_templates.append(tpl)
++        self._db.session.flush()
++        self._template = tpl
++
++    def create_notification_template(self, *, title, based_on, states):
++        self._submit(CreateEmailTemplateForm, {'title': title, 'default_tpl': based_on,
++                                               'rules': self._rules(states)})
++
++    def change_template_rules(self, *, states):
++        self._submit(EditEmailTemplateRuleForm, {'title': self._template.title, 'rules': self._rules(states)},
++                     obj=self._template)
++
++    def change_template_text(self, *, body):
++        self._submit(EditEmailTemplateTextForm, {'subject': self._template.subject, 'body': body,
++                                                 'reply_to_address': ''}, obj=self._template)
++
++    def expect_template_accepted(self):
++        assert self._valid, f'The template change was refused: {self._form.errors}'
++
++    def expect_template_refused(self, *, because):
++        assert not self._valid, f'The template change was accepted but should be refused ({because})'
+diff --git a/indico/modules/events/abstracts/acceptance/dsl.py b/indico/modules/events/abstracts/acceptance/dsl.py
+new file mode 100644
+index 0000000..e2fca9d
+--- /dev/null
++++ b/indico/modules/events/abstracts/acceptance/dsl.py
+@@ -0,0 +1,54 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++
++"""DSL of the notification-template scenarios and the contract its drivers implement."""
++
++from typing import Protocol
++
++
++class NotificationTemplateDriver(Protocol):
++    def given_event(self): ...
++    def given_notification_template(self, *, title, based_on, states): ...
++    def create_notification_template(self, *, title, based_on, states): ...
++    def change_template_rules(self, *, states): ...
++    def change_template_text(self, *, body): ...
++    def expect_template_accepted(self): ...
++    def expect_template_refused(self, *, because): ...
++
++
++class NotificationTemplateDsl:
++    """Fills defaults and aliases identities, then relays to the driver."""
++
++    def __init__(self, driver: NotificationTemplateDriver, run_id: str = '1'):
++        self._driver = driver
++        self._run_id = run_id
++
++    def _title(self, title):
++        # alias the friendly title with a run-unique one
++        return f'{title} [{self._run_id}]'
++
++    def given_event(self):
++        self._driver.given_event()
++
++    def given_notification_template(self, *, based_on, states, title='Notification'):
++        self._driver.given_notification_template(title=self._title(title), based_on=based_on, states=states)
++
++    def create_notification_template(self, *, based_on, states, title='Notification'):
++        self._driver.create_notification_template(title=self._title(title), based_on=based_on, states=states)
++
++    def change_template_rules(self, *, states):
++        self._driver.change_template_rules(states=states)
++
++    def change_template_text(self, *, body):
++        self._driver.change_template_text(body=body)
++
++    def expect_template_accepted(self):
++        self._driver.expect_template_accepted()
++
++    def expect_template_refused(self, *, because):
++        self._driver.expect_template_refused(because=because)
+diff --git a/indico/modules/events/abstracts/acceptance/notification_template_validation_test.py b/indico/modules/events/abstracts/acceptance/notification_template_validation_test.py
+new file mode 100644
+index 0000000..28d21c9
+--- /dev/null
++++ b/indico/modules/events/abstracts/acceptance/notification_template_validation_test.py
+@@ -0,0 +1,23 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++
++import pytest
++
++from indico.modules.events.abstracts.acceptance.driver_inprocess import InProcessNotificationTemplateDriver
++from indico.modules.events.abstracts.acceptance.dsl import NotificationTemplateDsl
++from indico.modules.events.abstracts.acceptance.scenarios import SCENARIOS
++
++
++@pytest.fixture
++def driver(app, db, dummy_event):
++    return InProcessNotificationTemplateDriver(app, db, dummy_event)
++
++
++@pytest.mark.parametrize('scenario', SCENARIOS, ids=lambda s: s.__name__)
++def test_notification_template_scenarios(scenario, driver):
++    scenario(NotificationTemplateDsl(driver))
+diff --git a/indico/modules/events/abstracts/acceptance/scenarios.py b/indico/modules/events/abstracts/acceptance/scenarios.py
+new file mode 100644
+index 0000000..2ac3406
+--- /dev/null
++++ b/indico/modules/events/abstracts/acceptance/scenarios.py
+@@ -0,0 +1,80 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++
++"""Executable specification: validation of abstract notification templates.
++
++Runner-agnostic: scenarios only call DSL verbs.
++"""
++
++
++def scenario_invited_template_for_invited_abstracts(dsl):
++    # given
++    dsl.given_event()
++    # when
++    dsl.create_notification_template(based_on='invite', states=['invited'])
++    # then
++    dsl.expect_template_accepted()
++
++
++def scenario_invited_template_for_other_states_is_refused(dsl):
++    # given
++    dsl.given_event()
++    # when
++    dsl.create_notification_template(based_on='invite', states=['accepted'])
++    # then
++    dsl.expect_template_refused(because='invitation link only for invited abstracts')
++
++
++def scenario_invited_rule_alone_is_accepted(dsl):
++    # given
++    dsl.given_event()
++    dsl.given_notification_template(based_on='accept', states=['accepted'])
++    # when
++    dsl.change_template_rules(states=['invited'])
++    # then
++    dsl.expect_template_accepted()
++
++
++def scenario_invited_rule_mixed_with_other_state_is_refused(dsl):
++    # given
++    dsl.given_event()
++    dsl.given_notification_template(based_on='accept', states=['accepted'])
++    # when
++    dsl.change_template_rules(states=['invited', 'accepted'])
++    # then
++    dsl.expect_template_refused(because='invited cannot be mixed with other rules')
++
++
++def scenario_invitation_link_in_invited_template_text(dsl):
++    # given
++    dsl.given_event()
++    dsl.given_notification_template(based_on='invite', states=['invited'])
++    # when
++    dsl.change_template_text(body='Please submit at {invitation_url}')
++    # then
++    dsl.expect_template_accepted()
++
++
++def scenario_invitation_link_in_other_template_text_is_refused(dsl):
++    # given
++    dsl.given_event()
++    dsl.given_notification_template(based_on='accept', states=['accepted'])
++    # when
++    dsl.change_template_text(body='Please submit at {invitation_url}')
++    # then
++    dsl.expect_template_refused(because='invitation link only for invited abstracts')
++
++
++SCENARIOS = [
++    scenario_invited_template_for_invited_abstracts,
++    scenario_invited_template_for_other_states_is_refused,
++    scenario_invited_rule_alone_is_accepted,
++    scenario_invited_rule_mixed_with_other_state_is_refused,
++    scenario_invitation_link_in_invited_template_text,
++    scenario_invitation_link_in_other_template_text_is_refused,
++]
+diff --git a/indico/modules/events/abstracts/email_template_rules.py b/indico/modules/events/abstracts/email_template_rules.py
+new file mode 100644
+index 0000000..923ad7c
+--- /dev/null
++++ b/indico/modules/events/abstracts/email_template_rules.py
+@@ -0,0 +1,27 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++
++"""Helpers to reason about the rules and text of abstract notification templates."""
++
++from indico.modules.events.abstracts.models.abstracts import AbstractState
++
++
++def is_invited_only_rules(rules):
++    """Check whether all the rules only match invited abstracts."""
++    return bool(rules) and all(rule.get('state') == [AbstractState.invited.value] for rule in rules)
++
++
++def mixes_invited_rule_with_others(rules):
++    """Check whether the invited state is combined with any other state/rule."""
++    has_invited = any(AbstractState.invited.value in rule.get('state', []) for rule in rules)
++    return has_invited and not is_invited_only_rules(rules)
++
++
++def uses_invitation_url(*texts):
++    """Check whether the ``{invitation_url}`` placeholder is used in any of the texts."""
++    return any('{invitation_url}' in (text or '') for text in texts)
+diff --git a/indico/modules/events/abstracts/email_template_rules_test.py b/indico/modules/events/abstracts/email_template_rules_test.py
+new file mode 100644
+index 0000000..44f84c5
+--- /dev/null
++++ b/indico/modules/events/abstracts/email_template_rules_test.py
+@@ -0,0 +1,56 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++
++import pytest
++
++from indico.modules.events.abstracts.email_template_rules import (is_invited_only_rules,
++                                                                  mixes_invited_rule_with_others, uses_invitation_url)
++from indico.modules.events.abstracts.models.abstracts import AbstractState
++
++
++INV = AbstractState.invited.value
++ACC = AbstractState.accepted.value
++
++
++@pytest.mark.parametrize(('rules', 'expected'), (
++    ([], False),
++    ([{}], False),
++    ([{'state': [INV]}], True),
++    ([{'state': [INV], 'track': [1]}], True),
++    ([{'state': [INV]}, {'state': [INV], 'track': [2]}], True),
++    ([{'state': [INV, ACC]}], False),
++    ([{'state': [ACC]}], False),
++    ([{'state': [INV]}, {'state': [ACC]}], False),
++    ([{'track': [1]}], False),
++))
++def test_is_invited_only_rules(rules, expected):
++    assert is_invited_only_rules(rules) is expected
++
++
++@pytest.mark.parametrize(('rules', 'expected'), (
++    ([], False),
++    ([{'state': [INV]}], False),
++    ([{'state': [ACC]}], False),
++    ([{'track': [1]}], False),
++    ([{'state': [INV, ACC]}], True),
++    ([{'state': [INV]}, {'state': [ACC]}], True),
++    ([{'state': [INV]}, {'track': [1]}], True),
++))
++def test_mixes_invited_rule_with_others(rules, expected):
++    assert mixes_invited_rule_with_others(rules) is expected
++
++
++@pytest.mark.parametrize(('texts', 'expected'), (
++    (('hello',), False),
++    (('{invitation_url}',), True),
++    (('x', 'see {invitation_url}'), True),
++    (('{abstract_url}',), False),
++    ((None, ''), False),
++))
++def test_uses_invitation_url(texts, expected):
++    assert uses_invitation_url(*texts) is expected
+diff --git a/indico/modules/events/abstracts/forms.py b/indico/modules/events/abstracts/forms.py
+index 407c5d4..1112ef8 100644
+--- a/indico/modules/events/abstracts/forms.py
++++ b/indico/modules/events/abstracts/forms.py
+@@ -17,6 +17,9 @@ from wtforms_sqlalchemy.fields import QuerySelectField
+ from indico.core.config import config
+ from indico.core.db import db
+ from indico.core.db.sqlalchemy.descriptions import RenderMode
++from indico.modules.events.abstracts.email_template_rules import (is_invited_only_rules,
++                                                                  mixes_invited_rule_with_others,
++                                                                  uses_invitation_url)
+ from indico.modules.events.abstracts.fields import (AbstractField, AbstractPersonLinkListField, EmailRuleListField,
+                                                     TrackRoleField)
+ from indico.modules.events.abstracts.models.abstracts import EditTrackMode
+@@ -430,6 +433,7 @@ class EditEmailTemplateRuleForm(IndicoForm):
+ 
+     def __init__(self, *args, **kwargs):
+         self.event = kwargs.pop('event')
++        self.obj = kwargs.get('obj')
+         super().__init__(*args, **kwargs)
+         self.rules.event = self.event
+ 
+@@ -437,6 +441,13 @@ class EditEmailTemplateRuleForm(IndicoForm):
+         dedup_data = {tuple((k, tuple(v)) for k, v in r.items()) for r in field.data}
+         if len(field.data) != len(dedup_data):
+             raise ValidationError(_('There is a duplicate rule'))
++        if mixes_invited_rule_with_others(field.data):
++            raise ValidationError(_('The "Invited" state cannot be combined with other states or rules.'))
++        template = self.obj
++        if template is not None and uses_invitation_url(template.subject, template.body):
++            if not is_invited_only_rules(field.data):
++                raise ValidationError(_('This template uses the invitation URL, so it can only be used for the '
++                                        '"Invited" state.'))
+ 
+ 
+ class EditEmailTemplateTextForm(IndicoForm):
+@@ -452,12 +463,25 @@ class EditEmailTemplateTextForm(IndicoForm):
+ 
+     def __init__(self, *args, **kwargs):
+         self.event = kwargs.pop('event')
++        self.obj = kwargs.get('obj')
+         super().__init__(*args, **kwargs)
+         choices = [('', config.NO_REPLY_EMAIL)]
+         choices += list(self.event.get_allowed_sender_emails(extra=self.reply_to_address.object_data).items())
+         self.reply_to_address.choices = choices
+         self.body.description = render_placeholder_info('abstract-notification-email', event=self.event)
+ 
++    def _validate_invitation_url(self, field):
++        if (self.obj is not None and uses_invitation_url(field.data) and
++                not is_invited_only_rules(self.obj.rules)):
++            raise ValidationError(_('The invitation URL can only be used in templates that apply exclusively to the '
++                                    '"Invited" state.'))
++
++    def validate_subject(self, field):
++        self._validate_invitation_url(field)
++
++    def validate_body(self, field):
++        self._validate_invitation_url(field)
++
+ 
+ class CreateEmailTemplateForm(EditEmailTemplateRuleForm):
+     """Form for adding a new e-mail template."""
+@@ -472,6 +496,12 @@ class CreateEmailTemplateForm(EditEmailTemplateRuleForm):
+     ], description=_('The default template that will be used as a basis for this notification. '
+                      'You can customize it later.'))
+ 
++    def validate_rules(self, field):
++        super().validate_rules(field)
++        if self.default_tpl.data == 'invite' and not is_invited_only_rules(field.data):
++            raise ValidationError(_('The "Invited" template can only be used with rules that apply exclusively to '
++                                    'the "Invited" state.'))
++
+ 
+ class AbstractForm(IndicoForm):
+     title = StringField(_('Title'), [DataRequired()])

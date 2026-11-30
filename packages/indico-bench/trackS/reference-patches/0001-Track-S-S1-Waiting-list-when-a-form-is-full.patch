@@ -1,0 +1,520 @@
+From 871e42eda7beebf23bd99f333c174b76249dddc5 Mon Sep 17 00:00:00 2001
+From: Track S Reference <trackS@localhost>
+Date: Mon, 30 Nov 2026 20:24:03 +0000
+Subject: [PATCH 1/7] Track S S1: Waiting list when a form is full
+
+---
+ ...d4bb7fadf_add_registration_waiting_list.py | 33 +++++++++++++++++
+ .../registration/controllers/display.py       |  2 +-
+ indico/modules/events/registration/forms.py   |  4 +++
+ .../events/registration/models/forms.py       | 36 +++++++++++++++++--
+ .../registration/models/registrations.py      | 29 ++++++++++++++-
+ .../modules/events/registration/operations.py |  1 +
+ .../templates/display/event_header.html       |  6 +++-
+ .../templates/display/regform_display.html    | 12 +++++++
+ .../templates/display/regform_list.html       |  2 +-
+ .../display/registration_summary.html         | 11 +++++-
+ .../registration_creation_to_managers.html    |  7 ++++
+ .../registration_creation_to_registrant.html  | 18 +++++++++-
+ ...gistration_state_update_to_registrant.html |  8 +++++
+ .../management/_registration_details.html     | 16 +++++++++
+ .../management/regform_invitations.html       |  2 +-
+ indico/modules/events/registration/util.py    | 27 ++++++++++++--
+ 16 files changed, 202 insertions(+), 12 deletions(-)
+ create mode 100644 indico/migrations/versions/20261130_1000_f9fd4bb7fadf_add_registration_waiting_list.py
+
+diff --git a/indico/migrations/versions/20261130_1000_f9fd4bb7fadf_add_registration_waiting_list.py b/indico/migrations/versions/20261130_1000_f9fd4bb7fadf_add_registration_waiting_list.py
+new file mode 100644
+index 0000000000..add6a4e6fb
+--- /dev/null
++++ b/indico/migrations/versions/20261130_1000_f9fd4bb7fadf_add_registration_waiting_list.py
+@@ -0,0 +1,33 @@
++"""Add registration waiting list
++
++Revision ID: f9fd4bb7fadf
++Revises: 73b2a6245c40
++Create Date: 2026-11-30 10:00:00.000000
++"""
++
++import sqlalchemy as sa
++from alembic import op
++
++
++# revision identifiers, used by Alembic.
++revision = 'f9fd4bb7fadf'
++down_revision = '73b2a6245c40'
++branch_labels = None
++depends_on = None
++
++
++def upgrade():
++    op.add_column('forms', sa.Column('waiting_list_enabled', sa.Boolean(), nullable=False, server_default='false'),
++                  schema='event_registration')
++    op.alter_column('forms', 'waiting_list_enabled', server_default=None, schema='event_registration')
++    op.drop_constraint('ck_registrations_valid_enum_state', 'registrations', schema='event_registration')
++    op.create_check_constraint('valid_enum_state', 'registrations', '(state = ANY (ARRAY[1, 2, 3, 4, 5, 6]))',
++                               schema='event_registration')
++
++
++def downgrade():
++    op.execute('UPDATE event_registration.registrations SET state = 4 WHERE state = 6')
++    op.drop_constraint('ck_registrations_valid_enum_state', 'registrations', schema='event_registration')
++    op.create_check_constraint('valid_enum_state', 'registrations', '(state = ANY (ARRAY[1, 2, 3, 4, 5]))',
++                               schema='event_registration')
++    op.drop_column('forms', 'waiting_list_enabled', schema='event_registration')
+diff --git a/indico/modules/events/registration/controllers/display.py b/indico/modules/events/registration/controllers/display.py
+index b37d43a086..10f6deab7b 100644
+--- a/indico/modules/events/registration/controllers/display.py
++++ b/indico/modules/events/registration/controllers/display.py
+@@ -404,7 +404,7 @@ class RHRegistrationForm(InvitationMixin, RHRegistrationFormRegistrationBase):
+         return session.user is None and self.regform.require_captcha and not self.invitation
+ 
+     def _can_register(self):
+-        if self.regform.limit_reached:
++        if self.regform.is_full:
+             return False
+         elif self.regform.is_purged:
+             return False
+diff --git a/indico/modules/events/registration/forms.py b/indico/modules/events/registration/forms.py
+index 7c5b1a6908..177ff374cc 100644
+--- a/indico/modules/events/registration/forms.py
++++ b/indico/modules/events/registration/forms.py
+@@ -104,6 +104,10 @@ class RegistrationFormEditForm(IndicoForm):
+     registration_limit = IntegerField(_('Capacity'), [HiddenUnless('limit_registrations'), DataRequired(),
+                                                       NumberRange(min=1)],
+                                       description=_('Maximum number of registrations'))
++    waiting_list_enabled = BooleanField(_('Waiting list'), [HiddenUnless('limit_registrations')],
++                                        widget=SwitchWidget(),
++                                        description=_('Once the capacity is reached, accept new registrations on a '
++                                                      'waiting list instead of refusing them'))
+     modification_mode = IndicoEnumSelectField(_('Modification allowed'), enum=ModificationMode,
+                                               description=_('Will users be able to modify their data? When?'))
+     withdraw_outside_modification = BooleanField(_('Withdrawal allowed'),
+diff --git a/indico/modules/events/registration/models/forms.py b/indico/modules/events/registration/models/forms.py
+index 3479c6f153..c0d8fe3626 100644
+--- a/indico/modules/events/registration/models/forms.py
++++ b/indico/modules/events/registration/models/forms.py
+@@ -146,6 +146,12 @@ class RegistrationForm(db.Model):
+         db.Integer,
+         nullable=True
+     )
++    #: Whether registrations are put on a waiting list once the capacity is reached
++    waiting_list_enabled = db.Column(
++        db.Boolean,
++        nullable=False,
++        default=False
++    )
+     #: Which registrations should be displayed in the public participant list
+     publish_registrations_public = db.Column(
+         PyIntEnum(PublishRegistrationsMode),
+@@ -509,9 +515,33 @@ class RegistrationForm(db.Model):
+     def limit_reached(self):
+         return self.registration_limit and self.active_registration_count >= self.registration_limit
+ 
++    @property
++    def has_waiting_list(self):
++        """Whether new registrations go to the waiting list when the form is full."""
++        return self.waiting_list_enabled and self.registration_limit is not None
++
++    @property
++    def is_full(self):
++        """Whether the form is full and does not accept any new registration, not even on a waiting list."""
++        return bool(self.limit_reached) and not self.has_waiting_list
++
+     @property
+     def is_active(self):
+-        return self.is_open and not self.limit_reached and not self.is_purged
++        return self.is_open and not self.is_full and not self.is_purged
++
++    @property
++    def waitlisted_registrations(self):
++        """The registrations on the waiting list, in order."""
++        return (Registration.query.with_parent(self)
++                .filter(Registration.is_waitlisted, ~Registration.is_deleted)
++                .order_by(Registration.submitted_dt, Registration.id)
++                .all())
++
++    @property
++    def waitlist_count(self):
++        return (Registration.query.with_parent(self)
++                .filter(Registration.is_waitlisted, ~Registration.is_deleted)
++                .count())
+ 
+     @property
+     @memoize_request
+@@ -583,7 +613,7 @@ class RegistrationForm(db.Model):
+         )
+         if not criteria:
+             return self.existing_registrations_count if include_inactive else self.active_registration_count
+-        state_criterion = ~Registration.is_deleted if include_inactive else Registration.is_active
++        state_criterion = ~Registration.is_deleted if include_inactive else Registration.occupies_seat
+         return (db.session.query(db.func.coalesce(db.func.sum(Registration.occupied_slots), 0))
+                 .filter(Registration.registration_form_id == self.id, state_criterion, *criteria)
+                 .scalar())
+@@ -660,7 +690,7 @@ class RegistrationForm(db.Model):
+ @listens_for(orm.mapper, 'after_configured', once=True)
+ def _mappers_configured():
+     query = (select([db.func.coalesce(db.func.sum(Registration.occupied_slots), 0)])
+-             .where((Registration.registration_form_id == RegistrationForm.id) & Registration.is_active)
++             .where((Registration.registration_form_id == RegistrationForm.id) & Registration.occupies_seat)
+              .correlate_except(Registration)
+              .scalar_subquery())
+     RegistrationForm.active_registration_count = column_property(query, deferred=True)
+diff --git a/indico/modules/events/registration/models/registrations.py b/indico/modules/events/registration/models/registrations.py
+index e32c04136b..f0ed09f557 100644
+--- a/indico/modules/events/registration/models/registrations.py
++++ b/indico/modules/events/registration/models/registrations.py
+@@ -43,12 +43,14 @@ from indico.web.flask.util import url_for
+ 
+ 
+ class RegistrationState(RichIntEnum):
+-    __titles__ = [None, L_('Completed'), L_('Pending'), L_('Rejected'), L_('Withdrawn'), L_('Awaiting payment')]
++    __titles__ = [None, L_('Completed'), L_('Pending'), L_('Rejected'), L_('Withdrawn'), L_('Awaiting payment'),
++                  L_('On waiting list')]
+     complete = 1
+     pending = 2
+     rejected = 3
+     withdrawn = 4
+     unpaid = 5
++    waitlisted = 6
+ 
+ 
+ def _get_next_friendly_id(context):
+@@ -418,6 +420,26 @@ class Registration(db.Model):
+     def is_cancelled(cls):
+         return cls.state.in_((RegistrationState.rejected, RegistrationState.withdrawn))
+ 
++    @hybrid_property
++    def is_waitlisted(self):
++        return self.state == RegistrationState.waitlisted
++
++    @hybrid_property
++    def occupies_seat(self):
++        """Whether the registration counts towards the capacity of the form."""
++        return self.is_active and not self.is_waitlisted
++
++    @occupies_seat.expression
++    def occupies_seat(cls):
++        return cls.is_active & (cls.state != RegistrationState.waitlisted)
++
++    @property
++    def waitlist_position(self):
++        """The 1-based position on the waiting list of the form, or `None` if not on it."""
++        if not self.is_waitlisted or self.is_deleted:
++            return None
++        return self.registration_form.waitlisted_registrations.index(self) + 1
++
+     @hybrid_property
+     def is_state_publishable(self):
+         return self.is_active and self.state in (RegistrationState.complete, RegistrationState.unpaid)
+@@ -801,6 +823,11 @@ class Registration(db.Model):
+                 self.state = RegistrationState.unpaid
+             elif rejected is False:
+                 self.state = RegistrationState.complete
++        elif self.state == RegistrationState.waitlisted:
++            if rejected:
++                self.state = RegistrationState.rejected
++            elif withdrawn:
++                self.state = RegistrationState.withdrawn
+         elif self.state == RegistrationState.withdrawn:
+             if withdrawn is False and moderation_required:
+                 self.state = RegistrationState.pending
+diff --git a/indico/modules/events/registration/operations.py b/indico/modules/events/registration/operations.py
+index a5620b21cd..66ee4934c5 100644
+--- a/indico/modules/events/registration/operations.py
++++ b/indico/modules/events/registration/operations.py
+@@ -27,6 +27,7 @@ def _log_registration_form_update(regform, changes, extra_log_fields):
+         'require_user': 'Registrant must have account',
+         'require_captcha': 'Require CAPTCHA',
+         'registration_limit': 'Limit',
++        'waiting_list_enabled': 'Waiting list',
+         'modification_mode': 'Modification allowed',
+         'withdraw_outside_modification': 'Withdrawal allowed',
+         'publish_registration_count': 'Publish registration count',
+diff --git a/indico/modules/events/registration/templates/display/event_header.html b/indico/modules/events/registration/templates/display/event_header.html
+index 01392f2fb7..95a5f6675a 100644
+--- a/indico/modules/events/registration/templates/display/event_header.html
++++ b/indico/modules/events/registration/templates/display/event_header.html
+@@ -23,6 +23,10 @@
+                                         <span class="event-label ui-qtip ui label basic red mini">Rejected</span>
+                                     {% elif registration.state.name == 'pending' %}
+                                         <span class="event-label ui-qtip ui label basic orange mini">Pending</span>
++                                    {% elif registration.state.name == 'waitlisted' %}
++                                        <span class="event-label ui-qtip ui label basic orange mini">
++                                            {%- trans %}On waiting list{% endtrans -%}
++                                        </span>
+                                     {% endif %}
+                                 {% endif %}
+                             </span>
+@@ -50,7 +54,7 @@
+                                                <strong>{% trans %}Check details{% endtrans %}</strong>
+                                            </a>
+                                        {% endif %}
+-                                   {% elif regform.limit_reached %}
++                                   {% elif regform.is_full %}
+                                         <button class="i-button i-button-small highlight disabled"
+                                                 title="{% trans %}There are no more places available.{% endtrans %}">
+                                             <strong>{% trans %}Register{% endtrans %}</strong>
+diff --git a/indico/modules/events/registration/templates/display/regform_display.html b/indico/modules/events/registration/templates/display/regform_display.html
+index 33b59178f0..d181797388 100644
+--- a/indico/modules/events/registration/templates/display/regform_display.html
++++ b/indico/modules/events/registration/templates/display/regform_display.html
+@@ -123,6 +123,18 @@
+             {% endcall %}
+         {% endif %}
+ 
++        {% if not management and regform.has_waiting_list and regform.limit_reached %}
++            {% call message_box('warning', fixed_width=true, large_icon=true) %}
++                <div class="label">
++                    {% trans %}All places have been taken{% endtrans %}
++                </div>
++                {% trans -%}
++                    You can still register: you will be placed on the waiting list and notified
++                    if a place becomes available.
++                {%- endtrans %}
++            {% endcall %}
++        {% endif %}
++
+         {% block registration_form %}
+             <div id="registration-form-submission-container"
+                 data-event-id="{{ event.id }}"
+diff --git a/indico/modules/events/registration/templates/display/regform_list.html b/indico/modules/events/registration/templates/display/regform_list.html
+index 6922f3a00e..ff925d687b 100644
+--- a/indico/modules/events/registration/templates/display/regform_list.html
++++ b/indico/modules/events/registration/templates/display/regform_list.html
+@@ -86,7 +86,7 @@
+                                title="{% trans %}Registration is closed{% endtrans %}">
+                                 {{ button_text }}
+                             </a>
+-                        {% elif regform.limit_reached %}
++                        {% elif regform.is_full %}
+                             <a class="i-button highlight disabled"
+                                title="{% trans %}The maximum number of registrations has been reached{% endtrans %}">
+                                 {{ button_text }}
+diff --git a/indico/modules/events/registration/templates/display/registration_summary.html b/indico/modules/events/registration/templates/display/registration_summary.html
+index 5f5861322d..1e5f093623 100644
+--- a/indico/modules/events/registration/templates/display/registration_summary.html
++++ b/indico/modules/events/registration/templates/display/registration_summary.html
+@@ -2,7 +2,7 @@
+                                                                                render_invoice %}
+ 
+ {% set class_mapping = {'complete': 'accept', 'pending': 'warning', 'rejected': 'danger', 'unpaid': 'warning',
+-                        'withdrawn': 'danger'} %}
++                        'withdrawn': 'danger', 'waitlisted': 'warning'} %}
+ 
+ <div class="action-box {{ class_mapping[registration.state.name] }}">
+     <div class="section">
+@@ -36,6 +36,15 @@
+                         An event manager will manually validate it.
+                     {%- endtrans %}
+                 {% endblock %}
++            {% elif registration.state.name == 'waitlisted' %}
++                <div class="label">
++                    {% trans position=registration.waitlist_position -%}
++                        You are on the waiting list (position {{ position }})
++                    {%- endtrans %}
++                </div>
++                {% trans -%}
++                    All places are currently taken. You will be notified by email if a place becomes available.
++                {%- endtrans %}
+             {% elif registration.state.name == 'unpaid' %}
+                 <div class="label">
+                     {% trans %}Your registration is awaiting payment{% endtrans %}
+diff --git a/indico/modules/events/registration/templates/emails/registration_creation_to_managers.html b/indico/modules/events/registration/templates/emails/registration_creation_to_managers.html
+index 59412272df..7a9637af2e 100644
+--- a/indico/modules/events/registration/templates/emails/registration_creation_to_managers.html
++++ b/indico/modules/events/registration/templates/emails/registration_creation_to_managers.html
+@@ -3,6 +3,8 @@
+ {% block subject_message -%}
+     {% if registration.state.name == 'pending' -%}
+         {% trans title=event.title %}New pending registration for {{ title }}{% endtrans %}
++    {%- elif registration.state.name == 'waitlisted' -%}
++        {% trans title=event.title %}New waiting list registration for {{ title }}{% endtrans %}
+     {%- else -%}
+         {% trans title=event.title %}New registration for {{ title }}{% endtrans %}
+     {%- endif %}
+@@ -16,6 +18,11 @@
+                 There is a new registration for the event {{ strong }}{{ title }}{{ endstrong }} under {{ strong }}{{ name }}{{ endstrong }}.
+             {% endtrans %}
+             {{ render_text_pending() }}
++            {% if registration.state.name == 'waitlisted' %}
++                {% trans position=registration.waitlist_position -%}
++                    The registration form is full, so it has been placed on the waiting list (position {{ position }}).
++                {%- endtrans %}
++            {% endif %}
+             {{ render_text_manage() }}
+         {% endblock %}
+     </p>
+diff --git a/indico/modules/events/registration/templates/emails/registration_creation_to_registrant.html b/indico/modules/events/registration/templates/emails/registration_creation_to_registrant.html
+index 80437ef544..74e450305e 100644
+--- a/indico/modules/events/registration/templates/emails/registration_creation_to_registrant.html
++++ b/indico/modules/events/registration/templates/emails/registration_creation_to_registrant.html
+@@ -2,7 +2,11 @@
+ {% block subject_name %}{% endblock %}
+ 
+ {% block subject_message -%}
+-    {% trans title=event.title %}Registration for {{ title }}{% endtrans %}
++    {% if registration.state.name == 'waitlisted' -%}
++        {% trans title=event.title %}Registration for {{ title }} (waiting list){% endtrans %}
++    {%- else -%}
++        {% trans title=event.title %}Registration for {{ title }}{% endtrans %}
++    {%- endif %}
+ {%- endblock %}
+ 
+ {% block registration_header -%}
+@@ -18,6 +22,7 @@
+             {%- endtrans %}
+             {{ render_text_pending() }}
+             {{ render_text_unpaid() }}
++            {{ render_text_waitlisted() }}
+         {% endblock %}
+     </p>
+     {% block registration_header_state_message %}
+@@ -69,6 +74,17 @@
+ {% endmacro %}
+ 
+ 
++{% macro render_text_waitlisted() %}
++    {% if registration.state.name == 'waitlisted' %}
++        {% trans position=registration.waitlist_position, strong='<strong>'|safe, endstrong='</strong>'|safe -%}
++            All places are currently taken, so you have been placed on the {{ strong }}waiting list{{ endstrong }}
++            at position {{ strong }}{{ position }}{{ endstrong }}.
++        {%- endtrans %}
++        {% trans -%}You will be notified by email if a place becomes available for you.{%- endtrans %}
++    {% endif %}
++{% endmacro %}
++
++
+ {% macro render_text_unpaid() %}
+     {% if registration.state.name == 'unpaid' %}
+         {% trans link='<a href="%s">'|format(registration.display_regform_url)|safe, endlink='</a>'|safe -%}
+diff --git a/indico/modules/events/registration/templates/emails/registration_state_update_to_registrant.html b/indico/modules/events/registration/templates/emails/registration_state_update_to_registrant.html
+index bce4196e8d..ba6e23f925 100644
+--- a/indico/modules/events/registration/templates/emails/registration_state_update_to_registrant.html
++++ b/indico/modules/events/registration/templates/emails/registration_state_update_to_registrant.html
+@@ -10,6 +10,8 @@
+         {% trans title=event.title %}Registration rejected for {{ title }}{% endtrans %}
+     {%- elif registration.state.name == 'withdrawn' -%}
+         {% trans title=event.title %}Registration withdrawn for {{ title }}{% endtrans %}
++    {%- elif registration.state.name == 'waitlisted' -%}
++        {% trans title=event.title %}Registration moved to the waiting list for {{ title }}{% endtrans %}
+     {%- else -%}
+         {% trans title=event.title %}Registration unpaid for {{ title }}{% endtrans %}
+     {%- endif %}
+@@ -38,6 +40,12 @@
+             Your registration for the event {{ link }}{{ title }}{{ endlink }} {{ at_time }}
+             is now {{ strong }}withdrawn{{ endstrong }}.
+         {%- endtrans %}
++    {%- elif registration.state.name == 'waitlisted' -%}
++        {% trans title=event.title, strong='<strong>'|safe, endstrong='</strong>'|safe, at_time=render_registration_info() -%}
++            Your registration for the event {{ link }}{{ title }}{{ endlink }} {{ at_time }}
++            is now {{ strong }}on the waiting list{{ endstrong }}.
++        {%- endtrans %}
++        {{ render_text_waitlisted() }}
+     {%- else -%}
+         {% trans title=event.title, strong='<strong>'|safe, endstrong='</strong>'|safe, at_time=render_registration_info() -%}
+             Your registration for the event {{ link }}{{ title }}{{ endlink }} {{ at_time }}
+diff --git a/indico/modules/events/registration/templates/management/_registration_details.html b/indico/modules/events/registration/templates/management/_registration_details.html
+index b6908dddba..eb6ec841db 100644
+--- a/indico/modules/events/registration/templates/management/_registration_details.html
++++ b/indico/modules/events/registration/templates/management/_registration_details.html
+@@ -18,6 +18,8 @@
+                     {{ _render_complete_actions(registration, can_manage_registration, can_manage_registration or can_moderate) }}
+                 {% elif registration.state.name in ('rejected', 'withdrawn') %}
+                     {{ _render_cancelled_actions(registration, can_manage_registration or can_moderate) }}
++                {% elif registration.state.name == 'waitlisted' %}
++                    {{ _render_waitlisted_actions(registration, can_manage_registration or can_moderate) }}
+                 {% endif %}
+             </div>
+             {% block checkin_state scoped %}
+@@ -215,6 +217,20 @@
+ {% endmacro %}
+ 
+ 
++{% macro _render_waitlisted_actions(registration, can_moderate) %}
++    <div class="text">
++        <div class="label">
++            {% trans position=registration.waitlist_position -%}
++                This registration is on the waiting list (position {{ position }})
++            {%- endtrans %}
++        </div>
++        {% trans submitted=registration.submitted_dt|format_datetime(timezone=registration.event.tzinfo) -%}
++            Submitted: {{ submitted }}
++        {%- endtrans %}
++    </div>
++{% endmacro %}
++
++
+ {% macro _render_cancelled_actions(registration, can_moderate) %}
+     <div class="text">
+         <div class="label">
+diff --git a/indico/modules/events/registration/templates/management/regform_invitations.html b/indico/modules/events/registration/templates/management/regform_invitations.html
+index 622550b3c2..541bb45dc3 100644
+--- a/indico/modules/events/registration/templates/management/regform_invitations.html
++++ b/indico/modules/events/registration/templates/management/regform_invitations.html
+@@ -11,7 +11,7 @@
+ {% endblock %}
+ 
+ {% block content %}
+-    {% if not regform.limit_reached %}
++    {% if not regform.is_full %}
+         <div class="action-box hide-if-locked">
+             <div class="section">
+                 <div class="icon icon-users"></div>
+diff --git a/indico/modules/events/registration/util.py b/indico/modules/events/registration/util.py
+index 5b01950f4d..9556eac52a 100644
+--- a/indico/modules/events/registration/util.py
++++ b/indico/modules/events/registration/util.py
+@@ -437,6 +437,8 @@ def create_personal_data_fields(regform):
+ def create_registration(regform, data, invitation=None, management=False, notify_user=True, skip_moderation=None):
+     user = session.user if session else None
+     signals.event.registration_pre_create.send(regform, user=user, data=data, management=management)
++    # Registrants (but not managers) end up on the waiting list once all seats are taken
++    waitlisted = not management and regform.has_waiting_list and is_regform_full(regform)
+     registration = Registration(registration_form=regform, user=get_user_by_email(data['email']),
+                                 base_price=regform.base_price, currency=regform.currency,
+                                 created_by_manager=management, created_by=user)
+@@ -476,17 +478,38 @@ def create_registration(regform, data, invitation=None, management=False, notify
+         invitation.registration = registration
+     if not management and regform.needs_publish_consent:
+         registration.consent_to_publish = data.get('consent_to_publish', RegistrationVisibility.nobody)
+-    registration.sync_state(_skip_moderation=skip_moderation)
++    if waitlisted:
++        registration.state = RegistrationState.waitlisted
++    else:
++        registration.sync_state(_skip_moderation=skip_moderation)
+     db.session.flush()
+     signals.event.registration_created.send(registration, management=management, data=data)
+     notify_registration_creation(registration, notify_user=notify_user, from_management=management)
+     logger.info('New registration %s by %s', registration, user)
++    log_data = {'Email': registration.email}
++    if waitlisted:
++        log_data['Waiting list position'] = registration.waitlist_position
+     registration.log(EventLogRealm.management if management else EventLogRealm.participants,
+                      LogKind.positive, 'Registration',
+-                     f'New registration: {registration.full_name}', user, data={'Email': registration.email})
++                     f'New registration: {registration.full_name}' + (' (waiting list)' if waitlisted else ''),
++                     user, data=log_data)
+     return registration
+ 
+ 
++def is_regform_full(regform):
++    """Check whether all seats of a registration form are taken, using up-to-date data."""
++    if regform.registration_limit is None:
++        return False
++    return count_occupied_seats(regform) >= regform.registration_limit
++
++
++def count_occupied_seats(regform):
++    """Count the seats taken in a registration form (waiting list registrations do not take a seat)."""
++    return (db.session.query(db.func.coalesce(db.func.sum(Registration.occupied_slots), 0))
++            .filter(Registration.registration_form_id == regform.id, Registration.occupies_seat)
++            .scalar())
++
++
+ @no_autoflush
+ def modify_registration(registration, data, management=False, notify_user=True):
+     from indico.modules.events.registration.tasks import delete_previous_registration_file
+-- 
+2.43.0
+

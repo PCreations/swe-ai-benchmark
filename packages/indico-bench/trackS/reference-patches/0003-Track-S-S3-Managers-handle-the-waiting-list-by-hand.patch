@@ -1,0 +1,306 @@
+From 43019f8b85230c0e7f59d5f17a93edbf37092df7 Mon Sep 17 00:00:00 2001
+From: Track S Reference <trackS@localhost>
+Date: Mon, 30 Nov 2026 20:34:50 +0000
+Subject: [PATCH 3/7] Track S S3: Managers handle the waiting list by hand
+
+---
+ ...567c1650_add_registration_waitlisted_dt.py | 28 +++++++++
+ .../modules/events/registration/blueprint.py  |  4 ++
+ .../controllers/management/reglists.py        | 27 +++++++++
+ .../events/registration/models/forms.py       |  2 +-
+ .../registration/models/registrations.py      |  5 ++
+ .../management/_registration_details.html     | 60 +++++++++++++++++++
+ indico/modules/events/registration/util.py    |  1 +
+ .../modules/events/registration/waitlist.py   | 47 ++++++++++++++-
+ 8 files changed, 170 insertions(+), 4 deletions(-)
+ create mode 100644 indico/migrations/versions/20261130_1100_a793567c1650_add_registration_waitlisted_dt.py
+
+diff --git a/indico/migrations/versions/20261130_1100_a793567c1650_add_registration_waitlisted_dt.py b/indico/migrations/versions/20261130_1100_a793567c1650_add_registration_waitlisted_dt.py
+new file mode 100644
+index 0000000000..d7f1087230
+--- /dev/null
++++ b/indico/migrations/versions/20261130_1100_a793567c1650_add_registration_waitlisted_dt.py
+@@ -0,0 +1,28 @@
++"""Add registration waitlisted_dt
++
++Revision ID: a793567c1650
++Revises: f9fd4bb7fadf
++Create Date: 2026-11-30 11:00:00.000000
++"""
++
++import sqlalchemy as sa
++from alembic import op
++
++from indico.core.db.sqlalchemy import UTCDateTime
++
++
++# revision identifiers, used by Alembic.
++revision = 'a793567c1650'
++down_revision = 'f9fd4bb7fadf'
++branch_labels = None
++depends_on = None
++
++
++def upgrade():
++    op.add_column('registrations', sa.Column('waitlisted_dt', UTCDateTime, nullable=True),
++                  schema='event_registration')
++    op.execute('UPDATE event_registration.registrations SET waitlisted_dt = submitted_dt WHERE state = 6')
++
++
++def downgrade():
++    op.drop_column('registrations', 'waitlisted_dt', schema='event_registration')
+diff --git a/indico/modules/events/registration/blueprint.py b/indico/modules/events/registration/blueprint.py
+index bf3f6b8e30..1f40e20310 100644
+--- a/indico/modules/events/registration/blueprint.py
++++ b/indico/modules/events/registration/blueprint.py
+@@ -95,6 +95,10 @@ _bp.add_url_rule('/manage/registration/<int:reg_form_id>/registrations/<int:regi
+                  'hide_registration', reglists.RHRegistrationHide, methods=('POST',))
+ _bp.add_url_rule('/manage/registration/<int:reg_form_id>/registrations/<int:registration_id>/withdraw',
+                  'manage_withdraw_registration', reglists.RHRegistrationManageWithdraw, methods=('POST',))
++_bp.add_url_rule('/manage/registration/<int:reg_form_id>/registrations/<int:registration_id>/waitlist/promote',
++                 'promote_registration_waitlist', reglists.RHRegistrationWaitlistPromote, methods=('POST',))
++_bp.add_url_rule('/manage/registration/<int:reg_form_id>/registrations/<int:registration_id>/waitlist/demote',
++                 'demote_registration_waitlist', reglists.RHRegistrationWaitlistDemote, methods=('POST',))
+ _bp.add_url_rule('/manage/registration/<int:reg_form_id>/registrations/<int:registration_id>/close-modification',
+                  'registration_close_modification',
+                  reglists.RHRegistrationRemoveModification, methods=('POST',))
+diff --git a/indico/modules/events/registration/controllers/management/reglists.py b/indico/modules/events/registration/controllers/management/reglists.py
+index e5fa8b09e8..12c846cf57 100644
+--- a/indico/modules/events/registration/controllers/management/reglists.py
++++ b/indico/modules/events/registration/controllers/management/reglists.py
+@@ -61,6 +61,8 @@ from indico.modules.events.registration.util import (ActionMenuEntry, create_reg
+                                                      import_registrations_from_csv, load_registration_schema,
+                                                      make_registration_schema)
+ from indico.modules.events.registration.views import WPManageRegistration
++from indico.modules.events.registration.waitlist import (WaitlistError, demote_registration,
++                                                         promote_registration_manually)
+ from indico.modules.events.timetable.util import create_pdf
+ from indico.modules.events.util import ZipGeneratorMixin
+ from indico.modules.logs import LogKind
+@@ -853,6 +855,31 @@ class RHRegistrationManageWithdraw(RHManageRegistrationModerationBase):
+         return jsonify_data(html=_render_registration_details(self.registration))
+ 
+ 
++class RHRegistrationWaitlistPromote(RHManageRegistrationModerationBase):
++    """Promote a registration from the waiting list, regardless of its position."""
++
++    @use_kwargs({'force': fields.Bool(load_default=False)}, location='form')
++    def _process(self, force):
++        try:
++            promote_registration_manually(self.registration, force=force)
++        except WaitlistError as exc:
++            raise NoReportError.wrap_exc(BadRequest(str(exc)))
++        flash(_('The registration has been promoted from the waiting list.'), 'success')
++        return jsonify_data(html=_render_registration_details(self.registration))
++
++
++class RHRegistrationWaitlistDemote(RHManageRegistrationModerationBase):
++    """Move a registration back to the end of the waiting list."""
++
++    def _process(self):
++        try:
++            demote_registration(self.registration)
++        except WaitlistError as exc:
++            raise NoReportError.wrap_exc(BadRequest(str(exc)))
++        flash(_('The registration has been moved to the waiting list.'), 'success')
++        return jsonify_data(html=_render_registration_details(self.registration))
++
++
+ class RHRegistrationScheduleModification(RHManageRegistrationBase):
+     """Let a manager schedule the registration modification deadline."""
+ 
+diff --git a/indico/modules/events/registration/models/forms.py b/indico/modules/events/registration/models/forms.py
+index c0d8fe3626..b58956e700 100644
+--- a/indico/modules/events/registration/models/forms.py
++++ b/indico/modules/events/registration/models/forms.py
+@@ -534,7 +534,7 @@ class RegistrationForm(db.Model):
+         """The registrations on the waiting list, in order."""
+         return (Registration.query.with_parent(self)
+                 .filter(Registration.is_waitlisted, ~Registration.is_deleted)
+-                .order_by(Registration.submitted_dt, Registration.id)
++                .order_by(db.func.coalesce(Registration.waitlisted_dt, Registration.submitted_dt), Registration.id)
+                 .all())
+ 
+     @property
+diff --git a/indico/modules/events/registration/models/registrations.py b/indico/modules/events/registration/models/registrations.py
+index f0ed09f557..04927f86a8 100644
+--- a/indico/modules/events/registration/models/registrations.py
++++ b/indico/modules/events/registration/models/registrations.py
+@@ -271,6 +271,11 @@ class Registration(db.Model):
+         UTCDateTime,
+         nullable=True
+     )
++    #: The date/time when the registration was (last) put on the waiting list
++    waitlisted_dt = db.Column(
++        UTCDateTime,
++        nullable=True
++    )
+ 
+     #: The Event containing this registration
+     event = db.relationship(
+diff --git a/indico/modules/events/registration/templates/management/_registration_details.html b/indico/modules/events/registration/templates/management/_registration_details.html
+index eb6ec841db..abe8a5de1b 100644
+--- a/indico/modules/events/registration/templates/management/_registration_details.html
++++ b/indico/modules/events/registration/templates/management/_registration_details.html
+@@ -34,6 +34,10 @@
+                 {{ _render_withdraw_actions(registration) }}
+             {% endif %}
+         {% endblock %}
++        {% if registration.state.name in ('pending', 'unpaid', 'complete') and not registration.is_paid and
++              (can_manage_registration or can_moderate) %}
++            {{ _render_demote_actions(registration) }}
++        {% endif %}
+         {% block render_allow_modification scoped %}
+             {% if can_manage_registration %}
+                 {{ _render_allow_modification(registration) if registration.is_active }}
+@@ -227,6 +231,62 @@
+         {% trans submitted=registration.submitted_dt|format_datetime(timezone=registration.event.tzinfo) -%}
+             Submitted: {{ submitted }}
+         {%- endtrans %}
++        {% if can_moderate and registration.registration_form.limit_reached %}
++            <br>
++            {% trans -%}
++                There is no free seat: promoting this registration will exceed the capacity of the form.
++            {%- endtrans %}
++        {% endif %}
++    </div>
++    {% if can_moderate %}
++        <div class="toolbar hide-if-locked">
++            <div class="group">
++                <button class="i-button accept"
++                        data-update="#registration-details"
++                        data-method="POST"
++                        {% if registration.registration_form.limit_reached -%}
++                            data-params="{{ dict(force=1) | tojson | forceescape }}"
++                        {%- endif %}
++                        data-href="{{ url_for('.promote_registration_waitlist', registration) }}"
++                        data-confirm="{% trans %}Are you sure you want to promote this registration from the waiting list? This will trigger a notification email.{% endtrans %}"
++                        data-title="{% trans %}Promote registration{% endtrans %}">
++                    {%- if registration.registration_form.limit_reached -%}
++                        {% trans %}Promote anyway{% endtrans %}
++                    {%- else -%}
++                        {% trans %}Promote{% endtrans %}
++                    {%- endif -%}
++                </button>
++            </div>
++        </div>
++    {% endif %}
++{% endmacro %}
++
++
++{% macro _render_demote_actions(registration) %}
++    <div class="action-box">
++        <div class="section">
++            <div class="icon icon-time"></div>
++            <div class="text">
++                <div class="label">
++                    {% trans %}Move to waiting list{% endtrans %}
++                </div>
++                {% trans -%}
++                    Put this registration at the end of the waiting list. Its seat goes to the next person waiting.
++                {%- endtrans %}
++            </div>
++            <div class="toolbar hide-if-locked">
++                <div class="group">
++                    <button class="i-button"
++                            data-href="{{ url_for('.demote_registration_waitlist', registration) }}"
++                            data-update="#registration-details"
++                            data-method="POST"
++                            data-title="{% trans %}Move to waiting list{% endtrans %}"
++                            data-confirm="{% trans %}Are you sure you want to move this registration to the waiting list? This will trigger a notification email.{% endtrans %}">
++                        {% trans %}Move to waiting list{% endtrans %}
++                    </button>
++                </div>
++            </div>
++        </div>
+     </div>
+ {% endmacro %}
+ 
+diff --git a/indico/modules/events/registration/util.py b/indico/modules/events/registration/util.py
+index 3972e0c33b..432c5c07cf 100644
+--- a/indico/modules/events/registration/util.py
++++ b/indico/modules/events/registration/util.py
+@@ -482,6 +482,7 @@ def create_registration(regform, data, invitation=None, management=False, notify
+         registration.consent_to_publish = data.get('consent_to_publish', RegistrationVisibility.nobody)
+     if waitlisted:
+         registration.state = RegistrationState.waitlisted
++        registration.waitlisted_dt = now_utc()
+     else:
+         registration.sync_state(_skip_moderation=skip_moderation)
+     db.session.flush()
+diff --git a/indico/modules/events/registration/waitlist.py b/indico/modules/events/registration/waitlist.py
+index 8901112b28..d8e34a9c80 100644
+--- a/indico/modules/events/registration/waitlist.py
++++ b/indico/modules/events/registration/waitlist.py
+@@ -14,9 +14,15 @@ from indico.core.db import db
+ from indico.modules.events import EventLogRealm
+ from indico.modules.events.registration import logger
+ from indico.modules.events.registration.models.registrations import Registration, RegistrationState
+-from indico.modules.events.registration.notifications import notify_registration_promotion
++from indico.modules.events.registration.notifications import (notify_registration_promotion,
++                                                              notify_registration_state_update)
+ from indico.modules.logs import LogKind
+-from indico.util.i18n import orig_string
++from indico.util.date_time import now_utc
++from indico.util.i18n import _, orig_string
++
++
++class WaitlistError(Exception):
++    """A waiting list action is not possible; the message explains why."""
+ 
+ 
+ #: States of registrations that hold a seat
+@@ -78,6 +84,41 @@ def promote_registration(registration, *, manual=False, forced=False):
+                      f'Registration promoted from the waiting list: "{registration.full_name}"', user, data=data)
+ 
+ 
++def promote_registration_manually(registration, *, force=False):
++    """Promote a given waiting list registration, regardless of its position."""
++    if registration.state != RegistrationState.waitlisted:
++        raise WaitlistError(_('This registration is not on the waiting list.'))
++    forced = not has_free_seat(registration.registration_form, registration)
++    if forced and not force:
++        raise WaitlistError(_('There is no free seat in this registration form. You can force the promotion if you '
++                              'want to exceed the capacity.'))
++    promote_registration(registration, manual=True, forced=forced)
++
++
++def demote_registration(registration):
++    """Move a registration holding a seat back to the end of the waiting list."""
++    if registration.state not in SEAT_STATES:
++        raise WaitlistError(_('Only registrations holding a seat can be moved to the waiting list.'))
++    if registration.is_paid:
++        raise WaitlistError(_('Paid registrations cannot be moved to the waiting list.'))
++    regform = registration.registration_form
++    previous_state = registration.state
++    registration.state = RegistrationState.waitlisted
++    registration.waitlisted_dt = now_utc()
++    registration.checked_in = False
++    db.session.flush()
++    signals.event.registration_state_updated.send(registration, previous_state=previous_state, silent=True)
++    notify_registration_state_update(registration, from_management=True)
++    user = session.user if session else None
++    logger.info('Registration %r moved to the waiting list by %r', registration, user)
++    registration.log(EventLogRealm.management, LogKind.negative, 'Registration',
++                     f'Registration moved to the waiting list: "{registration.full_name}"', user,
++                     data={'Previous state': orig_string(previous_state.title),
++                           'Position': registration.waitlist_position})
++    # the freed seat goes to the next person in line (but not back to this registration)
++    fill_free_seats(regform, exclude=registration)
++
++
+ def fill_free_seats(regform, *, exclude=None):
+     """Promote waiting list registrations as long as there are free seats in the form.
+ 
+@@ -98,7 +139,7 @@ def fill_free_seats(regform, *, exclude=None):
+ 
+ def handle_registration_state_updated(registration, previous_state):
+     """Give the seat freed by a withdrawn/rejected registration to the waiting list."""
+-    if previous_state in SEAT_STATES and not registration.occupies_seat:
++    if previous_state in SEAT_STATES and registration.is_cancelled:
+         fill_free_seats(registration.registration_form)
+ 
+ 
+-- 
+2.43.0
+

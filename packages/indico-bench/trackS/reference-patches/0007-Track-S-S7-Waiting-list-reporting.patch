@@ -1,0 +1,195 @@
+From e65e14d6e46a7bf58f99e574afb93c92b1890308 Mon Sep 17 00:00:00 2001
+From: Track S Reference <trackS@localhost>
+Date: Mon, 30 Nov 2026 21:00:42 +0000
+Subject: [PATCH 7/7] Track S S7: Waiting list reporting
+
+---
+ .../controllers/management/reglists.py          | 16 ++++++++++------
+ .../templates/display/_regform_info.html        | 17 +++++++++++++++++
+ .../templates/display/regform_list.html         |  5 +++++
+ .../templates/management/regform.html           |  5 +++++
+ .../templates/management/regform_list.html      |  8 ++++++++
+ .../templates/management/regform_reglist.html   |  5 +++++
+ indico/modules/events/registration/util.py      | 17 ++++++++++++++++-
+ 7 files changed, 66 insertions(+), 7 deletions(-)
+
+diff --git a/indico/modules/events/registration/controllers/management/reglists.py b/indico/modules/events/registration/controllers/management/reglists.py
+index d52f36b613..0d53534192 100644
+--- a/indico/modules/events/registration/controllers/management/reglists.py
++++ b/indico/modules/events/registration/controllers/management/reglists.py
+@@ -573,9 +573,11 @@ class RHRegistrationsExportCSV(RHRegistrationsExportBase):
+     """Export registration list to a CSV file."""
+ 
+     def _process(self):
+-        headers, rows = generate_spreadsheet_from_registrations(self.registrations, self.export_config['regform_items'],
+-                                                                self.export_config['static_item_ids'],
+-                                                                extra_columns=self.export_config['extra_columns'])
++        headers, rows = generate_spreadsheet_from_registrations(
++            self.registrations, self.export_config['regform_items'], self.export_config['static_item_ids'],
++            extra_columns=self.export_config['extra_columns'],
++            include_waitlist_position=self.regform.waiting_list_enabled
++        )
+         return send_csv('registrations.csv', headers, rows)
+ 
+ 
+@@ -583,9 +585,11 @@ class RHRegistrationsExportExcel(RHRegistrationsExportBase):
+     """Export registration list to an XLSX file."""
+ 
+     def _process(self):
+-        headers, rows = generate_spreadsheet_from_registrations(self.registrations, self.export_config['regform_items'],
+-                                                                self.export_config['static_item_ids'],
+-                                                                extra_columns=self.export_config['extra_columns'])
++        headers, rows = generate_spreadsheet_from_registrations(
++            self.registrations, self.export_config['regform_items'], self.export_config['static_item_ids'],
++            extra_columns=self.export_config['extra_columns'],
++            include_waitlist_position=self.regform.waiting_list_enabled
++        )
+         column_formats = get_registration_spreadsheet_column_formats(self.export_config['regform_items'])
+         return send_xlsx('registrations.xlsx', headers, rows, tz=self.event.tzinfo, column_formats=column_formats)
+ 
+diff --git a/indico/modules/events/registration/templates/display/_regform_info.html b/indico/modules/events/registration/templates/display/_regform_info.html
+index 260fd1292c..54cab97c09 100644
+--- a/indico/modules/events/registration/templates/display/_regform_info.html
++++ b/indico/modules/events/registration/templates/display/_regform_info.html
+@@ -69,6 +69,23 @@
+                 </div>
+             {% endif %}
+         {% endblock %}
++        {% if regform.publish_registration_count %}
++            <div class="infoline">
++                <i class="icon icon-users"></i>
++                <div class="text">
++                    <div class="label">
++                        {% trans %}Registrations{% endtrans %}
++                    </div>
++                    <div>
++                        {{- regform.active_registration_count -}}
++                        {%- if regform.registration_limit %} / {{ regform.registration_limit }}{% endif -%}
++                        {%- if regform.waiting_list_enabled %}
++                            ({% trans count=regform.waitlist_count %}{{ count }} on the waiting list{% endtrans %})
++                        {%- endif -%}
++                    </div>
++                </div>
++            </div>
++        {% endif %}
+     </div>
+ 
+     {% if regform.introduction %}
+diff --git a/indico/modules/events/registration/templates/display/regform_list.html b/indico/modules/events/registration/templates/display/regform_list.html
+index ff925d687b..8ce29f0053 100644
+--- a/indico/modules/events/registration/templates/display/regform_list.html
++++ b/indico/modules/events/registration/templates/display/regform_list.html
+@@ -64,6 +64,11 @@
+                                 {%- if regform.registration_limit %}
+                                     / {{ regform.registration_limit }}
+                                 {%- endif -%}
++                                {%- if regform.waiting_list_enabled %}
++                                    <div class="text-superfluous">
++                                        {% trans count=regform.waitlist_count %}{{ count }} on the waiting list{% endtrans %}
++                                    </div>
++                                {%- endif -%}
+                             </td>
+                         {% else %}
+                             <td></td>
+diff --git a/indico/modules/events/registration/templates/management/regform.html b/indico/modules/events/registration/templates/management/regform.html
+index 396444c3a3..8e35382d76 100644
+--- a/indico/modules/events/registration/templates/management/regform.html
++++ b/indico/modules/events/registration/templates/management/regform.html
+@@ -123,6 +123,11 @@
+                                 / {{ regform.registration_limit }}
+                             {%- endif -%}
+                         </span>
++                    {% if regform.waiting_list_enabled %}
++                        <span class="i-button label icon-time" title="{% trans %}Registrations on the waiting list{% endtrans %}">
++                            {%- trans count=regform.waitlist_count %}{{ count }} on the waiting list{% endtrans -%}
++                        </span>
++                    {% endif %}
+                     {% endblock %}
+                 </div>
+                 <div class="group">
+diff --git a/indico/modules/events/registration/templates/management/regform_list.html b/indico/modules/events/registration/templates/management/regform_list.html
+index 104047de92..184c02f5f6 100644
+--- a/indico/modules/events/registration/templates/management/regform_list.html
++++ b/indico/modules/events/registration/templates/management/regform_list.html
+@@ -161,6 +161,14 @@
+                                 {% endblock %}
+                             </a>
+                         </div>
++                        {% if regform.waiting_list_enabled %}
++                            <div class="group">
++                                <span class="i-button label icon-time"
++                                      title="{% trans %}Registrations on the waiting list{% endtrans %}">
++                                    {%- trans count=regform.waitlist_count %}{{ count }} on the waiting list{% endtrans -%}
++                                </span>
++                            </div>
++                        {% endif %}
+                         {% if can_manage_registration %}
+                             {% block manage_regform_button scoped %}
+                                 <div class="group">
+diff --git a/indico/modules/events/registration/templates/management/regform_reglist.html b/indico/modules/events/registration/templates/management/regform_reglist.html
+index 377c29fd15..15fe2b7d7b 100644
+--- a/indico/modules/events/registration/templates/management/regform_reglist.html
++++ b/indico/modules/events/registration/templates/management/regform_reglist.html
+@@ -242,6 +242,11 @@
+                             / {{ regform.registration_limit }}
+                         {%- endif -%}
+                     </span>
++                    {% if regform.waiting_list_enabled %}
++                        <span class="i-button label icon-time" title="{% trans %}Registrations on the waiting list{% endtrans %}">
++                            {%- trans count=regform.waitlist_count %}{{ count }} on the waiting list{% endtrans -%}
++                        </span>
++                    {% endif %}
+                     {% if existing_count > active_count -%}
+                         <span class="i-button label icon-user-block" title="{% trans %}Inactive registrations{% endtrans %}">
+                             {{ existing_count - active_count }}
+diff --git a/indico/modules/events/registration/util.py b/indico/modules/events/registration/util.py
+index 432c5c07cf..8f93882af7 100644
+--- a/indico/modules/events/registration/util.py
++++ b/indico/modules/events/registration/util.py
+@@ -623,13 +623,23 @@ def get_registration_spreadsheet_column_formats(regform_items):
+     }
+ 
+ 
+-def generate_spreadsheet_from_registrations(registrations, regform_items, static_items, extra_columns=()):
++def get_waitlist_positions(registrations):
++    """Get the waiting list positions of registrations, keyed by registration id."""
++    positions = {}
++    for regform in {reg.registration_form for reg in registrations}:
++        positions.update({reg.id: pos for pos, reg in enumerate(regform.waitlisted_registrations, 1)})
++    return positions
++
++
++def generate_spreadsheet_from_registrations(registrations, regform_items, static_items, extra_columns=(), *,
++                                            include_waitlist_position=False):
+     """Generate a spreadsheet data from a given registration list.
+ 
+     :param registrations: The list of registrations to include in the file
+     :param regform_items: The registration form items to be used as columns
+     :param static_items: Registration form information as extra columns
+     :param extra_columns: Custom list items from the `registrant_list_items` signal
++    :param include_waitlist_position: Whether to add a column with the waiting list position
+     """
+     field_names = ['ID', 'Name']
+     special_item_mapping = {
+@@ -653,6 +663,9 @@ def generate_spreadsheet_from_registrations(registrations, regform_items, static
+             field_names.append(unique_col('{} ({})'.format(item.title, 'Departure'), item.id))
+     field_names.extend(title for name, (title, fn) in special_item_mapping.items() if name in static_items)
+     field_names.extend(str(col.title) for col in extra_columns)
++    if include_waitlist_position:
++        field_names.append('Waiting list position')
++        waitlist_positions = get_waitlist_positions(registrations)
+     rows = []
+     for registration in registrations:
+         data = registration.data_by_field
+@@ -688,6 +701,8 @@ def generate_spreadsheet_from_registrations(registrations, regform_items, static
+         for col in extra_columns:
+             col_data = col.data.get(registration)
+             registration_dict[str(col.title)] = col_data.text_value if col_data else ''
++        if include_waitlist_position:
++            registration_dict['Waiting list position'] = waitlist_positions.get(registration.id, '')
+         rows.append(registration_dict)
+     return field_names, rows
+ 
+-- 
+2.43.0
+

@@ -1,0 +1,236 @@
+From 09c741310989c60a4340c83e11bec6fafd776862 Mon Sep 17 00:00:00 2001
+From: Track S Reference <trackS@localhost>
+Date: Mon, 30 Nov 2026 20:30:01 +0000
+Subject: [PATCH 2/7] Track S S2: Automatic promotion from the waiting list
+
+---
+ .../modules/events/registration/__init__.py   |  18 +++
+ .../events/registration/notifications.py      |   5 +
+ .../registration_promotion_to_registrant.html |  22 ++++
+ indico/modules/events/registration/util.py    |  16 +--
+ .../modules/events/registration/waitlist.py   | 108 ++++++++++++++++++
+ 5 files changed, 155 insertions(+), 14 deletions(-)
+ create mode 100644 indico/modules/events/registration/templates/emails/registration_promotion_to_registrant.html
+ create mode 100644 indico/modules/events/registration/waitlist.py
+
+diff --git a/indico/modules/events/registration/__init__.py b/indico/modules/events/registration/__init__.py
+index 335c6506eb..19d34a1a89 100644
+--- a/indico/modules/events/registration/__init__.py
++++ b/indico/modules/events/registration/__init__.py
+@@ -43,6 +43,24 @@ registration_settings = RegistrationSettingsProxy('registrations', {
+ REGISTRATION_PERMISSIONS = ('registration', 'registration_checkin', 'registration_moderation', 'registration_edit')
+ 
+ 
++@signals.event.registration_state_updated.connect
++def _registration_state_updated(registration, previous_state, **kwargs):
++    from indico.modules.events.registration.waitlist import handle_registration_state_updated
++    handle_registration_state_updated(registration, previous_state)
++
++
++@signals.event.registration_deleted.connect
++def _registration_deleted(registration, permanent=False, **kwargs):
++    from indico.modules.events.registration.waitlist import handle_registration_deleted
++    handle_registration_deleted(registration, permanent)
++
++
++@signals.event.registration_form_edited.connect
++def _registration_form_edited(regform, **kwargs):
++    from indico.modules.events.registration.waitlist import fill_free_seats
++    fill_free_seats(regform)
++
++
+ @signals.core.import_tasks.connect
+ def _import_tasks(sender, **kwargs):
+     import indico.modules.events.registration.tasks  # noqa: F401
+diff --git a/indico/modules/events/registration/notifications.py b/indico/modules/events/registration/notifications.py
+index bec627e9f0..ec39d3675d 100644
+--- a/indico/modules/events/registration/notifications.py
++++ b/indico/modules/events/registration/notifications.py
+@@ -106,3 +106,8 @@ def notify_registration_receipt_created(registration, receipt, notify_user=True)
+     if registration.registration_form.organizer_notifications_enabled:
+         _notify_registration(registration, 'registration_receipt_created_to_managers.html', to_managers=True,
+                              receipt=receipt)
++
++
++def notify_registration_promotion(registration):
++    """Notify a registrant that they got a seat after being on the waiting list."""
++    _notify_registration(registration, 'registration_promotion_to_registrant.html')
+diff --git a/indico/modules/events/registration/templates/emails/registration_promotion_to_registrant.html b/indico/modules/events/registration/templates/emails/registration_promotion_to_registrant.html
+new file mode 100644
+index 0000000000..dd2e69c361
+--- /dev/null
++++ b/indico/modules/events/registration/templates/emails/registration_promotion_to_registrant.html
+@@ -0,0 +1,22 @@
++{% extends 'events/registration/emails/registration_creation_to_registrant.html' %}
++{% block registration_body %}{% endblock %}
++
++{% block subject_message -%}
++    {% trans title=event.title %}A place is now available for you on {{ title }} (waiting list){% endtrans %}
++{%- endblock %}
++
++{% block registration_header_text -%}
++    {%- set link %}<a href="{{ event.external_url }}"><strong>{% endset -%}
++    {%- set endlink %}</a></strong>{% endset -%}
++    {% trans title=event.title, at_time=render_registration_info() -%}
++        Good news! A place has become available for the event {{ link }}{{ title }}{{ endlink }} {{ at_time }}
++        and it is now yours: your registration is no longer on the waiting list.
++    {%- endtrans %}
++    {% if registration.state.name == 'complete' %}
++        {% trans strong='<strong>'|safe, endstrong='</strong>'|safe -%}
++            Your registration is now {{ strong }}complete{{ endstrong }}; there is nothing else you need to do.
++        {%- endtrans %}
++    {% endif %}
++    {{ render_text_pending() }}
++    {{ render_text_unpaid() }}
++{%- endblock %}
+diff --git a/indico/modules/events/registration/util.py b/indico/modules/events/registration/util.py
+index 9556eac52a..3972e0c33b 100644
+--- a/indico/modules/events/registration/util.py
++++ b/indico/modules/events/registration/util.py
+@@ -437,6 +437,8 @@ def create_personal_data_fields(regform):
+ def create_registration(regform, data, invitation=None, management=False, notify_user=True, skip_moderation=None):
+     user = session.user if session else None
+     signals.event.registration_pre_create.send(regform, user=user, data=data, management=management)
++    from indico.modules.events.registration.waitlist import is_regform_full
++
+     # Registrants (but not managers) end up on the waiting list once all seats are taken
+     waitlisted = not management and regform.has_waiting_list and is_regform_full(regform)
+     registration = Registration(registration_form=regform, user=get_user_by_email(data['email']),
+@@ -496,20 +498,6 @@ def create_registration(regform, data, invitation=None, management=False, notify
+     return registration
+ 
+ 
+-def is_regform_full(regform):
+-    """Check whether all seats of a registration form are taken, using up-to-date data."""
+-    if regform.registration_limit is None:
+-        return False
+-    return count_occupied_seats(regform) >= regform.registration_limit
+-
+-
+-def count_occupied_seats(regform):
+-    """Count the seats taken in a registration form (waiting list registrations do not take a seat)."""
+-    return (db.session.query(db.func.coalesce(db.func.sum(Registration.occupied_slots), 0))
+-            .filter(Registration.registration_form_id == regform.id, Registration.occupies_seat)
+-            .scalar())
+-
+-
+ @no_autoflush
+ def modify_registration(registration, data, management=False, notify_user=True):
+     from indico.modules.events.registration.tasks import delete_previous_registration_file
+diff --git a/indico/modules/events/registration/waitlist.py b/indico/modules/events/registration/waitlist.py
+new file mode 100644
+index 0000000000..8901112b28
+--- /dev/null
++++ b/indico/modules/events/registration/waitlist.py
+@@ -0,0 +1,108 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2026 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""Promotion of registrations from the waiting list of a registration form."""
++
++from flask import session
++
++from indico.core import signals
++from indico.core.db import db
++from indico.modules.events import EventLogRealm
++from indico.modules.events.registration import logger
++from indico.modules.events.registration.models.registrations import Registration, RegistrationState
++from indico.modules.events.registration.notifications import notify_registration_promotion
++from indico.modules.logs import LogKind
++from indico.util.i18n import orig_string
++
++
++#: States of registrations that hold a seat
++SEAT_STATES = {RegistrationState.complete, RegistrationState.pending, RegistrationState.unpaid}
++
++
++def count_occupied_seats(regform):
++    """Count the seats taken in a registration form (waiting list registrations do not take a seat)."""
++    return (db.session.query(db.func.coalesce(db.func.sum(Registration.occupied_slots), 0))
++            .filter(Registration.registration_form_id == regform.id, Registration.occupies_seat)
++            .scalar())
++
++
++def is_regform_full(regform):
++    """Check whether all seats of a registration form are taken, using up-to-date data."""
++    if regform.registration_limit is None:
++        return False
++    return count_occupied_seats(regform) >= regform.registration_limit
++
++
++def has_free_seat(regform, registration=None):
++    """Check whether there is room for one more registration (or for the given one) in a form."""
++    if regform.registration_limit is None:
++        return True
++    needed = registration.occupied_slots if registration is not None else 1
++    return count_occupied_seats(regform) + needed <= regform.registration_limit
++
++
++def get_promotion_state(registration):
++    """Get the state a waiting list registration gets when it is promoted.
++
++    This is the state it would have received if the form had not been full.
++    """
++    regform = registration.registration_form
++    invitation = registration.invitation
++    if regform.moderation_enabled and (not invitation or not invitation.skip_moderation):
++        return RegistrationState.pending
++    with db.session.no_autoflush:
++        payment_required = regform.event.has_feature('payment') and registration.price and not registration.is_paid
++    return RegistrationState.unpaid if payment_required else RegistrationState.complete
++
++
++def promote_registration(registration, *, manual=False, forced=False):
++    """Give a seat to a registration from the waiting list."""
++    assert registration.state == RegistrationState.waitlisted
++    previous_state = registration.state
++    position = registration.waitlist_position
++    registration.state = get_promotion_state(registration)
++    db.session.flush()
++    signals.event.registration_state_updated.send(registration, previous_state=previous_state, silent=True)
++    notify_registration_promotion(registration)
++    user = session.user if session else None
++    logger.info('Registration %r promoted from the waiting list (manual=%r, forced=%r) by %r',
++                registration, manual, forced, user)
++    data = {'Position': position, 'New state': orig_string(registration.state.title)}
++    if manual:
++        data['Promoted by'] = 'manager (capacity exceeded)' if forced else 'manager'
++    registration.log(EventLogRealm.management, LogKind.positive, 'Registration',
++                     f'Registration promoted from the waiting list: "{registration.full_name}"', user, data=data)
++
++
++def fill_free_seats(regform, *, exclude=None):
++    """Promote waiting list registrations as long as there are free seats in the form.
++
++    :param exclude: a registration that must not be promoted
++    :return: the list of promoted registrations
++    """
++    promoted = []
++    if regform.is_deleted:
++        return promoted
++    while True:
++        candidates = [r for r in regform.waitlisted_registrations if r != exclude]
++        if not candidates or not has_free_seat(regform, candidates[0]):
++            break
++        promote_registration(candidates[0])
++        promoted.append(candidates[0])
++    return promoted
++
++
++def handle_registration_state_updated(registration, previous_state):
++    """Give the seat freed by a withdrawn/rejected registration to the waiting list."""
++    if previous_state in SEAT_STATES and not registration.occupies_seat:
++        fill_free_seats(registration.registration_form)
++
++
++def handle_registration_deleted(registration, permanent):
++    """Give the seat freed by a deleted registration to the waiting list."""
++    if not permanent and registration.state in SEAT_STATES:
++        fill_free_seats(registration.registration_form)
+-- 
+2.43.0
+

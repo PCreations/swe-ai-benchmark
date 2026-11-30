@@ -166,6 +166,9 @@ LOCAL_MODERATION = False
 
     def start(self):
         env = self.write_config()
+        # A fresh Redis database too: Celery tasks queued by an earlier deployment would point to objects of another
+        # database (the compose Redis is shared; each deployment uses database port % 16).
+        subprocess.run(['docker', 'exec', 'indico-bench-redis-1', 'redis-cli', '-n', str(self.port % 16), 'FLUSHDB'], capture_output=True)
         if not any((self.ws / 'indico/translations').glob('*/LC_MESSAGES/messages.mo')):
             _venv(self.ws, 'indico', 'i18n', 'compile', 'indico', env=env, timeout=1800)
         _venv(self.ws, 'indico', 'db', 'prepare', env=env)
@@ -175,6 +178,11 @@ LOCAL_MODERATION = False
         self.procs.append(subprocess.Popen([str(TOOLS), '-m', 'aiosmtpd', '-n', '-l', f'127.0.0.1:{self.smtp_port}', '-c',
                                             'aiosmtpd.handlers.Mailbox', str(self.dir / 'mailbox' / 'maildir')],
                                            stdout=logf, stderr=subprocess.STDOUT, start_new_session=True))
+        # Emails (and other background jobs) go through Celery: one worker, so that notifications reach the mailbox.
+        # C_FORCE_ROOT: the bench runs as root in a throwaway container.
+        logc = (self.dir / 'log' / 'celery.log').open('w')
+        self.procs.append(subprocess.Popen([str(self.ws / '.venv/bin/indico'), 'celery', 'worker', '--concurrency', '1', '-l', 'warning'],
+                                           cwd=self.ws, env={**env, 'C_FORCE_ROOT': '1'}, stdout=logc, stderr=subprocess.STDOUT, start_new_session=True))
         logw = (self.dir / 'log' / 'server.log').open('w')
         self.procs.append(subprocess.Popen([str(self.ws / '.venv/bin/indico'), 'run', '-h', self.LISTEN, '-p', str(self.port), '--url', self.url, '-q'],
                                            cwd=self.ws, env=env, stdout=logw, stderr=subprocess.STDOUT, start_new_session=True))

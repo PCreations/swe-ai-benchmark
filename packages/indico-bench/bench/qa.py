@@ -28,6 +28,8 @@ This directory holds what you may use:
 - `mailbox/`: the emails the application sends (one file per message), so you can check notifications;
 - `qa_browser.js`: a helper that gives you a Chromium browser able to reach the application (`const {{ browser }} = require('./qa_browser'); const b = await browser();`), for Playwright scripts you write and run with node. You can also use curl against {url}.
 
+How to work: write your Playwright scripts to files with the Write tool, then run them with short commands (`node check.js`), each finishing within about a minute (use timeouts in your scripts). If a command is ever refused, it is not a ban on Bash: rephrase it more simply (for instance move the logic into a script file) and go on. Emails can take a few seconds to arrive in `mailbox/`.
+
 Test through the application only: its pages, forms and links, its HTTP endpoints named in the ticket, and its emails. You have no access to the application's code or tests: do not look for them and do not leave this directory. Do not restart or stop anything. Exercise each acceptance criterion, including the obvious refusals and the roles that should or should not be allowed, as a careful tester would; set up the data you need through the application itself.
 
 When you are done, write `{report}` in this directory. For each problem, a section:
@@ -40,7 +42,16 @@ When you are done, write `{report}` in this directory. For each problem, a secti
 Describe only what a user can see. Do not guess at causes, do not mention code, and do not suggest fixes. If everything works, the file holds exactly one line: "{no_bug}". This report will be given as it is to the developer.'''
 
 
-def qa_session(run_id, rnd, ticket, dep: Deployment, out_dir, caps=None):
+def qa_session(run_id, rnd, ticket, dep: Deployment, out_dir, caps=None, tries=2):
+    """Runs the QA; a session that ends without a report is replayed once (a QA failure is not the implementer's)."""
+    for t in range(1, tries + 1):
+        r = _qa_once(run_id, rnd, ticket, dep, Path(out_dir) if t == 1 else Path(out_dir) / f'retry{t}', caps)
+        if r['report'] is not None or r['error'] is not None:
+            return r
+    return r
+
+
+def _qa_once(run_id, rnd, ticket, dep: Deployment, out_dir, caps=None):
     caps = {**QA_CAPS, **(caps or {})}
     name = f'{run_id}-qa{rnd}'
     ws = QA_ROOT / 'ws' / name

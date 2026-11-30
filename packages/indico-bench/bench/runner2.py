@@ -152,6 +152,8 @@ def run_unit(run_id, track, task_label, a_name, rep, ticket, ws_source, test_tre
                     qa = qa_session(run_id, rnd, ticket, dep, out / f'qa{rnd}')
                     if qa['error'] == USAGE_LIMIT:
                         raise Invalid(USAGE_LIMIT, 'QA session')
+                    if qa['report'] is None:
+                        raise Invalid('QA_NO_REPORT', f'QA round {rnd} ended without a report twice ({qa["status"]})')
             finally:
                 dep.stop()
             qa_rounds.append({k: v for k, v in qa.items() if k != 'report'} | {'assets': getattr(dep, 'build', {})})

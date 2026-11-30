@@ -1,0 +1,49 @@
+diff --git a/CHANGES.rst b/CHANGES.rst
+index 2c3d97b..3ce6d8e 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -31,6 +31,8 @@ Improvements
+ Bugfixes
+ ^^^^^^^^
+ 
++- Clone the default language, enforced language and additional languages settings when
++  cloning an event
+ - Fix inconsistent page numbering in PDF timetable (:issue:`6824`, :pr:`6827`)
+ - Do not log logins rejected by a plugin as errors (:pr:`6834`, thanks :user:`omegak`)
+ - Do not trigger notifications for withdrawn service requests when deleting past events
+diff --git a/indico/modules/events/cloning_test.py b/indico/modules/events/cloning_test.py
+index 032b9d7..2bbd1c4 100644
+--- a/indico/modules/events/cloning_test.py
++++ b/indico/modules/events/cloning_test.py
+@@ -81,3 +81,16 @@ def test_dst_change(event_date, event_timezone, dummy_event):
+     clone_calulator = CloneCalculator(dummy_event)
+     event_local_date = clone_calulator._tzify([event_date])[0]
+     assert event_local_date == timezone(event_timezone).localize(event_date)
++
++
++def test_clone_event_language_settings(dummy_event, dummy_user, mocker):
++    from indico.modules.events.operations import clone_event
++
++    mocker.patch('indico.modules.events.operations.session', mocker.MagicMock(user=dummy_user))
++    dummy_event.supported_locales = ['en_US', 'en_GB']
++    dummy_event.default_locale = 'en_US'
++    dummy_event.enforce_locale = True
++    new_event = clone_event(dummy_event, 0, dummy_event.start_dt, set())
++    assert new_event.supported_locales == ['en_US', 'en_GB']
++    assert new_event.default_locale == 'en_US'
++    assert new_event.enforce_locale
+diff --git a/indico/modules/events/operations.py b/indico/modules/events/operations.py
+index 5f7a548..e852526 100644
+--- a/indico/modules/events/operations.py
++++ b/indico/modules/events/operations.py
+@@ -190,6 +190,10 @@ def clone_event(event, n_occurrence, start_dt, cloners, category=None, refresh_u
+     new_event = create_event(category or event.category, event.type_, data,
+                              features=features_event_settings.get(event, 'enabled'),
+                              add_creator_as_manager=False, cloning=True)
++    # Language settings are always cloned, independently of the selected cloners
++    new_event.supported_locales = list(event.supported_locales)
++    new_event.default_locale = event.default_locale
++    new_event.enforce_locale = event.enforce_locale
+ 
+     # Run the modular cloning system
+     used_cloners, shared_data = EventCloner.run_cloners(event, new_event, cloners, n_occurrence)

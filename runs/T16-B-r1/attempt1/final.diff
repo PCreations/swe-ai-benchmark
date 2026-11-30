@@ -1,0 +1,261 @@
+diff --git a/CHANGES.rst b/CHANGES.rst
+index 35c9b93..81c197e 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -45,6 +45,8 @@ Bugfixes
+   language is not English (:issue:`7471`, :pr:`7476`, thanks :user:`foxbunny`)
+ - Do not show "Clone Abstract" icon outside management area (:pr:`7493`)
+ - Allow rejecting editables w/ missing required files (:pr:`7524`)
++- Fix error when importing ACLs and protection settings into an unlisted event;
++  the protection mode of an unlisted event is now left unchanged
+ - Fix select and combobox dropdowns appearing detached from their input on
+   mobile when the page is pinch-zoomed, when the input is near a viewport
+   edge, or when the virtual keyboard is open (:pr:`7529`, thanks
+diff --git a/indico/modules/events/acceptance/__init__.py b/indico/modules/events/acceptance/__init__.py
+new file mode 100644
+index 0000000..ef5b99e
+--- /dev/null
++++ b/indico/modules/events/acceptance/__init__.py
+@@ -0,0 +1,6 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2026 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
+diff --git a/indico/modules/events/acceptance/dsl.py b/indico/modules/events/acceptance/dsl.py
+new file mode 100644
+index 0000000..6144302
+--- /dev/null
++++ b/indico/modules/events/acceptance/dsl.py
+@@ -0,0 +1,45 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2026 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""DSL and driver contract for the event import scenarios."""
++
++from typing import Protocol
++
++
++class EventImportDriver(Protocol):
++    def have_event(self, *, name: str, protection: str, listed: bool, access_key: str) -> None: ...
++    def import_protection(self, *, source: str, target: str) -> None: ...
++    def expect_protection(self, *, event: str, protection: str) -> None: ...
++    def expect_import_succeeded(self) -> None: ...
++    def expect_import_refused(self) -> None: ...
++
++
++class EventImportDsl:
++    """Fills defaults and aliases names; relays to the driver (no assertions, no waits)."""
++
++    def __init__(self, driver: EventImportDriver, scope: str = ''):
++        self._driver = driver
++        self._scope = scope
++
++    def _alias(self, name):
++        return f'{self._scope}{name}'
++
++    def have_event(self, *, name, protection='inheriting', listed=True, access_key=''):
++        self._driver.have_event(name=self._alias(name), protection=protection, listed=listed,
++                                access_key=access_key)
++
++    def import_protection(self, *, source, target):
++        self._driver.import_protection(source=self._alias(source), target=self._alias(target))
++
++    def expect_protection(self, *, event, protection):
++        self._driver.expect_protection(event=self._alias(event), protection=protection)
++
++    def expect_import_succeeded(self):
++        self._driver.expect_import_succeeded()
++
++    def expect_import_refused(self):
++        self._driver.expect_import_refused()
+diff --git a/indico/modules/events/acceptance/event_import_acceptance_test.py b/indico/modules/events/acceptance/event_import_acceptance_test.py
+new file mode 100644
+index 0000000..cb46e68
+--- /dev/null
++++ b/indico/modules/events/acceptance/event_import_acceptance_test.py
+@@ -0,0 +1,17 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2026 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++import pytest
++
++from indico.modules.events.acceptance.dsl import EventImportDsl
++from indico.modules.events.acceptance.in_process import InProcessEventImportDriver
++from indico.modules.events.acceptance.scenarios import SCENARIOS
++
++
++@pytest.mark.parametrize('scenario', SCENARIOS, ids=lambda s: s.__name__)
++def test_event_import_in_process(scenario, create_event, db, dummy_user, request_context):
++    scenario(EventImportDsl(InProcessEventImportDriver(create_event, db)))
+diff --git a/indico/modules/events/acceptance/in_process.py b/indico/modules/events/acceptance/in_process.py
+new file mode 100644
+index 0000000..8ba45d0
+--- /dev/null
++++ b/indico/modules/events/acceptance/in_process.py
+@@ -0,0 +1,47 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2026 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""In-process driver: calls the operation behind the import wizard, on the test database."""
++
++from indico.core.db.sqlalchemy.protection import ProtectionMode
++from indico.modules.events.operations import clone_into_event
++
++
++class InProcessEventImportDriver:
++    def __init__(self, create_event, db):
++        self._create_event = create_event
++        self._db = db
++        self._events = {}
++        self._error = None
++        self._imported = False
++
++    def have_event(self, *, name, protection, listed, access_key):
++        kwargs = {'title': name, 'protection_mode': ProtectionMode[protection], 'access_key': access_key,
++                  'creator_has_privileges': True}
++        if not listed:
++            kwargs['category'] = None
++        self._events[name] = self._create_event(**kwargs)
++
++    def import_protection(self, *, source, target):
++        try:
++            clone_into_event(self._events[source], self._events[target], {'event_protection'})
++            self._db.session.flush()
++        except Exception as exc:  # the channel's native failure, normalised below
++            self._error = exc
++        else:
++            self._imported = True
++
++    def expect_protection(self, *, event, protection):
++        actual = self._events[event].protection_mode
++        assert actual == ProtectionMode[protection], (
++            f'Expected event {event!r} to be {protection}, but it is {actual.name}')
++
++    def expect_import_succeeded(self):
++        assert self._imported, f'Expected the import to succeed, but it failed with: {self._error!r}'
++
++    def expect_import_refused(self):
++        assert self._error is not None, 'Expected the import to be refused, but it went through'
+diff --git a/indico/modules/events/acceptance/scenarios.py b/indico/modules/events/acceptance/scenarios.py
+new file mode 100644
+index 0000000..7f4da1a
+--- /dev/null
++++ b/indico/modules/events/acceptance/scenarios.py
+@@ -0,0 +1,49 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2026 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""Executable specification: importing ACLs and protection settings into an existing event.
++
++Domain language only: every scenario receives a DSL and calls its verbs.
++"""
++
++
++def public_event_imported_into_listed_event(dsl):
++    # given
++    dsl.have_event(name='source', protection='public')
++    dsl.have_event(name='target', protection='inheriting')
++    # when
++    dsl.import_protection(source='source', target='target')
++    # then
++    dsl.expect_protection(event='target', protection='public')
++
++
++def public_event_imported_into_unlisted_event(dsl):
++    # given
++    dsl.have_event(name='source', protection='public')
++    dsl.have_event(name='target', protection='inheriting', listed=False)
++    # when
++    dsl.import_protection(source='source', target='target')
++    # then
++    dsl.expect_import_succeeded()
++    dsl.expect_protection(event='target', protection='inheriting')
++
++
++def import_refused_when_target_has_an_access_key(dsl):
++    # given
++    dsl.have_event(name='source', protection='public')
++    dsl.have_event(name='target', protection='inheriting', access_key='secret')
++    # when
++    dsl.import_protection(source='source', target='target')
++    # then
++    dsl.expect_import_refused()
++
++
++SCENARIOS = (
++    public_event_imported_into_listed_event,
++    public_event_imported_into_unlisted_event,
++    import_refused_when_target_has_an_access_key,
++)
+diff --git a/indico/modules/events/clone.py b/indico/modules/events/clone.py
+index 969f8b5..4351d03 100644
+--- a/indico/modules/events/clone.py
++++ b/indico/modules/events/clone.py
+@@ -151,7 +151,9 @@ class EventProtectionCloner(EventCloner):
+                                                 old_mode=None)
+ 
+     def _clone_protection(self, new_event):
+-        new_event.protection_mode = self.old_event.protection_mode
++        # unlisted events must always inherit their protection (DB constraint), so keep it as is
++        if not new_event.is_unlisted:
++            new_event.protection_mode = self.old_event.protection_mode
+         new_event.access_key = self.old_event.access_key
+         new_event.own_no_access_contact = self.old_event.own_no_access_contact
+         new_event.public_regform_access = self.old_event.public_regform_access
+diff --git a/indico/modules/events/clone_test.py b/indico/modules/events/clone_test.py
+new file mode 100644
+index 0000000..7d6289b
+--- /dev/null
++++ b/indico/modules/events/clone_test.py
+@@ -0,0 +1,33 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2026 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++import pytest
++
++from indico.core.db.sqlalchemy.protection import ProtectionMode
++from indico.modules.events.clone import EventProtectionCloner
++
++
++@pytest.mark.parametrize(('source_mode', 'listed', 'expected'), (
++    (ProtectionMode.public, True, ProtectionMode.public),
++    (ProtectionMode.protected, True, ProtectionMode.protected),
++    (ProtectionMode.inheriting, True, ProtectionMode.inheriting),
++    (ProtectionMode.public, False, ProtectionMode.inheriting),
++    (ProtectionMode.protected, False, ProtectionMode.inheriting),
++    (ProtectionMode.inheriting, False, ProtectionMode.inheriting),
++))
++def test_clone_protection_mode(create_event, source_mode, listed, expected):
++    source = create_event(protection_mode=source_mode)
++    target = create_event(category=None if not listed else source.category)
++    EventProtectionCloner(source)._clone_protection(target)
++    assert target.protection_mode == expected
++
++
++def test_clone_protection_other_settings_for_unlisted(create_event):
++    source = create_event(protection_mode=ProtectionMode.public, access_key='secret')
++    target = create_event(category=None)
++    EventProtectionCloner(source)._clone_protection(target)
++    assert target.access_key == 'secret'

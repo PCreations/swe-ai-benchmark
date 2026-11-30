@@ -1,0 +1,13 @@
+# T02 · Add `CATEGORY` information when exporting in iCal format
+- Type: multi-module feature
+- Source: PR #7885, issue #7711, merged 2026-11-12
+- Start commit: 61acc136241e24c09ef88c258546efedf6e7f5ea
+- Reference commit (squash of the PR): 18603a92fa543bdfa3d74f51b805c670494822b5
+- Text given to the agent: `ticket.md` (the issue as written; links to PRs, commits and code lines, and images removed)
+- Prepared answers to likely questions: none. The agent cannot ask; it is told to decide and state its assumptions.
+- Hidden tests: written by the bench against the ticket's behaviour, `hidden/`
+  - `indico/modules/events/ical_category_bench_test.py` sha256 652f84ae3d3a09ea824a1352ed193b51968ec8dd5dddc22f9372adf8ea4be05f
+- Modules touched by the reference solution: events, categories
+- Touches code the ticket does not name: yes
+- Caps: 150 turns, 60 minutes, 15 dollars
+- Oracle validation: 3 hidden tests (3 fail at start, all pass with the reference, stable over 3+2 runs); regression set of 3384 tests

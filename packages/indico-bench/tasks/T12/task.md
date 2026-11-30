@@ -1,0 +1,13 @@
+# T12 · Do not allow `invitation_url` for non-invitation abstract notification templates
+- Type: changed rule
+- Source: PR #6567, issue #6563, merged 2024-10-14
+- Start commit: df55f4752e29574cbcd4ca9697e23b15acdaaafd
+- Reference commit (squash of the PR): d8b6126568fa6bfbae9b179615c453f3bd392ee3
+- Text given to the agent: `ticket.md` (the issue as written; links to PRs, commits and code lines, and images removed)
+- Prepared answers to likely questions: none. The agent cannot ask; it is told to decide and state its assumptions.
+- Hidden tests: written by the bench against the ticket's behaviour, `hidden/`
+  - `indico/modules/events/abstracts/controllers/invitation_url_bench_test.py` sha256 8e1e316d9dd41de59f18098b44fc6352187eca69579f0d27f1b04fd471d3b550
+- Modules touched by the reference solution: events/abstracts
+- Touches code the ticket does not name: yes
+- Caps: 150 turns, 60 minutes, 15 dollars
+- Oracle validation: 4 hidden tests (2 fail at start, all pass with the reference, stable over 3+2 runs); regression set of 3022 tests

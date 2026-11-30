@@ -1,0 +1,13 @@
+# T01 · EmailBackend cannot be configured with use_ssl=True
+- Type: multi-module feature
+- Source: PR #7177, issue #4347, merged 2025-11-24
+- Start commit: d0c279beda437f27a94c270996388fbee023ec19
+- Reference commit (squash of the PR): c408257f711d582e6ab5ef354c42ae808f73071a
+- Text given to the agent: `ticket.md` (the issue as written; links to PRs, commits and code lines, and images removed)
+- Prepared answers to likely questions: none. The agent cannot ask; it is told to decide and state its assumptions.
+- Hidden tests: written by the bench against the ticket's behaviour, `hidden/`
+  - `indico/core/smtp_ssl_bench_test.py` sha256 be0caa6701d390d924a0766646e14aca55a71c66eb92dae49ed0b1e513f4e1b3
+- Modules touched by the reference solution: core/config, web/flask
+- Touches code the ticket does not name: yes
+- Caps: 150 turns, 60 minutes, 15 dollars
+- Oracle validation: 4 hidden tests (2 fail at start, all pass with the reference, stable over 3+2 runs); regression set of 3147 tests

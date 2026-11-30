@@ -63,7 +63,7 @@ def main():
         desc = ('the test functions the reference PR added or changed, in the PR\'s test files' if task['hidden_source'] == 'pr'
                 else 'written by the bench against the ticket\'s behaviour, `hidden/`')
         (dst / 'task.md').write_text(CARD.format(
-            id=tid, title=title, type=t, pr=pr, issues=', '.join(f'#{n}' for n in task['issue']), merged=task['merged_at'],
+            id=tid, title=title, type=t, pr=pr, issues=', '.join(f'#{n}' for n in (task['issue'] if isinstance(task['issue'], list) else [task['issue']])), merged=task['merged_at'],
             start=task['start'], reference=task['reference'], hidden_desc=desc, hidden_hashes=hashes,
             modules=', '.join(task['modules']), unnamed='yes' if task['touches_unnamed_code'] else 'no',
             turns=task['caps']['turns'], minutes=task['caps']['minutes'], usd=task['caps']['usd'],

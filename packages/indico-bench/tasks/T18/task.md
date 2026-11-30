@@ -1,0 +1,13 @@
+# T18 · Support text highlighting in Markdown-formatted minutes
+- Type: small local task
+- Source: PR #6732, issue #6731, merged 2025-02-06
+- Start commit: 0ce12a8eb2aa25855780ed239bdddaf9e722d92e
+- Reference commit (squash of the PR): de1979a4c39b10a73cbb08776178ea303dda4030
+- Text given to the agent: `ticket.md` (the issue as written; links to PRs, commits and code lines, and images removed)
+- Prepared answers to likely questions: none. The agent cannot ask; it is told to decide and state its assumptions.
+- Hidden tests: written by the bench against the ticket's behaviour, `hidden/`
+  - `indico/modules/events/notes/models/markdown_highlight_bench_test.py` sha256 f459c8211b1a88b376ae6e5c82922d0d682032f4a264867deabbf4d733b4a180
+- Modules touched by the reference solution: util/string
+- Touches code the ticket does not name: yes
+- Caps: 150 turns, 60 minutes, 15 dollars
+- Oracle validation: 3 hidden tests (3 fail at start, all pass with the reference, stable over 3+2 runs); regression set of 3047 tests

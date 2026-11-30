@@ -1,0 +1,13 @@
+# T14 · Allow managers to override accommodation date range validation for registrations
+- Type: changed rule
+- Source: PR #7433, issue #7415, merged 2026-05-18
+- Start commit: 4cb419989d8b3b5ab93395409dc35ec6b5802337
+- Reference commit (squash of the PR): 844ee662d0adcae7cce8a07e90b2bbbaf77a34cb
+- Text given to the agent: `ticket.md` (the issue as written; links to PRs, commits and code lines, and images removed)
+- Prepared answers to likely questions: none. The agent cannot ask; it is told to decide and state its assumptions.
+- Hidden tests: written by the bench against the ticket's behaviour, `hidden/`
+  - `indico/modules/events/registration/fields/accommodation_override_bench_test.py` sha256 9db65cb6ca7b70b446b661d962b7f6f005e28644e22aea549d8260ba1a22ed4d
+- Modules touched by the reference solution: events/registration, web/client
+- Touches code the ticket does not name: no
+- Caps: 150 turns, 60 minutes, 15 dollars
+- Oracle validation: 2 hidden tests (1 fail at start, all pass with the reference, stable over 3+2 runs); regression set of 3282 tests

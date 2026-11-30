@@ -1,0 +1,13 @@
+# T05 · Portuguese date format renders "dde" instead of "de"
+- Type: symptom-only bug
+- Source: PR #7668, issue #7590, merged 2026-07-27
+- Start commit: 524e8e93eadcd8484905b1147020a35f5dce6038
+- Reference commit (squash of the PR): d83c10c2f4d8f27a85541d6d3726deb41bbbf565
+- Text given to the agent: `ticket.md` (the issue as written; links to PRs, commits and code lines, and images removed)
+- Prepared answers to likely questions: none. The agent cannot ask; it is told to decide and state its assumptions.
+- Hidden tests: written by the bench against the ticket's behaviour, `hidden/`
+  - `indico/util/date_time_bench_test.py` sha256 777ca3bf11202b22eadcc546d4e0d0711a7b96dddb73e59be5aea474c17e566b
+- Modules touched by the reference solution: util/date_time
+- Touches code the ticket does not name: yes
+- Caps: 150 turns, 60 minutes, 15 dollars
+- Oracle validation: 3 hidden tests (1 fail at start, all pass with the reference, stable over 3+2 runs); regression set of 3308 tests

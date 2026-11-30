@@ -1,0 +1,13 @@
+# T03 · Cannot assign category to invited proposals (abstracts)
+- Type: symptom-only bug
+- Source: PR #7240, issue #7061, merged 2026-01-09
+- Start commit: 385b5952713e80ae4b218c822d144dc610900e8d
+- Reference commit (squash of the PR): 22d9af1131779bd19e259554a4472d42eeb6b760
+- Text given to the agent: `ticket.md` (the issue as written; links to PRs, commits and code lines, and images removed)
+- Prepared answers to likely questions: none. The agent cannot ask; it is told to decide and state its assumptions.
+- Hidden tests: the test functions the reference PR added or changed, in the PR's test files
+  - `indico/modules/events/abstracts/models/abstracts_test.py` sha256 7877dc07f960d2ffb45c91a4aa57fe4b58395b5d002066c48c3637850784eafa
+- Modules touched by the reference solution: events/abstracts
+- Touches code the ticket does not name: yes
+- Caps: 150 turns, 60 minutes, 15 dollars
+- Oracle validation: 7 hidden tests (1 fail at start, all pass with the reference, stable over 3+2 runs); regression set of 3158 tests

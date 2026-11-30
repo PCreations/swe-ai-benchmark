@@ -1,0 +1,13 @@
+# T09 · Accepting an account request with an email that is already in use triggers an exception
+- Type: symptom-only bug
+- Source: PR #6658, issue #6651, merged 2024-12-13
+- Start commit: fc1469807bd89345b96819371f954fde5e24ce07
+- Reference commit (squash of the PR): d4a35f59b65f7f52f842f734943cd80da5c8a689
+- Text given to the agent: `ticket.md` (the issue as written; links to PRs, commits and code lines, and images removed)
+- Prepared answers to likely questions: none. The agent cannot ask; it is told to decide and state its assumptions.
+- Hidden tests: written by the bench against the ticket's behaviour, `hidden/`
+  - `indico/modules/users/accept_registration_request_bench_test.py` sha256 dc387ccd15c37916201cb7e6125375a4144944bd6fedfcb3235c22346fbb40f5
+- Modules touched by the reference solution: users/controllers
+- Touches code the ticket does not name: no
+- Caps: 150 turns, 60 minutes, 15 dollars
+- Oracle validation: 2 hidden tests (1 fail at start, all pass with the reference, stable over 3+2 runs); regression set of 3029 tests

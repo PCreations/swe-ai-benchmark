@@ -1,0 +1,13 @@
+# T06 · Cloned event does not inherit language settings
+- Type: symptom-only bug
+- Source: PR #6929, issue #6871, merged 2025-06-19
+- Start commit: a3bc123d93f958baf3adecd5659ebd013bafe022
+- Reference commit (squash of the PR): 4302a2cba499dcde8fc08430b0c76a86e4034bb5
+- Text given to the agent: `ticket.md` (the issue as written; links to PRs, commits and code lines, and images removed)
+- Prepared answers to likely questions: none. The agent cannot ask; it is told to decide and state its assumptions.
+- Hidden tests: the test functions the reference PR added or changed, in the PR's test files
+  - `indico/modules/events/operations_test.py` sha256 053061f0d00c396ea0cc76b076f7748c8cc1d2b743cf256b641f3b2655938e34
+- Modules touched by the reference solution: events
+- Touches code the ticket does not name: yes
+- Caps: 150 turns, 60 minutes, 15 dollars
+- Oracle validation: 1 hidden tests (1 fail at start, all pass with the reference, stable over 3+2 runs); regression set of 3084 tests

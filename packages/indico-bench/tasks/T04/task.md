@@ -1,0 +1,13 @@
+# T04 · Cancelled events have wrong title in dashboard category export
+- Type: symptom-only bug
+- Source: PR #6769, issue #5886, #6372, merged 2025-02-24
+- Start commit: 9cbf1d3927c6d0f641143f347881ef9e91db93ac
+- Reference commit (squash of the PR): 427d14902129a62a02462d3922fdea074b3da1e8
+- Text given to the agent: `ticket.md` (the issue as written; links to PRs, commits and code lines, and images removed)
+- Prepared answers to likely questions: none. The agent cannot ask; it is told to decide and state its assumptions.
+- Hidden tests: written by the bench against the ticket's behaviour, `hidden/`
+  - `indico/modules/users/dashboard_ics_bench_test.py` sha256 245fa557019b93b5a5b127b7f3323be57d421c3a42a088886bf022e17852745c
+- Modules touched by the reference solution: events/util
+- Touches code the ticket does not name: yes
+- Caps: 150 turns, 60 minutes, 15 dollars
+- Oracle validation: 1 hidden tests (1 fail at start, all pass with the reference, stable over 3+2 runs); regression set of 3060 tests

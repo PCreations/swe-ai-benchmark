@@ -1,0 +1,13 @@
+# T07 · Fix faulty checking for empty string and extend to more formats
+- Type: symptom-only bug
+- Source: PR #6542, issue #6538, merged 2024-09-18
+- Start commit: c23630fb7d6896ff6bfaa77c71004ff6d3c16153
+- Reference commit (squash of the PR): 78b910f484076b2559a77dfe8bf428d38e66e60a
+- Text given to the agent: `ticket.md` (the issue as written; links to PRs, commits and code lines, and images removed)
+- Prepared answers to likely questions: none. The agent cannot ask; it is told to decide and state its assumptions.
+- Hidden tests: written by the bench against the ticket's behaviour, `hidden/`
+  - `indico/cli/i18n_format_strings_bench_test.py` sha256 3809d27aadb7b86ded340b02b2038b26fc492fdf8b71155f291ad95640912b99
+- Modules touched by the reference solution: cli/i18n
+- Touches code the ticket does not name: no
+- Caps: 150 turns, 60 minutes, 15 dollars
+- Oracle validation: 4 hidden tests (2 fail at start, all pass with the reference, stable over 3+2 runs); regression set of 3022 tests

@@ -1,0 +1,13 @@
+# T08 · Retain original order of the Keywords and Label fields in the function Edit keywords and label in Event editing
+- Type: symptom-only bug
+- Source: PR #6534, issue #6531, merged 2024-09-13
+- Start commit: 1194f51688b84f7f224f46ac1637b17eadd004f7
+- Reference commit (squash of the PR): 8d114ceb447d0e081bbed4356b8702a1a8bf6b9d
+- Text given to the agent: `ticket.md` (the issue as written; links to PRs, commits and code lines, and images removed)
+- Prepared answers to likely questions: none. The agent cannot ask; it is told to decide and state its assumptions.
+- Hidden tests: written by the bench against the ticket's behaviour, `hidden/`
+  - `indico/modules/events/management/controllers/classification_order_bench_test.py` sha256 1212e75d64fbb1112f1aed217c8f7338993620d0b114097b45584a43bfb4cf23
+- Modules touched by the reference solution: events/management
+- Touches code the ticket does not name: yes
+- Caps: 150 turns, 60 minutes, 15 dollars
+- Oracle validation: 1 hidden tests (1 fail at start, all pass with the reference, stable over 3+2 runs); regression set of 3022 tests

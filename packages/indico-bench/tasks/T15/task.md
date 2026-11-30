@@ -1,0 +1,13 @@
+# T15 · assets/js-vars/user.js should set Cache-Control header to prevent caching by proxies
+- Type: small local task
+- Source: PR #7782, issue #6891, merged 2026-10-07
+- Start commit: d4436e801ed506cc8e399ff11487644f4ba614ad
+- Reference commit (squash of the PR): f845c50c63407c6e9b98e28590736537782a541e
+- Text given to the agent: `ticket.md` (the issue as written; links to PRs, commits and code lines, and images removed)
+- Prepared answers to likely questions: none. The agent cannot ask; it is told to decide and state its assumptions.
+- Hidden tests: written by the bench against the ticket's behaviour, `hidden/`
+  - `indico/web/assets/blueprint_bench_test.py` sha256 559f152699f07de5cd0c7dc9f11312cb104273d773fbb2083081c47b18ce8023
+- Modules touched by the reference solution: web/assets
+- Touches code the ticket does not name: no
+- Caps: 150 turns, 60 minutes, 15 dollars
+- Oracle validation: 2 hidden tests (2 fail at start, all pass with the reference, stable over 3+2 runs); regression set of 3371 tests

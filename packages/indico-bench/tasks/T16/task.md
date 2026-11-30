@@ -1,0 +1,13 @@
+# T16 · Unclear "database error" message when importing from a public event into an unlisted one and copying ACLs
+- Type: small local task
+- Source: PR #7551, issue #7550, merged 2026-05-26
+- Start commit: 8425dbd82a08b678abc3fc5a5de26b70e64c1b33
+- Reference commit (squash of the PR): c3c6399c86c19c8577bdec233f457adcd5c0f02d
+- Text given to the agent: `ticket.md` (the issue as written; links to PRs, commits and code lines, and images removed)
+- Prepared answers to likely questions: none. The agent cannot ask; it is told to decide and state its assumptions.
+- Hidden tests: written by the bench against the ticket's behaviour, `hidden/`
+  - `indico/modules/events/clone_bench_test.py` sha256 b62d649b52b929aa988da7d5fe92202f3b435fd59bd206210bb7e5a71000c001
+- Modules touched by the reference solution: events
+- Touches code the ticket does not name: yes
+- Caps: 150 turns, 60 minutes, 15 dollars
+- Oracle validation: 2 hidden tests (1 fail at start, all pass with the reference, stable over 3+2 runs); regression set of 3282 tests

@@ -1,0 +1,13 @@
+# T13 · Use consistent naming for authors and co-authors
+- Type: changed rule
+- Source: PR #6660, issue #6630, merged 2024-12-11
+- Start commit: c6dd2325b39786cfde0e5b4c214531ccc76e1d6d
+- Reference commit (squash of the PR): b73a958d615939ad172129f051a8b858bb0239f3
+- Text given to the agent: `ticket.md` (the issue as written; links to PRs, commits and code lines, and images removed)
+- Prepared answers to likely questions: none. The agent cannot ask; it is told to decide and state its assumptions.
+- Hidden tests: the test functions the reference PR added or changed, in the PR's test files
+  - `indico/modules/events/abstracts/notifications_test.py` sha256 6f8e3a1bcaf7efe0370870d513f1866d3eadbedb7d76d3e120b6b4f1b71077cc
+- Modules touched by the reference solution: events/abstracts, events/contributions, events/persons
+- Touches code the ticket does not name: yes
+- Caps: 150 turns, 60 minutes, 15 dollars
+- Oracle validation: 1 hidden tests (1 fail at start, all pass with the reference, stable over 3+2 runs); regression set of 3028 tests

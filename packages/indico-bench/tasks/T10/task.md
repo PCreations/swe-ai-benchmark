@@ -1,0 +1,13 @@
+# T10 · Do not trigger service request notifications when deleting past events
+- Type: changed rule
+- Source: PR #6754, issue #6700, merged 2025-04-04
+- Start commit: c2c9805fb2652bece6f868be0ba3a1f309739ba2
+- Reference commit (squash of the PR): 1adbb9e152a5414935f8ab0af5601738ff7becef
+- Text given to the agent: `ticket.md` (the issue as written; links to PRs, commits and code lines, and images removed)
+- Prepared answers to likely questions: none. The agent cannot ask; it is told to decide and state its assumptions.
+- Hidden tests: written by the bench against the ticket's behaviour, `hidden/`
+  - `indico/modules/events/requests/withdraw_on_delete_bench_test.py` sha256 8cea5ac720990b61dd84bfb07c837afd094c26c272f85f9e4b4740dfbb8ee204
+- Modules touched by the reference solution: events/requests
+- Touches code the ticket does not name: no
+- Caps: 150 turns, 60 minutes, 15 dollars
+- Oracle validation: 2 hidden tests (1 fail at start, all pass with the reference, stable over 3+2 runs); regression set of 3060 tests

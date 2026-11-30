@@ -1,0 +1,13 @@
+# T17 · Carry over registration tags when cloning events
+- Type: small local task
+- Source: PR #6964, issue #6820, merged 2025-07-09
+- Start commit: 21408d282c2a03715d68395fd3ec55e1bbdab4d0
+- Reference commit (squash of the PR): a0f52e2b4648cff028b08f5c32ebabe6c9bf7708
+- Text given to the agent: `ticket.md` (the issue as written; links to PRs, commits and code lines, and images removed)
+- Prepared answers to likely questions: none. The agent cannot ask; it is told to decide and state its assumptions.
+- Hidden tests: written by the bench against the ticket's behaviour, `hidden/`
+  - `indico/modules/events/registration/clone_tags_bench_test.py` sha256 dcda6d786f04ea08ab65c24f0d9180bc2a17f74f5b3969b27f47b64eb2451bb3
+- Modules touched by the reference solution: events/registration
+- Touches code the ticket does not name: no
+- Caps: 150 turns, 60 minutes, 15 dollars
+- Oracle validation: 2 hidden tests (1 fail at start, all pass with the reference, stable over 3+2 runs); regression set of 3088 tests

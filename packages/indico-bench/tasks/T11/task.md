@@ -1,0 +1,13 @@
+# T11 · Improve "Link existing booking" feature
+- Type: changed rule
+- Source: PR #6846, issue #6568, #6811, merged 2025-07-11
+- Start commit: 0d90f0a4db27c0a0bd77d3a678d89c5cc9882b12
+- Reference commit (squash of the PR): fac6249594048d81a15e69c55f196ef333fb7838
+- Text given to the agent: `ticket.md` (the issue as written; links to PRs, commits and code lines, and images removed)
+- Prepared answers to likely questions: none. The agent cannot ask; it is told to decide and state its assumptions.
+- Hidden tests: written by the bench against the ticket's behaviour, `hidden/`
+  - `indico/modules/rb/controllers/backend/link_booking_bench_test.py` sha256 87a00e3c6713417ed2c0f693930d30e5ff700003121fb9881e5b354b65160d70
+- Modules touched by the reference solution: rb
+- Touches code the ticket does not name: no
+- Caps: 150 turns, 60 minutes, 15 dollars
+- Oracle validation: 3 hidden tests (2 fail at start, all pass with the reference, stable over 3+2 runs); regression set of 3089 tests

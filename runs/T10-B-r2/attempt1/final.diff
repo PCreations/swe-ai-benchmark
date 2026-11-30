@@ -1,0 +1,427 @@
+diff --git a/.gitignore b/.gitignore
+index 9bf0c26..b76e5fc 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -52,3 +52,4 @@ htmlcov/
+ # node/webpack
+ webpack-build-config.json
+ *.lock
++.claude/work/
+diff --git a/CHANGES.rst b/CHANGES.rst
+index 531bc9d..8062d11 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -18,6 +18,7 @@ Improvements
+ - Notify room moderators about new pending bookings in their rooms (:pr:`6823`)
+ - Show moderated rooms as "mine" and enable "bookings in my rooms" etc. for room
+   moderators (:pr:`6823`)
++- Do not send service request notifications when deleting an event that is in the past
+ 
+ Bugfixes
+ ^^^^^^^^
+diff --git a/indico/modules/events/requests/__init__.py b/indico/modules/events/requests/__init__.py
+index 1d3dd83..6312cdf 100644
+--- a/indico/modules/events/requests/__init__.py
++++ b/indico/modules/events/requests/__init__.py
+@@ -51,5 +51,7 @@ def _event_deleted(event, **kwargs):
+     from indico.modules.events.requests.models.requests import Request, RequestState
+     query = (Request.query.with_parent(event)
+              .filter(Request.state.in_((RequestState.accepted, RequestState.pending))))
++    # nobody cares about a withdrawn request for an event that already took place
++    notify = not event.has_ended
+     for req in query:
+-        req.definition.withdraw(req, notify_event_managers=False)
++        req.definition.withdraw(req, notify_event_managers=False, notify=notify)
+diff --git a/indico/modules/events/requests/acceptance/__init__.py b/indico/modules/events/requests/acceptance/__init__.py
+new file mode 100644
+index 0000000..d986f08
+--- /dev/null
++++ b/indico/modules/events/requests/acceptance/__init__.py
+@@ -0,0 +1,6 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
+diff --git a/indico/modules/events/requests/acceptance/acceptance_test.py b/indico/modules/events/requests/acceptance/acceptance_test.py
+new file mode 100644
+index 0000000..fd50f50
+--- /dev/null
++++ b/indico/modules/events/requests/acceptance/acceptance_test.py
+@@ -0,0 +1,28 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""Runner binding: replays the shared scenarios on the in-process channel."""
++
++import pytest
++
++from indico.modules.events.requests.acceptance.dsl import DslContext, create_requests_dsl
++from indico.modules.events.requests.acceptance.in_process_driver import InProcessRequestsDriver
++from indico.modules.events.requests.acceptance.scenarios import SCENARIOS
++
++
++@pytest.fixture
++def driver(create_event, dummy_user, db, monkeypatch, app):
++    # a fresh driver per scenario
++    driver = InProcessRequestsDriver(create_event=create_event, dummy_user=dummy_user, db=db, monkeypatch=monkeypatch,
++                                     app=app)
++    yield driver
++    driver.close()
++
++
++@pytest.mark.parametrize('scenario', SCENARIOS, ids=lambda s: s.__name__)
++def test_scenario(scenario, driver):
++    scenario(create_requests_dsl(driver, DslContext()))
+diff --git a/indico/modules/events/requests/acceptance/dsl.py b/indico/modules/events/requests/acceptance/dsl.py
+new file mode 100644
+index 0000000..3d677bd
+--- /dev/null
++++ b/indico/modules/events/requests/acceptance/dsl.py
+@@ -0,0 +1,72 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""DSL for the service-request acceptance scenarios, and the contract its drivers implement."""
++
++import uuid
++from typing import Protocol
++
++
++class DslContext:
++    """Per-scenario context: gives every named identity a run-unique alias."""
++
++    def __init__(self):
++        self._run_id = uuid.uuid4().hex[:8]
++
++    def alias(self, name):
++        return f'{name} [{self._run_id}]'
++
++
++class RequestsDriver(Protocol):
++    """What a channel must be able to do; same level of abstraction as the DSL.
++
++    All defaulted values are required here and all identities arrive aliased.
++    """
++
++    def an_event(self, *, title: str, past: bool) -> None: ...
++
++    def a_service_request(self, *, event: str, name: str, state: str) -> None: ...
++
++    def the_event_is_deleted(self, *, event: str) -> None: ...
++
++    def expect_request_state(self, *, event: str, name: str, state: str) -> None: ...
++
++    def expect_withdrawal_notified(self, *, name: str) -> None: ...
++
++    def expect_no_notification_sent(self) -> None: ...
++
++
++class RequestsDsl:
++    def __init__(self, driver: RequestsDriver, context: DslContext):
++        self._driver = driver
++        self._context = context
++
++    def an_upcoming_event(self, *, name):
++        self._driver.an_event(title=self._context.alias(name), past=False)
++
++    def a_past_event(self, *, name):
++        self._driver.an_event(title=self._context.alias(name), past=True)
++
++    def a_service_request(self, *, event, name, state='pending'):
++        self._driver.a_service_request(event=self._context.alias(event), name=self._context.alias(name), state=state)
++
++    def the_event_is_deleted(self, *, event):
++        self._driver.the_event_is_deleted(event=self._context.alias(event))
++
++    def expect_request_state(self, *, event, name, state):
++        self._driver.expect_request_state(event=self._context.alias(event), name=self._context.alias(name),
++                                          state=state)
++
++    def expect_withdrawal_notified(self, *, name):
++        self._driver.expect_withdrawal_notified(name=self._context.alias(name))
++
++    def expect_no_notification_sent(self):
++        self._driver.expect_no_notification_sent()
++
++
++def create_requests_dsl(driver, context=None):
++    return RequestsDsl(driver, context or DslContext())
+diff --git a/indico/modules/events/requests/acceptance/in_process_driver.py b/indico/modules/events/requests/acceptance/in_process_driver.py
+new file mode 100644
+index 0000000..8ce0114
+--- /dev/null
++++ b/indico/modules/events/requests/acceptance/in_process_driver.py
+@@ -0,0 +1,75 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""In-process channel: drives the event deletion code directly, against the test database."""
++
++from datetime import timedelta
++
++from indico.core import signals
++from indico.modules.events.requests.base import RequestDefinitionBase
++from indico.modules.events.requests.models.requests import Request, RequestState
++from indico.util.date_time import now_utc
++
++
++REQUEST_MANAGER_EMAIL = 'request-managers@example.com'
++
++
++class WebcastRequest(RequestDefinitionBase):
++    name = 'acceptance-webcast'
++    title = 'Webcast'
++
++    @classmethod
++    def get_manager_notification_emails(cls, req):
++        return {REQUEST_MANAGER_EMAIL}
++
++
++class InProcessRequestsDriver:
++    def __init__(self, *, create_event, dummy_user, db, monkeypatch, app):
++        self._create_event = create_event
++        self._user = dummy_user
++        self._db = db
++        self._app = app
++        self._events = {}
++        self._requests = {}
++        self._emails = []
++        # replace the actual delivery of emails with a recorder
++        monkeypatch.setattr('indico.core.emails.do_send_email', lambda email, *a, **kw: self._emails.append(email))
++        self._definitions = lambda sender: WebcastRequest
++        signals.plugin.get_event_request_definitions.connect(self._definitions, weak=False)
++
++    def close(self):
++        signals.plugin.get_event_request_definitions.disconnect(self._definitions)
++
++    def an_event(self, *, title, past):
++        now = now_utc(exact=False)
++        start = now - timedelta(days=2) if past else now + timedelta(days=1)
++        self._events[title] = self._create_event(title=title, start_dt=start, end_dt=start + timedelta(hours=2),
++                                                 creator_has_privileges=True)
++
++    def a_service_request(self, *, event, name, state):
++        req = Request(event=self._events[event], type=WebcastRequest.name, state=RequestState[state], data={},
++                      created_by_user=self._user)
++        self._db.session.add(req)
++        self._db.session.flush()
++        self._requests[name] = req
++
++    def the_event_is_deleted(self, *, event):
++        with self._app.test_request_context():
++            self._events[event].delete('Deleted by user', self._user)
++            self._db.session.flush()
++
++    def expect_request_state(self, *, event, name, state):
++        actual = self._requests[name].state
++        assert actual == RequestState[state], f'Request {name} should be {state} but is {actual.name}'
++
++    def expect_withdrawal_notified(self, *, name):
++        title = self._requests[name].event.title
++        recipients = {to for email in self._emails if title in email['body'] for to in email['to']}
++        assert recipients == {REQUEST_MANAGER_EMAIL}, f'The request managers should be told, got {recipients}'
++
++    def expect_no_notification_sent(self):
++        assert not self._emails, f'No email should have been sent, got {[e["subject"] for e in self._emails]}'
+diff --git a/indico/modules/events/requests/acceptance/scenarios.py b/indico/modules/events/requests/acceptance/scenarios.py
+new file mode 100644
+index 0000000..6b43771
+--- /dev/null
++++ b/indico/modules/events/requests/acceptance/scenarios.py
+@@ -0,0 +1,51 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""Acceptance scenarios: what happens to service requests when an event is deleted.
++
++Runner-agnostic: each scenario only talks to the DSL.
++"""
++
++
++def upcoming_event_deletion_withdraws_requests_and_notifies(dsl):
++    # given
++    dsl.an_upcoming_event(name='Summer school')
++    dsl.a_service_request(event='Summer school', name='Webcast', state='accepted')
++    # when
++    dsl.the_event_is_deleted(event='Summer school')
++    # then
++    dsl.expect_request_state(event='Summer school', name='Webcast', state='withdrawn')
++    dsl.expect_withdrawal_notified(name='Webcast')
++
++
++def past_event_deletion_withdraws_requests_silently(dsl):
++    # given
++    dsl.a_past_event(name='Winter school')
++    dsl.a_service_request(event='Winter school', name='Webcast', state='accepted')
++    # when
++    dsl.the_event_is_deleted(event='Winter school')
++    # then
++    dsl.expect_request_state(event='Winter school', name='Webcast', state='withdrawn')
++    dsl.expect_no_notification_sent()
++
++
++def past_event_deletion_leaves_rejected_requests_alone(dsl):
++    # given
++    dsl.a_past_event(name='Spring school')
++    dsl.a_service_request(event='Spring school', name='Webcast', state='rejected')
++    # when
++    dsl.the_event_is_deleted(event='Spring school')
++    # then
++    dsl.expect_request_state(event='Spring school', name='Webcast', state='rejected')
++    dsl.expect_no_notification_sent()
++
++
++SCENARIOS = (
++    upcoming_event_deletion_withdraws_requests_and_notifies,
++    past_event_deletion_withdraws_requests_silently,
++    past_event_deletion_leaves_rejected_requests_alone,
++)
+diff --git a/indico/modules/events/requests/base.py b/indico/modules/events/requests/base.py
+index 2478ed0..4499f2c 100644
+--- a/indico/modules/events/requests/base.py
++++ b/indico/modules/events/requests/base.py
+@@ -169,15 +169,18 @@ class RequestDefinitionBase:
+         notify_new_modified_request(req, is_new)
+ 
+     @classmethod
+-    def withdraw(cls, req, notify_event_managers=True):
++    def withdraw(cls, req, notify_event_managers=True, *, notify=True):
+         """Withdraw the request.
+ 
+         :param req: the :class:`Request` of the request
+         :param notify_event_managers: if event managers should be notified
++        :param notify: if anyone should be notified at all; when false,
++                       `notify_event_managers` is irrelevant
+         """
+         from indico.modules.events.requests.models.requests import RequestState
+         req.state = RequestState.withdrawn
+-        notify_withdrawn_request(req, notify_event_managers)
++        if notify:
++            notify_withdrawn_request(req, notify_event_managers)
+ 
+     @classmethod
+     def accept(cls, req, data, user):
+diff --git a/indico/modules/events/requests/event_deleted_test.py b/indico/modules/events/requests/event_deleted_test.py
+new file mode 100644
+index 0000000..ec26209
+--- /dev/null
++++ b/indico/modules/events/requests/event_deleted_test.py
+@@ -0,0 +1,100 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++from datetime import timedelta
++
++import pytest
++
++from indico.core import signals
++from indico.modules.events.requests.base import RequestDefinitionBase
++from indico.modules.events.requests.models.requests import Request, RequestState
++from indico.util.date_time import now_utc
++
++
++class DummyRequest(RequestDefinitionBase):
++    name = 'dummy-request'
++    title = 'Dummy'
++
++
++@pytest.fixture(autouse=True)
++def _register_definition():
++    def _definitions(sender):
++        return DummyRequest
++
++    signals.plugin.get_event_request_definitions.connect(_definitions, weak=False)
++    yield
++    signals.plugin.get_event_request_definitions.disconnect(_definitions)
++
++
++@pytest.fixture
++def notifications(mocker):
++    return mocker.patch('indico.modules.events.requests.base.notify_withdrawn_request')
++
++
++@pytest.fixture
++def create_request(db, dummy_user):
++    def _create(event, state):
++        req = Request(event=event, type=DummyRequest.name, state=state, data={}, created_by_user=dummy_user)
++        db.session.add(req)
++        db.session.flush()
++        return req
++
++    return _create
++
++
++def _set_dates(event, *, start_delta, end_delta):
++    now = now_utc()
++    event.start_dt = now + start_delta
++    event.end_dt = now + end_delta
++
++
++@pytest.mark.parametrize('state', (RequestState.pending, RequestState.accepted))
++def test_delete_past_event_withdraws_silently(dummy_event, create_request, notifications, state):
++    _set_dates(dummy_event, start_delta=-timedelta(days=2), end_delta=-timedelta(days=1))
++    req = create_request(dummy_event, state)
++    dummy_event.delete('test')
++    assert req.state == RequestState.withdrawn
++    notifications.assert_not_called()
++
++
++def test_delete_event_ended_just_now_is_past(dummy_event, create_request, notifications):
++    # the end is "now or earlier" by the time the event is deleted
++    _set_dates(dummy_event, start_delta=-timedelta(hours=2), end_delta=-timedelta(seconds=1))
++    req = create_request(dummy_event, RequestState.accepted)
++    dummy_event.delete('test')
++    assert req.state == RequestState.withdrawn
++    notifications.assert_not_called()
++
++
++@pytest.mark.parametrize(('start_delta', 'end_delta'), (
++    (timedelta(days=1), timedelta(days=2)),  # upcoming
++    (-timedelta(hours=1), timedelta(hours=1)),  # ongoing
++))
++def test_delete_event_not_ended_notifies_request_managers_only(dummy_event, create_request, notifications,
++                                                                start_delta, end_delta):
++    _set_dates(dummy_event, start_delta=start_delta, end_delta=end_delta)
++    req = create_request(dummy_event, RequestState.accepted)
++    dummy_event.delete('test')
++    assert req.state == RequestState.withdrawn
++    notifications.assert_called_once_with(req, False)
++
++
++@pytest.mark.parametrize('state', (RequestState.rejected, RequestState.withdrawn))
++def test_delete_event_ignores_closed_requests(dummy_event, create_request, notifications, state):
++    _set_dates(dummy_event, start_delta=-timedelta(days=2), end_delta=-timedelta(days=1))
++    req = create_request(dummy_event, state)
++    dummy_event.delete('test')
++    assert req.state == state
++    notifications.assert_not_called()
++
++
++@pytest.mark.parametrize(('notify', 'expected_calls'), ((True, 1), (False, 0)))
++def test_withdraw_notify_flag(dummy_event, create_request, notifications, notify, expected_calls):
++    req = create_request(dummy_event, RequestState.accepted)
++    DummyRequest.withdraw(req, notify=notify)
++    assert req.state == RequestState.withdrawn
++    assert notifications.call_count == expected_calls

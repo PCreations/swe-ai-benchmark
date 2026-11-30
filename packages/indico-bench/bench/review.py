@@ -32,7 +32,8 @@ def strip_diff(diff):
         if line.startswith('diff --git '):
             m = re.match(r'diff --git a/(\S+) b/(\S+)', line)
             keep = not (m and (REVEALING.match(m.group(1)) or REVEALING.match(m.group(2))))
-        if keep:
+        # A line naming the agent's configuration directory (e.g. `.claude/work/` added to .gitignore) reveals the arm.
+        if keep and not (line.startswith(('+', '-')) and '.claude' in line and not line.startswith(('+++', '---'))):
             out.append(line)
     return ''.join(out)
 

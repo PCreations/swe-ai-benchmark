@@ -240,6 +240,12 @@ def batch(run_list, limit=None, max_consecutive_failures=3, max_attempts=3):
             return 2
         if status == 'done':
             done += 1
+            try:  # back up after each run (data branch authorized at gate 0); a failed backup never stops the batch
+                from .backup import main as backup
+                label = f'run {r["task"]}-{r["arm"]}-r{r["rep"]}'
+                print(f'backup: {backup(label)}', flush=True)
+            except Exception as e:  # noqa: BLE001
+                print(f'backup failed: {e}', flush=True)
     return 0
 
 

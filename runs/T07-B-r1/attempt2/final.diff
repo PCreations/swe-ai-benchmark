@@ -1,0 +1,271 @@
+diff --git a/CHANGES.rst b/CHANGES.rst
+index b1f1fce..ca55730 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -32,7 +32,8 @@ Accessibility
+ Internal Changes
+ ^^^^^^^^^^^^^^^^
+ 
+-- Nothing so far
++- Fix ``indico i18n check-format-strings`` not detecting a removed empty ``{}`` placeholder, and
++  also check ``%(name)s`` placeholders
+ 
+ 
+ Version 3.3.4
+diff --git a/indico/cli/i18n.py b/indico/cli/i18n.py
+index 3b86f14..a521044 100644
+--- a/indico/cli/i18n.py
++++ b/indico/cli/i18n.py
+@@ -659,8 +659,12 @@ def check_html_tags():
+     sys.exit(0 if all_valid else 1)
+ 
+ 
++# brace format (including empty `{}`) and named printf-style `%(name)s`
++PLACEHOLDER_RE = re.compile(r'(\{[^}]*\}|%\([^)]+\)[#0\- +]*\d*(?:\.\d+)?[diouxXeEfFgGcrsa])')
++
++
+ def _extract_placeholders(string):
+-    return set(re.findall(r'(\{[^}]+\})', string))
++    return set(PLACEHOLDER_RE.findall(string))
+ 
+ 
+ def _get_invalid_po_format_strings(path):
+@@ -670,7 +674,7 @@ def _get_invalid_po_format_strings(path):
+     invalid = []
+     for msg_pairs in _iter_msg_pairs(catalog):
+         for orig, trans in msg_pairs:
+-            # brace format only; python-format (%s etc) is too vague
++            # brace format and named `%(name)s` only; unnamed python-format (%s etc) is too vague
+             # since there are many strings containing e.g. just `%`
+             # which are never used for formatting, and babel's
+             # `_validate_format` checker fails on those too
+diff --git a/indico/cli/i18n_acceptance/__init__.py b/indico/cli/i18n_acceptance/__init__.py
+new file mode 100644
+index 0000000..a5b3833
+--- /dev/null
++++ b/indico/cli/i18n_acceptance/__init__.py
+@@ -0,0 +1,7 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
+diff --git a/indico/cli/i18n_acceptance/dsl.py b/indico/cli/i18n_acceptance/dsl.py
+new file mode 100644
+index 0000000..b827bb5
+--- /dev/null
++++ b/indico/cli/i18n_acceptance/dsl.py
+@@ -0,0 +1,38 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""DSL of the check-format-strings scenarios: defaults live here, the driver only does the mechanics."""
++
++from typing import Protocol
++
++
++class I18nDriver(Protocol):
++    def translation(self, *, original: str, translated: str, locale: str) -> None: ...
++    def check_format_strings(self) -> None: ...
++    def expect_no_issues_found(self) -> None: ...
++    def expect_issues_found(self, *, original: str) -> None: ...
++
++
++class I18nDsl:
++    def __init__(self, driver: I18nDriver):
++        self._driver = driver
++
++    def translation(self, *, original, translated, locale='fr_FR'):
++        self._driver.translation(original=original, translated=translated, locale=locale)
++
++    def check_format_strings(self):
++        self._driver.check_format_strings()
++
++    def expect_no_issues_found(self):
++        self._driver.expect_no_issues_found()
++
++    def expect_issues_found(self, *, original):
++        self._driver.expect_issues_found(original=original)
++
++
++def create_i18n_dsl(driver: I18nDriver) -> I18nDsl:
++    return I18nDsl(driver)
+diff --git a/indico/cli/i18n_acceptance/in_process_driver.py b/indico/cli/i18n_acceptance/in_process_driver.py
+new file mode 100644
+index 0000000..dc216ad
+--- /dev/null
++++ b/indico/cli/i18n_acceptance/in_process_driver.py
+@@ -0,0 +1,48 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""In-process driver: runs the click command on a throw-away translations directory."""
++
++from pathlib import Path
++
++from click.testing import CliRunner
++
++from indico.cli.i18n import check_format_strings
++
++
++PO_TEMPLATE = '''msgid ""
++msgstr ""
++"Content-Type: text/plain; charset=UTF-8\\n"
++"Plural-Forms: nplurals=2; plural=(n > 1);\\n"
++
++msgid "{original}"
++msgstr "{translated}"
++'''
++
++
++class InProcessI18nDriver:
++    def __init__(self, workdir: Path, monkeypatch):
++        self._workdir = workdir
++        self._result = None
++        monkeypatch.chdir(workdir)  # the command reads `indico/translations` relative to the cwd
++
++    def translation(self, *, original, translated, locale):
++        po = self._workdir / 'indico' / 'translations' / locale / 'LC_MESSAGES' / 'messages.po'
++        po.parent.mkdir(parents=True, exist_ok=True)
++        po.write_text(PO_TEMPLATE.format(original=original, translated=translated), encoding='utf-8')
++
++    def check_format_strings(self):
++        self._result = CliRunner().invoke(check_format_strings)
++
++    def expect_no_issues_found(self):
++        assert self._result.exit_code == 0, f'expected no issues, but got: {self._result.output}'
++        assert 'No issues found!' in self._result.output
++
++    def expect_issues_found(self, *, original):
++        assert self._result.exit_code == 1, f'expected issues to be reported, but got: {self._result.output}'
++        assert 'No issues found!' not in self._result.output
++        assert original in self._result.output, f'{original!r} not reported in: {self._result.output}'
+diff --git a/indico/cli/i18n_acceptance/scenarios.py b/indico/cli/i18n_acceptance/scenarios.py
+new file mode 100644
+index 0000000..9738f21
+--- /dev/null
++++ b/indico/cli/i18n_acceptance/scenarios.py
+@@ -0,0 +1,30 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++"""Executable specification of `indico i18n check-format-strings` (domain language only)."""
++
++
++def translator_keeps_the_placeholders(dsl):
++    # given
++    dsl.translation(original='Hello {name}, you have {} new messages',
++                    translated='Bonjour {name}, vous avez {} nouveaux messages')
++    # when
++    dsl.check_format_strings()
++    # then
++    dsl.expect_no_issues_found()
++
++
++def translator_removes_a_placeholder(dsl):
++    # given
++    dsl.translation(original='You have {} new messages', translated='Vous avez des nouveaux messages')
++    # when
++    dsl.check_format_strings()
++    # then
++    dsl.expect_issues_found(original='You have {} new messages')
++
++
++SCENARIOS = [translator_keeps_the_placeholders, translator_removes_a_placeholder]
+diff --git a/indico/cli/i18n_acceptance_test.py b/indico/cli/i18n_acceptance_test.py
+new file mode 100644
+index 0000000..d1875ce
+--- /dev/null
++++ b/indico/cli/i18n_acceptance_test.py
+@@ -0,0 +1,17 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++import pytest
++
++from indico.cli.i18n_acceptance.dsl import create_i18n_dsl
++from indico.cli.i18n_acceptance.in_process_driver import InProcessI18nDriver
++from indico.cli.i18n_acceptance.scenarios import SCENARIOS
++
++
++@pytest.mark.parametrize('scenario', SCENARIOS, ids=lambda s: s.__name__)
++def test_check_format_strings_acceptance(scenario, tmp_path, monkeypatch):
++    scenario(create_i18n_dsl(InProcessI18nDriver(tmp_path, monkeypatch)))
+diff --git a/indico/cli/i18n_test.py b/indico/cli/i18n_test.py
+new file mode 100644
+index 0000000..d27b3b0
+--- /dev/null
++++ b/indico/cli/i18n_test.py
+@@ -0,0 +1,54 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++import pytest
++
++from indico.cli.i18n import _extract_placeholders, _get_invalid_po_format_strings
++
++
++@pytest.mark.parametrize(('string', 'expected'), (
++    ('', set()),
++    ('no placeholders, 100% sure', set()),
++    ('a {} b', {'{}'}),
++    ('a {name} b {} c', {'{name}', '{}'}),
++    ('a {0} b', {'{0}'}),
++    ('a %(name)s b', {'%(name)s'}),
++    ('%(count)d items, %(price).2f each', {'%(count)d', '%(price).2f'}),
++    ('unnamed %s and %d are ignored', set()),
++    ('100%(not closed', set()),
++))
++def test_extract_placeholders(string, expected):
++    assert _extract_placeholders(string) == expected
++
++
++def _po(tmp_path, msgid, msgstr):
++    path = tmp_path / 'messages.po'
++    path.write_text(f'''msgid ""
++msgstr ""
++"Content-Type: text/plain; charset=UTF-8\\n"
++
++msgid "{msgid}"
++msgstr "{msgstr}"
++''', encoding='utf-8')
++    return path
++
++
++@pytest.mark.parametrize(('orig', 'trans', 'valid'), (
++    ('a {} b', 'x {} y', True),
++    ('a {} b', 'x y', False),
++    ('a b', 'x {} y', False),
++    ('a {name} b', 'x {nom} y', False),
++    ('a {name} {} b', 'x {} {name} y', True),
++    ('a %(name)s b', 'x %(name)s y', True),
++    ('a %(name)s b', 'x y', False),
++    ('a %(name)s b', 'x %(nom)s y', False),
++    ('a %(n)d b', 'x %(n)s y', False),
++    ('a {} %(name)s', 'x {}', False),
++    ('a b', '', True),  # untranslated
++))
++def test_invalid_po_format_strings(tmp_path, orig, trans, valid):
++    assert (not _get_invalid_po_format_strings(_po(tmp_path, orig, trans))) == valid

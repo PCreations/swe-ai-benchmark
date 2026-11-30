@@ -16,3 +16,12 @@
    0 refactors), with the shortfall rule of `records/phase1/targets.json`.
 2. Decision rule: thresholds not given yet; to be fixed before the main batch (asked again at gate 2).
 3. Mini-pilot approved: `runs/mini-pilot.json`, 9 runs, one at a time, caps 150 turns / 60 min / 15 $.
+
+## Gate 2 — 2026-11-30
+
+1. No decision rule with thresholds: the owner wants the study run so that real conclusions can be drawn. The analysis
+   is descriptive and paired (B vs C, C vs A, B vs A, same task and repetition), with bootstrap intervals over tasks; it
+   states plainly whether the Indico tasks discriminate the arms.
+2. Main batch approved: `runs/main-batch.json` (15 tasks x 3 arms x 2 repetitions = 90 runs, seed 20261201), one at
+   a time, backup after each run.
+3. If a 200k-line project is not enough to draw conclusions, the next study moves to the owner's own ~1.5M-line project.

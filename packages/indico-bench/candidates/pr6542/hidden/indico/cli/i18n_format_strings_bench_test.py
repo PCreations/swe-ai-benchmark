@@ -26,7 +26,10 @@ def _run_check(tmp_path, entries):
     cwd = os.getcwd()
     os.chdir(tmp_path)
     try:
-        return CliRunner().invoke(cli, ['check-format-strings'])
+        # Invoke the subcommand itself: the `cli` group callback chdirs to the
+        # indico package root, which would ignore our temporary translations.
+        command = cli.get_command(None, 'check-format-strings')
+        return CliRunner().invoke(command, [])
     finally:
         os.chdir(cwd)
 

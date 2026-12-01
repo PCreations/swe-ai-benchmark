@@ -46,18 +46,22 @@ def main(out):
 
 def plan(out, run_list):
     """One row per planned run of a v2 run list, with its state: done, running, invalid or to do."""
-    lst = json.loads((PKG / run_list).read_text()) if not str(run_list).startswith('/') else json.loads(open(run_list).read())
+    lists = [json.loads((PKG / x).read_text()) if not x.startswith('/') else json.loads(open(x).read()) for x in str(run_list).split(',')]
+    entries = {}
+    for lst in lists:
+        for e in lst['runs']:
+            entries[(e.get('task') or f'S{e["step"]}', e['arm'], e['rep'])] = (lst['name'], e)
     tt = titles()
     running = None
     for p in sorted((DATA / 'runs2').glob('*'), key=lambda p: p.stat().st_mtime):
         if p.is_dir() and not (p / 'result.json').exists() and not (p / 'invalid.json').exists():
             running = p.name
     rows = []
-    for e in lst['runs']:
+    for name, e in entries.values():
         task = e.get('task') or f'S{e["step"]}'
         run_id = f'{task}-{e["arm"]}-r{e["rep"]}'
         d = DATA / 'runs2' / run_id
-        row = {'run': run_id, 'list': lst['name'], 'track': e['track'], 'task': task, 'title': tt.get(task, ''), 'arm': e['arm'],
+        row = {'run': run_id, 'list': name, 'track': e['track'], 'task': task, 'title': tt.get(task, ''), 'arm': e['arm'],
                'repetition': e['rep'], 'state': 'à faire', 'agent_cost_usd': '', 'delivered': '', 'qa_bugs_total': ''}
         if (d / 'result.json').exists():
             r = json.loads((d / 'result.json').read_text())['row']

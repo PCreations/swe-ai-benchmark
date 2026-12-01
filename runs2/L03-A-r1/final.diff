@@ -1,0 +1,1426 @@
+diff --git a/CHANGES.rst b/CHANGES.rst
+index 390e48f..aa7c8d3 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -34,6 +34,8 @@ Improvements
+   config option (:issue:`7210`, :pr:`7251`, thanks :user:`duartegalvao, unconventionaldotdev`)
+ - Add a UI for managing predefined affiliations (:pr:`7183`, thanks
+   :user:`duartegalvao, unconventionaldotdev`)
++- Add file types for paper submissions in peer reviewing, allowing managers to define which
++  files authors need to upload with their paper
+ 
+ Bugfixes
+ ^^^^^^^^
+diff --git a/indico/migrations/versions/20251105_1200_a3c5e7f91b24_add_paper_file_types.py b/indico/migrations/versions/20251105_1200_a3c5e7f91b24_add_paper_file_types.py
+new file mode 100644
+index 0000000..9b0d9ff
+--- /dev/null
++++ b/indico/migrations/versions/20251105_1200_a3c5e7f91b24_add_paper_file_types.py
+@@ -0,0 +1,45 @@
++"""Add paper file types
++
++Revision ID: a3c5e7f91b24
++Revises: 932389d22b1f
++Create Date: 2025-11-05 12:00:00.000000
++"""
++
++import sqlalchemy as sa
++from alembic import op
++from sqlalchemy.dialects import postgresql
++
++
++# revision identifiers, used by Alembic.
++revision = 'a3c5e7f91b24'
++down_revision = '932389d22b1f'
++branch_labels = None
++depends_on = None
++
++
++def upgrade():
++    op.create_table(
++        'file_types',
++        sa.Column('id', sa.Integer(), nullable=False),
++        sa.Column('event_id', sa.Integer(), nullable=False, index=True),
++        sa.Column('name', sa.String(), nullable=False),
++        sa.Column('extensions', postgresql.ARRAY(sa.String()), nullable=False),
++        sa.Column('allow_multiple_files', sa.Boolean(), nullable=False),
++        sa.Column('required', sa.Boolean(), nullable=False),
++        sa.Column('publishable', sa.Boolean(), nullable=False),
++        sa.Column('filename_template', sa.String(), nullable=True),
++        sa.ForeignKeyConstraint(['event_id'], ['events.events.id']),
++        sa.PrimaryKeyConstraint('id'),
++        schema='event_paper_reviewing'
++    )
++    op.create_index('ix_uq_file_types_event_id_name_lower', 'file_types',
++                    ['event_id', sa.text('lower(name)')], unique=True, schema='event_paper_reviewing')
++    op.add_column('files', sa.Column('file_type_id', sa.Integer(), nullable=True), schema='event_paper_reviewing')
++    op.create_index(None, 'files', ['file_type_id'], schema='event_paper_reviewing')
++    op.create_foreign_key(None, 'files', 'file_types', ['file_type_id'], ['id'],
++                          source_schema='event_paper_reviewing', referent_schema='event_paper_reviewing')
++
++
++def downgrade():
++    op.drop_column('files', 'file_type_id', schema='event_paper_reviewing')
++    op.drop_table('file_types', schema='event_paper_reviewing')
+diff --git a/indico/modules/events/contributions/client/js/index.jsx b/indico/modules/events/contributions/client/js/index.jsx
+index af2b262..f4d4551 100644
+--- a/indico/modules/events/contributions/client/js/index.jsx
++++ b/indico/modules/events/contributions/client/js/index.jsx
+@@ -20,6 +20,7 @@ import ReactDOM from 'react-dom';
+ import 'indico/modules/events/util/types_dialog';
+ import 'indico/react/components/AffiliationPopup';
+ import EditableSubmissionButton from 'indico/modules/events/editing/editing/EditableSubmissionButton';
++import {setupPaperSubmissionButtons} from 'indico/modules/events/papers/setup';
+ import {IButton, ICSCalendarLink} from 'indico/react/components';
+ import {Translate} from 'indico/react/i18n';
+ import {indicoAxios, handleAxiosError} from 'indico/utils/axios';
+@@ -30,6 +31,8 @@ import PublicationButton from './PublicationButton';
+ import PublicationSwitch from './PublicationSwitch';
+ 
+ document.addEventListener('DOMContentLoaded', () => {
++  setupPaperSubmissionButtons();
++
+   const calendarContainer = document.querySelector('#contribution-calendar-link');
+ 
+   if (!calendarContainer) {
+diff --git a/indico/modules/events/editing/client/js/management/editable_type/file_types/FileTypeManager.jsx b/indico/modules/events/editing/client/js/management/editable_type/file_types/FileTypeManager.jsx
+index d057453..26ab320 100644
+--- a/indico/modules/events/editing/client/js/management/editable_type/file_types/FileTypeManager.jsx
++++ b/indico/modules/events/editing/client/js/management/editable_type/file_types/FileTypeManager.jsx
+@@ -57,18 +57,28 @@ StatusIcon.propTypes = {
+   text: PropTypes.string.isRequired,
+ };
+ 
+-export default function FileTypeManager({eventId, editableType}) {
++export default function FileTypeManager({eventId, editableType, urls}) {
++  // `urls` allows reusing this component for file types that are not tied to an editable type
++  // (e.g. paper file types); in that case there are also no review conditions and no requirement
++  // to keep a publishable file type
++  const isEditing = !urls;
++  const listURL = urls ? urls.list : fileTypesURL({event_id: eventId, type: editableType});
++  const createURL = urls ? urls.create : createFileTypeURL({event_id: eventId, type: editableType});
++  const getEditURL = fileTypeId =>
++    urls
++      ? urls.edit(fileTypeId)
++      : editFileTypeURL({event_id: eventId, file_type_id: fileTypeId, type: editableType});
+   const [state, dispatch] = useReducer(fileTypesReducer, initialState);
+   const {
+     data,
+     loading: isLoadingFileTypes,
+     reFetch,
+     lastData,
+-  } = useIndicoAxios(fileTypesURL({event_id: eventId, type: editableType}), {camelize: true});
++  } = useIndicoAxios(listURL, {camelize: true});
+ 
+   const createFileType = async formData => {
+     try {
+-      await indicoAxios.post(createFileTypeURL({event_id: eventId, type: editableType}), formData);
++      await indicoAxios.post(createURL, formData);
+       reFetch();
+     } catch (e) {
+       return handleSubmitError(e);
+@@ -76,7 +86,7 @@ export default function FileTypeManager({eventId, editableType}) {
+   };
+ 
+   const editFileType = async (fileTypeId, fileTypeData) => {
+-    const url = editFileTypeURL({event_id: eventId, file_type_id: fileTypeId, type: editableType});
++    const url = getEditURL(fileTypeId);
+ 
+     try {
+       await indicoAxios.patch(url, fileTypeData);
+@@ -87,7 +97,7 @@ export default function FileTypeManager({eventId, editableType}) {
+   };
+ 
+   const deleteFileType = async fileTypeId => {
+-    const url = editFileTypeURL({event_id: eventId, file_type_id: fileTypeId, type: editableType});
++    const url = getEditURL(fileTypeId);
+ 
+     try {
+       await indicoAxios.delete(url);
+@@ -111,7 +121,9 @@ export default function FileTypeManager({eventId, editableType}) {
+   };
+ 
+   const canDelete = fileType =>
+-    !fileType.isUsedInCondition && !fileType.isUsed && !isLastPublishable(fileType.id);
++    !fileType.isUsedInCondition &&
++    !fileType.isUsed &&
++    (!isEditing || !isLastPublishable(fileType.id));
+   const renderPopupContent = fileType => {
+     if (canDelete(fileType)) {
+       return null;
+@@ -231,5 +243,15 @@ export default function FileTypeManager({eventId, editableType}) {
+ 
+ FileTypeManager.propTypes = {
+   eventId: PropTypes.number.isRequired,
+-  editableType: PropTypes.oneOf(Object.values(EditableType)).isRequired,
++  editableType: PropTypes.oneOf(Object.values(EditableType)),
++  urls: PropTypes.shape({
++    list: PropTypes.string.isRequired,
++    create: PropTypes.string.isRequired,
++    edit: PropTypes.func.isRequired,
++  }),
++};
++
++FileTypeManager.defaultProps = {
++  editableType: undefined,
++  urls: undefined,
+ };
+diff --git a/indico/modules/events/papers/blueprint.py b/indico/modules/events/papers/blueprint.py
+index dac6bfe..8756d8c 100644
+--- a/indico/modules/events/papers/blueprint.py
++++ b/indico/modules/events/papers/blueprint.py
+@@ -24,6 +24,13 @@ _bp.add_url_rule('/papers/api/<int:contrib_id>/revision/<int:revision_id>/commen
+ _bp.add_url_rule('/papers/api/<int:contrib_id>/judge', 'api_judge_paper', api.RHJudgePaper, methods=('POST',))
+ _bp.add_url_rule('/papers/api/<int:contrib_id>/paper/submit', 'api_submit_revision', api.RHSubmitNewRevision,
+                  methods=('POST',))
++_bp.add_url_rule('/papers/api/<int:contrib_id>/paper/submit-single', 'api_submit_revision_single',
++                 api.RHSubmitNewRevisionSingle, methods=('POST',))
++_bp.add_url_rule('/papers/api/file-types/', 'api_file_types', api.RHPaperFileTypes)
++_bp.add_url_rule('/papers/api/file-types/', 'api_add_file_type', management.RHCreatePaperFileType,
++                 methods=('POST',))
++_bp.add_url_rule('/papers/api/file-types/<int:file_type_id>', 'api_edit_file_type', management.RHEditPaperFileType,
++                 methods=('PATCH', 'DELETE'))
+ _bp.add_url_rule('/papers/api/<int:contrib_id>/review/<any(content,layout):review_type>', 'api_create_review',
+                  api.RHCreateReview, methods=('POST',))
+ _bp.add_url_rule('/papers/api/<int:contrib_id>/revision/<int:revision_id>/review/<int:review_id>/edit',
+@@ -37,8 +44,12 @@ _bp.add_url_rule('/papers/<int:contrib_id>/files/<int:file_id>-<filename>', 'dow
+                  display.RHDownloadPaperFile)
+ _bp.add_url_rule('/papers/templates/<int:template_id>-<filename>', 'download_template',
+                  templates.RHDownloadPaperTemplate)
++_bp.add_url_rule('/contributions/<int:contrib_id>/paper/upload', 'upload_paper_file',
++                 display.RHUploadPaperFile, methods=('POST',))
+ _bp.add_url_rule('/contributions/<int:contrib_id>/paper/submit', 'submit_revision',
+-                 display.RHSubmitPaper, methods=('GET', 'POST'))
++                 display.RHSubmitPaper, methods=('POST',))
++_bp.add_url_rule('/contributions/<int:contrib_id>/paper/submit-single', 'submit_revision_single',
++                 display.RHSubmitPaperSingle, methods=('POST',))
+ 
+ # Reviewing area
+ _bp.add_url_rule('/papers/reviewing/', 'reviewing_area', display.RHReviewingArea)
+@@ -66,6 +77,7 @@ _bp.add_url_rule('/manage/papers/templates/<int:template_id>-<filename>', 'delet
+                  templates.RHDeletePaperTemplate, methods=('DELETE',))
+ _bp.add_url_rule('/manage/papers/templates/<int:template_id>-<filename>/edit', 'edit_template',
+                  templates.RHEditPaperTemplate, methods=('GET', 'POST'))
++_bp.add_url_rule('/manage/papers/types', 'manage_file_types', management.RHManageFileTypes)
+ _bp.add_url_rule('/manage/papers/teams/', 'manage_teams', management.RHManagePaperTeams, methods=('GET', 'POST'))
+ _bp.add_url_rule('/manage/papers/teams/competences', 'manage_competences', management.RHManageCompetences,
+                  methods=('GET', 'POST'))
+diff --git a/indico/modules/events/papers/client/js/components/PaperSubmissionDialog.jsx b/indico/modules/events/papers/client/js/components/PaperSubmissionDialog.jsx
+new file mode 100644
+index 0000000..6dceee1
+--- /dev/null
++++ b/indico/modules/events/papers/client/js/components/PaperSubmissionDialog.jsx
+@@ -0,0 +1,128 @@
++// This file is part of Indico.
++// Copyright (C) 2002 - 2026 CERN
++//
++// Indico is free software; you can redistribute it and/or
++// modify it under the terms of the MIT License; see the
++// LICENSE file for more details.
++
++import fileTypesURL from 'indico-url:papers.api_file_types';
++import submitRevisionURL from 'indico-url:papers.api_submit_revision';
++import submitRevisionSingleURL from 'indico-url:papers.api_submit_revision_single';
++import uploadURL from 'indico-url:papers.upload_paper_file';
++import submitPaperURL from 'indico-url:papers.submit_revision';
++import submitPaperSingleURL from 'indico-url:papers.submit_revision_single';
++
++import PropTypes from 'prop-types';
++import React, {useMemo} from 'react';
++import {Form as FinalForm} from 'react-final-form';
++import {Button, Form, Loader, Modal} from 'semantic-ui-react';
++
++import {FinalFileManager} from 'indico/modules/events/editing/editing/timeline/FileManager';
++import {FinalSubmitButton, handleSubmitError} from 'indico/react/forms';
++import {useIndicoAxios} from 'indico/react/hooks';
++import {Translate} from 'indico/react/i18n';
++import {indicoAxios} from 'indico/utils/axios';
++
++// When there are no file types, we use a single pseudo file type so the user can upload any files
++const SINGLE_FILE_TYPE = {
++  id: 0,
++  name: Translate.string('Files'),
++  extensions: [],
++  allowMultipleFiles: true,
++  required: true,
++  publishable: true,
++  filenameTemplate: null,
++};
++
++export default function PaperSubmissionDialog({
++  eventId,
++  contributionId,
++  contributionCode,
++  isNewRevision,
++  header,
++  onClose,
++  onSuccess,
++}) {
++  const {data: fileTypes, loading} = useIndicoAxios(fileTypesURL({event_id: eventId}), {
++    camelize: true,
++  });
++  const hasFileTypes = !!fileTypes && fileTypes.length > 0;
++  const managerFileTypes = useMemo(() => {
++    if (!fileTypes) {
++      return [];
++    }
++    const types = hasFileTypes ? fileTypes : [SINGLE_FILE_TYPE];
++    return types.map(ft => ({
++      ...ft,
++      filenameTemplate:
++        ft.filenameTemplate
++          ? ft.filenameTemplate.replaceAll('{code}', contributionCode || '')
++          : null,
++    }));
++  }, [fileTypes, hasFileTypes, contributionCode]);
++
++  const submit = async ({files}) => {
++    const params = {event_id: eventId, contrib_id: contributionId};
++    let url, data;
++    if (hasFileTypes) {
++      url = (isNewRevision ? submitRevisionURL : submitPaperURL)(params);
++      data = {files};
++    } else {
++      url = (isNewRevision ? submitRevisionSingleURL : submitPaperSingleURL)(params);
++      data = {files: files[SINGLE_FILE_TYPE.id] || []};
++    }
++    try {
++      await indicoAxios.post(url, data);
++    } catch (e) {
++      return handleSubmitError(e);
++    }
++    onSuccess();
++  };
++
++  return (
++    <FinalForm onSubmit={submit} subscription={{}} initialValues={{files: {}}}>
++      {({handleSubmit}) => (
++        <Modal open onClose={onClose} closeIcon closeOnDimmerClick={false} closeOnEscape={false}>
++          <Modal.Header>{header}</Modal.Header>
++          <Modal.Content>
++            {loading || !fileTypes ? (
++              <Loader inline="centered" active />
++            ) : (
++              <Form id="submit-paper-form" onSubmit={handleSubmit}>
++                <FinalFileManager
++                  name="files"
++                  fileTypes={managerFileTypes}
++                  uploadURL={uploadURL({event_id: eventId, contrib_id: contributionId})}
++                />
++              </Form>
++            )}
++          </Modal.Content>
++          <Modal.Actions style={{display: 'flex', justifyContent: 'flex-end'}}>
++            <FinalSubmitButton
++              form="submit-paper-form"
++              label={Translate.string('Submit')}
++              disabled={loading || !fileTypes}
++            />
++            <Button onClick={onClose}>
++              <Translate>Cancel</Translate>
++            </Button>
++          </Modal.Actions>
++        </Modal>
++      )}
++    </FinalForm>
++  );
++}
++
++PaperSubmissionDialog.propTypes = {
++  eventId: PropTypes.number.isRequired,
++  contributionId: PropTypes.number.isRequired,
++  contributionCode: PropTypes.string.isRequired,
++  isNewRevision: PropTypes.bool,
++  header: PropTypes.string.isRequired,
++  onClose: PropTypes.func.isRequired,
++  onSuccess: PropTypes.func.isRequired,
++};
++
++PaperSubmissionDialog.defaultProps = {
++  isNewRevision: false,
++};
+diff --git a/indico/modules/events/papers/client/js/components/SubmitRevision.jsx b/indico/modules/events/papers/client/js/components/SubmitRevision.jsx
+index 2ec02d4..571b380 100644
+--- a/indico/modules/events/papers/client/js/components/SubmitRevision.jsx
++++ b/indico/modules/events/papers/client/js/components/SubmitRevision.jsx
+@@ -5,29 +5,26 @@
+ // modify it under the terms of the MIT License; see the
+ // LICENSE file for more details.
+ 
+-import submitRevisionURL from 'indico-url:papers.api_submit_revision';
+-
+ import React, {useState} from 'react';
+ import {useDispatch, useSelector} from 'react-redux';
+ import {Button} from 'semantic-ui-react';
+ 
+ import UserAvatar from 'indico/modules/events/reviewing/components/UserAvatar';
+-import {FileSubmission} from 'indico/react/components';
+ import {Translate} from 'indico/react/i18n';
+-import {indicoAxios, handleAxiosError} from 'indico/utils/axios';
+ 
+ import {fetchPaperDetails} from '../actions';
+ import {PaperState} from '../models';
+ import {getCurrentUser, getPaperDetails} from '../selectors';
+ 
++import PaperSubmissionDialog from './PaperSubmissionDialog';
++
+ export default function SubmitRevision() {
+   const {
+     state: {name: stateName},
+     event: {id: eventId},
+-    contribution: {id: contributionId},
++    contribution: {id: contributionId, code: contributionCode},
+   } = useSelector(getPaperDetails);
+-  const [files, setFiles] = useState([]);
+-  const [submitting, setSubmitting] = useState(false);
++  const [dialogOpen, setDialogOpen] = useState(false);
+   const currentUser = useSelector(getCurrentUser);
+   const dispatch = useDispatch();
+ 
+@@ -35,33 +32,6 @@ export default function SubmitRevision() {
+     return null;
+   }
+ 
+-  const submitFiles = async () => {
+-    setSubmitting(true);
+-
+-    const headers = {'content-type': 'multipart/form-data'};
+-    const formData = new FormData();
+-
+-    files.forEach(file => {
+-      formData.append('files', file);
+-    });
+-
+-    try {
+-      await indicoAxios.post(
+-        submitRevisionURL({event_id: eventId, contrib_id: contributionId}),
+-        formData,
+-        {headers}
+-      );
+-    } catch (e) {
+-      handleAxiosError(e);
+-      return;
+-    } finally {
+-      setSubmitting(false);
+-    }
+-
+-    setFiles([]);
+-    dispatch(fetchPaperDetails(eventId, contributionId));
+-  };
+-
+   return (
+     <div
+       className="i-timeline-item"
+@@ -74,15 +44,25 @@ export default function SubmitRevision() {
+           <Translate>Upload corrected revision</Translate>
+         </div>
+         <div className="i-box-content">
+-          <FileSubmission onChange={newFiles => setFiles(newFiles)} disabled={submitting} />
+           <Button
+-            onClick={submitFiles}
++            onClick={() => setDialogOpen(true)}
+             content={Translate.string('Submit new revision')}
+-            style={{marginTop: 10}}
+-            disabled={files.length === 0 || submitting}
+-            loading={submitting}
+             primary
+           />
++          {dialogOpen && (
++            <PaperSubmissionDialog
++              eventId={eventId}
++              contributionId={contributionId}
++              contributionCode={contributionCode}
++              header={Translate.string('Submit new revision')}
++              isNewRevision
++              onClose={() => setDialogOpen(false)}
++              onSuccess={() => {
++                setDialogOpen(false);
++                dispatch(fetchPaperDetails(eventId, contributionId));
++              }}
++            />
++          )}
+         </div>
+       </div>
+     </div>
+diff --git a/indico/modules/events/papers/client/js/index.js b/indico/modules/events/papers/client/js/index.js
+index 226908c..6b6ee3a 100644
+--- a/indico/modules/events/papers/client/js/index.js
++++ b/indico/modules/events/papers/client/js/index.js
+@@ -9,7 +9,7 @@
+ 
+ import 'indico/modules/events/reviews';
+ 
+-import setupReactPaperTimeline from './setup';
++import setupReactPaperTimeline, {setupPaperFileTypes, setupPaperSubmissionButtons} from './setup';
+ 
+ (function(global) {
+   global.setupPaperAssignmentList = function setupPaperAssignmentList() {
+@@ -135,4 +135,6 @@ import setupReactPaperTimeline from './setup';
+ 
+ document.addEventListener('DOMContentLoaded', () => {
+   setupReactPaperTimeline();
++  setupPaperFileTypes();
++  setupPaperSubmissionButtons();
+ });
+diff --git a/indico/modules/events/papers/client/js/management/PaperFileTypes.jsx b/indico/modules/events/papers/client/js/management/PaperFileTypes.jsx
+new file mode 100644
+index 0000000..19990f7
+--- /dev/null
++++ b/indico/modules/events/papers/client/js/management/PaperFileTypes.jsx
+@@ -0,0 +1,28 @@
++// This file is part of Indico.
++// Copyright (C) 2002 - 2026 CERN
++//
++// Indico is free software; you can redistribute it and/or
++// modify it under the terms of the MIT License; see the
++// LICENSE file for more details.
++
++import createFileTypeURL from 'indico-url:papers.api_add_file_type';
++import editFileTypeURL from 'indico-url:papers.api_edit_file_type';
++import fileTypesURL from 'indico-url:papers.api_file_types';
++
++import PropTypes from 'prop-types';
++import React from 'react';
++
++import FileTypeManager from 'indico/modules/events/editing/management/editable_type/file_types/FileTypeManager';
++
++export default function PaperFileTypes({eventId}) {
++  const urls = {
++    list: fileTypesURL({event_id: eventId}),
++    create: createFileTypeURL({event_id: eventId}),
++    edit: fileTypeId => editFileTypeURL({event_id: eventId, file_type_id: fileTypeId}),
++  };
++  return <FileTypeManager eventId={eventId} urls={urls} />;
++}
++
++PaperFileTypes.propTypes = {
++  eventId: PropTypes.number.isRequired,
++};
+diff --git a/indico/modules/events/papers/client/js/setup.jsx b/indico/modules/events/papers/client/js/setup.jsx
+index 486c287..b8970cd 100644
+--- a/indico/modules/events/papers/client/js/setup.jsx
++++ b/indico/modules/events/papers/client/js/setup.jsx
+@@ -12,6 +12,8 @@ import {Provider} from 'react-redux';
+ import createReduxStore from 'indico/utils/redux';
+ 
+ import Paper from './components/Paper';
++import PaperSubmissionDialog from './components/PaperSubmissionDialog';
++import PaperFileTypes from './management/PaperFileTypes';
+ import paperReducers from './reducers';
+ 
+ export default () => {
+@@ -39,3 +41,61 @@ export default () => {
+     rootElement
+   );
+ };
++
++export function setupPaperFileTypes() {
++  const rootElement = document.querySelector('#paper-file-types');
++  if (!rootElement) {
++    return;
++  }
++  const eventId = parseInt(rootElement.dataset.eventId, 10);
++  ReactDOM.render(<PaperFileTypes eventId={eventId} />, rootElement);
++}
++
++/**
++ * Open the paper submission dialog when clicking on an element with `data-paper-submit`.
++ */
++export function setupPaperSubmissionButtons() {
++  if (window._paperSubmissionButtonsSetUp) {
++    // this may be called from more than one bundle
++    return;
++  }
++  window._paperSubmissionButtonsSetUp = true;
++  let container = null;
++  const close = () => {
++    if (container) {
++      ReactDOM.unmountComponentAtNode(container);
++      container.remove();
++      container = null;
++    }
++  };
++
++  document.addEventListener('click', evt => {
++    const target = evt.target.closest('[data-paper-submit]');
++    if (!target) {
++      return;
++    }
++    evt.preventDefault();
++    // close any ajax dialog this button may be in (e.g. when selecting a contribution)
++    const dialog = target.closest('.ui-dialog-content');
++    if (dialog) {
++      $(dialog).trigger('ajaxDialog:close');
++    }
++    close();
++    const {eventId, contribId, contribCode, title, redirect} = target.dataset;
++    container = document.createElement('div');
++    document.body.appendChild(container);
++    ReactDOM.render(
++      <PaperSubmissionDialog
++        eventId={parseInt(eventId, 10)}
++        contributionId={parseInt(contribId, 10)}
++        contributionCode={contribCode}
++        header={title}
++        onClose={close}
++        onSuccess={() => {
++          location.href = redirect;
++        }}
++      />,
++      container
++    );
++  });
++}
+diff --git a/indico/modules/events/papers/controllers/api.py b/indico/modules/events/papers/controllers/api.py
+index fe4ff88..e51356d 100644
+--- a/indico/modules/events/papers/controllers/api.py
++++ b/indico/modules/events/papers/controllers/api.py
+@@ -9,7 +9,8 @@ from flask import request, session
+ from webargs import fields, validate
+ from werkzeug.exceptions import Forbidden, UnprocessableEntity
+ 
+-from indico.modules.events.papers.controllers.base import RHPaperBase
++from indico.modules.events.papers.controllers.base import RHPaperBase, RHPapersBase
++from indico.modules.events.papers.fields import PaperFilesField
+ from indico.modules.events.papers.models.comments import PaperReviewComment
+ from indico.modules.events.papers.models.reviews import (PaperAction, PaperCommentVisibility, PaperReview,
+                                                          PaperReviewType, PaperTypeProxy)
+@@ -17,12 +18,18 @@ from indico.modules.events.papers.models.revisions import PaperRevisionState
+ from indico.modules.events.papers.operations import (create_comment, create_paper_revision, create_review,
+                                                      delete_comment, judge_paper, reset_paper_state, update_comment,
+                                                      update_review)
+-from indico.modules.events.papers.schemas import PaperSchema
++from indico.modules.events.papers.schemas import PaperFileTypeSchema, PaperSchema
+ from indico.modules.events.papers.util import is_type_reviewing_possible
+-from indico.modules.files.util import validate_upload_file_size
+ from indico.util.i18n import _
+-from indico.util.marshmallow import max_words, not_empty
+-from indico.web.args import parser, use_kwargs
++from indico.util.marshmallow import FilesField, max_words, not_empty
++from indico.web.args import parser, use_kwargs, use_rh_kwargs
++
++
++class RHPaperFileTypes(RHPapersBase):
++    """List the paper file types of the event."""
++
++    def _process(self):
++        return PaperFileTypeSchema(many=True).jsonify(self.event.paper_file_types)
+ 
+ 
+ class RHPaperDetails(RHPaperBase):
+@@ -101,9 +108,13 @@ class RHJudgePaper(RHPaperBase):
+         return '', 204
+ 
+ 
+-class RHSubmitNewRevision(RHPaperBase):
++class RHSubmitNewRevisionBase(RHPaperBase):
+     ALLOW_LOCKED = True
+ 
++    @property
++    def contrib(self):
++        return self.contribution
++
+     def _check_paper_protection(self):
+         if not RHPaperBase._check_paper_protection(self):
+             return False
+@@ -111,10 +122,26 @@ class RHSubmitNewRevision(RHPaperBase):
+             return False
+         return self.contribution.paper.state == PaperRevisionState.to_be_corrected
+ 
+-    @use_kwargs({'files': fields.List(fields.Raw(), required=True)}, location='files')
++
++class RHSubmitNewRevision(RHSubmitNewRevisionBase):
++    """Submit a new revision with files for each file type."""
++
++    @use_rh_kwargs({'files': PaperFilesField(required=True)}, rh_context=('event', 'contrib'))
++    def _process(self, files):
++        create_paper_revision(self.paper, session.user, files)
++        return '', 204
++
++
++class RHSubmitNewRevisionSingle(RHSubmitNewRevisionBase):
++    """Submit a new revision in an event without file types."""
++
++    def _check_access(self):
++        RHSubmitNewRevisionBase._check_access(self)
++        if self.event.paper_file_types:
++            raise UnprocessableEntity(_('Files must be submitted using file types'))
++
++    @use_kwargs({'files': FilesField(required=True, validate=not_empty)})
+     def _process(self, files):
+-        if not validate_upload_file_size(*files):
+-            raise UnprocessableEntity
+         create_paper_revision(self.paper, session.user, files)
+         return '', 204
+ 
+diff --git a/indico/modules/events/papers/controllers/display.py b/indico/modules/events/papers/controllers/display.py
+index 8776a89..6312627 100644
+--- a/indico/modules/events/papers/controllers/display.py
++++ b/indico/modules/events/papers/controllers/display.py
+@@ -6,33 +6,43 @@
+ # LICENSE file for more details.
+ 
+ from flask import request, session
+-from werkzeug.exceptions import Forbidden
++from werkzeug.exceptions import Forbidden, UnprocessableEntity
+ 
+ from indico.core.errors import NoReportError
+ from indico.modules.events.papers.controllers.base import RHPaperBase, RHPapersBase
+-from indico.modules.events.papers.forms import PaperSubmissionForm
++from indico.modules.events.papers.fields import PaperFilesField
+ from indico.modules.events.papers.models.files import PaperFile
+ from indico.modules.events.papers.models.papers import Paper
++from indico.modules.events.papers.models.revisions import PaperRevisionState
+ from indico.modules.events.papers.operations import create_paper_revision
+ from indico.modules.events.papers.util import (get_contributions_with_paper_submitted_by_user,
+                                                get_user_contributions_to_review, get_user_reviewed_contributions,
+                                                get_user_submittable_contributions)
+ from indico.modules.events.papers.views import (WPDisplayCallForPapers, WPDisplayCallForPapersReact,
+                                                 WPDisplayReviewingArea)
++from indico.modules.files.controllers import UploadFileMixin
+ from indico.util.i18n import _
+-from indico.web.util import jsonify_data, jsonify_form, jsonify_template
++from indico.util.marshmallow import FilesField, not_empty
++from indico.web.args import use_kwargs, use_rh_kwargs
++from indico.web.util import jsonify_template
+ 
+ 
+-class RHSubmitPaper(RHPaperBase):
++class RHSubmitPaperBase(RHPaperBase):
++    """Base class for RHs related to the initial paper submission."""
++
+     PAPER_REQUIRED = False
+     ALLOW_LOCKED = True
+ 
++    @property
++    def contrib(self):
++        return self.contribution
++
+     def _check_paper_protection(self):
+         if not RHPaperBase._check_paper_protection(self):
+             return False
+         if not self.contribution.can_submit_proceedings(session.user):
+             return False
+-        # this RH is only used for initial submission
++        # these RHs are only used for initial submission
+         return self.paper is None
+ 
+     def _check_access(self):
+@@ -41,13 +51,48 @@ class RHSubmitPaper(RHPaperBase):
+             raise NoReportError.wrap_exc(Forbidden(_('The Call for Papers is closed. '
+                                                      'Please contact the event organizer for further assistance.')))
+ 
+-    def _process(self):
+-        form = PaperSubmissionForm()
+-        if form.validate_on_submit():
+-            paper = Paper(self.contribution)
+-            create_paper_revision(paper, session.user, form.files.data)
+-            return jsonify_data(flash=False)
+-        return jsonify_form(form, form_header_kwargs={'action': request.relative_url}, disable_if_locked=False)
++
++class RHUploadPaperFile(UploadFileMixin, RHSubmitPaperBase):
++    """Upload a file for a paper (initial submission or new revision)."""
++
++    def _check_paper_protection(self):
++        if not RHPaperBase._check_paper_protection(self):
++            return False
++        if self.paper is None:
++            return self.contribution.can_submit_proceedings(session.user)
++        # new revision after "to be corrected"
++        if self.paper.state != PaperRevisionState.to_be_corrected:
++            return False
++        return (self.contribution.can_submit_proceedings(session.user) or
++                self.event.cfp.is_manager(session.user))
++
++    def get_file_context(self):
++        return 'event', self.event.id, 'papers', self.contribution.id
++
++
++class RHSubmitPaper(RHSubmitPaperBase):
++    """Submit a paper (initial submission) with files for each file type."""
++
++    @use_rh_kwargs({'files': PaperFilesField(required=True)}, rh_context=('event', 'contrib'))
++    def _process(self, files):
++        paper = Paper(self.contribution)
++        create_paper_revision(paper, session.user, files)
++        return '', 204
++
++
++class RHSubmitPaperSingle(RHSubmitPaperBase):
++    """Submit a paper (initial submission) in an event without file types."""
++
++    def _check_access(self):
++        RHSubmitPaperBase._check_access(self)
++        if self.event.paper_file_types:
++            raise UnprocessableEntity(_('Files must be submitted using file types'))
++
++    @use_kwargs({'files': FilesField(required=True, validate=not_empty)})
++    def _process(self, files):
++        paper = Paper(self.contribution)
++        create_paper_revision(paper, session.user, files)
++        return '', 204
+ 
+ 
+ class RHPaperTimeline(RHPaperBase):
+diff --git a/indico/modules/events/papers/controllers/management.py b/indico/modules/events/papers/controllers/management.py
+index dd8fadf..03fdc41 100644
+--- a/indico/modules/events/papers/controllers/management.py
++++ b/indico/modules/events/papers/controllers/management.py
+@@ -8,6 +8,7 @@
+ from flask import flash, render_template, request, session
+ from werkzeug.exceptions import NotFound
+ 
++from indico.core.errors import UserValueError
+ from indico.modules.events.contributions import Contribution
+ from indico.modules.events.operations import (create_reviewing_question, delete_reviewing_question,
+                                               sort_reviewing_questions, update_reviewing_question)
+@@ -15,18 +16,23 @@ from indico.modules.events.papers import logger
+ from indico.modules.events.papers.controllers.base import RHManagePapersBase
+ from indico.modules.events.papers.forms import (DeadlineForm, PaperReviewingSettingsForm, PapersScheduleForm,
+                                                 PaperTeamsForm, make_competences_form)
++from indico.modules.events.papers.models.file_types import PaperFileType
++from indico.modules.events.papers.models.files import PaperFile
+ from indico.modules.events.papers.models.review_questions import PaperReviewQuestion
+ from indico.modules.events.papers.models.review_ratings import PaperReviewRating
+ from indico.modules.events.papers.models.reviews import PaperReview, PaperReviewType
+ from indico.modules.events.papers.models.revisions import PaperRevision
+-from indico.modules.events.papers.operations import (close_cfp, create_competences, open_cfp, schedule_cfp,
+-                                                     set_deadline, set_reviewing_state, update_competences,
++from indico.modules.events.papers.operations import (close_cfp, create_competences, create_paper_file_type,
++                                                     delete_paper_file_type, open_cfp, schedule_cfp, set_deadline,
++                                                     set_reviewing_state, update_competences, update_paper_file_type,
+                                                      update_team_members)
++from indico.modules.events.papers.schemas import PaperFileTypeArgs, PaperFileTypeSchema
+ from indico.modules.events.papers.settings import PaperReviewingRole, paper_reviewing_settings
+ from indico.modules.events.papers.views import WPManagePapers
+ from indico.modules.events.reviewing_questions_fields import get_reviewing_field_types
+ from indico.modules.users.models.users import User
+ from indico.util.i18n import _, ngettext
++from indico.web.args import use_rh_args
+ from indico.web.forms.base import FormDefaults
+ from indico.web.util import jsonify_data, jsonify_form, jsonify_template
+ 
+@@ -314,3 +320,41 @@ class RHSortReviewingQuestions(RHReviewingQuestionsActionsBase):
+ 
+         sort_reviewing_questions(questions, question_ids)
+         return jsonify_data(flash=False)
++
++
++class RHManageFileTypes(RHManagePapersBase):
++    """Manage the file types for paper submissions."""
++
++    def _process(self):
++        return WPManagePapers.render_template('management/file_types.html', self.event)
++
++
++class RHCreatePaperFileType(RHManagePapersBase):
++    """Create a new file type."""
++
++    @use_rh_args(PaperFileTypeArgs)
++    def _process(self, data):
++        file_type = create_paper_file_type(self.event, **data)
++        return PaperFileTypeSchema().jsonify(file_type)
++
++
++class RHEditPaperFileType(RHManagePapersBase):
++    """Delete/update a file type."""
++
++    def _process_args(self):
++        RHManagePapersBase._process_args(self)
++        self.file_type = (PaperFileType.query
++                          .with_parent(self.event)
++                          .filter_by(id=request.view_args['file_type_id'])
++                          .first_or_404())
++
++    @use_rh_args(PaperFileTypeArgs, partial=True)
++    def _process_PATCH(self, data):
++        update_paper_file_type(self.file_type, **data)
++        return PaperFileTypeSchema().jsonify(self.file_type)
++
++    def _process_DELETE(self):
++        if PaperFile.query.with_parent(self.file_type).has_rows():
++            raise UserValueError(_('Cannot delete file type which already has files'))
++        delete_paper_file_type(self.file_type)
++        return '', 204
+diff --git a/indico/modules/events/papers/fields.py b/indico/modules/events/papers/fields.py
+index 7dd1eeb..85c8eef 100644
+--- a/indico/modules/events/papers/fields.py
++++ b/indico/modules/events/papers/fields.py
+@@ -5,10 +5,17 @@
+ # modify it under the terms of the MIT License; see the
+ # LICENSE file for more details.
+ 
++import fnmatch
+ import json
++import os
+ 
++from marshmallow import ValidationError
++from marshmallow.fields import Dict
++
++from indico.modules.events.papers.models.file_types import PaperFileType
+ from indico.modules.events.papers.settings import RoleConverter
+ from indico.modules.events.papers.settings import paper_reviewing_settings as settings
++from indico.util.marshmallow import FilesField, ModelField
+ from indico.web.forms.fields import JSONField
+ from indico.web.forms.widgets import JinjaWidget
+ 
+@@ -37,3 +44,78 @@ class PaperEmailSettingsField(JSONField):
+             'notify_judge_on_review': settings.get(self.event, 'notify_judge_on_review'),
+             'notify_author_on_judgment': settings.get(self.event, 'notify_author_on_judgment')
+         }
++
++
++class PaperFilesField(Dict):
++    """Marshmallow field for files uploaded per paper file type.
++
++    The value is a dict mapping file type IDs to lists of file UUIDs.
++    The context must contain ``event`` and ``contrib``.
++    """
++
++    def __init__(self, event=None, contrib=None, /, *, allow_claimed_files=False, **kwargs):
++        self.event = event
++        self.contrib = contrib
++
++        def _get_query(m, ctx):
++            return PaperFileType.query.with_parent(event or ctx['event'])
++
++        keys_field = ModelField(PaperFileType, get_query=_get_query)
++        values_field = FilesField(required=True, allow_claimed=allow_claimed_files)
++        super().__init__(keys=keys_field, values=values_field, **kwargs)
++
++    def _deserialize(self, value, attr, data, **kwargs):
++        rv = super()._deserialize(value, attr, data, **kwargs)
++        self.validate_files(rv)
++        return rv
++
++    def validate_files(self, value):
++        contrib = self.contrib or self.context['contrib']
++        event = self.event or self.context['event']
++
++        if not any(value.values()):
++            raise ValidationError('No files were provided')
++
++        required_types = {ft for ft in PaperFileType.query.with_parent(event) if ft.required}
++
++        # ensure all required file types have files
++        required_missing = required_types - {ft for ft, files in value.items() if files}
++        if required_missing:
++            raise ValidationError('Required file types missing: {}'
++                                  .format(', '.join(sorted(ft.name for ft in required_missing))))
++
++        seen = set()
++        for file_type, files in value.items():
++            # ensure single-file types don't have too many files
++            if not file_type.allow_multiple_files and len(files) > 1:
++                raise ValidationError(f'File type "{file_type.name}" allows only one file')
++
++            # ensure all files have allowed extensions
++            valid_extensions = {ext.lower() for ext in file_type.extensions}
++            if valid_extensions:
++                extensions = {os.path.splitext(f.filename)[1].lstrip('.').lower() for f in files}
++                invalid_extensions = extensions - valid_extensions
++                if invalid_extensions:
++                    raise ValidationError('File type "{}" does not allow these extensions: {}'
++                                          .format(file_type.name, ', '.join(sorted(invalid_extensions))))
++
++            # ensure all filenames conform to the template
++            if file_type.filename_template:
++                filenames = {os.path.splitext(f.filename)[0] for f in files}
++                filename_template = file_type.filename_template.replace('{code}', contrib.code or '')
++                if not all(fnmatch.fnmatch(filename, filename_template) for filename in filenames):
++                    raise ValidationError(
++                        f"Some files do not conform to the filename template '{file_type.filename_template}'"
++                    )
++
++            # ensure each file is only used in one type
++            duplicates = set(files) & seen
++            if duplicates:
++                raise ValidationError('Files found in multiple types: {}'
++                                      .format(', '.join(str(f.uuid) for f in duplicates)))
++
++            # ensure no duplicate filenames
++            if len({f.filename for f in files}) != len(files):
++                raise ValidationError(f'Duplicate filenames found in file type "{file_type.name}"')
++
++            seen |= set(files)
+diff --git a/indico/modules/events/papers/forms.py b/indico/modules/events/papers/forms.py
+index e4a99cd..dcf8ceb 100644
+--- a/indico/modules/events/papers/forms.py
++++ b/indico/modules/events/papers/forms.py
+@@ -16,7 +16,7 @@ from indico.modules.events.papers.models.reviews import PaperAction
+ from indico.util.i18n import _
+ from indico.web.flask.util import url_for
+ from indico.web.forms.base import IndicoForm
+-from indico.web.forms.fields import (EditableFileField, FileField, HiddenEnumField, HiddenFieldList,
++from indico.web.forms.fields import (EditableFileField, HiddenEnumField, HiddenFieldList,
+                                      IndicoDateTimeField, IndicoMarkdownField, IndicoTagListField)
+ from indico.web.forms.fields.principals import PrincipalListField
+ from indico.web.forms.util import inject_validators
+@@ -119,10 +119,6 @@ class PaperReviewingSettingsForm(IndicoForm):
+             raise ValidationError(_("The difference between 'to' and' from' may not be greater than 20."))
+ 
+ 
+-class PaperSubmissionForm(IndicoForm):
+-    files = FileField(_('Files'), [DataRequired()], multiple_files=True)
+-
+-
+ def _get_template_data(tpl):
+     return {
+         'filename': tpl.filename,
+diff --git a/indico/modules/events/papers/models/file_types.py b/indico/modules/events/papers/models/file_types.py
+new file mode 100644
+index 0000000..ad2c632
+--- /dev/null
++++ b/indico/modules/events/papers/models/file_types.py
+@@ -0,0 +1,87 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2026 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++from sqlalchemy.dialects.postgresql import ARRAY
++from sqlalchemy.ext.declarative import declared_attr
++
++from indico.core.db import db
++from indico.util.string import format_repr
++
++
++class PaperFileType(db.Model):
++    __tablename__ = 'file_types'
++
++    @declared_attr
++    def __table_args__(cls):
++        return (
++            db.Index(
++                'ix_uq_file_types_event_id_name_lower',
++                cls.event_id,
++                db.func.lower(cls.name),
++                unique=True,
++            ),
++            {'schema': 'event_paper_reviewing'},
++        )
++
++    id = db.Column(
++        db.Integer,
++        primary_key=True
++    )
++    event_id = db.Column(
++        db.ForeignKey('events.events.id'),
++        index=True,
++        nullable=False
++    )
++    name = db.Column(
++        db.String,
++        nullable=False
++    )
++    extensions = db.Column(
++        ARRAY(db.String),
++        nullable=False,
++        default=[]
++    )
++    allow_multiple_files = db.Column(
++        db.Boolean,
++        nullable=False,
++        default=False
++    )
++    required = db.Column(
++        db.Boolean,
++        nullable=False,
++        default=False
++    )
++    publishable = db.Column(
++        db.Boolean,
++        nullable=False,
++        default=False
++    )
++    filename_template = db.Column(
++        db.String,
++        nullable=True
++    )
++
++    event = db.relationship(
++        'Event',
++        lazy=True,
++        backref=db.backref(
++            'paper_file_types',
++            cascade='all, delete-orphan',
++            lazy=True
++        )
++    )
++
++    # relationship backrefs:
++    # - files (PaperFile.file_type)
++
++    def log(self, *args, **kwargs):
++        """Log with prefilled metadata for the file type."""
++        return self.event.log(*args, meta={'paper_file_type_id': self.id}, **kwargs)
++
++    def __repr__(self):
++        return format_repr(self, 'id', 'event_id', 'extensions', allow_multiple_files=False, required=False,
++                           publishable=False, filename_template=None, _text=self.name)
+diff --git a/indico/modules/events/papers/models/files.py b/indico/modules/events/papers/models/files.py
+index df38d98..195208a 100644
+--- a/indico/modules/events/papers/models/files.py
++++ b/indico/modules/events/papers/models/files.py
+@@ -39,6 +39,12 @@ class PaperFile(StoredFileMixin, db.Model):
+         index=True,
+         nullable=True
+     )
++    file_type_id = db.Column(
++        db.Integer,
++        db.ForeignKey('event_paper_reviewing.file_types.id'),
++        index=True,
++        nullable=True
++    )
+ 
+     _contribution = db.relationship(
+         'Contribution',
+@@ -58,6 +64,15 @@ class PaperFile(StoredFileMixin, db.Model):
+         )
+     )
+ 
++    file_type = db.relationship(
++        'PaperFileType',
++        lazy=True,
++        backref=db.backref(
++            'files',
++            lazy=True
++        )
++    )
++
+     def __init__(self, *args, **kwargs):
+         paper = kwargs.pop('paper', None)
+         if paper:
+diff --git a/indico/modules/events/papers/models/revisions.py b/indico/modules/events/papers/models/revisions.py
+index ba2ca1f..a0348c6 100644
+--- a/indico/modules/events/papers/models/revisions.py
++++ b/indico/modules/events/papers/models/revisions.py
+@@ -215,5 +215,7 @@ class PaperRevision(ProposalRevisionMixin, RenderModeMixin, db.Model):
+                 return bool(content_review)
+ 
+     def get_spotlight_file(self):
+-        pdf_files = [paper_file for paper_file in self.files if paper_file.content_type == 'application/pdf']
++        pdf_files = [paper_file for paper_file in self.files
++                     if paper_file.content_type == 'application/pdf'
++                     and (paper_file.file_type is None or paper_file.file_type.publishable)]
+         return pdf_files[0] if len(pdf_files) == 1 else None
+diff --git a/indico/modules/events/papers/operations.py b/indico/modules/events/papers/operations.py
+index 9c8cb2f..a70dce4 100644
+--- a/indico/modules/events/papers/operations.py
++++ b/indico/modules/events/papers/operations.py
+@@ -16,6 +16,7 @@ from indico.modules.events.contributions import Contribution
+ from indico.modules.events.papers import logger
+ from indico.modules.events.papers.models.comments import PaperReviewComment
+ from indico.modules.events.papers.models.competences import PaperCompetence
++from indico.modules.events.papers.models.file_types import PaperFileType
+ from indico.modules.events.papers.models.files import PaperFile
+ from indico.modules.events.papers.models.review_ratings import PaperReviewRating
+ from indico.modules.events.papers.models.reviews import PaperAction, PaperCommentVisibility, PaperReview
+@@ -132,13 +133,25 @@ def close_cfp(event):
+ 
+ 
+ def create_paper_revision(paper, submitter, files):
++    """Create a new paper revision.
++
++    :param paper: The `Paper` to create the revision for
++    :param submitter: The `User` submitting the revision
++    :param files: Either a list of uploaded `File` objects (when the
++                  event has no paper file types) or a dict mapping
++                  `PaperFileType` objects to lists of `File` objects.
++    """
++    if not isinstance(files, dict):
++        files = {None: files}
+     revision = PaperRevision(paper=paper, submitter=submitter)
+-    for f in files:
+-        filename = secure_client_filename(f.filename)
+-        content_type = mimetypes.guess_type(f.filename)[0] or f.mimetype or 'application/octet-stream'
+-        pf = PaperFile(filename=filename, content_type=content_type, paper_revision=revision,
+-                       _contribution=paper.contribution)
+-        pf.save(f.stream)
++    for file_type, file_list in files.items():
++        for f in file_list:
++            filename = secure_client_filename(f.filename)
++            content_type = f.content_type or mimetypes.guess_type(f.filename)[0] or 'application/octet-stream'
++            pf = PaperFile(filename=filename, content_type=content_type, paper_revision=revision,
++                           _contribution=paper.contribution, file_type=file_type)
++            with f.open() as stream:
++                pf.save(stream)
+     db.session.flush()
+     db.session.expire(revision._contribution, ['_paper_last_revision'])
+     notify_paper_revision_submission(revision)
+@@ -354,3 +367,39 @@ def set_deadline(event, role, deadline, enforce=True):
+     logger.info('Paper reviewing deadline (%s) set in %r by %r', role.name, event, session.user)
+     event.log(EventLogRealm.reviewing, LogKind.change, 'Papers',
+               f'Paper reviewing deadline ({role.title}) set', session.user, data=log_data)
++
++
++PAPER_FILE_TYPE_ATTRS = {
++    'name': {'title': 'Name', 'type': 'string'},
++    'extensions': 'Extensions',
++    'allow_multiple_files': 'Multiple files',
++    'required': 'File required',
++    'publishable': 'Publishable',
++    'filename_template': {'title': 'Filename template', 'type': 'string'},
++}
++
++
++def create_paper_file_type(event, **data):
++    file_type = PaperFileType(event=event)
++    file_type.populate_from_dict(data, keys=PAPER_FILE_TYPE_ATTRS)
++    db.session.flush()
++    logger.info('Paper file type %r created by %r', file_type, session.user)
++    file_type.log(EventLogRealm.management, LogKind.positive, 'Papers', f'File type {file_type.name} created',
++                  session.user)
++    return file_type
++
++
++def update_paper_file_type(file_type, **data):
++    changes = file_type.populate_from_dict(data, keys=PAPER_FILE_TYPE_ATTRS)
++    db.session.flush()
++    logger.info('Paper file type %r updated by %r', file_type, session.user)
++    file_type.log(EventLogRealm.management, LogKind.change, 'Papers', f'File type {file_type.name} updated',
++                  session.user, data={'Changes': make_diff_log(changes, PAPER_FILE_TYPE_ATTRS)})
++
++
++def delete_paper_file_type(file_type):
++    logger.info('Paper file type %r deleted by %r', file_type, session.user)
++    file_type.log(EventLogRealm.management, LogKind.negative, 'Papers', f'File type {file_type.name} deleted',
++                  session.user)
++    db.session.delete(file_type)
++    db.session.flush()
+diff --git a/indico/modules/events/papers/schemas.py b/indico/modules/events/papers/schemas.py
+index b1c70fd..0c9e15d 100644
+--- a/indico/modules/events/papers/schemas.py
++++ b/indico/modules/events/papers/schemas.py
+@@ -5,16 +5,20 @@
+ # modify it under the terms of the MIT License; see the
+ # LICENSE file for more details.
+ 
++import re
++
+ from markupsafe import escape
+-from marshmallow import post_dump
++from marshmallow import ValidationError, post_dump, validates
+ from marshmallow.fields import Boolean, Decimal, Enum, Field, Function, Integer, List, Method, Nested, String
+ 
++from indico.core.db import db
+ from indico.core.marshmallow import mm
+ from indico.modules.events.contributions.schemas import BasicContributionSchema
+ from indico.modules.events.editing.models.editable import EditableType
+ from indico.modules.events.editing.settings import editable_type_settings, editing_settings
+ from indico.modules.events.models.events import Event
+ from indico.modules.events.papers.models.comments import PaperReviewComment
++from indico.modules.events.papers.models.file_types import PaperFileType
+ from indico.modules.events.papers.models.files import PaperFile
+ from indico.modules.events.papers.models.review_questions import PaperReviewQuestion
+ from indico.modules.events.papers.models.review_ratings import PaperReviewRating
+@@ -22,8 +26,10 @@ from indico.modules.events.papers.models.reviews import PaperReview
+ from indico.modules.events.papers.models.revisions import PaperRevision, PaperRevisionState
+ from indico.modules.events.papers.util import is_type_reviewing_possible
+ from indico.modules.users.schemas import BasicUserSchema
+-from indico.util.i18n import orig_string
++from indico.util.i18n import _, orig_string
++from indico.util.marshmallow import not_empty
+ from indico.util.mimetypes import icon_from_mimetype
++from indico.util.string import natural_sort_key
+ from indico.web.flask.util import url_for
+ 
+ 
+@@ -41,13 +47,62 @@ class PaperEventSchema(mm.SQLAlchemyAutoSchema):
+         fields = ('id', 'title', 'is_locked', 'cfp')
+ 
+ 
++class PaperFileTypeSchema(mm.SQLAlchemyAutoSchema):
++    class Meta:
++        model = PaperFileType
++        fields = ('id', 'name', 'extensions', 'allow_multiple_files', 'required', 'publishable', 'is_used',
++                  'filename_template', 'url')
++
++    is_used = Function(lambda ft: PaperFile.query.with_parent(ft).has_rows())
++    url = Function(lambda ft: url_for('papers.api_edit_file_type', ft.event, file_type_id=ft.id, _external=True))
++
++    @post_dump(pass_many=True)
++    def sort_list(self, data, many, **kwargs):
++        if many:
++            data = sorted(data, key=lambda ft: natural_sort_key(ft['name']))
++        return data
++
++
++class PaperFileTypeArgs(mm.Schema):
++    class Meta:
++        rh_context = ('event', 'file_type')
++
++    name = String(required=True, validate=not_empty)
++    filename_template = String(validate=not_empty, allow_none=True)
++    extensions = List(String(validate=not_empty))
++    allow_multiple_files = Boolean()
++    required = Boolean()
++    publishable = Boolean()
++
++    @validates('name')
++    def _check_for_unique_file_type_name(self, name, **kwargs):
++        query = PaperFileType.query.with_parent(self.context['event']).filter(
++            db.func.lower(PaperFileType.name) == name.lower()
++        )
++        if file_type := self.context['file_type']:
++            query = query.filter(PaperFileType.id != file_type.id)
++        if query.has_rows():
++            raise ValidationError(_('Name must be unique'))
++
++    @validates('filename_template')
++    def _check_for_correct_filename_template(self, template, **kwargs):
++        if template is not None and '.' in template:
++            raise ValidationError(_('Filename template cannot include dots'))
++
++    @validates('extensions')
++    def _check_for_correct_extensions_format(self, extensions, **kwargs):
++        for extension in extensions:
++            if re.match(r'^[*.]+', extension):
++                raise ValidationError(_('Extensions cannot have leading dots'))
++
++
+ class PaperFileSchema(mm.SQLAlchemyAutoSchema):
+     icon = Function(lambda paper_file: icon_from_mimetype(paper_file.content_type))
+     download_url = Function(lambda paper_file: url_for('papers.download_file', paper_file))
+ 
+     class Meta:
+         model = PaperFile
+-        fields = ('id', 'revision_id', 'content_type', 'filename', 'icon', 'download_url')
++        fields = ('id', 'revision_id', 'content_type', 'filename', 'icon', 'download_url', 'file_type_id')
+ 
+ 
+ class PaperRevisionStateSchema(mm.Schema):
+diff --git a/indico/modules/events/papers/templates/_contributions.html b/indico/modules/events/papers/templates/_contributions.html
+index 7aa0bf3..135b5a3 100644
+--- a/indico/modules/events/papers/templates/_contributions.html
++++ b/indico/modules/events/papers/templates/_contributions.html
+@@ -136,10 +136,11 @@
+             <div class="toolbar">
+                 <a href="#" class="ui button primary"
+                    data-title="{% trans title=contribution.title %}Submit paper for &quot;{{ title }}&quot;{% endtrans %}"
+-                   data-href="{{ url_for('papers.submit_revision', contribution) }}"
+-                   data-redirect-after="{{ url_for('papers.paper_timeline', contribution) }}"
+-                   data-confirm-close-unsaved
+-                   data-ajax-dialog>
++                   data-event-id="{{ contribution.event_id }}"
++                   data-contrib-id="{{ contribution.id }}"
++                   data-contrib-code="{{ contribution.code or '' }}"
++                   data-redirect="{{ url_for('papers.paper_timeline', contribution) }}"
++                   data-paper-submit>
+                     {%- trans %}Submit paper{% endtrans -%}
+                 </a>
+             </div>
+diff --git a/indico/modules/events/papers/templates/display/_common.html b/indico/modules/events/papers/templates/display/_common.html
+index 1f7d67b..8b91673 100644
+--- a/indico/modules/events/papers/templates/display/_common.html
++++ b/indico/modules/events/papers/templates/display/_common.html
+@@ -33,10 +33,11 @@
+                         {% set contrib = contributions|first %}
+                         <button class="i-button highlight"
+                                 data-title="{% trans %}Submit new paper{% endtrans %}"
+-                                data-href="{{ url_for('papers.submit_revision', contrib) }}"
+-                                data-redirect-after="{{ url_for('papers.paper_timeline', contrib) }}"
+-                                data-confirm-close-unsaved
+-                                data-ajax-dialog>
++                                data-event-id="{{ event.id }}"
++                                data-contrib-id="{{ contrib.id }}"
++                                data-contrib-code="{{ contrib.code or '' }}"
++                                data-redirect="{{ url_for('papers.paper_timeline', contrib) }}"
++                                data-paper-submit>
+                             {%- trans %}Submit paper{% endtrans -%}
+                         </button>
+                     {% else %}
+diff --git a/indico/modules/events/papers/templates/display/select_contribution.html b/indico/modules/events/papers/templates/display/select_contribution.html
+index d08dbcd..f3b9de0 100644
+--- a/indico/modules/events/papers/templates/display/select_contribution.html
++++ b/indico/modules/events/papers/templates/display/select_contribution.html
+@@ -14,10 +14,12 @@
+             {% for contrib in contributions|sort(attribute='friendly_id') -%}
+                 <li>
+                     <a data-title="{% trans %}Submit new paper{% endtrans %}"
+-                       data-href="{{ url_for('.submit_revision', contrib) }}"
+-                       data-redirect-after="{{ url_for('.paper_timeline', contrib) }}"
+-                       data-confirm-close-unsaved
+-                       data-ajax-dialog>
++                       href="#"
++                       data-event-id="{{ contrib.event_id }}"
++                       data-contrib-id="{{ contrib.id }}"
++                       data-contrib-code="{{ contrib.code or '' }}"
++                       data-redirect="{{ url_for('.paper_timeline', contrib) }}"
++                       data-paper-submit>
+                         {{ '#%d: %s' | format(contrib.friendly_id, contrib.title) | truncate(65) }}
+                     </a>
+                 </li>
+diff --git a/indico/modules/events/papers/templates/management/file_types.html b/indico/modules/events/papers/templates/management/file_types.html
+new file mode 100644
+index 0000000..28510aa
+--- /dev/null
++++ b/indico/modules/events/papers/templates/management/file_types.html
+@@ -0,0 +1,19 @@
++{% extends 'events/papers/management/_base.html' %}
++
++{% block title %}
++    {% trans %}Paper Peer Reviewing{% endtrans %} - {% trans %}File types{% endtrans %}
++{% endblock %}
++
++{% block content %}
++    <a class="i-button icon-arrow-left" href="{{ url_for('.management', event) }}">
++        {%- trans %}Back{% endtrans -%}
++    </a>
++    <h2>{% trans %}File types{% endtrans %}</h2>
++    <p class="text-superfluous">
++        {% trans -%}
++            Define the files authors have to upload with their paper. When no file type is defined, authors
++            can upload any number of files of any kind.
++        {%- endtrans %}
++    </p>
++    <div id="paper-file-types" data-event-id="{{ event.id }}"></div>
++{% endblock %}
+diff --git a/indico/modules/events/papers/templates/management/overview.html b/indico/modules/events/papers/templates/management/overview.html
+index dd1125b..ec7936a 100644
+--- a/indico/modules/events/papers/templates/management/overview.html
++++ b/indico/modules/events/papers/templates/management/overview.html
+@@ -159,6 +159,18 @@
+                 </button>
+             </div>
+         </div>
++        <div class="section">
++            <div class="icon icon-file"></div>
++            <div class="text">
++                <div class="label">{% trans %}File types{% endtrans %}</div>
++                {%- trans %}Define the file types authors have to provide when submitting a paper{% endtrans -%}
++            </div>
++            <div class="toolbar">
++                <a class="i-button icon-settings" href="{{ url_for('.manage_file_types', event) }}">
++                    {%- trans %}Configure{% endtrans -%}
++                </a>
++            </div>
++        </div>
+         <div class="section">
+             <div class="icon icon-settings"></div>
+             <div class="text">
+diff --git a/indico/modules/events/papers/views.py b/indico/modules/events/papers/views.py
+index 5289bea..17468ea 100644
+--- a/indico/modules/events/papers/views.py
++++ b/indico/modules/events/papers/views.py
+@@ -13,7 +13,7 @@ from indico.util.mathjax import MathjaxMixin
+ class WPManagePapers(MathjaxMixin, WPEventManagement):
+     template_prefix = 'events/papers/'
+     sidemenu_option = 'papers'
+-    bundles = ('markdown.js', 'module_events.papers.js')
++    bundles = ('markdown.js', 'module_events.papers.js', 'module_events.papers.css')
+ 
+     def _get_head_content(self):
+         return WPEventManagement._get_head_content(self) + MathjaxMixin._get_head_content(self)
+@@ -21,7 +21,8 @@ class WPManagePapers(MathjaxMixin, WPEventManagement):
+ 
+ class WPDisplayPapersBase(WPConferenceDisplayBase):
+     template_prefix = 'events/papers/'
+-    bundles = ('markdown.js', 'module_events.management.js', 'module_events.papers.js')
++    bundles = ('markdown.js', 'module_events.management.js', 'module_events.papers.js',
++               'module_events.papers.css')
+ 
+ 
+ class WPDisplayJudgingArea(WPDisplayPapersBase):

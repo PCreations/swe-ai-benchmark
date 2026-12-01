@@ -1,0 +1,1227 @@
+diff --git a/CHANGES.rst b/CHANGES.rst
+index 539d3ad..d7566a1 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -10,6 +10,10 @@ Version 3.3.7
+ Improvements
+ ^^^^^^^^^^^^
+ 
++- Add a new :data:`ALLOW_PUBLIC_USER_SEARCH` setting to ``indico.conf`` which can be
++  used to restrict searching for Indico users to people with management rights in the
++  context where they search
++
+ - Add a new :data:`ALLOWED_LANGUAGES` setting to ``indico.conf`` to restrict which
+   languages can be used (:pr:`6818`, thanks :user:`openprojects`)
+ - Set reasonable maximum lengths on signup form fields (:pr:`6724`)
+diff --git a/docs/source/config/settings.rst b/docs/source/config/settings.rst
+index d1236b8..9aca42a 100644
+--- a/docs/source/config/settings.rst
++++ b/docs/source/config/settings.rst
+@@ -767,6 +767,28 @@ Security
+ 
+     Default: ``86400 * 31``
+ 
++.. data:: ALLOW_PUBLIC_USER_SEARCH
++
++    Whether any logged-in user may search for other Indico users (e.g. in
++    user pickers, or when registering for an event with the e-mail address
++    of another user).
++
++    If disabled, searching for users is restricted to people with management
++    rights in the context where they search (e.g. managers of an event,
++    or users who can create events in a category), administrators and room
++    booking users. Regular users can then no longer find existing users, and
++    the e-mail check in registration forms does not reveal whether an e-mail
++    address belongs to another user (registering with such an address is
++    not possible for non-managers).
++
++    .. warning::
++
++        This is only effective if event creation (and the creation of
++        unlisted events) is restricted to trusted users, since anyone who can
++        create an event becomes a manager of it and can thus search for users.
++
++    Default: ``True``
++
+ 
+ Storage
+ -------
+diff --git a/indico/cli/setup.py b/indico/cli/setup.py
+index a9354d7..55305f1 100644
+--- a/indico/cli/setup.py
++++ b/indico/cli/setup.py
+@@ -333,6 +333,7 @@ class SetupWizard:
+         self.default_locale = None
+         self.default_timezone = None
+         self.rb_active = None
++        self.public_user_search = True
+         self.system_notices = True
+ 
+     def run(self, dev):
+@@ -599,6 +600,13 @@ class SetupWizard:
+                                   help='Indico contains a room booking system. If you do not plan to maintain a list '
+                                        'of rooms available in your organization in Indico and use it to book them, it '
+                                        'is recommended to leave the room booking system disabled.')
++        self.public_user_search = _confirm('Allow all users to search for other users?', default=True,
++                                           help='By default, every logged-in user can search the user directory '
++                                                '(e.g. in user pickers). If you answer no, only users with management '
++                                                'rights in the context they search from can do so. This is only '
++                                                'effective if event creation (including unlisted events) is '
++                                                'restricted to trusted users, as anyone who can create an event '
++                                                'becomes a manager of it.')
+         self.system_notices = _confirm('Enable system notices?', default=True,
+                                        help='Indico can show important system notices (e.g. about security issues) to '
+                                             'administrators. They are retrieved once a day without sending any data '
+@@ -627,6 +635,7 @@ class SetupWizard:
+             f'DEFAULT_TIMEZONE = {self.default_timezone!r}',
+             f'DEFAULT_LOCALE = {self.default_locale!r}',
+             f'ENABLE_ROOMBOOKING = {self.rb_active!r}',
++            f'ALLOW_PUBLIC_USER_SEARCH = {self.public_user_search!r}',
+             'CACHE_DIR = {!r}'.format(os.path.join(self.data_root_path, 'cache')),
+             'TEMP_DIR = {!r}'.format(os.path.join(self.data_root_path, 'tmp')),
+             'LOG_DIR = {!r}'.format(os.path.join(self.data_root_path, 'log')),
+diff --git a/indico/core/config.py b/indico/core/config.py
+index d0960a9..76953eb 100644
+--- a/indico/core/config.py
++++ b/indico/core/config.py
+@@ -32,6 +32,7 @@ __all__ = ['config']
+ # Note: Whenever you add/change something here, you MUST update the docs (settings.rst) as well
+ DEFAULTS = {
+     'ALLOW_ADMIN_USER_DELETION': False,
++    'ALLOW_PUBLIC_USER_SEARCH': True,
+     'ALLOWED_LANGUAGES': None,
+     'ATTACHMENT_STORAGE': 'default',
+     'AUTH_PROVIDERS': {},
+diff --git a/indico/modules/categories/client/js/management.js b/indico/modules/categories/client/js/management.js
+index 66b11be..dd9f1d4 100644
+--- a/indico/modules/categories/client/js/management.js
++++ b/indico/modules/categories/client/js/management.js
+@@ -434,7 +434,10 @@ import {natSortCompare} from 'indico/utils/sort';
+     $('#event-roles').on('click', '.js-add-members', async evt => {
+       evt.stopPropagation();
+       const $this = $(evt.target);
+-      const users = await showUserSearch({withExternalUsers: true});
++      const users = await showUserSearch({
++        withExternalUsers: true,
++        searchContext: $this.data('searchContext'),
++      });
+       if (users.length) {
+         $.ajax({
+           url: $this.data('href'),
+diff --git a/indico/modules/events/abstracts/fields.py b/indico/modules/events/abstracts/fields.py
+index a44adbe..f4afed3 100644
+--- a/indico/modules/events/abstracts/fields.py
++++ b/indico/modules/events/abstracts/fields.py
+@@ -12,6 +12,7 @@ from sqlalchemy.orm import joinedload
+ from wtforms import ValidationError
+ from wtforms_sqlalchemy.fields import QuerySelectField
+ 
++from indico.core.config import config
+ from indico.core.db.sqlalchemy.util.session import no_autoflush
+ from indico.core.permissions import get_permissions_info
+ from indico.modules.categories.util import serialize_category_role
+@@ -108,6 +109,14 @@ class AbstractPersonLinkListField(PersonLinkListFieldBase):
+         self.empty_message = _('There are no authors')
+         super().__init__(*args, **kwargs)
+ 
++    @property
++    def validate_email_url(self):
++        if (not config.ALLOW_PUBLIC_USER_SEARCH and self.event and
++                not self.event.can_manage(session.user, permission='abstracts')):
++            # the email check is refused to users without abstract management rights
++            return None
++        return super().validate_email_url
++
+     @no_autoflush
+     def _get_person_link(self, data):
+         person_link = super()._get_person_link(data)
+diff --git a/indico/modules/events/client/js/roles.js b/indico/modules/events/client/js/roles.js
+index d9443dc..68698bc 100644
+--- a/indico/modules/events/client/js/roles.js
++++ b/indico/modules/events/client/js/roles.js
+@@ -34,7 +34,10 @@ import {showUserSearch} from 'indico/react/components/principals/imperative';
+     $('#event-roles').on('click', '.js-add-members', async evt => {
+       evt.stopPropagation();
+       const $this = $(evt.target);
+-      const users = await showUserSearch({withExternalUsers: true});
++      const users = await showUserSearch({
++        withExternalUsers: true,
++        searchContext: $this.data('searchContext'),
++      });
+       if (users.length) {
+         $.ajax({
+           url: $this.data('href'),
+diff --git a/indico/modules/events/controllers/admin.py b/indico/modules/events/controllers/admin.py
+index ab4435d..70334f8 100644
+--- a/indico/modules/events/controllers/admin.py
++++ b/indico/modules/events/controllers/admin.py
+@@ -8,6 +8,7 @@
+ from flask import flash, redirect, request
+ from webargs import fields
+ 
++from indico.core.config import config
+ from indico.core.db import db
+ from indico.modules.admin import RHAdminBase
+ from indico.modules.events.forms import (AllowedKeywordsForm, DataRetentionSettingsForm, EventLabelForm,
+@@ -172,7 +173,12 @@ class RHUnlistedEvents(RHAdminBase):
+             unlisted_events_settings.set_multi(form.data)
+             flash(_('Settings have been saved'), 'success')
+             return redirect(url_for('events.unlisted_events'))
+-        return WPEventAdmin.render_template('admin/unlisted_events.html', 'unlisted_events', form=form)
++        # anyone who can create an event becomes a manager of it and can thus search for users
++        unrestricted_user_search_warning = (not config.ALLOW_PUBLIC_USER_SEARCH and
++                                            unlisted_events_settings.get('enabled') and
++                                            not unlisted_events_settings.get('restricted'))
++        return WPEventAdmin.render_template('admin/unlisted_events.html', 'unlisted_events', form=form,
++                                            unrestricted_user_search_warning=unrestricted_user_search_warning)
+ 
+ 
+ class RHAutoLinker(RHAdminBase):
+diff --git a/indico/modules/events/controllers/api.py b/indico/modules/events/controllers/api.py
+index 38e3df9..1cadc94 100644
+--- a/indico/modules/events/controllers/api.py
++++ b/indico/modules/events/controllers/api.py
+@@ -8,6 +8,7 @@
+ from flask import jsonify, session
+ from werkzeug.exceptions import Forbidden, NotFound
+ 
++from indico.core.config import config
+ from indico.modules.events import Event
+ from indico.modules.events.persons.util import check_person_link_email
+ from indico.modules.events.util import get_object_from_args
+@@ -49,6 +50,10 @@ class RHEventCheckEmail(RHProtected):
+         method = obj.can_edit if self.object_type in ('contribution', 'subcontribution', 'abstract') else obj.can_manage
+         if not method(session.user):
+             raise Forbidden
++        if (self.object_type == 'abstract' and not config.ALLOW_PUBLIC_USER_SEARCH and
++                not self.event.can_manage(session.user, permission='abstracts')):
++            # the email check reveals whether a user exists
++            raise Forbidden
+ 
+     @use_kwargs({
+         'email': LowercaseString(required=True),
+diff --git a/indico/modules/events/registration/client/js/form/fields/EmailInput.jsx b/indico/modules/events/registration/client/js/form/fields/EmailInput.jsx
+index ffc15cb..a98f2df 100644
+--- a/indico/modules/events/registration/client/js/form/fields/EmailInput.jsx
++++ b/indico/modules/events/registration/client/js/form/fields/EmailInput.jsx
+@@ -74,6 +74,8 @@ export default function EmailInput({htmlId, htmlName, disabled, isRequired}) {
+       msg = Translate.string('There is already a registration with this email address.');
+     } else if (data.conflict === 'user-already-registered') {
+       msg = Translate.string('The user associated with this email address is already registered.');
++    } else if (data.conflict === 'email-other-user-restricted') {
++      msg = Translate.string('You cannot register with this email address.');
+     } else if (data.conflict === 'no-user') {
+       msg = Translate.string('There is no Indico user associated with this email address.');
+     } else if (
+diff --git a/indico/modules/events/registration/client/js/reglists.js b/indico/modules/events/registration/client/js/reglists.js
+index 77add7d..6fa2f4a 100644
+--- a/indico/modules/events/registration/client/js/reglists.js
++++ b/indico/modules/events/registration/client/js/reglists.js
+@@ -111,6 +111,7 @@ import {$T} from 'indico/utils/i18n';
+         withExternalUsers: true,
+         single: true,
+         alwaysConfirm: true,
++        searchContext: $('.js-add-user').data('searchContext'),
+       });
+       if (user) {
+         const url = $('.js-add-user').data('href');
+diff --git a/indico/modules/events/registration/email_check_test.py b/indico/modules/events/registration/email_check_test.py
+new file mode 100644
+index 0000000..8c3d42f
+--- /dev/null
++++ b/indico/modules/events/registration/email_check_test.py
+@@ -0,0 +1,36 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++import pytest
++
++from indico.modules.events.registration.util import check_registration_email
++
++
++pytest_plugins = 'indico.modules.events.registration.testing.fixtures'
++
++
++@pytest.mark.usefixtures('request_context')
++def test_check_email_other_user(dummy_regform, dummy_user, create_user, patch_indico_config, mocker):
++    other = create_user(2, email='other@example.com')
++    session = mocker.patch('indico.modules.events.registration.util.session')
++    session.user = dummy_user
++    # public search: the name is shown
++    res = check_registration_email(dummy_regform, other.email)
++    assert res['status'] == 'ok'
++    assert res['user'] == other.full_name
++    patch_indico_config('ALLOW_PUBLIC_USER_SEARCH', False)
++    # own email and unknown emails are fine
++    assert check_registration_email(dummy_regform, dummy_user.email)['status'] == 'ok'
++    assert check_registration_email(dummy_regform, 'nobody@example.com')['status'] == 'ok'
++    # another user's email is refused without revealing anything
++    assert check_registration_email(dummy_regform, other.email) == {
++        'status': 'error', 'conflict': 'email-other-user-restricted'
++    }
++    # managers are not affected
++    assert check_registration_email(dummy_regform, other.email, management=True)['user'] == other.full_name
++    dummy_regform.event.update_principal(dummy_user, full_access=True)
++    assert check_registration_email(dummy_regform, other.email)['user'] == other.full_name
+diff --git a/indico/modules/events/registration/templates/management/regform_reglist.html b/indico/modules/events/registration/templates/management/regform_reglist.html
+index a7d0cee..ede2e63 100644
+--- a/indico/modules/events/registration/templates/management/regform_reglist.html
++++ b/indico/modules/events/registration/templates/management/regform_reglist.html
+@@ -62,6 +62,7 @@
+                         <li>
+                             <a href="#" class="js-add-user"
+                                data-href="{{ url_for('.create_registration', regform) }}"
++                               data-search-context="{{ {'event_id': regform.event_id} | tojson | forceescape }}"
+                                data-title="{% trans %}Register a Indico user{% endtrans %}">
+                                 {% trans %}Indico user{% endtrans %}
+                             </a>
+diff --git a/indico/modules/events/registration/util.py b/indico/modules/events/registration/util.py
+index 7b00938..30e0f63 100644
+--- a/indico/modules/events/registration/util.py
++++ b/indico/modules/events/registration/util.py
+@@ -268,6 +268,16 @@ def check_registration_email(regform, email, registration=None, management=False
+     user = get_user_by_email(email)
+     email_registration = regform.get_registration(email=email)
+     user_registration = regform.get_registration(user=user) if user else None
++    if (
++        user
++        and not management
++        and not config.ALLOW_PUBLIC_USER_SEARCH
++        and user != session.user
++        and not (registration and registration.email == email)
++        and not regform.event.can_manage(session.user, permission='registration')
++    ):
++        # do not leak information about other existing users to non-managers
++        return {'status': 'error', 'conflict': 'email-other-user-restricted'}
+     extra_checks = values_from_signal(
+         signals.event.before_check_registration_email.send(
+             regform,
+diff --git a/indico/modules/events/roles/templates/_roles.html b/indico/modules/events/roles/templates/_roles.html
+index 4b24d50..e1ae8bd 100644
+--- a/indico/modules/events/roles/templates/_roles.html
++++ b/indico/modules/events/roles/templates/_roles.html
+@@ -105,6 +105,8 @@
+                     <button class="i-button highlight text-color icon-plus js-add-members"
+                             data-href="{{ url_for('.add_role_members', role) }}"
+                             data-method="POST"
++                            data-search-context="{{ ({'category_id': role.category_id} if role.category_id is defined
++                                                     else {'event_id': role.event_id}) | tojson | forceescape }}"
+                             data-update="#event-role-{{ role.id }}">
+                         {% trans %}Add user{% endtrans %}
+                     </button>
+diff --git a/indico/modules/events/templates/admin/unlisted_events.html b/indico/modules/events/templates/admin/unlisted_events.html
+index d95c3a8..1d33bef 100644
+--- a/indico/modules/events/templates/admin/unlisted_events.html
++++ b/indico/modules/events/templates/admin/unlisted_events.html
+@@ -10,5 +10,16 @@
+ {% endblock %}
+ 
+ {% block content %}
++    {% if unrestricted_user_search_warning %}
++        <div class="warning-message-box">
++            <div class="message-text">
++                {% trans -%}
++                    Public user search is disabled (<code>ALLOW_PUBLIC_USER_SEARCH</code>), but anyone can create
++                    unlisted events. Since the creator of an event can manage it and thus search for users, you
++                    should restrict the creation of unlisted events to trusted users.
++                {%- endtrans %}
++            </div>
++        </div>
++    {% endif %}
+     {{ simple_form(form, back_button=false) }}
+ {% endblock %}
+diff --git a/indico/modules/rb/controllers/backend/misc.py b/indico/modules/rb/controllers/backend/misc.py
+index 5901fe6..4b03093 100644
+--- a/indico/modules/rb/controllers/backend/misc.py
++++ b/indico/modules/rb/controllers/backend/misc.py
+@@ -25,6 +25,7 @@ from indico.modules.rb.models.reservations import Reservation
+ from indico.modules.rb.models.rooms import Room
+ from indico.modules.rb.schemas import EquipmentTypeSchema, SettingsSchema, map_areas_schema, rb_user_schema
+ from indico.modules.rb.util import build_rooms_spritesheet
++from indico.modules.users.util import make_user_search_token
+ from indico.util.caching import memoize_redis
+ from indico.util.i18n import get_all_locales
+ from indico.util.string import sanitize_html
+@@ -71,6 +72,7 @@ class RHNotificationSettings(RHRoomBookingBase):
+ class RHUserInfo(RHRoomBookingBase):
+     def _process(self):
+         data = rb_user_schema.dump(session.user)
++        data['search_token'] = make_user_search_token(session.user)
+         data['language'] = session.lang
+         data['momentLanguage'] = session.moment_lang
+         return jsonify(data)
+diff --git a/indico/modules/users/blueprint.py b/indico/modules/users/blueprint.py
+index 67112ad..ce89a47 100644
+--- a/indico/modules/users/blueprint.py
++++ b/indico/modules/users/blueprint.py
+@@ -20,7 +20,7 @@ from indico.modules.users.controllers import (RHAcceptRegistrationRequest, RHAdm
+                                               RHUserPreferencesMarkdownAPI, RHUserPreferencesMastodonServer,
+                                               RHUsersAdmin, RHUsersAdminCreate, RHUsersAdminMerge,
+                                               RHUsersAdminMergeCheck, RHUsersAdminSettings, RHUserSearch,
+-                                              RHUserSearchInfo, RHUserSuggestionsRemove)
++                                              RHUserSearchInfo, RHUserSearchToken, RHUserSuggestionsRemove)
+ from indico.web.flask.wrappers import IndicoBlueprint
+ 
+ 
+@@ -89,6 +89,7 @@ _bp.add_url_rule('/<int:user_id>/picture-<slug>/<signature>', 'user_profile_pict
+ # User search
+ _bp.add_url_rule('/search/info', 'user_search_info', RHUserSearchInfo)
+ _bp.add_url_rule('/search/', 'user_search', RHUserSearch)
++_bp.add_url_rule('/search/token', 'user_search_token', RHUserSearchToken)
+ 
+ # Users API
+ _bp.add_url_rule('!/api/user/', 'authenticated_user', RHUserAPI)
+diff --git a/indico/modules/users/controllers.py b/indico/modules/users/controllers.py
+index c03d7b3..a9c4a37 100644
+--- a/indico/modules/users/controllers.py
++++ b/indico/modules/users/controllers.py
+@@ -38,6 +38,8 @@ from indico.modules.auth.util import register_user
+ from indico.modules.categories import Category
+ from indico.modules.core.settings import social_settings
+ from indico.modules.events import Event
++from indico.modules.events.contributions.models.contributions import Contribution
++from indico.modules.events.sessions.models.sessions import Session
+ from indico.modules.events.util import serialize_event_for_ical
+ from indico.modules.logs.models.entries import LogKind, UserLogRealm
+ from indico.modules.users import User, logger, user_management_settings
+@@ -51,10 +53,11 @@ from indico.modules.users.models.users import ProfilePictureSource, UserTitle
+ from indico.modules.users.operations import create_user, delete_or_anonymize_user
+ from indico.modules.users.schemas import (AffiliationSchema, BasicCategorySchema, FavoriteEventSchema,
+                                           UserPersonalDataSchema)
+-from indico.modules.users.util import (get_avatar_url_from_name, get_gravatar_for_user, get_linked_events,
+-                                       get_mastodon_server_name, get_related_categories, get_suggested_categories,
+-                                       get_unlisted_events, get_user_by_email, get_user_titles, log_user_update,
+-                                       merge_users, search_affiliations, search_users, send_avatar, serialize_user,
++from indico.modules.users.util import (can_user_search, get_avatar_url_from_name, get_gravatar_for_user,
++                                       get_linked_events, get_mastodon_server_name, get_related_categories,
++                                       get_suggested_categories, get_unlisted_events, get_user_by_email,
++                                       get_user_titles, log_user_update, make_user_search_token, merge_users,
++                                       search_affiliations, search_users, send_avatar, serialize_user,
+                                        set_user_avatar)
+ from indico.modules.users.views import (WPUser, WPUserDashboard, WPUserDataExport, WPUserFavorites, WPUserPersonalData,
+                                         WPUserProfilePic, WPUsersAdmin)
+@@ -918,7 +921,17 @@ search_result_schema = UserSearchResultSchema()
+ 
+ 
+ class RHUserSearch(RHProtected):
+-    """Search for users based on given criteria."""
++    """Search for users based on given criteria.
++
++    If :data:`ALLOW_PUBLIC_USER_SEARCH` is disabled, a valid search token
++    (see :class:`RHUserSearchToken`) is required unless the user is allowed
++    to search for users anyway (admins, room booking users).
++    """
++
++    def _check_access(self):
++        RHProtected._check_access(self)
++        if not can_user_search(session.user, request.args.get('token')):
++            raise Forbidden
+ 
+     def _serialize_pending_user(self, entry):
+         first_name = entry.data.get('first_name') or ''
+@@ -976,12 +989,13 @@ class RHUserSearch(RHProtected):
+         'affiliation': fields.Str(validate=validate.Length(min=1)),
+         'exact': fields.Bool(load_default=False),
+         'external': fields.Bool(load_default=False),
+-        'favorites_first': fields.Bool(load_default=False)
++        'favorites_first': fields.Bool(load_default=False),
++        'token': fields.Str(load_default=None),
+     }, validate=validate_with_message(
+         lambda args: args.keys() & {'first_name', 'last_name', 'email', 'affiliation'},
+         'No criteria provided'
+     ), location='query')
+-    def _process(self, exact, external, favorites_first, **criteria):
++    def _process(self, exact, external, favorites_first, token, **criteria):
+         matches = search_users(exact=exact, include_pending=True, external=external, **criteria)
+         self.externals = {}
+ 
+@@ -1005,6 +1019,45 @@ class RHUserSearch(RHProtected):
+         return jsonify(users=results, total=total)
+ 
+ 
++class RHUserSearchToken(RHProtected):
++    """Get a token that allows searching for users in a given context.
++
++    The token is only granted to users who can manage the event, contribution
++    or session, or create events in the category.
++    """
++
++    @use_kwargs({
++        'event_id': fields.Int(),
++        'category_id': fields.Int(),
++        'contribution_id': fields.Int(),
++        'session_id': fields.Int(),
++    }, location='query')
++    def _process_args(self, **kwargs):
++        if len(kwargs) != 1:
++            raise BadRequest('Exactly one context must be specified')
++        (key, value), = kwargs.items()
++        self.obj = {
++            'event_id': Event.get,
++            'category_id': Category.get,
++            'contribution_id': Contribution.get,
++            'session_id': Session.get,
++        }[key](value, is_deleted=False)
++
++    def _check_access(self):
++        RHProtected._check_access(self)
++        if self.obj is None:
++            raise Forbidden
++        if isinstance(self.obj, Category):
++            allowed = self.obj.can_create_events(session.user)
++        else:
++            allowed = self.obj.can_manage(session.user)
++        if not allowed:
++            raise Forbidden
++
++    def _process(self):
++        return jsonify(token=make_user_search_token(session.user))
++
++
+ class RHUserSearchInfo(RHProtected):
+     def _process(self):
+         external_users_available = any(auth.supports_search for auth in multipass.identity_providers.values())
+diff --git a/indico/modules/users/search_test.py b/indico/modules/users/search_test.py
+new file mode 100644
+index 0000000..303ed35
+--- /dev/null
++++ b/indico/modules/users/search_test.py
+@@ -0,0 +1,96 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++import pytest
++
++from indico.modules.users.util import (can_user_search, get_user_search_context, make_user_search_token,
++                                       validate_user_search_token)
++
++
++def _login(test_client, user):
++    with test_client.session_transaction() as sess:
++        sess.set_session_user(user)
++
++
++def _search(test_client, **extra):
++    return test_client.get('/user/search/', query_string={'last_name': 'pig', **extra})
++
++
++def test_search_default_allows_everyone(test_client, dummy_user):
++    _login(test_client, dummy_user)
++    assert _search(test_client).status_code == 200
++
++
++@pytest.mark.usefixtures('request_context')
++def test_search_restricted(test_client, dummy_user, create_user, dummy_event, patch_indico_config):
++    patch_indico_config('ALLOW_PUBLIC_USER_SEARCH', False)
++    patch_indico_config('ENABLE_ROOMBOOKING', False)
++    _login(test_client, dummy_user)
++    assert _search(test_client).status_code == 403
++    assert _search(test_client, token='garbage').status_code == 403
++    # no token for non-managers
++    assert test_client.get('/user/search/token', query_string={'event_id': dummy_event.id}).status_code == 403
++    dummy_event.update_principal(dummy_user, full_access=True)
++    resp = test_client.get('/user/search/token', query_string={'event_id': dummy_event.id})
++    assert resp.status_code == 200
++    token = resp.json['token']
++    assert _search(test_client, token=token).status_code == 200
++    # a token is bound to the user
++    other = create_user(5)
++    _login(test_client, other)
++    assert _search(test_client, token=token).status_code == 403
++    # admins can always search
++    other.is_admin = True
++    assert _search(test_client).status_code == 200
++
++
++@pytest.mark.usefixtures('request_context')
++def test_token_contexts(test_client, dummy_user, dummy_category, dummy_event, patch_indico_config):
++    patch_indico_config('ALLOW_PUBLIC_USER_SEARCH', False)
++    patch_indico_config('ENABLE_ROOMBOOKING', False)
++    _login(test_client, dummy_user)
++    assert test_client.get('/user/search/token').status_code == 400
++    assert test_client.get('/user/search/token', query_string={'category_id': dummy_category.id}).status_code == 403
++    dummy_category.update_principal(dummy_user, permissions={'create'})
++    assert test_client.get('/user/search/token', query_string={'category_id': dummy_category.id}).status_code == 200
++    assert test_client.get('/user/search/token', query_string={'event_id': 12345}).status_code == 403
++
++
++@pytest.mark.usefixtures('request_context')
++def test_can_user_search(dummy_user, patch_indico_config):
++    token = make_user_search_token(dummy_user)
++    assert validate_user_search_token(dummy_user, token)
++    assert not validate_user_search_token(dummy_user, token + 'x')
++    assert not validate_user_search_token(dummy_user, None)
++    patch_indico_config('ALLOW_PUBLIC_USER_SEARCH', True)
++    assert can_user_search(dummy_user)
++    patch_indico_config('ALLOW_PUBLIC_USER_SEARCH', False)
++    patch_indico_config('ENABLE_ROOMBOOKING', False)
++    assert not can_user_search(dummy_user)
++    assert can_user_search(dummy_user, token)
++
++
++@pytest.mark.usefixtures('request_context')
++def test_search_roombooking_users_need_token(test_client, dummy_user, patch_indico_config):
++    patch_indico_config('ALLOW_PUBLIC_USER_SEARCH', False)
++    patch_indico_config('ENABLE_ROOMBOOKING', True)
++    _login(test_client, dummy_user)
++    # room booking access alone does not allow searching; the token from the RB user info does
++    assert _search(test_client).status_code == 403
++    assert _search(test_client, token='abc').status_code == 403
++    assert _search(test_client, token=make_user_search_token(dummy_user)).status_code == 200
++
++
++@pytest.mark.usefixtures('request_context')
++def test_search_context(dummy_user, dummy_event, patch_indico_config):
++    patch_indico_config('ALLOW_PUBLIC_USER_SEARCH', True)
++    assert get_user_search_context(dummy_user, dummy_event) is None
++    patch_indico_config('ALLOW_PUBLIC_USER_SEARCH', False)
++    patch_indico_config('ENABLE_ROOMBOOKING', False)
++    assert get_user_search_context(dummy_user, dummy_event) is None
++    dummy_event.update_principal(dummy_user, full_access=True)
++    assert get_user_search_context(dummy_user, None, dummy_event) == {'event_id': dummy_event.id}
+diff --git a/indico/modules/users/util.py b/indico/modules/users/util.py
+index dbe7b9a..8984d42 100644
+--- a/indico/modules/users/util.py
++++ b/indico/modules/users/util.py
+@@ -674,3 +674,83 @@ def log_user_update(user, changes, *, from_sync=False, _extra_log_fields=None):
+     log_msg = f'{what} synchronized' if from_sync else f'{what} updated'
+     user.log(UserLogRealm.user, LogKind.change, 'Profile', log_msg, None if from_sync else session.user,
+              data={'Changes': make_diff_log(changes, log_fields)})
++
++
++USER_SEARCH_TOKEN_MAX_AGE = 6 * 3600
++
++
++def make_user_search_token(user):
++    """Create a token allowing the given user to search for users.
++
++    The token is only useful if :data:`ALLOW_PUBLIC_USER_SEARCH` is disabled.
++    """
++    from indico.util.signing import secure_serializer
++    return secure_serializer.dumps({'user_id': user.id}, salt='user-search')
++
++
++def validate_user_search_token(user, token):
++    """Check whether a user search token is valid for the given user."""
++    from itsdangerous import BadData
++
++    from indico.util.signing import secure_serializer
++    if not user or not token:
++        return False
++    try:
++        data = secure_serializer.loads(token, salt='user-search', max_age=USER_SEARCH_TOKEN_MAX_AGE)
++    except BadData:
++        return False
++    return isinstance(data, dict) and data.get('user_id') == user.id
++
++
++def can_user_search(user, token=None):
++    """Check whether a user may search for other users.
++
++    This is always the case unless :data:`ALLOW_PUBLIC_USER_SEARCH` is
++    disabled, in which case admins and users with a valid search token
++    (granted to managers and, via the room booking user info, to room
++    booking users) may search.
++    """
++    from indico.core.config import config
++    if config.ALLOW_PUBLIC_USER_SEARCH:
++        return True
++    if not user:
++        return False
++    if user.is_admin:
++        return True
++    return validate_user_search_token(user, token)
++
++
++def get_user_search_context(user, *objects):
++    """Get the context to use when requesting a user search token.
++
++    :param user: The user who wants to search
++    :param objects: Objects (events, categories, contributions, sessions,
++                    ...) in which the user is working; the first one in
++                    which the user has sufficient rights is used.
++    :return: A dict suitable for the user search token endpoint
++             (e.g. ``{'event_id': 123}``) or ``None`` if the user has no
++             management rights in any of the objects, or if public user
++             search is enabled (in which case no token is needed).
++    """
++    from indico.core.config import config
++    from indico.modules.events.contributions.models.contributions import Contribution
++    from indico.modules.events.contributions.models.subcontributions import SubContribution
++    from indico.modules.events.models.events import Event
++    from indico.modules.events.sessions.models.blocks import SessionBlock
++    from indico.modules.events.sessions.models.sessions import Session
++
++    if config.ALLOW_PUBLIC_USER_SEARCH or not user:
++        return None
++    for obj in objects:
++        if isinstance(obj, SubContribution):
++            obj = obj.contribution
++        elif isinstance(obj, SessionBlock):
++            obj = obj.session
++        if isinstance(obj, Category):
++            if obj.can_create_events(user):
++                return {'category_id': obj.id}
++        elif isinstance(obj, (Event, Contribution, Session)):
++            if obj.can_manage(user):
++                key = {Event: 'event_id', Contribution: 'contribution_id', Session: 'session_id'}[type(obj)]
++                return {key: obj.id}
++    return None
+diff --git a/indico/web/assets/vars_js.py b/indico/web/assets/vars_js.py
+index b158e21..168328c 100644
+--- a/indico/web/assets/vars_js.py
++++ b/indico/web/assets/vars_js.py
+@@ -15,7 +15,7 @@ from indico.core.config import config
+ from indico.core.plugins import plugin_engine
+ from indico.modules.auth.util import url_for_login
+ from indico.modules.users.schemas import AffiliationSchema
+-from indico.modules.users.util import serialize_user
++from indico.modules.users.util import can_user_search, serialize_user
+ from indico.util.i18n import get_all_locales, po_to_json
+ from indico.web.flask.util import url_for, url_rule_to_js
+ 
+@@ -79,6 +79,8 @@ def generate_user_file(user=None):
+             'language': session.lang,
+             'avatarURL': user.avatar_url,
+             'isAdmin': user.is_admin,
++            # always true if public user search is enabled; otherwise only for admins and room booking users
++            'canSearchUsers': can_user_search(user),
+             'affiliation': user.affiliation,
+             'affiliationId': user.affiliation_id,
+             'affiliationMeta': AffiliationSchema().dump(user.affiliation_link) if user.affiliation_link else None,
+@@ -100,6 +102,7 @@ def generate_global_file():
+ 
+     indico_vars = {
+         'ExperimentalEditingService': config.EXPERIMENTAL_EDITING_SERVICE,
++        'AllowPublicUserSearch': config.ALLOW_PUBLIC_USER_SEARCH,
+         'Urls': {
+             'Base': config.BASE_URL,
+             'BasePath': urlsplit(config.BASE_URL).path.rstrip('/'),
+diff --git a/indico/web/client/js/jquery/widgets/jinja/permissions_widget.js b/indico/web/client/js/jquery/widgets/jinja/permissions_widget.js
+index c047fe9..c746e4d 100644
+--- a/indico/web/client/js/jquery/widgets/jinja/permissions_widget.js
++++ b/indico/web/client/js/jquery/widgets/jinja/permissions_widget.js
+@@ -488,6 +488,7 @@ import Palette from 'indico/utils/palette';
+             <>
+               <UserSearch
+                 withExternalUsers
++                searchContext={this.options.searchContext}
+                 favoritesController={favoriteUsersController}
+                 existing={existing.filter(e => e.startsWith('User'))}
+                 onAddItems={e => {
+diff --git a/indico/web/client/js/jquery/widgets/jinja/principal_widget.js b/indico/web/client/js/jquery/widgets/jinja/principal_widget.js
+index 714f47b..008639d 100644
+--- a/indico/web/client/js/jquery/widgets/jinja/principal_widget.js
++++ b/indico/web/client/js/jquery/widgets/jinja/principal_widget.js
+@@ -13,6 +13,7 @@ window.setupPrincipalWidget = function setupPrincipalWidget({
+   fieldId,
+   required,
+   withExternalUsers,
++  searchContext,
+   disabled,
+ }) {
+   const field = document.getElementById(fieldId);
+@@ -23,6 +24,7 @@ window.setupPrincipalWidget = function setupPrincipalWidget({
+       defaultValue={field.value}
+       required={required}
+       withExternalUsers={withExternalUsers}
++      searchContext={searchContext}
+       disabled={disabled}
+     />,
+     document.getElementById(`principalField-${fieldId}`)
+diff --git a/indico/web/client/js/react/components/PersonLinkField.jsx b/indico/web/client/js/react/components/PersonLinkField.jsx
+index 6292587..9f1c22c 100644
+--- a/indico/web/client/js/react/components/PersonLinkField.jsx
++++ b/indico/web/client/js/react/components/PersonLinkField.jsx
+@@ -12,7 +12,7 @@ import {DndProvider} from 'react-dnd';
+ import {HTML5Backend} from 'react-dnd-html5-backend';
+ import {Button, Segment, List, Label, Icon, Popup, Ref} from 'semantic-ui-react';
+ 
+-import {UserSearch} from 'indico/react/components/principals/Search';
++import {UserSearch, canSearchUsers} from 'indico/react/components/principals/Search';
+ import {PrincipalType} from 'indico/react/components/principals/util';
+ import {useFavoriteUsers} from 'indico/react/hooks';
+ import {SortableWrapper, useSortableItem} from 'indico/react/sortable';
+@@ -249,6 +249,7 @@ function PersonLinkField({
+   nameFormat,
+   validateEmailUrl,
+   extraParams,
++  searchContext,
+ }) {
+   const favoriteUsersController = useFavoriteUsers(null, !sessionUser);
+   const [modalOpen, setModalOpen] = useState('');
+@@ -393,9 +394,11 @@ function PersonLinkField({
+             withEventPersons={eventId !== null}
+             initialFormValues={{external: defaultSearchExternal}}
+             eventId={eventId}
++            searchContext={searchContext}
+             disabled={!sessionUser}
+           />
+-          {customPersonsMode === 'always' && (
++          {(customPersonsMode === 'always' ||
++            (customPersonsMode === 'after_search' && !canSearchUsers({searchContext}))) && (
+             <Button type="button" onClick={() => setModalOpen('details')}>
+               <Icon name="keyboard" />
+               <Translate>Enter manually</Translate>
+@@ -446,6 +449,7 @@ PersonLinkField.propTypes = {
+   nameFormat: PropTypes.string,
+   validateEmailUrl: PropTypes.string,
+   extraParams: PropTypes.object,
++  searchContext: PropTypes.object,
+ };
+ 
+ PersonLinkField.defaultProps = {
+@@ -463,6 +467,7 @@ PersonLinkField.defaultProps = {
+   nameFormat: '',
+   validateEmailUrl: null,
+   extraParams: {},
++  searchContext: null,
+ };
+ 
+ export function WTFPersonLinkField({
+@@ -480,6 +485,7 @@ export function WTFPersonLinkField({
+   nameFormat,
+   validateEmailUrl,
+   extraParams,
++  searchContext,
+ }) {
+   const [persons, setPersons] = useState(
+     defaultValue.sort((a, b) => a.displayOrder - b.displayOrder)
+@@ -538,6 +544,7 @@ export function WTFPersonLinkField({
+       nameFormat={nameFormat}
+       validateEmailUrl={validateEmailUrl}
+       extraParams={extraParams}
++      searchContext={searchContext}
+     />
+   );
+ }
+@@ -557,6 +564,7 @@ WTFPersonLinkField.propTypes = {
+   defaultSearchExternal: PropTypes.bool,
+   validateEmailUrl: PropTypes.string,
+   extraParams: PropTypes.object,
++  searchContext: PropTypes.object,
+ };
+ 
+ WTFPersonLinkField.defaultProps = {
+@@ -573,4 +581,5 @@ WTFPersonLinkField.defaultProps = {
+   nameFormat: '',
+   validateEmailUrl: null,
+   extraParams: {},
++  searchContext: null,
+ };
+diff --git a/indico/web/client/js/react/components/WTFPrincipalField.jsx b/indico/web/client/js/react/components/WTFPrincipalField.jsx
+index ba68f20..0d1f92c 100644
+--- a/indico/web/client/js/react/components/WTFPrincipalField.jsx
++++ b/indico/web/client/js/react/components/WTFPrincipalField.jsx
+@@ -19,6 +19,7 @@ export default function WTFPrincipalField({
+   required,
+   disabled,
+   withExternalUsers,
++  searchContext,
+ }) {
+   const favoriteUsersController = useFavoriteUsers();
+   const inputField = useMemo(() => document.getElementById(fieldId), [fieldId]);
+@@ -37,6 +38,7 @@ export default function WTFPrincipalField({
+     <PrincipalField
+       favoriteUsersController={favoriteUsersController}
+       withExternalUsers={withExternalUsers}
++      searchContext={searchContext}
+       required={required}
+       disabled={disabled}
+       onChange={onChangePrincipal}
+@@ -52,6 +54,7 @@ WTFPrincipalField.propTypes = {
+   fieldId: PropTypes.string.isRequired,
+   defaultValue: PropTypes.string,
+   withExternalUsers: PropTypes.bool,
++  searchContext: PropTypes.object,
+   required: PropTypes.bool,
+   disabled: PropTypes.bool,
+ };
+@@ -59,6 +62,7 @@ WTFPrincipalField.propTypes = {
+ WTFPrincipalField.defaultProps = {
+   defaultValue: [],
+   withExternalUsers: false,
++  searchContext: null,
+   required: false,
+   disabled: false,
+ };
+diff --git a/indico/web/client/js/react/components/principals/ACLField.jsx b/indico/web/client/js/react/components/principals/ACLField.jsx
+index 1acd88c..c443b9b 100644
+--- a/indico/web/client/js/react/components/principals/ACLField.jsx
++++ b/indico/web/client/js/react/components/principals/ACLField.jsx
+@@ -43,6 +43,7 @@ const ACLField = props => {
+     onBlur,
+     withGroups,
+     eventId,
++    searchContext,
+     eventRoles,
+     categoryRoles,
+     favoriteUsersController,
+@@ -174,6 +175,7 @@ const ACLField = props => {
+             onAddItems={handleAddItems}
+             favoritesController={favoriteUsersController}
+             disabled={disabled}
++            searchContext={searchContext || (eventId ? {event_id: eventId} : null)}
+           />
+           {withGroups && (
+             <GroupSearch existing={valueIds} onAddItems={handleAddItems} disabled={disabled} />
+@@ -243,6 +245,8 @@ ACLField.propTypes = {
+   scrollOnOpen: PropTypes.bool,
+   /** Whether to adapt the scroll to the field dropdown positions */
+   eventId: PropTypes.number,
++  /** The context to use for user searches if public user search is disabled */
++  searchContext: PropTypes.object,
+   /** The event roles that are available for the specified eventId */
+   eventRoles: PropTypes.array,
+   /** The category roles that are available for the specified eventId */
+@@ -264,6 +268,7 @@ ACLField.defaultProps = {
+   readAccessAllowed: true,
+   fullAccessAllowed: true,
+   eventId: null,
++  searchContext: null,
+   eventRoles: [],
+   categoryRoles: [],
+   scrollOnOpen: false,
+diff --git a/indico/web/client/js/react/components/principals/PrincipalField.jsx b/indico/web/client/js/react/components/principals/PrincipalField.jsx
+index 889b8d5..b354839 100644
+--- a/indico/web/client/js/react/components/principals/PrincipalField.jsx
++++ b/indico/web/client/js/react/components/principals/PrincipalField.jsx
+@@ -34,6 +34,7 @@ const PrincipalField = props => {
+     onBlur,
+     favoriteUsersController,
+     withExternalUsers,
++    searchContext,
+     className,
+   } = props;
+   const [favoriteUsers, [handleAddFavorite, handleDelFavorite]] = favoriteUsersController;
+@@ -100,6 +101,7 @@ const PrincipalField = props => {
+       favoritesController={favoriteUsersController}
+       disabled={disabled}
+       withExternalUsers={withExternalUsers}
++      searchContext={searchContext}
+       single
+     />
+   );
+@@ -142,6 +144,7 @@ PrincipalField.propTypes = {
+   onBlur: PropTypes.func.isRequired,
+   favoriteUsersController: PropTypes.array.isRequired,
+   withExternalUsers: PropTypes.bool,
++  searchContext: PropTypes.object,
+   className: PropTypes.string,
+ };
+ 
+@@ -149,6 +152,7 @@ PrincipalField.defaultProps = {
+   value: null,
+   required: false,
+   withExternalUsers: false,
++  searchContext: null,
+   className: '',
+ };
+ 
+diff --git a/indico/web/client/js/react/components/principals/PrincipalListField.jsx b/indico/web/client/js/react/components/principals/PrincipalListField.jsx
+index 85a7e78..cf57407 100644
+--- a/indico/web/client/js/react/components/principals/PrincipalListField.jsx
++++ b/indico/web/client/js/react/components/principals/PrincipalListField.jsx
+@@ -43,6 +43,7 @@ const PrincipalListField = props => {
+     withCategoryRoles,
+     withRegistrants,
+     eventId,
++    searchContext,
+     favoriteUsersController,
+     className,
+   } = props;
+@@ -129,6 +130,7 @@ const PrincipalListField = props => {
+                 favoritesController={favoriteUsersController}
+                 disabled={disabled}
+                 withExternalUsers={withExternalUsers}
++                searchContext={searchContext}
+                 onOpen={onFocus}
+                 onClose={onBlur}
+               />
+@@ -194,6 +196,7 @@ PrincipalListField.propTypes = {
+   withCategoryRoles: PropTypes.bool,
+   withRegistrants: PropTypes.bool,
+   eventId: PropTypes.number,
++  searchContext: PropTypes.object,
+   className: PropTypes.string,
+ };
+ 
+@@ -204,6 +207,7 @@ PrincipalListField.defaultProps = {
+   withCategoryRoles: false,
+   withRegistrants: false,
+   eventId: null,
++  searchContext: null,
+   readOnly: false,
+   className: undefined,
+ };
+diff --git a/indico/web/client/js/react/components/principals/Search.jsx b/indico/web/client/js/react/components/principals/Search.jsx
+index 174590d..6a6215d 100644
+--- a/indico/web/client/js/react/components/principals/Search.jsx
++++ b/indico/web/client/js/react/components/principals/Search.jsx
+@@ -8,6 +8,7 @@
+ import groupSearchURL from 'indico-url:groups.group_search';
+ import eventPersonSearchURL from 'indico-url:persons.event_person_search';
+ import userSearchURL from 'indico-url:users.user_search';
++import userSearchTokenURL from 'indico-url:users.user_search_token';
+ import userSearchInfoURL from 'indico-url:users.user_search_info';
+ 
+ import {FORM_ERROR} from 'final-form';
+@@ -341,6 +342,8 @@ const searchFactory = config => {
+     single,
+     withEventPersons,
+     eventId,
++    searchContext,
++    searchToken,
+   }) => {
+     const [loading, setLoading] = useState(false);
+     const [result, _setResult] = useState(null);
+@@ -356,7 +359,7 @@ const searchFactory = config => {
+     const handleSearch = async data => {
+       setLoading(true);
+       try {
+-        await runSearch(data, setResult, withEventPersons, eventId);
++        await runSearch(data, setResult, withEventPersons, eventId, {searchContext, searchToken});
+       } finally {
+         setLoading(false);
+       }
+@@ -471,6 +474,8 @@ const searchFactory = config => {
+     onEnterManually,
+     withEventPersons,
+     eventId,
++    searchContext,
++    searchToken,
+   }) => {
+     const [open, setOpen] = useState(defaultOpen);
+     const [staged, setStaged] = useState([]);
+@@ -569,6 +574,8 @@ const searchFactory = config => {
+             single={single}
+             withEventPersons={withEventPersons}
+             eventId={eventId}
++            searchContext={searchContext}
++            searchToken={searchToken}
+           />
+         </Modal.Content>
+         <Modal.Actions>
+@@ -599,6 +606,8 @@ const searchFactory = config => {
+     onEnterManually: PropTypes.func,
+     withEventPersons: PropTypes.bool,
+     eventId: PropTypes.number,
++    searchContext: PropTypes.object,
++    searchToken: PropTypes.string,
+   };
+ 
+   Search.defaultProps = {
+@@ -613,6 +622,8 @@ const searchFactory = config => {
+     onEnterManually: null,
+     withEventPersons: false,
+     eventId: null,
++    searchContext: null,
++    searchToken: null,
+   };
+ 
+   const component = React.memo(Search);
+@@ -622,6 +633,48 @@ const searchFactory = config => {
+ 
+ const WithExternalsContext = React.createContext(false);
+ 
++const _searchTokenCache = new Map();
++const SEARCH_TOKEN_MAX_AGE = 3600 * 1000;
++
++/**
++ * Check whether the current user may be offered to search for users.
++ *
++ * If public user search is disabled, searching is only available to admins,
++ * room booking users and in a context in which the user has management rights (in which case
++ * the caller provides a `searchContext` or a `searchToken`).
++ */
++export function canSearchUsers({searchContext = null, searchToken = null} = {}) {
++  return (
++    Indico.AllowPublicUserSearch !== false ||
++    !!(Indico.User && Indico.User.canSearchUsers) ||
++    !!searchContext ||
++    !!searchToken
++  );
++}
++
++/**
++ * Get the token to use for user searches, if one is needed.
++ *
++ * @param searchContext An object such as `{event_id: 123}` or `{category_id: 1}`
++ * @param searchToken A token that has been obtained by other means
++ */
++async function getSearchToken(searchContext, searchToken) {
++  if (searchToken) {
++    return searchToken;
++  }
++  if (Indico.AllowPublicUserSearch !== false || !searchContext) {
++    return null;
++  }
++  const key = JSON.stringify(searchContext);
++  const cached = _searchTokenCache.get(key);
++  if (cached && Date.now() - cached.time < SEARCH_TOKEN_MAX_AGE) {
++    return cached.token;
++  }
++  const {data} = await indicoAxios.get(userSearchTokenURL(searchContext));
++  _searchTokenCache.set(key, {token: data.token, time: Date.now()});
++  return data.token;
++}
++
+ const UserSearchFields = () => {
+   const withExternals = useContext(WithExternalsContext);
+ 
+@@ -667,12 +720,22 @@ const InnerUserSearch = searchFactory({
+       return {[FORM_ERROR]: 'No criteria specified'};
+     }
+   },
+-  runSearch: async (data, setResult, withEventPersons, eventId) => {
++  runSearch: async (
++    data,
++    setResult,
++    withEventPersons,
++    eventId,
++    {searchContext, searchToken} = {}
++  ) => {
+     setResult(null);
+     const values = _.fromPairs(Object.entries(data).filter(([, val]) => !!val));
+     values.favorites_first = true;
+     let response;
+     try {
++      const token = await getSearchToken(searchContext, searchToken);
++      if (token) {
++        values.token = token;
++      }
+       response = await indicoAxios.get(userSearchURL(values));
+     } catch (error) {
+       return handleSubmitError(error);
+@@ -783,6 +846,9 @@ const InnerUserSearch = searchFactory({
+ });
+ 
+ export const DefaultUserSearch = ({withExternalUsers, initialFormValues, ...props}) => {
++  if (!canSearchUsers(props)) {
++    return null;
++  }
+   if (!withExternalUsers) {
+     // ignore form defaults for a field that's hidden
+     // eslint-disable-next-line react/destructuring-assignment
+diff --git a/indico/web/forms/fields/principals.py b/indico/web/forms/fields/principals.py
+index e1b404a..e34ddac 100644
+--- a/indico/web/forms/fields/principals.py
++++ b/indico/web/forms/fields/principals.py
+@@ -8,6 +8,7 @@
+ import json
+ from operator import attrgetter
+ 
++from flask import session
+ from wtforms import HiddenField
+ 
+ from indico.core.db.sqlalchemy.principals import PrincipalType, serialize_email_principal
+@@ -19,7 +20,7 @@ from indico.modules.events.sessions.models.sessions import Session
+ from indico.modules.groups.util import serialize_group
+ from indico.modules.networks.models.networks import IPNetworkGroup
+ from indico.modules.networks.schemas import IPNetworkGroupSchema
+-from indico.modules.users.util import serialize_user
++from indico.modules.users.util import get_user_search_context, serialize_user
+ from indico.util.user import principal_from_identifier
+ from indico.web.forms.fields import JSONField
+ from indico.web.forms.widgets import JinjaWidget
+@@ -46,7 +47,25 @@ def serialize_principal(principal):
+         raise ValueError(f'Invalid principal: {principal} ({principal.principal_type})')
+ 
+ 
+-class PrincipalListField(HiddenField):
++class UserSearchContextMixin:
++    """Provide the context needed to search for users when it is restricted.
++
++    The context is derived from the form the field is part of; it is only set
++    if the current user has management rights in the context. When public user
++    search is enabled it is always `None`, since it is not needed.
++    """
++
++    @property
++    def search_context(self):
++        form = self.get_form()
++        objects = [getattr(self, '_event', None), getattr(self, 'object', None)]
++        objects += [getattr(form, attr, None)
++                    for attr in ('protected_object', 'linked_object', 'object', 'contrib', 'session_block',
++                                 'session', 'event', 'category')]
++        return get_user_search_context(session.user, *objects)
++
++
++class PrincipalListField(UserSearchContextMixin, HiddenField):
+     """A field that lets you select a list of principals.
+ 
+     Principals are users or other objects representing users such as
+@@ -110,7 +129,7 @@ class AccessControlListField(PrincipalListField):
+         super().__init__(*args, **kwargs)
+ 
+ 
+-class PrincipalField(HiddenField):
++class PrincipalField(UserSearchContextMixin, HiddenField):
+     """A field that lets you select a single Indico user.
+ 
+     :param allow_external_users: If "search users with no indico account"
+@@ -138,7 +157,7 @@ class PrincipalField(HiddenField):
+             return self.data.identifier if self.data else ''
+ 
+ 
+-class PermissionsField(JSONField):
++class PermissionsField(UserSearchContextMixin, JSONField):
+     from indico.modules.categories.models.categories import Category
+     widget = JinjaWidget('forms/permissions_widget.html', single_kwargs=True, acl=True)
+ 
+diff --git a/indico/web/templates/forms/permissions_widget.html b/indico/web/templates/forms/permissions_widget.html
+index 40473aa..8390d98 100644
+--- a/indico/web/templates/forms/permissions_widget.html
++++ b/indico/web/templates/forms/permissions_widget.html
+@@ -58,6 +58,7 @@
+     <script>
+         $('#permissions-widget-{{ field.id }}').permissionswidget({
+             objectType: {{ field.object_type | tojson }},
++            searchContext: {{ field.search_context | tojson }},
+             isUnlisted: {{ field.is_unlisted | tojson }},
+             permissionsInfo: {{ field.permissions_info | tojson }},
+             hiddenPermissions: {{ field.hidden_permissions | default([]) | tojson }},
+diff --git a/indico/web/templates/forms/person_link_widget.html b/indico/web/templates/forms/person_link_widget.html
+index 4d8d18d..09d118d 100644
+--- a/indico/web/templates/forms/person_link_widget.html
++++ b/indico/web/templates/forms/person_link_widget.html
+@@ -34,6 +34,7 @@
+             defaultSearchExternal: {{ field.default_search_external | tojson }},
+             nameFormat: {{ field.name_format.name | tojson }},
+             sessionUser: Indico.User,
++            searchContext: {{ field.search_context | tojson }},
+             validateEmailUrl: {{ field.validate_email_url | tojson }},
+             extraParams: {{ field.extra_params | tojson }},
+         });
+diff --git a/indico/web/templates/forms/principal_list_widget.html b/indico/web/templates/forms/principal_list_widget.html
+index 5026646..9d2c96d 100644
+--- a/indico/web/templates/forms/principal_list_widget.html
++++ b/indico/web/templates/forms/principal_list_widget.html
+@@ -19,6 +19,7 @@
+             fieldId: {{ field.id | tojson }},
+             eventId: {{ (field._event.id if field._event else none) | tojson }},
+             withGroups: {{  field.allow_groups | tojson }},
++            searchContext: {{ field.search_context | tojson }},
+             withExternalUsers: {{ field.allow_external_users | tojson }},
+             withEventRoles: {{ field.allow_event_roles | tojson }},
+             withCategoryRoles: {{ field.allow_category_roles | tojson }},
+diff --git a/indico/web/templates/forms/principal_widget.html b/indico/web/templates/forms/principal_widget.html
+index b53e0a3..86ffeb9 100644
+--- a/indico/web/templates/forms/principal_widget.html
++++ b/indico/web/templates/forms/principal_widget.html
+@@ -14,6 +14,7 @@
+             fieldId: {{ field.id | tojson }},
+             required: {{ input_args.required | default(false) | tojson }},
+             withExternalUsers: {{ field.allow_external_users | tojson }},
++            searchContext: {{ field.search_context | tojson }},
+             disabled: {{ (field.render_kw.disabled if field.render_kw else false) | tojson }}
+         });
+     </script>

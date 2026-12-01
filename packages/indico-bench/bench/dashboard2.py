@@ -1,4 +1,5 @@
-"""Export of the v2 run data for the live v2 dashboard. Usage: python -m bench.dashboard2 <out.csv>"""
+"""Export of the v2 run data for the live v2 dashboard.
+Usage: python -m bench.dashboard2 <runs2.csv> [<plan2.csv> <run-list.json>]"""
 import csv
 import json
 import sys
@@ -41,5 +42,40 @@ def main(out):
     return len(rows)
 
 
+
+
+def plan(out, run_list):
+    """One row per planned run of a v2 run list, with its state: done, running, invalid or to do."""
+    lst = json.loads((PKG / run_list).read_text()) if not str(run_list).startswith('/') else json.loads(open(run_list).read())
+    tt = titles()
+    running = None
+    for p in sorted((DATA / 'runs2').glob('*'), key=lambda p: p.stat().st_mtime):
+        if p.is_dir() and not (p / 'result.json').exists() and not (p / 'invalid.json').exists():
+            running = p.name
+    rows = []
+    for e in lst['runs']:
+        task = e.get('task') or f'S{e["step"]}'
+        run_id = f'{task}-{e["arm"]}-r{e["rep"]}'
+        d = DATA / 'runs2' / run_id
+        row = {'run': run_id, 'list': lst['name'], 'track': e['track'], 'task': task, 'title': tt.get(task, ''), 'arm': e['arm'],
+               'repetition': e['rep'], 'state': 'à faire', 'agent_cost_usd': '', 'delivered': '', 'qa_bugs_total': ''}
+        if (d / 'result.json').exists():
+            r = json.loads((d / 'result.json').read_text())['row']
+            row.update(state='terminé', agent_cost_usd=r['agent_cost_usd'], qa_bugs_total=r['qa_bugs_total'],
+                       delivered=int(r.get('defects_hidden') or 0) + int(r.get('defects_regression') or 0))
+        elif (d / 'invalid.json').exists():
+            row['state'] = 'invalide'
+        elif run_id == running:
+            row['state'] = 'en cours'
+        rows.append(row)
+    with open(out, 'w', newline='') as f:
+        w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+        w.writeheader()
+        w.writerows(rows)
+    return len(rows)
+
+
 if __name__ == '__main__':
     print(main(sys.argv[1]))
+    if len(sys.argv) > 3:
+        print(plan(sys.argv[2], sys.argv[3]))

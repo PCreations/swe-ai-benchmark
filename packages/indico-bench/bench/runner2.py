@@ -81,7 +81,7 @@ def with_method(a, body):
     return '\n\n'.join(parts)
 
 
-def deploy(repo, commit, name, start_commit, start_repo, qa_config=None):
+def deploy(repo, commit, name, start_commit, start_repo, qa_config=None, qa_clock=None):
     """Deployment of a committed state: exported tree, venv, node modules, web assets (rebuilt only when client files
     changed since the start commit, else copied from the start commit's build), running Indico."""
     root = DATA / 'deploy' / name
@@ -101,7 +101,7 @@ def deploy(repo, commit, name, start_commit, start_repo, qa_config=None):
         built = build_assets(ws, nm)
         if built['ok'] and not any(p.endswith(CLIENT_SUFFIXES) for p in changed) and not (cache / 'dist').exists():
             shutil.copytree(ws / 'indico/web/static/dist', cache / 'dist')
-    dep = Deployment(ws, name, PORT, PORT + 1000, extra_conf=qa_config)
+    dep = Deployment(ws, name, PORT, PORT + 1000, extra_conf=qa_config, clock=qa_clock)
     dep.build = built
     if not built['ok']:
         return dep, 'assets build failed: ' + built.get('tail', '')[-500:]
@@ -119,7 +119,7 @@ def not_deployable_report(reason):
 
 
 def run_unit(run_id, track, task_label, a_name, rep, ticket, ws_source, test_tree, regression_set, chain_prev_hidden=None, chain_repo=None,
-             qa_config=None, row_arm=None):
+             qa_config=None, row_arm=None, qa_clock=None):
     """ws_source: (repo, commit) to start from. test_tree: callable(ws) laying the oracle test files. Returns the row."""
     a = arms.arm(a_name)
     out = RUNS2 / run_id
@@ -143,7 +143,7 @@ def run_unit(run_id, track, task_label, a_name, rep, ticket, ws_source, test_tre
         sessions.append(('impl', o))
         for rnd in range(1, K_ROUNDS + 1):
             head = snapshot(ws, f'bench: delivery {rnd}')
-            dep, failure = deploy(ws, head, f'{run_id}-d{rnd}', initial, ws, qa_config=qa_config)
+            dep, failure = deploy(ws, head, f'{run_id}-d{rnd}', initial, ws, qa_config=qa_config, qa_clock=qa_clock)
             try:
                 if failure:
                     qa = {'status': 'not_deployed', 'report': not_deployable_report(failure), 'bugs': 1, 'cost_usd': 0}
@@ -303,8 +303,10 @@ def run_s(a_name, rep, upto=7):
         run_id = f'S{k}-{a_name}-r{rep}'
         source = (INDICO, PIN) if k == 1 else (chain / 'repo', state['heads'][str(k - 1)])
         tree = TestTree(PIN, [TRACK_S / f'S{j}' / 'hidden' for j in range(1, k + 1)])
+        task = json.loads((TRACK_S / f'S{k}' / 'task.json').read_text())
         row, final, passed = run_unit(run_id, 'S', f'S{k}', a_name, rep, (TRACK_S / f'S{k}' / 'ticket.md').read_text(), source, tree,
-                                      baseline, chain_prev_hidden=state['passed_hidden'], chain_repo=chain / 'repo')
+                                      baseline, chain_prev_hidden=state['passed_hidden'], chain_repo=chain / 'repo',
+                                      qa_config=task.get('qa_config'), qa_clock=task.get('qa_clock'))
         state['heads'][str(k)] = final
         state['passed_hidden'] = sorted(set(state['passed_hidden']) | set(passed))
         state_f.write_text(json.dumps(state, indent=1))

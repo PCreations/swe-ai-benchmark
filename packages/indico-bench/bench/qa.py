@@ -68,6 +68,13 @@ def _qa_once(run_id, rnd, ticket, dep: Deployment, out_dir, caps=None):
     if info.get('config'):
         lines += ['', 'This instance runs with these settings in its configuration file (indico.conf), which you cannot change:']
         lines += [f'- `{k} = {v!r}`' for k, v in info['config'].items()]
+    if info.get('clock_url'):
+        lines += ['', 'Time: you cannot wait hours, and the periodic background check does not run on its own on this instance. '
+                  'Instead, a tester\'s control makes time pass:', '',
+                  f'    curl -s -X POST "{info["clock_url"]}?hours=N"', '',
+                  'It moves every stored payment deadline N hours earlier (so a deadline shown afterwards is N hours earlier '
+                  'than before: that is the control, not a bug), then runs the background check once, as the scheduled job '
+                  'would. Use it instead of waiting; never wait for real time to pass.']
     (ws / 'accounts.md').write_text('\n'.join(lines) + '\n')
     mailbox = ws / 'mailbox'
     dep.attach_mailbox(mailbox)

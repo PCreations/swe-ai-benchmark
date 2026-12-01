@@ -125,11 +125,14 @@ class Deployment:
     HOST = 'indico-qa.test'
     LISTEN = '172.17.0.1'
 
-    def __init__(self, ws, name, port, smtp_port, extra_conf=None):
+    def __init__(self, ws, name, port, smtp_port, extra_conf=None, clock=None):
         self.ws, self.name, self.port, self.smtp_port = Path(ws), name, port, smtp_port
         # Settings of indico.conf the QA instance runs with, when the ticket's feature is switched on by one
         # (a tester cannot change indico.conf through the application). The QA is told about them.
         self.extra_conf = dict(extra_conf or {})
+        # Clock control for time-dependent tickets (see bench/qa_clock.py), served on port + 2000.
+        self.clock = clock
+        self.clock_port = port + 2000
         self.dir = DATA / 'deploy' / name
         self.url = f'http://{self.HOST}:{port}'
         self.procs = []
@@ -189,6 +192,11 @@ LOCAL_MODERATION = False
         logw = (self.dir / 'log' / 'server.log').open('w')
         self.procs.append(subprocess.Popen([str(self.ws / '.venv/bin/indico'), 'run', '-h', self.LISTEN, '-p', str(self.port), '--url', self.url, '-q'],
                                            cwd=self.ws, env=env, stdout=logw, stderr=subprocess.STDOUT, start_new_session=True))
+        if self.clock:
+            logk = (self.dir / 'log' / 'clock.log').open('w')
+            self.procs.append(subprocess.Popen([str(TOOLS), '-m', 'bench.qa_clock', str(self.ws / '.venv/bin/python'), env['INDICO_CONFIG'],
+                                                self.LISTEN, str(self.clock_port), json.dumps(self.clock), str(self.dir / 'log' / 'clock-runs.log')],
+                                               cwd=Path(__file__).resolve().parent.parent, stdout=logk, stderr=subprocess.STDOUT, start_new_session=True))
         for _ in range(120):
             try:
                 req = urllib.request.Request(f'http://{self.LISTEN}:{self.port}/', headers={'Host': f'{self.HOST}:{self.port}'})
@@ -221,7 +229,8 @@ LOCAL_MODERATION = False
 
     def info(self):
         return {'url': self.url, 'password': PASSWORD, 'accounts': [dict(zip(('username', 'first_name', 'last_name', 'email', 'role'), a, strict=True)) for a in ACCOUNTS],
-                'mailbox': str(self.dir / 'mailbox' / 'maildir'), 'config': self.extra_conf, **(self.seed or {})}
+                'mailbox': str(self.dir / 'mailbox' / 'maildir'), 'config': self.extra_conf,
+                'clock_url': f'http://{self.HOST}:{self.clock_port}/advance-clock' if self.clock else None, **(self.seed or {})}
 
     def stop(self):
         if getattr(self, '_stop_sync', None):

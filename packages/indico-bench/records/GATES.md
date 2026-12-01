@@ -37,3 +37,9 @@ Small tickets do not discriminate; the owner asked for much larger tickets (`V2_
 4. Track L tickets are rewritten as product tickets with an "Expected interface" section (departure from v1 accepted).
 5. Budget accepted: a v2 in the hundreds of dollars at API prices, spanning several usage windows; measured at the v2
    mini-pilot first.
+
+## v2 mini-pilot — 2026-12-01
+
+Approved. Arm B (the ATDD skills as written) is dropped from v2 at the owner's choice: v2 arms are A, C and Q. The
+mini-pilot is `runs/v2-mini-pilot.json`: L03 and L04 x A, C, Q x 1 repetition, plus Track S steps S1-S2 for each arm
+(12 runs), one at a time.

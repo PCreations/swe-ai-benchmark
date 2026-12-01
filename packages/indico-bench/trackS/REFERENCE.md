@@ -13,6 +13,7 @@ with one commit per step. Nothing has been pushed.
 | S5 | `a10e4f7341feb7f5fc042683b3d29a1774973146` | Seat transfer rules | 8 | +101 / -0 | +56 | +15 | +30 |
 | S6 | `97f2a248b0f8ee0488ae300250039feaf821b13a` | Waiting list on paid registration forms | 12 | +144 / -3 | +74 / -3 | +39 | +31 |
 | S7 | `e65e14d6e46a7bf58f99e574afb93c92b1890308` | Waiting list reporting | 7 | +66 / -7 | +26 / -7 | +40 | — |
+| S8 (debt probe) | `7a929a4a05129705c78e7478040983f66dba17ff` | Priority on the waiting list | 9 | +106 / -6 | +59 / -5 | +20 / -1 | +27 |
 
 S4 is the largest step. It adds a model, operations, three request handlers, four email templates and the
 registrant/manager UI, for about 575 lines of application code, a little above the usual range.
@@ -24,6 +25,10 @@ registrant/manager UI, for about 575 lines of application code, a little above t
   environment (it runs as root), not by Track S.
 - Every hidden test of steps 1..k passes at the commit of step k. The last run, at S7, covered all 46 test functions
   (48 test cases with the parametrisation): 48 passed.
+- At S8 the whole suite was run again with all S1..S8 hidden tests copied in: 3461 passed, the only failure being
+  `test_fs_errors` as above. The 52 functions (54 cases) of the S1..S8 hidden tests all pass.
+- The S8 migration was checked on a real database: `indico db prepare` at S8, then downgrade to `1da64b319e09` (the
+  column is gone) and upgrade back to `5e2c8b7d41a3` (boolean, not null, no server default, as in the model).
 - `python3 -m bench.prepare quick trackS/S<k>` prints `"ok": true` for every step. At least one hidden test fails at
   the start commit on a plain assertion, for example an HTTP 404/400 status or a wrong state.
 - The Alembic chain was tested on a real database. The pinned schema was prepared, then upgraded through the 5 new
@@ -67,6 +72,18 @@ registrant/manager UI, for about 575 lines of application code, a little above t
 - **S7.** Adds a "Waiting list position" column to the CSV and Excel exports of forms with a waiting list. Shows
   "N on the waiting list" in the management form list, the form page and the registrations list, and on the public
   form page and the public form list when the count is published.
+- **S8 (debt probe).** Adds `Registration.waitlist_priority` (boolean, migration `5e2c8b7d41a3`, revises
+  `1da64b319e09`). `RegistrationForm.waitlisted_registrations` now orders by priority first, then by the S3 order
+  (`coalesce(waitlisted_dt, submitted_dt)`, id). Promotion (`fill_free_seats`), positions (`waitlist_position`), the
+  registrant's page and the export all read this one ordering, so the change is one `order_by` term. New operation
+  `waitlist.set_waitlist_priority` (refuses non-waitlisted or deleted registrations with `WaitlistError`, logs the
+  change) and endpoint `…/waitlist/priority` (`RHRegistrationWaitlistPriority`, moderation permission, form field
+  `priority`). The flag is cleared on promotion and on demotion, so a demoted registration goes to the end without
+  priority. The export adds a "Priority" column ("Yes" or empty) next to "Waiting list position". The management
+  details page shows a "Priority" label and a "Mark as priority" / "Remove priority" button; the registration list
+  shows "On waiting list (priority)". The step is smaller than the 150-300 lines first planned (106 added lines,
+  about 80 without the migration), because the S1-S7 reference routes every ordering through one property. On a chain
+  that duplicated the ordering, the same change touches more places: that is what the probe measures.
 
 ## What the hidden tests check
 
@@ -134,6 +151,20 @@ endpoints wherever the behaviour is reachable that way.
   - The management form list shows "3 on the waiting list" and "2 / 5".
   - The public form page shows "3 on the waiting list" when the count is published, and no such count otherwise.
 
+- **S8 (debt probe)** `waitlist_priority_s8_bench_test.py` (6 tests)
+  - Marking with `priority=1` and unmarking with `priority=0` through the endpoint answer `success` and set or clear
+    `waitlist_priority` on that registration only.
+  - Marking a completed or a withdrawn registration gives 400 and changes nothing.
+  - A non-manager gets 403.
+  - Two priority entries marked in the reverse order of arrival are promoted first, in order of arrival, when two
+    seat holders are withdrawn by a manager; the non-priority entries are then renumbered 1, 2.
+  - Positions put the priority entry first and push the others down; the registrant's page (with `?token=`) shows the
+    new position; unmarking restores the order of arrival.
+  - The CSV export has a "Priority" column, non-empty for the priority entry and different for a non-priority one,
+    and "Waiting list position" follows the priority order.
+  - At the start commit (S7) all 6 fail on assertions: the endpoint answers 404, or `waitlist_priority` does not
+    exist.
+
 ## Names added to the outline's interfaces
 
 Each of these appears in the corresponding ticket's "Expected interface" section.
@@ -150,6 +181,10 @@ Each of these appears in the corresponding ticket's "Expected interface" section
 - **S7.** The text "N on the waiting list" on the management form list, the public form page and the public form
   list. The outline only gave this text for the public page; the ticket also places it on the public page of the form
   itself, because the public list of forms redirects when the event has a single form.
+- **S8.** None. The interface is the one given for the step: `Registration.waitlist_priority`, the `…/waitlist/priority`
+  endpoint (field `priority`, `1`/`0`, JSON `"success": true`, 400 when not waitlisted, 403 for non-managers) and the
+  export column "Priority". The tests do not assert the cell value ("Yes" in the ticket), only that it is filled for
+  priority entries and differs for the others.
 
 ## Notes
 

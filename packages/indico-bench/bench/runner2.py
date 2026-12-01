@@ -119,7 +119,7 @@ def not_deployable_report(reason):
 
 
 def run_unit(run_id, track, task_label, a_name, rep, ticket, ws_source, test_tree, regression_set, chain_prev_hidden=None, chain_repo=None,
-             qa_config=None):
+             qa_config=None, row_arm=None):
     """ws_source: (repo, commit) to start from. test_tree: callable(ws) laying the oracle test files. Returns the row."""
     a = arms.arm(a_name)
     out = RUNS2 / run_id
@@ -233,6 +233,9 @@ def run_unit(run_id, track, task_label, a_name, rep, ticket, ws_source, test_tre
     }
     # Delivered defects: what the oracles find after the loop (no review: dropped by the owner on 2026-12-01).
     row['delivered'] = row['defects_hidden'] + row['defects_regression']
+    if row_arm is not None:  # debt probe: the implementer is arm A, the row belongs to the chain's arm
+        row['arm'] = row_arm
+        row['note'] = (row['note'] + f' probe implemented by arm {a_name}').strip()
     (out / 'result.json').write_text(json.dumps({'row': row, 'qa_rounds': qa_rounds, 'final_commit': final,
                                                  'sessions': [{'label': lb, 'status': o.status, 'cost': cost(o), 'turns': o.result.get('num_turns'),
                                                                'minutes': round(o.duration_s / 60, 2)} for lb, o in sessions]}, indent=1))
@@ -309,16 +312,35 @@ def run_s(a_name, rep, upto=7):
     return results
 
 
+def run_probe(chain_arm, rep, implementer='A'):
+    """Debt probe: S8 implemented by a neutral agent (arm A) on the S7 code of one chain. Its cost, QA findings,
+    hidden-test failures and regressions of S1-S7 measure what the chain's code costs the next developer."""
+    chain = CHAINS / f'{chain_arm}-r{rep}'
+    state = json.loads((chain / 'state.json').read_text())
+    if '7' not in state['heads']:
+        raise RuntimeError(f'chain {chain_arm}-r{rep} has no S7 yet')
+    run_id = f'P8-{chain_arm}-r{rep}'
+    if (RUNS2 / run_id / 'result.json').exists():
+        return 'skipped', run_id
+    baseline = json.loads((DATA / 'phase0/baseline-pin/baseline.json').read_text())['stable_passing']
+    tree = TestTree(PIN, [TRACK_S / f'S{j}' / 'hidden' for j in range(1, 9)])
+    row, _, _ = run_unit(run_id, 'P', 'S8', implementer, rep, (TRACK_S / 'S8' / 'ticket.md').read_text(), (chain / 'repo', state['heads']['7']),
+                         tree, baseline, chain_prev_hidden=state['passed_hidden'], row_arm=chain_arm)
+    return 'done', row
+
+
 def batch(run_list, max_attempts=3):
     """Entries: {"track": "L", "task", "arm", "rep"} or {"track": "S", "arm", "rep", "step"} (runs the chain up to
     that step). Stops at the first usage-limit refusal; a session that fails outright is retried after a pause."""
     from .backup import main as backup
     for e in json.loads(Path(run_list).read_text())['runs']:
-        label = f'{e["track"]} {e.get("task") or "S" + str(e["step"])} {e["arm"]} r{e["rep"]}'
+        label = f'{e["track"]} {e.get("task") or ("S8 probe" if e["track"] == "P" else "S" + str(e["step"]))} {e["arm"]} r{e["rep"]}'
         for attempt in range(1, max_attempts + 1):
             try:
                 if e['track'] == 'L':
                     status, _ = run_l(e['task'], e['arm'], e['rep'])
+                elif e['track'] == 'P':
+                    status, _ = run_probe(e['arm'], e['rep'])
                 else:
                     run_s(e['arm'], e['rep'], e['step'])
                     status = 'done'

@@ -125,8 +125,11 @@ class Deployment:
     HOST = 'indico-qa.test'
     LISTEN = '172.17.0.1'
 
-    def __init__(self, ws, name, port, smtp_port):
+    def __init__(self, ws, name, port, smtp_port, extra_conf=None):
         self.ws, self.name, self.port, self.smtp_port = Path(ws), name, port, smtp_port
+        # Settings of indico.conf the QA instance runs with, when the ticket's feature is switched on by one
+        # (a tester cannot change indico.conf through the application). The QA is told about them.
+        self.extra_conf = dict(extra_conf or {})
         self.dir = DATA / 'deploy' / name
         self.url = f'http://{self.HOST}:{port}'
         self.procs = []
@@ -160,7 +163,7 @@ DEFAULT_LOCALE = 'en_GB'
 ENABLE_ROOMBOOKING = True
 SIGNUP_CAPTCHA = False
 LOCAL_MODERATION = False
-'''
+''' + ''.join(f'{k} = {v!r}\n' for k, v in self.extra_conf.items())
         (d / 'indico.conf').write_text(conf)
         return {**os.environ, 'INDICO_CONFIG': str(d / 'indico.conf'), 'PATH': f'{self.ws / ".venv/bin"}:{os.environ["PATH"]}'}
 
@@ -218,7 +221,7 @@ LOCAL_MODERATION = False
 
     def info(self):
         return {'url': self.url, 'password': PASSWORD, 'accounts': [dict(zip(('username', 'first_name', 'last_name', 'email', 'role'), a, strict=True)) for a in ACCOUNTS],
-                'mailbox': str(self.dir / 'mailbox' / 'maildir'), **(self.seed or {})}
+                'mailbox': str(self.dir / 'mailbox' / 'maildir'), 'config': self.extra_conf, **(self.seed or {})}
 
     def stop(self):
         if getattr(self, '_stop_sync', None):

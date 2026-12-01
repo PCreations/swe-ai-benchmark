@@ -65,6 +65,9 @@ def _qa_once(run_id, rnd, ticket, dep: Deployment, out_dir, caps=None):
     lines += ['', 'Seeded data: a category "Conferences" holding the event "Bench Conference 2027" '
               f'(id {info.get("event_id")}), which has a registration form "Participants" (id {info.get("regform_id")}), open, '
               'with the personal data fields only.', 'Log in at /login/ (username and password).']
+    if info.get('config'):
+        lines += ['', 'This instance runs with these settings in its configuration file (indico.conf), which you cannot change:']
+        lines += [f'- `{k} = {v!r}`' for k, v in info['config'].items()]
     (ws / 'accounts.md').write_text('\n'.join(lines) + '\n')
     mailbox = ws / 'mailbox'
     dep.attach_mailbox(mailbox)

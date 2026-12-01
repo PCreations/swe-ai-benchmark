@@ -81,7 +81,7 @@ def with_method(a, body):
     return '\n\n'.join(parts)
 
 
-def deploy(repo, commit, name, start_commit, start_repo):
+def deploy(repo, commit, name, start_commit, start_repo, qa_config=None):
     """Deployment of a committed state: exported tree, venv, node modules, web assets (rebuilt only when client files
     changed since the start commit, else copied from the start commit's build), running Indico."""
     root = DATA / 'deploy' / name
@@ -101,7 +101,7 @@ def deploy(repo, commit, name, start_commit, start_repo):
         built = build_assets(ws, nm)
         if built['ok'] and not any(p.endswith(CLIENT_SUFFIXES) for p in changed) and not (cache / 'dist').exists():
             shutil.copytree(ws / 'indico/web/static/dist', cache / 'dist')
-    dep = Deployment(ws, name, PORT, PORT + 1000)
+    dep = Deployment(ws, name, PORT, PORT + 1000, extra_conf=qa_config)
     dep.build = built
     if not built['ok']:
         return dep, 'assets build failed: ' + built.get('tail', '')[-500:]
@@ -118,7 +118,8 @@ def not_deployable_report(reason):
             f'application.\n**Expected**\nThe application starts and serves its pages.\n**Observed**\n{reason}\n')
 
 
-def run_unit(run_id, track, task_label, a_name, rep, ticket, ws_source, test_tree, regression_set, chain_prev_hidden=None, chain_repo=None):
+def run_unit(run_id, track, task_label, a_name, rep, ticket, ws_source, test_tree, regression_set, chain_prev_hidden=None, chain_repo=None,
+             qa_config=None):
     """ws_source: (repo, commit) to start from. test_tree: callable(ws) laying the oracle test files. Returns the row."""
     a = arms.arm(a_name)
     out = RUNS2 / run_id
@@ -142,7 +143,7 @@ def run_unit(run_id, track, task_label, a_name, rep, ticket, ws_source, test_tre
         sessions.append(('impl', o))
         for rnd in range(1, K_ROUNDS + 1):
             head = snapshot(ws, f'bench: delivery {rnd}')
-            dep, failure = deploy(ws, head, f'{run_id}-d{rnd}', initial, ws)
+            dep, failure = deploy(ws, head, f'{run_id}-d{rnd}', initial, ws, qa_config=qa_config)
             try:
                 if failure:
                     qa = {'status': 'not_deployed', 'report': not_deployable_report(failure), 'bugs': 1, 'cost_usd': 0}
@@ -281,7 +282,8 @@ def run_l(task_id, a_name, rep):
     if (RUNS2 / run_id / 'result.json').exists():
         return 'skipped', run_id
     tree = TestTree(task['start'], [d / 'hidden'] if (d / 'hidden').is_dir() else [], pr_task={**task, 'hidden_tests': orc['hidden_tests']})
-    row, _, _ = run_unit(run_id, 'L', task_id, a_name, rep, (d / 'ticket.md').read_text(), (INDICO, task['start']), tree, orc['regression_set'])
+    row, _, _ = run_unit(run_id, 'L', task_id, a_name, rep, (d / 'ticket.md').read_text(), (INDICO, task['start']), tree, orc['regression_set'],
+                         qa_config=task.get('qa_config'))
     return 'done', row
 
 

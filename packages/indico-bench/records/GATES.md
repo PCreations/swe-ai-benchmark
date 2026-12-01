@@ -43,3 +43,10 @@ Small tickets do not discriminate; the owner asked for much larger tickets (`V2_
 Approved. Arm B (the ATDD skills as written) is dropped from v2 at the owner's choice: v2 arms are A, C and Q. The
 mini-pilot is `runs/v2-mini-pilot.json`: L03 and L04 x A, C, Q x 1 repetition, plus Track S steps S1-S2 for each arm
 (12 runs), one at a time.
+
+## Review dropped — 2026-12-01
+
+The blind review (oracle 6.3) is removed from the study at the owner's request: it was not blind (method visible in
+the code), not verifiable (diff only), never calibrated, and it dominated the delivered-defects indicator. Delivered
+defects = hidden tests failed + regressions (+ regressions of earlier steps in Track S). v1 analysis recomputed
+(`records/phase4/`); the v2 runner no longer calls it; both dashboards no longer show it.

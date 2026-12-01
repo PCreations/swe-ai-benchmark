@@ -1,7 +1,8 @@
 """Section 9 analysis, descriptive (no decision thresholds, gate 2): paired comparisons of arms with bootstrap intervals.
 
 Pairs: same task, same repetition, X (more framed) against Y (less framed): B-C, C-A, B-A.
-Delivered defects of a run = stage 2 (hidden tests failed) + stage 3 (regressions) + stage 4 (review defects).
+Delivered defects of a run = stage 2 (hidden tests failed) + stage 3 (regressions). The blind review (stage 4) was
+dropped by the owner on 2026-12-01 and is not used.
 Main indicator: cost per delivered defect avoided = (cost_X - cost_Y) / (delivered_Y - delivered_X), on sums over pairs;
 undefined when framing avoids no defect. Intervals: 95% percentile bootstrap, resampling TASKS (10,000 draws, fixed seed).
 Usage: python -m bench.analyze [journal.csv] [--tasks T01,T03,...] > report.json
@@ -25,12 +26,10 @@ def load(path, tasks=None):
         r['cost'] = float(r['cost_usd'] or 0)
         r['dur'] = float(r['duration_min'] or 0)
         r['s2'], r['s3'] = int(r['defects_stage2'] or 0), int(r['defects_stage3'] or 0)
-        r['s4'] = int(r['defects_stage4']) if r['defects_stage4'] not in ('', None) else 0
         r['s1'] = int(r['defects_stage1'] or 0)
-        r['delivered'] = r['s2'] + r['s3'] + r['s4']
+        r['delivered'] = r['s2'] + r['s3']
         r['tested_delivered'] = r['s2'] + r['s3']
         r['full'] = int(r['hidden_passed'] == r['hidden_total'] and r['regressions'] == '0')
-        r['review'] = int(r['review_score']) if r['review_score'] else None
     return rows
 
 
@@ -60,7 +59,6 @@ def stats(pairs_by_task):
         'cost_per_tested_defect_avoided': dc / dt if dt > 0 else None,
         'stage1_diff_per_pair': sum(x['s1'] - y['s1'] for x, y in ps) / len(ps),
         'full_delivery_diff': sum(x['full'] - y['full'] for x, y in ps) / len(ps),
-        'review_diff': st.mean(x['review'] - y['review'] for x, y in ps if x['review'] is not None and y['review'] is not None),
         'duration_diff_min': st.mean(x['dur'] - y['dur'] for x, y in ps),
     }
 
@@ -90,9 +88,8 @@ def per_arm(rows):
         if rs:
             out[a] = {'runs': len(rs), 'cost_mean': st.mean(r['cost'] for r in rs), 'duration_mean': st.mean(r['dur'] for r in rs),
                       'full_delivery_share': st.mean(r['full'] for r in rs), 'regressions_per_run': st.mean(r['s3'] for r in rs),
-                      'hidden_failed_per_run': st.mean(r['s2'] for r in rs), 'review_defects_per_run': st.mean(r['s4'] for r in rs),
+                      'hidden_failed_per_run': st.mean(r['s2'] for r in rs),
                       'stage1_per_run': st.mean(r['s1'] for r in rs),
-                      'review_score_mean': st.mean(r['review'] for r in rs if r['review'] is not None),
                       'cap_hits': sum(1 for r in rs if r['cap_hit'])}
     return out
 
@@ -115,7 +112,7 @@ def main(path, tasks=None):
         report['pairs'][f'{x}-{y}'] = {
             'point': stats(pb),
             'bootstrap': {k: bootstrap(pb, k) for k in ('cost_ratio', 'delivered_avoided_per_pair', 'tested_delivered_avoided_per_pair',
-                                                         'cost_per_delivered_defect_avoided', 'review_diff', 'full_delivery_diff')},
+                                                         'cost_per_delivered_defect_avoided', 'full_delivery_diff')},
         }
     return report
 

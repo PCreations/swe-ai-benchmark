@@ -6,9 +6,9 @@ import sys
 from .config import DATA, PKG
 
 COLS = ('run', 'track', 'task', 'title', 'arm', 'repetition', 'start', 'agent_cost_usd', 'impl_cost_usd', 'fix_cost_usd', 'qa_cost_usd',
-        'review_cost_usd', 'total_cost_usd', 'agent_minutes', 'agent_turns', 'qa_rounds', 'qa_bugs_r1', 'qa_bugs_r2', 'qa_bugs_total',
+        'total_cost_usd', 'agent_minutes', 'agent_turns', 'qa_rounds', 'qa_bugs_r1', 'qa_bugs_r2', 'qa_bugs_total',
         'hidden_passed', 'hidden_total', 'regressions', 'chain_regressions', 'defects_stage1', 'defects_hidden', 'defects_regression',
-        'defects_review', 'delivered', 'review_score', 'lines_added', 'tests_added', 'cap_hit')
+        'delivered', 'lines_added', 'tests_added', 'cap_hit')
 
 
 def titles():
@@ -29,7 +29,9 @@ def main(out):
     for p in (DATA / 'runs2').glob('*/result.json'):
         r = dict(json.loads(p.read_text())['row'])
         r['title'] = tt.get(r['task'], '')
-        r['total_cost_usd'] = round(sum(float(r.get(k) or 0) for k in ('agent_cost_usd', 'qa_cost_usd', 'review_cost_usd')), 4)
+        r['total_cost_usd'] = round(sum(float(r.get(k) or 0) for k in ('agent_cost_usd', 'qa_cost_usd')), 4)
+        # Runs recorded before the review was dropped: delivered defects recomputed without it.
+        r['delivered'] = int(r.get('defects_hidden') or 0) + int(r.get('defects_regression') or 0)
         rows.append(r)
     rows.sort(key=lambda r: r['start'])
     with open(out, 'w', newline='') as f:

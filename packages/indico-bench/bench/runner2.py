@@ -17,7 +17,7 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import arms, oracle, review, services, stage1, suite, workspace
+from . import arms, oracle, services, stage1, suite, workspace
 from .config import BENCH_ROOT, DATA, EFFORT, INDICO, MODEL, PIN, PKG
 from .deploy import Deployment, build_assets, node_modules_cache
 from .qa import FIX_PROMPT, qa_session
@@ -33,9 +33,9 @@ IMPL_CAPS = {'turns': 500, 'minutes': 180, 'usd': 50}
 FIX_CAPS = {'turns': 250, 'minutes': 90, 'usd': 25}
 PORT = 18080
 CLIENT_SUFFIXES = ('.js', '.jsx', '.ts', '.tsx', '.scss', '.css', '.html', '.tpl', '.svg')
-COLUMNS = ('run,track,task,arm,repetition,model_served,start,agent_cost_usd,impl_cost_usd,fix_cost_usd,qa_cost_usd,review_cost_usd,'
+COLUMNS = ('run,track,task,arm,repetition,model_served,start,agent_cost_usd,impl_cost_usd,fix_cost_usd,qa_cost_usd,'
            'agent_minutes,agent_turns,qa_rounds,qa_bugs_r1,qa_bugs_r2,qa_bugs_total,hidden_passed,hidden_total,regressions,'
-           'chain_regressions,defects_stage1,defects_qa,defects_hidden,defects_regression,defects_review,delivered,review_score,'
+           'chain_regressions,defects_stage1,defects_qa,defects_hidden,defects_regression,delivered,'
            'lines_added,lines_removed,tests_added,cap_hit,valid,note').split(',')
 
 
@@ -209,8 +209,6 @@ def run_unit(run_id, track, task_label, a_name, rep, ticket, ws_source, test_tre
         r = stage1.analyse(o.raw_path.read_text(), str(ws))
         s1['defects_stage1'] += r['defects_stage1']
     shutil.rmtree(ws, ignore_errors=True)
-    rv = review.review(run_id, ticket, diff, out / 'review')
-    rvd = rv['review'] or {}
 
     def cost(o):
         return o.result.get('total_cost_usd') or 0
@@ -223,19 +221,19 @@ def run_unit(run_id, track, task_label, a_name, rep, ticket, ws_source, test_tre
         'run': run_id, 'track': track, 'task': task_label, 'arm': a_name, 'repetition': rep,
         'model_served': '+'.join(sorted({m for _, o in sessions for m in o.served})), 'start': started.isoformat(timespec='seconds'),
         'agent_cost_usd': round(impl_cost + fix_cost, 4), 'impl_cost_usd': round(impl_cost, 4), 'fix_cost_usd': round(fix_cost, 4),
-        'qa_cost_usd': round(qa_cost, 4), 'review_cost_usd': rv.get('cost_usd'),
+        'qa_cost_usd': round(qa_cost, 4),
         'agent_minutes': round(sum(o.duration_s for _, o in sessions) / 60, 2), 'agent_turns': sum(o.result.get('num_turns') or 0 for _, o in sessions),
         'qa_rounds': len(qa_rounds), 'qa_bugs_r1': bugs[0] if bugs else '', 'qa_bugs_r2': bugs[1] if len(bugs) > 1 else '',
         'qa_bugs_total': sum(bugs), 'hidden_passed': len(passed), 'hidden_total': len(hidden), 'regressions': len(regress),
         'chain_regressions': len(chain_regress), 'defects_stage1': s1['defects_stage1'], 'defects_qa': sum(bugs),
         'defects_hidden': len(hidden) - len(passed), 'defects_regression': len(regress) + len(chain_regress),
-        'defects_review': len(rvd.get('defects', [])) if rv['review'] else '', 'review_score': rvd.get('score', ''),
         'lines_added': added, 'lines_removed': removed, 'tests_added': tests_added,
         'cap_hit': '+'.join(f'{label}:{o.status}' for label, o in sessions if o.status in ('capped', 'timeout')), 'valid': 1,
-        'note': '' if rv['review'] else 'review unparsed',
+        'note': '',
     }
-    row['delivered'] = row['defects_hidden'] + row['defects_regression'] + (row['defects_review'] or 0)
-    (out / 'result.json').write_text(json.dumps({'row': row, 'qa_rounds': qa_rounds, 'review': rv, 'final_commit': final,
+    # Delivered defects: what the oracles find after the loop (no review: dropped by the owner on 2026-12-01).
+    row['delivered'] = row['defects_hidden'] + row['defects_regression']
+    (out / 'result.json').write_text(json.dumps({'row': row, 'qa_rounds': qa_rounds, 'final_commit': final,
                                                  'sessions': [{'label': lb, 'status': o.status, 'cost': cost(o), 'turns': o.result.get('num_turns'),
                                                                'minutes': round(o.duration_s / 60, 2)} for lb, o in sessions]}, indent=1))
     new = not JOURNAL2.exists()

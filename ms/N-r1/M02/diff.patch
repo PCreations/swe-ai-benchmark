@@ -1,0 +1,179 @@
+diff --git a/libs/api/care-pathway/application/src/lib/add-patient-event.usecase.ts b/libs/api/care-pathway/application/src/lib/add-patient-event.usecase.ts
+index 40a04dde8..3a08d94d5 100644
+--- a/libs/api/care-pathway/application/src/lib/add-patient-event.usecase.ts
++++ b/libs/api/care-pathway/application/src/lib/add-patient-event.usecase.ts
+@@ -1,4 +1,5 @@
+ import {
++  type InvalidEventSubTypeError,
+   type InvalidPatientEventTimeRangeError,
+   PatientEvent,
+   type PatientEventType,
+@@ -16,6 +17,7 @@ export type AddPatientEventCommand = {
+   day: PlainDate
+   description?: string
+   endTime?: PlainTime
++  eventSubType?: string
+   id: string
+   patientId: string
+   practitionerProfileId: string
+@@ -47,6 +49,7 @@ export class AddPatientEventUsecase {
+   ): Promise<
+     Result<
+       void,
++      | InvalidEventSubTypeError
+       | InvalidPatientEventTimeRangeError
+       | PatientEventVersionConflictError
+       | PatientEventWithoutPathwayError
+@@ -66,6 +69,10 @@ export class AddPatientEventUsecase {
+           day: command.day,
+           description: command.description,
+           endTime: command.endTime,
++          eventSubType:
++            command.eventSubType === undefined
++              ? { kind: 'unstated' }
++              : { eventSubType: command.eventSubType, kind: 'stated' },
+           id: command.id,
+           patientId: command.patientId,
+           practitionerProfileId: command.practitionerProfileId,
+diff --git a/libs/api/care-pathway/application/src/lib/ports/outbound/patient-events.query-port.ts b/libs/api/care-pathway/application/src/lib/ports/outbound/patient-events.query-port.ts
+index 9aed7e23b..55c71c30f 100644
+--- a/libs/api/care-pathway/application/src/lib/ports/outbound/patient-events.query-port.ts
++++ b/libs/api/care-pathway/application/src/lib/ports/outbound/patient-events.query-port.ts
+@@ -19,6 +19,7 @@ export type PatientEventView = {
+   canceled: boolean
+   cancellationReason?: PatientEventCancellationReasonView
+   description?: string
++  eventSubType?: string
+   id: string
+   plannedDay: PlainDate
+   timeRange?: PatientEventTimeRangeView
+diff --git a/libs/api/care-pathway/domain/src/lib/entities/patient-event.entity.ts b/libs/api/care-pathway/domain/src/lib/entities/patient-event.entity.ts
+index 1ad032774..0ceec0190 100644
+--- a/libs/api/care-pathway/domain/src/lib/entities/patient-event.entity.ts
++++ b/libs/api/care-pathway/domain/src/lib/entities/patient-event.entity.ts
+@@ -258,6 +258,7 @@ export class PatientEvent extends AggregateRoot {
+       day: PlainDate
+       description?: string
+       endTime?: PlainTime
++      eventSubType?: EventSubTypeStatementInput
+       id: string
+       patientId: string
+       practitionerProfileId: string
+@@ -268,13 +269,19 @@ export class PatientEvent extends AggregateRoot {
+     occurredAt: Instant,
+   ): Result<
+     PatientEvent,
+-    InvalidPatientEventTimeRangeError | PatientEventWithoutPathwayError
++    | InvalidEventSubTypeError
++    | InvalidPatientEventTimeRangeError
++    | PatientEventWithoutPathwayError
+   > {
+     const timeRange = PatientEventTimeRange.stated({
+       end: props.endTime,
+       start: props.startTime,
+     })
+     if (timeRange.isErr()) return Result.err(timeRange.error)
++    const eventSubType = eventSubTypeStatementOf(
++      props.eventSubType ?? { kind: 'unstated' },
++    )
++    if (eventSubType.isErr()) return Result.err(eventSubType.error)
+     if (props.timezone === null) {
+       return Result.err(
+         new PatientEventWithoutPathwayError({
+@@ -289,7 +296,7 @@ export class PatientEvent extends AggregateRoot {
+       PatientEvent.planned({
+         anchorsMonitoring: !today.isAfter(MonitoringDay.of(props.day)),
+         description: descriptionOf(props.description),
+-        eventSubType: { kind: 'unstated' },
++        eventSubType: eventSubType.value,
+         id: props.id,
+         patientId: props.patientId,
+         plannedAt: addedAt,
+diff --git a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.router.ts b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.router.ts
+index 9abf379c4..4403c6d51 100644
+--- a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.router.ts
++++ b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.router.ts
+@@ -261,6 +261,7 @@ export function createCarePathwayRouter<TCtx extends BaseContext>({
+             day: PlainDate.from(input.day),
+             description: input.description,
+             endTime: optionalPlainTime(input.endTime),
++            eventSubType: input.eventSubType,
+             id: patientEventId,
+             patientId: input.patientId,
+             practitionerProfileId: ctx.profile.profile.id,
+diff --git a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.views.ts b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.views.ts
+index d1591bc0a..66b91c9e5 100644
+--- a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.views.ts
++++ b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.views.ts
+@@ -330,6 +330,7 @@ export type PatientEventContract = {
+   canceled: boolean
+   cancellationReason?: PatientEventCancellationReasonContract
+   description?: string
++  eventSubType?: string
+   id: string
+   plannedDay: string
+   timeRange?: PatientEventTimeRangeContract
+@@ -348,6 +349,9 @@ export function toPatientEventContract(
+     ...(event.description === undefined
+       ? {}
+       : { description: event.description }),
++    ...(event.eventSubType === undefined
++      ? {}
++      : { eventSubType: event.eventSubType }),
+     id: event.id,
+     plannedDay: event.plannedDay.serialize(),
+     ...(event.timeRange === undefined
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-patient-events.query-adapter.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-patient-events.query-adapter.ts
+index de508c653..093a59fc6 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-patient-events.query-adapter.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-patient-events.query-adapter.ts
+@@ -47,6 +47,9 @@ function toView(snapshot: PatientEventSnapshot): PatientEventView {
+     ...(snapshot.description === undefined
+       ? {}
+       : { description: snapshot.description }),
++    ...(snapshot.eventSubType === undefined
++      ? {}
++      : { eventSubType: snapshot.eventSubType }),
+     id: snapshot.id,
+     plannedDay: snapshot.plannedDay,
+     ...timeRangeViewOf(snapshot),
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-patient-events.query-adapter.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-patient-events.query-adapter.ts
+index a3ae777f2..673727557 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-patient-events.query-adapter.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-patient-events.query-adapter.ts
+@@ -22,6 +22,7 @@ type PatientEventRow = PatientEventCancellationReasonColumns & {
+   canceledAt: Date | null
+   description: null | string
+   endTime: null | string
++  eventSubType: null | string
+   id: string
+   plannedDate: Date
+   startTime: null | string
+@@ -40,6 +41,7 @@ function toView(row: PatientEventRow): PatientEventView {
+     canceled: row.canceledAt !== null,
+     ...(cancellationReason === undefined ? {} : { cancellationReason }),
+     ...(row.description === null ? {} : { description: row.description }),
++    ...(row.eventSubType === null ? {} : { eventSubType: row.eventSubType }),
+     id: row.id,
+     plannedDay: plainDateOfDateColumn(row.plannedDate),
+     ...timeRangeViewOf(timeRangeSnapshotOf(row)),
+@@ -69,6 +71,7 @@ export class PrismaPatientEventsQueryAdapter implements PatientEventsQueryPort {
+         cancellationReasonOtherText: true,
+         description: true,
+         endTime: true,
++        eventSubType: true,
+         id: true,
+         plannedDate: true,
+         startTime: true,
+diff --git a/libs/shared/validators/src/lib/care-pathway.schema.ts b/libs/shared/validators/src/lib/care-pathway.schema.ts
+index 17c5a03a9..320c397c3 100644
+--- a/libs/shared/validators/src/lib/care-pathway.schema.ts
++++ b/libs/shared/validators/src/lib/care-pathway.schema.ts
+@@ -339,6 +339,7 @@ export const addPatientEventSchema = z.object({
+   day: plainDateSchema,
+   description: z.string().max(PATIENT_EVENT_DESCRIPTION_MAX_LENGTH).optional(),
+   endTime: timeOfDaySchema.optional(),
++  eventSubType: eventSubTypeSchema.optional(),
+   patientId: z.uuid(),
+   startTime: timeOfDaySchema.optional(),
+   type: z.enum(PATIENT_EVENT_TYPE_VALUES),

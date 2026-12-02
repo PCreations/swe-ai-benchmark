@@ -176,7 +176,13 @@ LOCAL_MODERATION = False
         # database (the compose Redis is shared; each deployment uses database port % 16).
         subprocess.run(['docker', 'exec', 'indico-bench-redis-1', 'redis-cli', '-n', str(self.port % 16), 'FLUSHDB'], capture_output=True)
         if not any((self.ws / 'indico/translations').glob('*/LC_MESSAGES/messages.mo')):
-            _venv(self.ws, 'indico', 'i18n', 'compile', 'indico', env=env, timeout=1800)
+            # The command changed over Indico's history (2023 commits: `compile-catalog`, a distutils wrapper).
+            for cmd in (('indico', 'i18n', 'compile', 'indico'), ('indico', 'i18n', 'compile-catalog'),
+                        ('pybabel', 'compile', '-d', 'indico/translations')):
+                if _venv(self.ws, *cmd, env=env, check=False, timeout=1800).returncode == 0:
+                    break
+            else:
+                raise RuntimeError('translations could not be compiled')
         _venv(self.ws, 'indico', 'db', 'prepare', env=env)
         out = _venv(self.ws, 'python', '-c', SEED, json.dumps(ACCOUNTS), PASSWORD, env=env).stdout
         self.seed = json.loads(out.strip().splitlines()[-1])

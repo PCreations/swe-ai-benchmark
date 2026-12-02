@@ -70,3 +70,12 @@ conditions between runs): all sessions share the PostgreSQL credential, so a ses
 another run's database; and all deployments share one host name, so a QA session could in principle reach another
 worker's port. The Track L analysis audits every transcript for both (another run's database name or a listing of
 databases; a port other than the worker's own) and discards any run where it happened.
+
+## Track L: 2023 commits could not be deployed (2026-12-02)
+
+L02-A-r2 ended with no QA: the bench could not deploy the delivery, because `indico i18n compile` does not exist at
+L01's and L02's start commits (2023; the command was `compile-catalog`). The agent was handed "the application cannot
+be started" twice for a fault of the bench. The run is superseded
+(`runs2-superseded/L02-A-r2-bench-could-not-deploy-2023-commit`) and rerun. The deployment now tries the current
+command, then the 2023 one, then `pybabel compile`. The reference commits of L01 and L02 are deployed as a smoke test
+before any run on them.

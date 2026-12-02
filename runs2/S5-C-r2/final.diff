@@ -1,0 +1,293 @@
+diff --git a/CHANGES.rst b/CHANGES.rst
+index 77a715d..5bffb12 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -23,7 +23,9 @@ Improvements
+ - Allow managers to promote registrations from the waiting list manually and to move registrations
+   back to the waiting list
+ - Allow registrants to request the transfer of their seat to someone else, which managers can
+-  approve or reject
++  approve or reject; managers can set a transfer deadline, and transfers are refused for
++  registrations that are not completed, for recipients who are already registered, and while
++  another request is pending
+ 
+ Bugfixes
+ ^^^^^^^^
+diff --git a/indico/migrations/versions/20261202_1100_c7d1e4a9b258_add_regform_transfer_deadline.py b/indico/migrations/versions/20261202_1100_c7d1e4a9b258_add_regform_transfer_deadline.py
+new file mode 100644
+index 0000000..44f088f
+--- /dev/null
++++ b/indico/migrations/versions/20261202_1100_c7d1e4a9b258_add_regform_transfer_deadline.py
+@@ -0,0 +1,26 @@
++"""Add regform transfer_deadline
++
++Revision ID: c7d1e4a9b258
++Revises: a4c9d2e7b613
++Create Date: 2026-12-02 11:00:00.000000
++"""
++
++import sqlalchemy as sa
++from alembic import op
++
++from indico.core.db.sqlalchemy import UTCDateTime
++
++
++# revision identifiers, used by Alembic.
++revision = 'c7d1e4a9b258'
++down_revision = 'a4c9d2e7b613'
++branch_labels = None
++depends_on = None
++
++
++def upgrade():
++    op.add_column('forms', sa.Column('transfer_deadline', UTCDateTime, nullable=True), schema='event_registration')
++
++
++def downgrade():
++    op.drop_column('forms', 'transfer_deadline', schema='event_registration')
+diff --git a/indico/modules/events/registration/clone.py b/indico/modules/events/registration/clone.py
+index 09ebb81..496e89b 100644
+--- a/indico/modules/events/registration/clone.py
++++ b/indico/modules/events/registration/clone.py
+@@ -80,7 +80,8 @@ class RegistrationFormCloner(EventCloner):
+         :return: The cloned registration form
+         """
+         attrs = get_attrs_to_clone(RegistrationForm,
+-                                   skip={'start_dt', 'end_dt', 'modification_end_dt', 'is_purged', 'uuid', 'title',
++                                   skip={'start_dt', 'end_dt', 'modification_end_dt',
++                                   'transfer_deadline', 'is_purged', 'uuid', 'title',
+                                          'is_participation'})
+         new_form = RegistrationForm(
+             event=old_form.event,
+@@ -102,7 +103,8 @@ class RegistrationFormCloner(EventCloner):
+         # all revisions since they are likely to be in use
+         clone_all_revisions = 'registrations' in cloners
+         attrs = get_attrs_to_clone(RegistrationForm,
+-                                   skip={'start_dt', 'end_dt', 'modification_end_dt', 'is_purged', 'uuid'})
++                                   skip={'start_dt', 'end_dt', 'modification_end_dt',
++                                   'transfer_deadline', 'is_purged', 'uuid'})
+         self._field_data_map = {}
+         self._form_map = {}
+         self._item_map = {}
+diff --git a/indico/modules/events/registration/controllers/display.py b/indico/modules/events/registration/controllers/display.py
+index c86c08d..d3a84b8 100644
+--- a/indico/modules/events/registration/controllers/display.py
++++ b/indico/modules/events/registration/controllers/display.py
+@@ -29,7 +29,7 @@ from indico.modules.events.registration.models.invitations import InvitationStat
+ from indico.modules.events.registration.models.items import PersonalDataType
+ from indico.modules.events.registration.models.registrations import Registration, RegistrationData, RegistrationState
+ from indico.modules.events.registration.notifications import notify_registration_state_update
+-from indico.modules.events.registration.operations import (promote_from_waiting_list, registration_email_in_use,
++from indico.modules.events.registration.operations import (get_transfer_refusal, promote_from_waiting_list,
+                                                            request_registration_transfer)
+ from indico.modules.events.registration.settings import event_registration_settings
+ from indico.modules.events.registration.util import (create_registration, generate_ticket,
+@@ -553,8 +553,9 @@ class RHRegistrationTransferRequest(RHRegistrationFormRegistrationBase):
+ 
+     def _check_access(self):
+         RHRegistrationFormRegistrationBase._check_access(self)
+-        if self.registration.state != RegistrationState.complete:
+-            raise BadRequest(_('Only completed registrations can be transferred.'))
++        reason = get_transfer_refusal(self.registration)
++        if reason:
++            raise BadRequest(reason)
+ 
+     def _process(self):
+         data = {}
+@@ -566,14 +567,9 @@ class RHRegistrationTransferRequest(RHRegistrationFormRegistrationBase):
+         if not validate_email(data['email'], check_dns=False):
+             raise BadRequest(_('The email address is not valid.'))
+         data['email'] = data['email'].lower()
+-        if data['email'] == (self.registration.email or '').lower() or (
+-            self.registration.user and data['email'] in {e.lower() for e in self.registration.user.all_emails}
+-        ):
+-            raise BadRequest(_('You cannot transfer your registration to yourself.'))
+-        if registration_email_in_use(self.registration, data['email']):
+-            raise BadRequest(_('The recipient already has a registration in this registration form.'))
+-        if any(t.is_pending for t in self.registration.transfers):
+-            raise BadRequest(_('A transfer request is already pending for this registration.'))
++        reason = get_transfer_refusal(self.registration, data['email'])
++        if reason:
++            raise BadRequest(reason)
+         request_registration_transfer(self.registration, **data)
+         return jsonify(success=True)
+ 
+diff --git a/indico/modules/events/registration/forms.py b/indico/modules/events/registration/forms.py
+index 2f573a7..7f4c526 100644
+--- a/indico/modules/events/registration/forms.py
++++ b/indico/modules/events/registration/forms.py
+@@ -117,6 +117,10 @@ class RegistrationFormEditForm(IndicoForm):
+                                                                'configured modification period. Note that paid '
+                                                                'registrations can never be withdrawn by a '
+                                                                'participant.'))
++    transfer_deadline = IndicoDateTimeField(_('Transfer deadline'), [Optional()], default_time=time(23, 59),
++                                            description=_('After this moment, registrants can no longer request to '
++                                                          'transfer their seat to someone else. If empty, transfers '
++                                                          'are possible at any time.'))
+     publish_registration_count = BooleanField(_('Publish number of registrations'), widget=SwitchWidget(),
+                                               description=_('Number of registered participants will be displayed on '
+                                                             'the event page'))
+@@ -151,6 +155,7 @@ class RegistrationFormEditForm(IndicoForm):
+     def __init__(self, *args, **kwargs):
+         self.event = kwargs.pop('event')
+         self.regform = kwargs.pop('regform', None)
++        self.timezone = self.event.timezone
+         super().__init__(*args, **kwargs)
+         self._set_currencies()
+         self._set_links()
+diff --git a/indico/modules/events/registration/models/forms.py b/indico/modules/events/registration/models/forms.py
+index bd87447..9d21203 100644
+--- a/indico/modules/events/registration/models/forms.py
++++ b/indico/modules/events/registration/models/forms.py
+@@ -111,6 +111,11 @@ class RegistrationForm(db.Model):
+         UTCDateTime,
+         nullable=True
+     )
++    #: Datetime after which no new seat transfer can be requested (`None` means no deadline)
++    transfer_deadline = db.Column(
++        UTCDateTime,
++        nullable=True
++    )
+     #: Whether to allow withdrawing the registration outside the modification period
+     withdraw_outside_modification = db.Column(
+         db.Boolean,
+diff --git a/indico/modules/events/registration/models/registrations.py b/indico/modules/events/registration/models/registrations.py
+index b0f88ee..4b4317c 100644
+--- a/indico/modules/events/registration/models/registrations.py
++++ b/indico/modules/events/registration/models/registrations.py
+@@ -482,6 +482,12 @@ class Registration(db.Model):
+             return True
+         return Registration.query.filter(Registration.id == self.id, *criteria).has_rows()
+ 
++    @property
++    def transfer_refusal_reason(self):
++        """The reason why a transfer cannot be requested now, or `None` if it can."""
++        from indico.modules.events.registration.operations import get_transfer_refusal
++        return get_transfer_refusal(self)
++
+     @property
+     def can_be_withdrawn(self):
+         from indico.modules.events.registration.models.forms import ModificationMode
+diff --git a/indico/modules/events/registration/operations.py b/indico/modules/events/registration/operations.py
+index 7a12a36..13bce1a 100644
+--- a/indico/modules/events/registration/operations.py
++++ b/indico/modules/events/registration/operations.py
+@@ -38,6 +38,7 @@ def _log_registration_form_update(regform, changes, extra_log_fields):
+         'registration_limit': 'Limit',
+         'waiting_list_enabled': 'Waiting list',
+         'modification_mode': 'Modification allowed',
++        'transfer_deadline': 'Transfer deadline',
+         'withdraw_outside_modification': 'Withdrawal allowed',
+         'publish_registration_count': 'Publish registration count',
+         'publish_checkin_enabled': 'Publish check-in status',
+@@ -188,6 +189,30 @@ def registration_email_in_use(registration, email):
+             .has_rows())
+ 
+ 
++def get_transfer_refusal(registration, email=None):
++    """Return the reason why a transfer cannot be requested, or `None` if it can.
++
++    If an email is given, it is also checked that the recipient is not registered yet.
++    """
++    from indico.modules.events.registration.models.transfers import RegistrationTransferState
++    regform = registration.registration_form
++    if registration.state != RegistrationState.complete or registration.is_deleted:
++        return _('Only completed registrations can be transferred.')
++    if regform.transfer_deadline is not None and now_utc() > regform.transfer_deadline:
++        return _('The deadline for transferring registrations has passed.')
++    if any(t.state == RegistrationTransferState.pending for t in registration.transfers):
++        return _('A transfer request is already pending for this registration.')
++    if email is not None:
++        email = email.lower()
++        if email == (registration.email or '').lower() or (
++            registration.user and email in {e.lower() for e in registration.user.all_emails}
++        ):
++            return _('You cannot transfer your registration to yourself.')
++        if registration_email_in_use(registration, email):
++            return _('The recipient already has a registration in this registration form.')
++    return None
++
++
+ def request_registration_transfer(registration, first_name, last_name, email):
+     """Record a request to transfer a registration to someone else."""
+     from indico.modules.events.registration.models.transfers import RegistrationTransfer
+diff --git a/indico/modules/events/registration/templates/display/registration_summary.html b/indico/modules/events/registration/templates/display/registration_summary.html
+index f39c6c6..6eb1ab9 100644
+--- a/indico/modules/events/registration/templates/display/registration_summary.html
++++ b/indico/modules/events/registration/templates/display/registration_summary.html
+@@ -83,11 +83,14 @@
+                         {% trans %}Modify{% endtrans %}
+                     </a>
+                 {% endif %}
+-                {% if registration.state.name == 'complete' and not registration.transfers|selectattr('is_pending')|list %}
++                {% set transfer_refusal = registration.transfer_refusal_reason %}
++                {% if not transfer_refusal %}
+                     <button class="i-button icon-shuffle" type="button"
+                             onclick="document.getElementById('registration-transfer-form').hidden = false">
+                         {% trans %}Transfer seat{% endtrans %}
+                     </button>
++                {% else %}
++                    <span class="transfer-unavailable">{{ transfer_refusal }}</span>
+                 {% endif %}
+                 {% if registration.can_be_withdrawn %}
+                     <button class="i-button icon-exit"
+@@ -163,7 +166,7 @@
+         </div>
+     </div>
+ {% endfor %}
+-{% if registration.state.name == 'complete' and not registration.transfers|selectattr('is_pending')|list %}
++{% if not registration.transfer_refusal_reason %}
+     <div class="action-box" id="registration-transfer-form" hidden>
+         <div class="section">
+             <div class="icon icon-shuffle"></div>
+diff --git a/indico/modules/events/registration/transfers_test.py b/indico/modules/events/registration/transfers_test.py
+index 7ba850e..32eafa4 100644
+--- a/indico/modules/events/registration/transfers_test.py
++++ b/indico/modules/events/registration/transfers_test.py
+@@ -164,3 +164,46 @@ def test_request_to_registered_email_any_case(db, test_client, request_url, dumm
+     resp = test_client.post(request_url, data={**DATA, 'email': 'OTHER@example.test'})
+     assert resp.status_code == 400
+     assert not RegistrationTransfer.query.count()
++
++
++def test_transfer_deadline(db, test_client, request_url, dummy_regform):
++    from datetime import timedelta
++
++    from indico.util.date_time import now_utc
++    dummy_regform.transfer_deadline = now_utc() - timedelta(hours=1)
++    db.session.flush()
++    assert test_client.post(request_url, data=DATA).status_code == 400
++    assert not RegistrationTransfer.query.count()
++    dummy_regform.transfer_deadline = now_utc() + timedelta(hours=1)
++    db.session.flush()
++    assert test_client.post(request_url, data=DATA).status_code == 200
++
++
++def test_transfer_to_registered_email_case_insensitive(db, test_client, request_url, dummy_reg):
++    dummy_reg.state = RegistrationState.complete
++    resp = test_client.post(request_url, data={**DATA, 'email': dummy_reg.email.upper()})
++    assert resp.status_code == 400
++    assert not RegistrationTransfer.query.count()
++
++
++def test_second_request_while_pending(db, test_client, request_url):
++    assert test_client.post(request_url, data=DATA).status_code == 200
++    assert test_client.post(request_url, data={**DATA, 'email': 'other@example.test'}).status_code == 400
++    RegistrationTransfer.query.one().state = RegistrationTransferState.rejected
++    db.session.flush()
++    assert test_client.post(request_url, data={**DATA, 'email': 'other@example.test'}).status_code == 200
++
++
++def test_summary_shows_deadline_reason(db, test_client, dummy_event, dummy_regform, dummy_reg):
++    from datetime import timedelta
++
++    from indico.util.date_time import now_utc
++    url = f'/event/{dummy_event.id}/registrations/{dummy_regform.id}/?token={dummy_reg.uuid}'
++    resp = test_client.get(url)
++    assert resp.status_code == 200
++    assert 'Transfer seat' in resp.get_data(as_text=True)
++    dummy_regform.transfer_deadline = now_utc() - timedelta(hours=1)
++    db.session.flush()
++    html = test_client.get(url).get_data(as_text=True)
++    assert 'Transfer seat' not in html
++    assert 'The deadline for transferring registrations has passed.' in html

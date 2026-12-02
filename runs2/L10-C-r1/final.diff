@@ -1,0 +1,771 @@
+diff --git a/CHANGES.rst b/CHANGES.rst
+index 29c5866..d91afae 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -92,6 +92,8 @@ Improvements
+   (:pr:`6049`)
+ - Add document templates to generate PDF receipts, certificates, and similar documents for
+   event participants (:pr:`5123`, :pr:`6078`)
++- Add a ready-made default receipt template which can be used as a starting point when creating a
++  document template
+ - Show which persons are external in the user search dialog (:pr:`6074`)
+ - Add feature for users to export all data linked to them (:pr:`5757`)
+ - Add Outlook online calendar button to share widget (:issue:`6075`, :pr:`6077`)
+diff --git a/MANIFEST.in b/MANIFEST.in
+index efee2d5..8225bc0 100644
+--- a/MANIFEST.in
++++ b/MANIFEST.in
+@@ -1,5 +1,5 @@
+ include indico/*.sample indico/web/indico.wsgi
+-recursive-include indico *.html *.txt *.js *.yaml *.tex *.svg
++recursive-include indico *.html *.txt *.js *.yaml *.tex *.svg *.css
+ exclude indico/logging.yaml
+ 
+ graft indico/core/plugins/alembic/
+diff --git a/indico/modules/receipts/blueprint.py b/indico/modules/receipts/blueprint.py
+index b59eefd..a20555f 100644
+--- a/indico/modules/receipts/blueprint.py
++++ b/indico/modules/receipts/blueprint.py
+@@ -27,6 +27,9 @@ _bp = IndicoBlueprint('receipts', __name__, template_folder='templates', virtual
+ # Global admin endpoints
+ _bp.add_url_rule('/admin/receipts/', 'admin_settings', admin.RHGlobalReceiptsSettings, methods=('GET', 'POST'))
+ 
++# Default templates shipped with Indico
++_bp.add_url_rule('/receipts/default-templates/<template_name>', 'default_template', templates.RHDefaultTemplate)
++
+ _management_page = _dispatch(templates.RHEventTemplatesManagement, templates.RHCategoryTemplatesManagement)
+ 
+ # Endpoints available in both category and event management areas
+@@ -41,6 +44,8 @@ for object_type in ('event', 'category'):
+     _bp.add_url_rule(f'{prefix}/', 'template_list', _management_page, defaults=defaults)
+     _bp.add_url_rule(f'{prefix}/add', 'add_template_page', _management_page, defaults=defaults)
+     _bp.add_url_rule(f'{prefix}/<int:template_id>/', 'template', _management_page, defaults=defaults)
++    _bp.add_url_rule(f'{prefix}/add/<template_name>', 'add_default_template_page', _management_page,
++                     defaults=defaults)
+     # Add a new template
+     _bp.add_url_rule(f'{prefix}/add', 'add_template', templates.RHAddTemplate, defaults=defaults, methods=('POST',))
+     # Preview template while editing it
+diff --git a/indico/modules/receipts/client/js/templates/Editor.jsx b/indico/modules/receipts/client/js/templates/Editor.jsx
+index 3a9bdd7..7a7e5c1 100644
+--- a/indico/modules/receipts/client/js/templates/Editor.jsx
++++ b/indico/modules/receipts/client/js/templates/Editor.jsx
+@@ -157,7 +157,11 @@ export default function Editor({template, onChange, onSubmit, editorHeight, targ
+             </FinalField>
+           ))}
+           <Form.Group styleName="buttons">
+-            <FinalSubmitButton label={Translate.string('Save')} />
++            {/* A prefilled (default) template for a new template can be saved without changes */}
++            <FinalSubmitButton
++              label={Translate.string('Save')}
++              disabledUntilChange={!!template.owner}
++            />
+             <Link to={templateListURL(targetLocator)} className="ui button">
+               <Translate>Cancel</Translate>
+             </Link>
+diff --git a/indico/modules/receipts/client/js/templates/TemplateListPane.jsx b/indico/modules/receipts/client/js/templates/TemplateListPane.jsx
+index 05fea1e..2ca5087 100644
+--- a/indico/modules/receipts/client/js/templates/TemplateListPane.jsx
++++ b/indico/modules/receipts/client/js/templates/TemplateListPane.jsx
+@@ -5,6 +5,7 @@
+ // modify it under the terms of the MIT License; see the
+ // LICENSE file for more details.
+ 
++import addDefaultTemplatePageURL from 'indico-url:receipts.add_default_template_page';
+ import addTemplatePageURL from 'indico-url:receipts.add_template_page';
+ import cloneTemplateURL from 'indico-url:receipts.clone_template';
+ import deleteTemplateURL from 'indico-url:receipts.delete_template';
+@@ -15,8 +16,8 @@ import templatePreviewURL from 'indico-url:receipts.template_preview';
+ import _ from 'lodash';
+ import PropTypes from 'prop-types';
+ import React, {useState} from 'react';
+-import {Link} from 'react-router-dom';
+-import {Button, Icon, Label} from 'semantic-ui-react';
++import {Link, useHistory} from 'react-router-dom';
++import {Button, Dropdown, Icon, Label} from 'semantic-ui-react';
+ 
+ import {RequestConfirmDelete} from 'indico/react/components';
+ import {Param, Translate} from 'indico/react/i18n';
+@@ -144,7 +145,9 @@ export default function TemplateListPane({
+   inheritedTemplates,
+   targetLocator,
+   dispatch,
++  defaultTemplates,
+ }) {
++  const history = useHistory();
+   const [deletePrompt, setDeletePrompt] = useState(null);
+   return (
+     <>
+@@ -183,16 +186,47 @@ export default function TemplateListPane({
+           <h3>
+             <Translate>Custom templates</Translate>
+           </h3>
+-          <Link to={addTemplatePageURL(targetLocator)}>
+-            <Button
+-              primary
+-              size="mini"
+-              title={Translate.string('Add a new blank receipt/certificate template')}
++          {defaultTemplates.length ? (
++            <Dropdown
++              className="button icon primary mini"
++              floating
++              labeled
++              icon="plus"
++              text={Translate.string('Add new')}
++              direction="left"
+             >
+-              <Icon name="plus" />
+-              <Translate>Add new</Translate>
+-            </Button>
+-          </Link>
++              <Dropdown.Menu>
++                <Dropdown.Item
++                  text={Translate.string('Blank template')}
++                  onClick={() => history.push(addTemplatePageURL(targetLocator))}
++                />
++                <Dropdown.Divider />
++                <Dropdown.Header content={Translate.string('Default templates')} />
++                {defaultTemplates.map(({name, title}) => (
++                  <Dropdown.Item
++                    key={name}
++                    text={title}
++                    onClick={() =>
++                      history.push(
++                        addDefaultTemplatePageURL({...targetLocator, template_name: name})
++                      )
++                    }
++                  />
++                ))}
++              </Dropdown.Menu>
++            </Dropdown>
++          ) : (
++            <Link to={addTemplatePageURL(targetLocator)}>
++              <Button
++                primary
++                size="mini"
++                title={Translate.string('Add a new blank receipt/certificate template')}
++              >
++                <Icon name="plus" />
++                <Translate>Add new</Translate>
++              </Button>
++            </Link>
++          )}
+         </div>
+         {ownTemplates.length ? (
+           <table className="i-table-widget">
+@@ -223,4 +257,11 @@ TemplateListPane.propTypes = {
+   inheritedTemplates: PropTypes.arrayOf(templateSchema).isRequired,
+   dispatch: PropTypes.func.isRequired,
+   targetLocator: targetLocatorSchema.isRequired,
++  defaultTemplates: PropTypes.arrayOf(
++    PropTypes.shape({name: PropTypes.string, title: PropTypes.string})
++  ),
++};
++
++TemplateListPane.defaultProps = {
++  defaultTemplates: [],
+ };
+diff --git a/indico/modules/receipts/client/js/templates/TemplateManagement.jsx b/indico/modules/receipts/client/js/templates/TemplateManagement.jsx
+index 2c32e19..92ddaed 100644
+--- a/indico/modules/receipts/client/js/templates/TemplateManagement.jsx
++++ b/indico/modules/receipts/client/js/templates/TemplateManagement.jsx
+@@ -5,21 +5,23 @@
+ // modify it under the terms of the MIT License; see the
+ // LICENSE file for more details.
+ 
++import addDefaultTemplatePageURL from 'indico-url:receipts.add_default_template_page';
+ import addTemplateURL from 'indico-url:receipts.add_template';
++import defaultTemplateURL from 'indico-url:receipts.default_template';
+ import editTemplateURL from 'indico-url:receipts.edit_template';
+ import templateURL from 'indico-url:receipts.template';
+ import templateListURL from 'indico-url:receipts.template_list';
+ 
+ import PropTypes from 'prop-types';
+-import React, {useReducer, useEffect} from 'react';
+-import {useHistory} from 'react-router';
++import React, {useReducer, useEffect, useState} from 'react';
++import {useHistory, useParams} from 'react-router';
+ import {BrowserRouter as Router, Route, Switch} from 'react-router-dom';
+-import {Message} from 'semantic-ui-react';
++import {Loader, Message} from 'semantic-ui-react';
+ 
+ import {ManagementPageBackButton} from 'indico/react/components';
+ import {Translate} from 'indico/react/i18n';
+ import {routerPathFromFlask, useNumericParam} from 'indico/react/util/routing';
+-import {indicoAxios} from 'indico/utils/axios';
++import {handleAxiosError, indicoAxios} from 'indico/utils/axios';
+ 
+ import TemplateListPane from './TemplateListPane';
+ import TemplatePane from './TemplatePane';
+@@ -96,8 +98,29 @@ EditTemplatePane.propTypes = {
+   templates: PropTypes.arrayOf(templateSchema).isRequired,
+ };
+ 
+-function NewTemplatePane({dispatch, targetLocator}) {
++function NewTemplatePane({dispatch, targetLocator, defaultTemplateName}) {
+   const history = useHistory();
++  const [defaultTemplate, setDefaultTemplate] = useState(null);
++
++  useEffect(() => {
++    if (!defaultTemplateName) {
++      return;
++    }
++    let cancelled = false;
++    (async () => {
++      try {
++        const {data} = await indicoAxios.get(defaultTemplateURL({template_name: defaultTemplateName}));
++        if (!cancelled) {
++          setDefaultTemplate(data);
++        }
++      } catch (err) {
++        handleAxiosError(err);
++      }
++    })();
++    return () => {
++      cancelled = true;
++    };
++  }, [defaultTemplateName]);
+ 
+   const createTemplate = async data => {
+     try {
+@@ -117,17 +140,47 @@ function NewTemplatePane({dispatch, targetLocator}) {
+   return (
+     <>
+       <ManagementPageBackButton url={templateListURL(targetLocator)} />
+-      <TemplatePane onSubmit={createTemplate} targetLocator={targetLocator} add />
++      {defaultTemplateName && !defaultTemplate ? (
++        <Loader active inline="centered" />
++      ) : (
++        <TemplatePane
++          onSubmit={createTemplate}
++          targetLocator={targetLocator}
++          template={defaultTemplate || undefined}
++          add
++        />
++      )}
+     </>
+   );
+ }
+ 
++function NewDefaultTemplatePane({dispatch, targetLocator}) {
++  const {template_name: templateName} = useParams();
++  return (
++    <NewTemplatePane
++      dispatch={dispatch}
++      targetLocator={targetLocator}
++      defaultTemplateName={templateName}
++    />
++  );
++}
++
++NewDefaultTemplatePane.propTypes = {
++  dispatch: PropTypes.func.isRequired,
++  targetLocator: targetLocatorSchema.isRequired,
++};
++
+ NewTemplatePane.propTypes = {
++  defaultTemplateName: PropTypes.string,
+   dispatch: PropTypes.func.isRequired,
+   targetLocator: targetLocatorSchema.isRequired,
+ };
+ 
+-export default function ReceiptTemplateManagement({initialState, targetLocator}) {
++NewTemplatePane.defaultProps = {
++  defaultTemplateName: undefined,
++};
++
++export default function ReceiptTemplateManagement({initialState, targetLocator, defaultTemplates}) {
+   const [state, dispatch] = useReducer(reducer, initialState);
+   const targetIdParams = Object.keys(targetLocator);
+ 
+@@ -147,6 +200,16 @@ export default function ReceiptTemplateManagement({initialState, targetLocator})
+       )}
+       <Router>
+         <Switch>
++          <Route
++            exact
++            path={routerPathFromFlask(addDefaultTemplatePageURL, [
++              ...targetIdParams,
++              'template_name',
++            ])}
++            render={() => (
++              <NewDefaultTemplatePane dispatch={dispatch} targetLocator={targetLocator} />
++            )}
++          />
+           <Route
+             exact
+             path={routerPathFromFlask(addTemplateURL, targetIdParams)}
+@@ -167,7 +230,12 @@ export default function ReceiptTemplateManagement({initialState, targetLocator})
+             exact
+             path={routerPathFromFlask(templateListURL, targetIdParams)}
+             render={() => (
+-              <TemplateListPane dispatch={dispatch} targetLocator={targetLocator} {...state} />
++              <TemplateListPane
++                dispatch={dispatch}
++                targetLocator={targetLocator}
++                defaultTemplates={defaultTemplates}
++                {...state}
++              />
+             )}
+           />
+         </Switch>
+@@ -182,4 +250,11 @@ ReceiptTemplateManagement.propTypes = {
+     inheritedTemplates: PropTypes.arrayOf(templateSchema),
+   }).isRequired,
+   targetLocator: targetLocatorSchema.isRequired,
++  defaultTemplates: PropTypes.arrayOf(
++    PropTypes.shape({name: PropTypes.string, title: PropTypes.string})
++  ),
++};
++
++ReceiptTemplateManagement.defaultProps = {
++  defaultTemplates: [],
+ };
+diff --git a/indico/modules/receipts/client/js/templates/index.jsx b/indico/modules/receipts/client/js/templates/index.jsx
+index 9885723..025e466 100644
+--- a/indico/modules/receipts/client/js/templates/index.jsx
++++ b/indico/modules/receipts/client/js/templates/index.jsx
+@@ -10,10 +10,14 @@ import ReactDOM from 'react-dom';
+ 
+ import Router from './TemplateManagement';
+ 
+-window.setupReceiptTemplateList = function(elem, ownTemplates, inheritedTemplates, targetLocator) {
++window.setupReceiptTemplateList = function(elem, ownTemplates, inheritedTemplates, targetLocator, defaultTemplates = []) {
+   document.addEventListener('DOMContentLoaded', () => {
+     ReactDOM.render(
+-      <Router initialState={{ownTemplates, inheritedTemplates}} targetLocator={targetLocator} />,
++      <Router
++        initialState={{ownTemplates, inheritedTemplates}}
++        targetLocator={targetLocator}
++        defaultTemplates={defaultTemplates}
++      />,
+       elem
+     );
+   });
+diff --git a/indico/modules/receipts/controllers/access_test.py b/indico/modules/receipts/controllers/access_test.py
+index 5d68991..3af27be 100644
+--- a/indico/modules/receipts/controllers/access_test.py
++++ b/indico/modules/receipts/controllers/access_test.py
+@@ -111,3 +111,24 @@ def test_bulk_download_receipts(test_client, dummy_user, dummy_event, create_eve
+     with ZipFile(BytesIO(resp.data)) as file:
+         assert not file.namelist()  # but the zip file must be empty!
+     resp.close()
++
++
++@pytest.mark.usefixtures('request_context')
++def test_default_template_access(test_client, dummy_user, create_user):
++    url = '/receipts/default-templates/receipt'
++    # anonymous users are not allowed (403 for API-style requests, login redirect otherwise)
++    assert test_client.get(url, headers={'Content-type': 'application/json'}).status_code == 403
++    assert test_client.get(url).status_code in (302, 403)
++    with test_client.session_transaction() as sess:
++        sess.set_session_user(dummy_user)
++    assert test_client.get(url).status_code == 403
++    receipts_settings.acls.set('authorized_users', {dummy_user})
++    resp = test_client.get(url)
++    assert resp.status_code == 200
++    assert resp.json['title'] == 'Receipt (v1)'
++    assert resp.json['default_filename'] == 'receipt'
++    assert {'html', 'css', 'yaml'} <= set(resp.json)
++    assert test_client.get('/receipts/default-templates/nope').status_code == 404
++    with test_client.session_transaction() as sess:
++        sess.set_session_user(create_user(100, admin=True))
++    assert test_client.get(url).status_code == 200
+diff --git a/indico/modules/receipts/controllers/templates.py b/indico/modules/receipts/controllers/templates.py
+index a25c95c..0dbd564 100644
+--- a/indico/modules/receipts/controllers/templates.py
++++ b/indico/modules/receipts/controllers/templates.py
+@@ -10,7 +10,7 @@ import re
+ 
+ from flask import g, jsonify, request, session
+ from marshmallow import fields, validate
+-from werkzeug.exceptions import Forbidden
++from werkzeug.exceptions import Forbidden, NotFound
+ 
+ from indico.core.db import db
+ from indico.modules.categories.controllers.management import RHManageCategoryBase
+@@ -23,7 +23,8 @@ from indico.modules.logs.util import make_diff_log
+ from indico.modules.receipts.models.templates import ReceiptTemplate
+ from indico.modules.receipts.schemas import ReceiptTemplateAPISchema, ReceiptTemplateDBSchema, ReceiptTplMetadataSchema
+ from indico.modules.receipts.util import (TemplateStackEntry, can_user_manage_receipt_templates, compile_jinja_code,
+-                                          create_pdf, get_dummy_preview_data, get_inherited_templates,
++                                          create_pdf, get_default_template, get_default_templates,
++                                          get_dummy_preview_data, get_inherited_templates,
+                                           get_preview_placeholders)
+ from indico.modules.receipts.views import WPCategoryReceiptTemplates, WPEventReceiptTemplates
+ from indico.util.marshmallow import YAML
+@@ -92,10 +93,27 @@ class TemplateListMixin(ReceiptAreaMixin):
+             target=self.target,
+             inherited_templates=inherited_templates,
+             own_templates=own_templates,
++            default_templates=[{'name': t.name, 'title': t.title} for t in get_default_templates()],
+             target_locator=self.target.locator
+         )
+ 
+ 
++class RHDefaultTemplate(RHProtected):
++    """Get the data of a default template shipped with Indico."""
++
++    def _check_access(self):
++        RHProtected._check_access(self)
++        if not can_user_manage_receipt_templates(session.user):
++            raise Forbidden
++
++    def _process(self):
++        tpl = get_default_template(request.view_args['template_name'])
++        if tpl is None:
++            raise NotFound
++        return jsonify(title=tpl.versioned_title, default_filename=tpl.default_filename, html=tpl.html, css=tpl.css,
++                       yaml=tpl.yaml)
++
++
+ class RHReceiptTemplatesManagementBase(RHProtected):
+     DENY_FRAMES = True
+ 
+diff --git a/indico/modules/receipts/default_templates/receipt/info.yaml b/indico/modules/receipts/default_templates/receipt/info.yaml
+new file mode 100644
+index 0000000..9db8f87
+--- /dev/null
++++ b/indico/modules/receipts/default_templates/receipt/info.yaml
+@@ -0,0 +1,3 @@
++title: Receipt
++version: 1
++default_filename: receipt
+diff --git a/indico/modules/receipts/default_templates/receipt/metadata.yaml b/indico/modules/receipts/default_templates/receipt/metadata.yaml
+new file mode 100644
+index 0000000..6aef79d
+--- /dev/null
++++ b/indico/modules/receipts/default_templates/receipt/metadata.yaml
+@@ -0,0 +1,41 @@
++custom_fields:
++  - name: logo
++    type: image
++    attributes:
++      label: Logo
++  - name: organizer_address
++    type: textarea
++    attributes:
++      label: Organizer address
++      value: |-
++        Organizer name
++        Street 1
++        00000 City
++    validations:
++      required: true
++  - name: participant_address_override
++    type: textarea
++    attributes:
++      label: Participant address (overrides the address from the registration)
++  - name: add_affiliation
++    type: checkbox
++    attributes:
++      label: Add registrant affiliation
++      value: false
++  - name: add_event_url
++    type: checkbox
++    attributes:
++      label: Add event URL
++      value: false
++  - name: venue
++    type: input
++    attributes:
++      label: Venue (overrides the event venue)
++  - name: fee_category
++    type: input
++    attributes:
++      label: Fee category
++  - name: receipt_number
++    type: input
++    attributes:
++      label: Receipt number (leave empty to use the registration number)
+diff --git a/indico/modules/receipts/default_templates/receipt/template.css b/indico/modules/receipts/default_templates/receipt/template.css
+new file mode 100644
+index 0000000..8305ca6
+--- /dev/null
++++ b/indico/modules/receipts/default_templates/receipt/template.css
+@@ -0,0 +1,80 @@
++@page {
++    size: A4;
++    margin: 2cm;
++}
++
++body {
++    font-family: sans-serif;
++    font-size: 10pt;
++    color: #222;
++}
++
++.logo {
++    text-align: right;
++    margin-bottom: 1em;
++}
++
++.logo img {
++    max-height: 3cm;
++    max-width: 8cm;
++}
++
++.addresses {
++    width: 100%;
++    margin-bottom: 2em;
++}
++
++.addresses td {
++    width: 50%;
++    vertical-align: top;
++    padding: 0;
++}
++
++.pre {
++    white-space: pre-line;
++}
++
++h1 {
++    font-size: 20pt;
++    margin: 0 0 0.2em 0;
++}
++
++.receipt-info {
++    margin-bottom: 2em;
++    color: #555;
++}
++
++.event {
++    margin-bottom: 2em;
++}
++
++.event h2 {
++    font-size: 13pt;
++    margin: 0 0 0.2em 0;
++}
++
++table.items {
++    width: 100%;
++    border-collapse: collapse;
++}
++
++table.items th,
++table.items td {
++    padding: 0.4em;
++    border-bottom: 1px solid #ccc;
++    text-align: left;
++}
++
++table.items .price {
++    text-align: right;
++    white-space: nowrap;
++}
++
++table.items tr.total td {
++    font-weight: bold;
++    border-top: 2px solid #222;
++}
++
++table.items tr.paid td {
++    border-bottom: none;
++}
+diff --git a/indico/modules/receipts/default_templates/receipt/template.html b/indico/modules/receipts/default_templates/receipt/template.html
+new file mode 100644
+index 0000000..e3e21ce
+--- /dev/null
++++ b/indico/modules/receipts/default_templates/receipt/template.html
+@@ -0,0 +1,70 @@
++{%- set currency = registration.currency -%}
++{%- set venue = custom_fields.venue or event.venue_name -%}
++{%- set receipt_number = custom_fields.receipt_number or registration.friendly_id -%}
++{%- set paid = registration.transaction and registration.transaction.status == 'successful' -%}
++{%- set same_day = (event.start_dt | format_date('yyyyMMdd', timezone=event.timezone)) == (event.end_dt | format_date('yyyyMMdd', timezone=event.timezone)) -%}
++{% if custom_fields.logo %}
++<div class="logo"><img src="{{ custom_fields.logo }}"></div>
++{% endif %}
++
++<table class="addresses">
++    <tr>
++        <td class="pre">{{ custom_fields.organizer_address }}</td>
++        <td>
++            <strong>{{ registration.personal_data.first_name }} {{ registration.personal_data.last_name }}</strong><br>
++            {% if custom_fields.add_affiliation and registration.personal_data.affiliation %}
++            {{ registration.personal_data.affiliation }}<br>
++            {% endif %}
++            <span class="pre">{{ custom_fields.participant_address_override or registration.personal_data.address }}</span>
++        </td>
++    </tr>
++</table>
++
++<h1>Receipt</h1>
++<div class="receipt-info">
++    Receipt no. {{ receipt_number }}<br>
++    Date: {{ now_utc() | format_date('long') }}
++</div>
++
++<div class="event">
++    <h2>{{ event.title }}</h2>
++    {% if same_day %}
++    {{ event.start_dt | format_date('long', timezone=event.timezone) }}
++    {% else %}
++    {{ event.start_dt | format_date('long', timezone=event.timezone) }} &ndash;
++    {{ event.end_dt | format_date('long', timezone=event.timezone) }}
++    {% endif %}
++    {% if venue %}<br>{{ venue }}{% endif %}
++    {% if custom_fields.add_event_url %}<br>{{ event.url }}{% endif %}
++</div>
++
++<table class="items">
++    <thead>
++        <tr>
++            <th>Description</th>
++            <th class="price">Price</th>
++        </tr>
++    </thead>
++    <tbody>
++        <tr>
++            <td>Registration fee{% if custom_fields.fee_category %} ({{ custom_fields.fee_category }}){% endif %}</td>
++            <td class="price">{{ registration.base_price | format_currency(currency) }}</td>
++        </tr>
++        {% for item in registration.field_data if item.actual_price %}
++        <tr>
++            <td>{{ item.title }}{% if item.friendly_value %}: {{ item.friendly_value }}{% endif %}</td>
++            <td class="price">{{ item.actual_price | format_currency(currency) }}</td>
++        </tr>
++        {% endfor %}
++        <tr class="total">
++            <td>Total price</td>
++            <td class="price">{{ registration.total_price | format_currency(currency) }}</td>
++        </tr>
++        {% if paid %}
++        <tr class="paid">
++            <td>Amount paid</td>
++            <td class="price">{{ registration.transaction.amount | format_currency(registration.transaction.currency) }}</td>
++        </tr>
++        {% endif %}
++    </tbody>
++</table>
+diff --git a/indico/modules/receipts/default_templates_test.py b/indico/modules/receipts/default_templates_test.py
+new file mode 100644
+index 0000000..7acdef0
+--- /dev/null
++++ b/indico/modules/receipts/default_templates_test.py
+@@ -0,0 +1,46 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2024 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++import pytest
++import yaml
++from flask import g
++
++
++def test_default_templates_listed():
++    from indico.modules.receipts.util import get_default_templates
++    assert 'receipt' in {t.name for t in get_default_templates()}
++
++
++def test_unknown_default_template():
++    from indico.modules.receipts.util import get_default_template
++    assert get_default_template('nope') is None
++    assert get_default_template('../receipt') is None
++
++
++@pytest.mark.usefixtures('request_context')
++@pytest.mark.parametrize('overrides', (
++    {},
++    {'logo': 'event://placeholder', 'add_affiliation': True, 'add_event_url': True, 'venue': 'Foo',
++     'fee_category': 'Student', 'receipt_number': 'X-1', 'participant_address_override': 'Elsewhere 1'},
++))
++def test_receipt_renders(dummy_event, overrides):
++    from indico.modules.receipts.schemas import ReceiptTplMetadataSchema
++    from indico.modules.receipts.util import (TemplateStackEntry, compile_jinja_code, create_pdf, get_default_template,
++                                              get_dummy_preview_data)
++    tpl = get_default_template('receipt')
++    assert (tpl.title, tpl.version, tpl.default_filename) == ('Receipt', 1, 'receipt')
++    custom_fields = ReceiptTplMetadataSchema().load(yaml.safe_load(tpl.yaml))['custom_fields']
++    g.template_stack = [TemplateStackEntry(None)]
++    data = get_dummy_preview_data(custom_fields, overrides)
++    html = compile_jinja_code(tpl.html, data, use_stack=True)
++    assert not g.template_stack[-1].undefined
++    assert 'How to build a Stargate' in html
++    assert 'CHF' in html
++    assert ('X-1' in html) == bool(overrides)
++    assert ('Student' in html) == bool(overrides)
++    assert ('https://indico.example.com/e/6666' in html) == bool(overrides)
++    create_pdf(dummy_event, [html], tpl.css)
+diff --git a/indico/modules/receipts/templates/list.html b/indico/modules/receipts/templates/list.html
+index cfabfc7..4fa1908 100644
+--- a/indico/modules/receipts/templates/list.html
++++ b/indico/modules/receipts/templates/list.html
+@@ -19,7 +19,8 @@
+             document.querySelector('#template-list'),
+             {{ own_templates | tojson }},
+             {{ inherited_templates | tojson }},
+-            {{ target_locator | tojson }}
++            {{ target_locator | tojson }},
++            {{ default_templates | tojson }}
+         );
+     </script>
+ {% endblock %}
+diff --git a/indico/modules/receipts/util.py b/indico/modules/receipts/util.py
+index 929064f..96f7245 100644
+--- a/indico/modules/receipts/util.py
++++ b/indico/modules/receipts/util.py
+@@ -6,6 +6,7 @@
+ # LICENSE file for more details.
+ 
+ import dataclasses
++import re
+ import typing as t
+ from datetime import datetime
+ from io import BytesIO
+@@ -63,6 +64,51 @@ DEFAULT_CSS = '''
+ '''
+ 
+ 
++@dataclasses.dataclass(frozen=True)
++class DefaultTemplate:
++    """A ready-made document template shipped with Indico."""
++
++    name: str
++    title: str
++    version: int
++    default_filename: str
++    html: str
++    css: str
++    yaml: str
++
++    @property
++    def versioned_title(self) -> str:
++        return f'{self.title} (v{self.version})'
++
++
++DEFAULT_TEMPLATES_DIR = Path(__file__).parent / 'default_templates'
++
++
++def get_default_template(name: str) -> DefaultTemplate | None:
++    """Load a default template from its directory, or return None if there is no such template."""
++    if not re.fullmatch(r'[a-z0-9_-]+', name):
++        return None
++    path = DEFAULT_TEMPLATES_DIR / name
++    if not path.is_dir():
++        return None
++    info = yaml.safe_load((path / 'info.yaml').read_text())
++    return DefaultTemplate(
++        name=name,
++        title=info['title'],
++        version=int(info['version']),
++        default_filename=info['default_filename'],
++        html=(path / 'template.html').read_text(),
++        css=(path / 'template.css').read_text(),
++        yaml=(path / 'metadata.yaml').read_text(),
++    )
++
++
++def get_default_templates() -> list[DefaultTemplate]:
++    """Get all default templates shipped with Indico."""
++    names = sorted(p.name for p in DEFAULT_TEMPLATES_DIR.iterdir() if p.is_dir())
++    return [tpl for name in names if (tpl := get_default_template(name))]
++
++
+ def can_user_manage_receipt_templates(user):
+     if not user:
+         return False

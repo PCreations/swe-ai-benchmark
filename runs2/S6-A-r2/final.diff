@@ -1,0 +1,312 @@
+diff --git a/indico/migrations/versions/20261202_1200_5e9c2a7b4d63_add_waitlist_payment_deadline.py b/indico/migrations/versions/20261202_1200_5e9c2a7b4d63_add_waitlist_payment_deadline.py
+new file mode 100644
+index 0000000..8247868
+--- /dev/null
++++ b/indico/migrations/versions/20261202_1200_5e9c2a7b4d63_add_waitlist_payment_deadline.py
+@@ -0,0 +1,31 @@
++"""Add waiting list payment deadline
++
++Revision ID: 5e9c2a7b4d63
++Revises: 4d8b1f6a3c52
++Create Date: 2026-12-02 12:00:00.000000
++"""
++
++import sqlalchemy as sa
++from alembic import op
++
++from indico.core.db.sqlalchemy import UTCDateTime
++
++
++# revision identifiers, used by Alembic.
++revision = '5e9c2a7b4d63'
++down_revision = '4d8b1f6a3c52'
++branch_labels = None
++depends_on = None
++
++
++def upgrade():
++    op.add_column('forms', sa.Column('waitlist_payment_hours', sa.Integer(), nullable=False,
++                                     server_default='48'), schema='event_registration')
++    op.alter_column('forms', 'waitlist_payment_hours', server_default=None, schema='event_registration')
++    op.add_column('registrations', sa.Column('payment_deadline_dt', UTCDateTime, nullable=True),
++                  schema='event_registration')
++
++
++def downgrade():
++    op.drop_column('registrations', 'payment_deadline_dt', schema='event_registration')
++    op.drop_column('forms', 'waitlist_payment_hours', schema='event_registration')
+diff --git a/indico/modules/events/registration/controllers/display_test.py b/indico/modules/events/registration/controllers/display_test.py
+index 2914ac9..4fecb93 100644
+--- a/indico/modules/events/registration/controllers/display_test.py
++++ b/indico/modules/events/registration/controllers/display_test.py
+@@ -547,3 +547,34 @@ def test_waiting_list_promotion(dummy_regform, dummy_reg, mocker):
+     assert 'waiting list' in send.call_args[0][0].subject
+     update_registration_form_settings(dummy_regform, {'registration_limit': 3})
+     assert regs[1].state == regs[2].state == RegistrationState.complete
++
++
++@pytest.mark.usefixtures('request_context')
++def test_waiting_list_payment_deadline(dummy_regform, dummy_reg, mocker):
++    from datetime import timedelta
++
++    from indico.core.db import db
++    from indico.modules.events.registration.models.registrations import Registration
++    from indico.modules.events.registration.tasks import expire_waitlist_offers
++    from indico.modules.events.registration.util import create_registration, promote_from_waiting_list
++    mocker.patch('indico.modules.events.registration.notifications.send_email')
++    mocker.patch.object(type(dummy_regform.event), 'has_feature', return_value=True)
++    mocker.patch.object(Registration, 'price', 10, create=True)
++    dummy_regform.registration_limit = 1
++    dummy_regform.waiting_list_enabled = True
++    dummy_regform.waitlist_payment_hours = 24
++    dummy_regform.start_dt = now_utc(False)
++    db.session.flush()
++    regs = [create_registration(dummy_regform, {'email': f'wait{i}@example.com'}, notify_user=False)
++            for i in range(2)]
++    dummy_reg.update_state(withdrawn=True)
++    promote_from_waiting_list(dummy_regform)
++    assert regs[0].state == RegistrationState.unpaid
++    assert regs[0].payment_deadline_dt is not None
++    expire_waitlist_offers()
++    assert regs[0].state == RegistrationState.unpaid
++    regs[0].payment_deadline_dt = now_utc() - timedelta(minutes=1)
++    expire_waitlist_offers()
++    assert regs[0].state == RegistrationState.withdrawn
++    assert regs[1].state == RegistrationState.unpaid
++    assert regs[1].payment_deadline_dt > now_utc() + timedelta(hours=23)
+diff --git a/indico/modules/events/registration/forms.py b/indico/modules/events/registration/forms.py
+index 6150fe0..ed148d1 100644
+--- a/indico/modules/events/registration/forms.py
++++ b/indico/modules/events/registration/forms.py
+@@ -116,6 +116,10 @@ class RegistrationFormEditForm(IndicoForm):
+                                                                'configured modification period. Note that paid '
+                                                                'registrations can never be withdrawn by a '
+                                                                'participant.'))
++    waitlist_payment_hours = IntegerField(_('Waiting list payment delay (hours)'),
++                                          [DataRequired(), NumberRange(min=1)], default=48,
++                                          description=_('Number of hours a person promoted from the waiting list has '
++                                                        'to pay before the place is given to the next person.'))
+     transfer_deadline = IndicoDateTimeField(_('Transfer deadline'), [Optional()], default_time=time(23, 59),
+                                             description=_('After this moment registrants can no longer request to '
+                                                           'transfer their seat to someone else. If empty, transfers '
+diff --git a/indico/modules/events/registration/models/forms.py b/indico/modules/events/registration/models/forms.py
+index 56840b5..60557cc 100644
+--- a/indico/modules/events/registration/models/forms.py
++++ b/indico/modules/events/registration/models/forms.py
+@@ -116,6 +116,12 @@ class RegistrationForm(db.Model):
+         UTCDateTime,
+         nullable=True
+     )
++    #: Hours a registrant promoted from the waiting list has to pay
++    waitlist_payment_hours = db.Column(
++        db.Integer,
++        nullable=False,
++        default=48
++    )
+     #: Whether to allow withdrawing the registration outside the modification period
+     withdraw_outside_modification = db.Column(
+         db.Boolean,
+diff --git a/indico/modules/events/registration/models/registrations.py b/indico/modules/events/registration/models/registrations.py
+index d869abf..0ce116d 100644
+--- a/indico/modules/events/registration/models/registrations.py
++++ b/indico/modules/events/registration/models/registrations.py
+@@ -195,6 +195,11 @@ class Registration(db.Model):
+         UTCDateTime,
+         nullable=True
+     )
++    #: The moment after which an unpaid registration promoted from the waiting list is withdrawn
++    payment_deadline_dt = db.Column(
++        UTCDateTime,
++        nullable=True
++    )
+     #: The email of the registrant
+     email = db.Column(
+         db.String,
+@@ -844,6 +849,8 @@ class Registration(db.Model):
+                 self.state = RegistrationState.unpaid
+             elif withdrawn is False:
+                 self.state = RegistrationState.complete
++        if self.state != RegistrationState.unpaid:
++            self.payment_deadline_dt = None
+         if self.state != initial_state:
+             signals.event.registration_state_updated.send(self, previous_state=initial_state)
+ 
+diff --git a/indico/modules/events/registration/notifications.py b/indico/modules/events/registration/notifications.py
+index dd79794..bb6c676 100644
+--- a/indico/modules/events/registration/notifications.py
++++ b/indico/modules/events/registration/notifications.py
+@@ -34,7 +34,8 @@ def notify_invitation(invitation, subject, body, sender_address, *, bcc_addresse
+ 
+ @make_interceptable
+ def _notify_registration(registration, template_name, *, to_managers=False, attach_rejection_reason=False,
+-                         diff=None, old_price=None, receipt=None, allow_session_locale=False, include_pictures=False):
++                         diff=None, old_price=None, receipt=None, allow_session_locale=False, include_pictures=False,
++                         payment_expired=False):
+     from indico.modules.events.registration.util import get_ticket_attachments
+     attachments = []
+     regform = registration.registration_form
+@@ -62,7 +63,7 @@ def _notify_registration(registration, template_name, *, to_managers=False, atta
+                                                allow_session=allow_session_locale):
+         tpl = get_template_module(f'events/registration/emails/{template_name}', registration=registration,
+                                   attach_rejection_reason=attach_rejection_reason, diff=diff, old_price=old_price,
+-                                  receipt=receipt)
++                                  receipt=receipt, payment_expired=payment_expired)
+         mail = make_email(to_list=to_list, template=tpl, html=True, sender_address=sender_address,
+                           attachments=attachments)
+     user = session.user if session else None
+@@ -101,9 +102,11 @@ def notify_registration_modification(registration, *, from_management=False, not
+                              diff=diff, old_price=old_price, include_pictures=True)
+ 
+ 
+-def notify_registration_state_update(registration, *, attach_rejection_reason=False, from_management=False):
++def notify_registration_state_update(registration, *, attach_rejection_reason=False, from_management=False,
++                                     payment_expired=False):
+     _notify_registration(registration, 'registration_state_update_to_registrant.html',
+-                         attach_rejection_reason=attach_rejection_reason, allow_session_locale=(not from_management))
++                         attach_rejection_reason=attach_rejection_reason, allow_session_locale=(not from_management),
++                         payment_expired=payment_expired)
+     if registration.registration_form.organizer_notifications_enabled:
+         _notify_registration(registration, 'registration_state_update_to_managers.html', to_managers=True)
+ 
+diff --git a/indico/modules/events/registration/operations.py b/indico/modules/events/registration/operations.py
+index 2ee9b14..e984e62 100644
+--- a/indico/modules/events/registration/operations.py
++++ b/indico/modules/events/registration/operations.py
+@@ -35,6 +35,7 @@ def _log_registration_form_update(regform, changes, extra_log_fields):
+         'modification_mode': 'Modification allowed',
+         'withdraw_outside_modification': 'Withdrawal allowed',
+         'transfer_deadline': 'Transfer deadline',
++        'waitlist_payment_hours': 'Waiting list payment delay (hours)',
+         'publish_registration_count': 'Publish registration count',
+         'publish_checkin_enabled': 'Publish check-in status',
+         'notification_sender_address': {'title': 'Notification sender address', 'type': 'string'},
+diff --git a/indico/modules/events/registration/tasks.py b/indico/modules/events/registration/tasks.py
+index 6551d62..9174387 100644
+--- a/indico/modules/events/registration/tasks.py
++++ b/indico/modules/events/registration/tasks.py
+@@ -118,3 +118,35 @@ def delete_previous_registration_file(registration_id, field_data_id, storage_ba
+     logger.debug('Deleting registration file: %s from %s storage', storage_file_id, storage_backend)
+     storage = get_storage(storage_backend)
+     storage.delete(storage_file_id)
++
++
++@celery.periodic_task(name='expire_waitlist_offers', run_every=crontab(minute='*/10'), request_context=True)
++def expire_waitlist_offers():
++    """Withdraw unpaid registrations whose payment deadline has passed and promote the next in line."""
++    from indico.modules.events import EventLogRealm
++    from indico.modules.logs import LogKind
++    from indico.modules.events.registration.models.registrations import RegistrationState
++    from indico.modules.events.registration.notifications import notify_registration_state_update
++    from indico.modules.events.registration.util import promote_from_waiting_list
++
++    ids = [id_ for id_, in (db.session.query(Registration.id)
++                            .filter(Registration.state == RegistrationState.unpaid,
++                                    ~Registration.is_deleted,
++                                    Registration.payment_deadline_dt.isnot(None),
++                                    Registration.payment_deadline_dt <= now_utc())
++                            .order_by(Registration.payment_deadline_dt, Registration.id))]
++    for id_ in ids:
++        registration = Registration.get(id_)
++        if (registration is None or registration.state != RegistrationState.unpaid or registration.is_paid or
++                registration.payment_deadline_dt is None or registration.payment_deadline_dt > now_utc()):
++            continue
++        logger.info('Payment deadline of %r passed; withdrawing it', registration)
++        deadline = registration.payment_deadline_dt
++        registration.update_state(withdrawn=True)
++        db.session.flush()
++        registration.log(EventLogRealm.management, LogKind.negative, 'Registration',
++                         f'Registration withdrawn, payment not received in time: {registration.full_name}',
++                         data={'Email': registration.email, 'Deadline': deadline.isoformat()})
++        notify_registration_state_update(registration, from_management=True, payment_expired=True)
++        promote_from_waiting_list(registration.registration_form)
++        db.session.commit()
+diff --git a/indico/modules/events/registration/templates/display/registration_summary.html b/indico/modules/events/registration/templates/display/registration_summary.html
+index 6c1a0d2..d605824 100644
+--- a/indico/modules/events/registration/templates/display/registration_summary.html
++++ b/indico/modules/events/registration/templates/display/registration_summary.html
+@@ -48,6 +48,11 @@
+                 <div class="label">
+                     {% trans %}Your registration is awaiting payment{% endtrans %}
+                 </div>
++                {% if registration.payment_deadline_dt and not registration.is_paid %}
++                    {% trans deadline=registration.payment_deadline_dt|format_datetime(timezone=registration.event.tzinfo) -%}
++                        You must pay before {{ deadline }}. If the payment is not made in time, your place will be given to the next person on the waiting list.
++                    {%- endtrans %}
++                {% endif %}
+                 {% if not registration.transaction or registration.transaction.status.name not in ('successful', 'pending') %}
+                     {% trans %}Awaiting your payment.{% endtrans %}
+                 {% elif registration.transaction.status.name == 'pending' %}
+diff --git a/indico/modules/events/registration/templates/emails/registration_state_update_to_registrant.html b/indico/modules/events/registration/templates/emails/registration_state_update_to_registrant.html
+index bce4196..bd883ca 100644
+--- a/indico/modules/events/registration/templates/emails/registration_state_update_to_registrant.html
++++ b/indico/modules/events/registration/templates/emails/registration_state_update_to_registrant.html
+@@ -44,6 +44,9 @@
+             is now {{ strong }}unpaid{{ endstrong }}.
+         {%- endtrans %}
+     {%- endif %}
++    {% if payment_expired -%}
++        <p>{% trans %}Your registration was withdrawn because the payment was not received in time.{% endtrans %}</p>
++    {%- endif %}
+     {{ render_rejection_reason() if attach_rejection_reason }}
+     {{ render_text_pending() }}
+     {{ render_text_unpaid() }}
+diff --git a/indico/modules/events/registration/templates/emails/registration_waiting_list_promotion_to_registrant.html b/indico/modules/events/registration/templates/emails/registration_waiting_list_promotion_to_registrant.html
+index c827799..3644d91 100644
+--- a/indico/modules/events/registration/templates/emails/registration_waiting_list_promotion_to_registrant.html
++++ b/indico/modules/events/registration/templates/emails/registration_waiting_list_promotion_to_registrant.html
+@@ -16,6 +16,12 @@
+         {% trans -%}Your registration is now pending: this event requires manual approval, and you will be notified once it has been processed.{%- endtrans %}
+     {%- elif registration.state.name == 'unpaid' -%}
+         {{ render_text_unpaid() }}
++        {% if registration.payment_deadline_dt -%}
++            {% trans deadline=registration.payment_deadline_dt|format_datetime(timezone=registration.event.tzinfo) -%}
++                Please note that you must pay before {{ deadline }}. If the payment is not received in time, your
++                registration will be withdrawn and the place will be given to the next person on the waiting list.
++            {%- endtrans %}
++        {%- endif %}
+     {%- else -%}
+         {% trans -%}Your registration is now complete; there is nothing more for you to do.{%- endtrans %}
+     {%- endif %}
+diff --git a/indico/modules/events/registration/templates/management/_registration_details.html b/indico/modules/events/registration/templates/management/_registration_details.html
+index 7f76186..6298c61 100644
+--- a/indico/modules/events/registration/templates/management/_registration_details.html
++++ b/indico/modules/events/registration/templates/management/_registration_details.html
+@@ -207,6 +207,13 @@
+         <div class="label">
+            {% trans %}Registration not paid yet{% endtrans %}
+         </div>
++        {% if registration.payment_deadline_dt and not registration.is_paid %}
++            <div>
++                {% trans deadline=registration.payment_deadline_dt|format_datetime(timezone=registration.event.tzinfo) -%}
++                    Payment deadline: {{ deadline }}
++                {%- endtrans %}
++            </div>
++        {% endif %}
+         {% if registration.is_paid %}
+             {% trans %}The current transaction is still pending.{% endtrans %}
+         {% elif can_manage_registration %}
+diff --git a/indico/modules/events/registration/util.py b/indico/modules/events/registration/util.py
+index 5d4c6d0..cf34703 100644
+--- a/indico/modules/events/registration/util.py
++++ b/indico/modules/events/registration/util.py
+@@ -10,7 +10,7 @@ import csv
+ import dataclasses
+ import itertools
+ import uuid
+-from datetime import datetime
++from datetime import datetime, timedelta
+ from io import BytesIO
+ from operator import attrgetter
+ 
+@@ -453,6 +453,11 @@ def _promote_registration(registration):
+         registration.state = None
+         registration.sync_state(_skip_moderation=False)
+     registration.waitlisted_dt = None
++    if registration.state == RegistrationState.unpaid:
++        hours = registration.registration_form.waitlist_payment_hours
++        registration.payment_deadline_dt = now_utc() + timedelta(hours=hours)
++    else:
++        registration.payment_deadline_dt = None
+     db.session.flush()
+     logger.info('Registration %s promoted from the waiting list', registration)
+     registration.log(EventLogRealm.management, LogKind.positive, 'Registration',

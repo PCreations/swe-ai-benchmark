@@ -46,3 +46,13 @@ chain A-r1: two S1/S2 tests broken at S6, still broken at S7). The Track S analy
 (as recorded) and new at this step (failing now, passing at the previous step's delivery, from consecutive
 `oracle.json` files), and delivered defects per step use the new ones, so that a regression is charged once, to the
 step that caused it.
+
+## 5. Open question: S6 "chain regressions" that only partial form posts can see (S6-A-r1, S6-C-r1)
+
+Both reruns break the same two earlier hidden tests: S1 `test_manager_enables_waiting_list_in_form_settings` and S2
+`test_raising_capacity_promotes_as_many_as_free_seats` (200 instead of 302). Cause: these tests post the registration
+form settings with only the fields they care about; S6 adds a required "payment delay (hours)" field, so a post without
+it is refused. In the browser the field is shown pre-filled (48), so a user does not see a problem; the reference made
+the field optional, as did S6-A-r2. These are real changes of behaviour for a client posting partial data, but not
+defects a user would meet. Tests stay frozen during the batch; the analysis reports these two cases separately, and the
+owner is asked whether S1/S2 should post the form as the page renders it (then all runs are rescored, oracles only).

@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from . import arms, oracle, services, stage1, suite, workspace
-from .config import BENCH_ROOT, DATA, EFFORT, INDICO, MODEL, PIN, PKG
+from .config import BENCH_ROOT, DATA, EFFORT, INDICO, MODEL, PIN, PKG, PORT, QA_ROOT, locked
 from .deploy import Deployment, build_assets, node_modules_cache
 from .qa import FIX_PROMPT, qa_session
 from .session import SESSION_FAILED, USAGE_LIMIT, VISIBILITY_MISMATCH, Spec, launch, visibility
@@ -31,7 +31,6 @@ TASKS_L = PKG / 'tasksL'
 K_ROUNDS = 2
 IMPL_CAPS = {'turns': 500, 'minutes': 180, 'usd': 50}
 FIX_CAPS = {'turns': 250, 'minutes': 90, 'usd': 25}
-PORT = 18080
 CLIENT_SUFFIXES = ('.js', '.jsx', '.ts', '.tsx', '.scss', '.css', '.html', '.tpl', '.svg')
 COLUMNS = ('run,track,task,arm,repetition,model_served,start,agent_cost_usd,impl_cost_usd,fix_cost_usd,qa_cost_usd,'
            'agent_minutes,agent_turns,qa_rounds,qa_bugs_r1,qa_bugs_r2,qa_bugs_total,hidden_passed,hidden_total,regressions,'
@@ -60,7 +59,7 @@ def session(run_id, label, ws, a, prompt, caps, out_dir, uri):
     """One implementer session (implementation or fix); raises Invalid for a cause outside the agent."""
     o = launch(Spec(run_id=f'{run_id}-{label}', workspace=ws, prompt=prompt, tools=arms.tools(a), model=MODEL, effort=EFFORT,
                     max_turns=caps['turns'], max_minutes=caps['minutes'], max_usd=caps['usd'], out_dir=out_dir,
-                    extra_env={'INDICO_TEST_DATABASE_URI': uri}))
+                    extra_env={'INDICO_TEST_DATABASE_URI': uri}, extra_deny=(str(QA_ROOT),)))
     vis = visibility(o.init)
     exp = arms.expected_visibility(a)
     mem = arms.memory_files(ws)
@@ -90,17 +89,18 @@ def deploy(repo, commit, name, start_commit, start_repo, qa_config=None, qa_cloc
     workspace.export_tree(commit, ws, repo=repo)
     workspace.init_repo(ws)
     workspace.install_venv(ws)
-    nm = node_modules_cache(ws)
-    changed = subprocess.run(['git', '-C', str(repo), 'diff', '--name-only', start_commit, commit], capture_output=True, text=True).stdout.split() \
-        if Path(repo) == Path(start_repo) else ['?.js']
-    cache = DATA / 'assets' / start_commit
-    if not any(p.endswith(CLIENT_SUFFIXES) for p in changed) and (cache / 'dist').exists():
-        shutil.copytree(cache / 'dist', ws / 'indico/web/static/dist', copy_function=shutil.copy2)
-        built = {'ok': True, 'seconds': 0, 'reused': True}
-    else:
-        built = build_assets(ws, nm)
-        if built['ok'] and not any(p.endswith(CLIENT_SUFFIXES) for p in changed) and not (cache / 'dist').exists():
-            shutil.copytree(ws / 'indico/web/static/dist', cache / 'dist')
+    with locked('build'):  # one build at a time across parallel workers (shared caches, CPU)
+        nm = node_modules_cache(ws)
+        changed = subprocess.run(['git', '-C', str(repo), 'diff', '--name-only', start_commit, commit], capture_output=True, text=True).stdout.split() \
+            if Path(repo) == Path(start_repo) else ['?.js']
+        cache = DATA / 'assets' / start_commit
+        if not any(p.endswith(CLIENT_SUFFIXES) for p in changed) and (cache / 'dist').exists():
+            shutil.copytree(cache / 'dist', ws / 'indico/web/static/dist', copy_function=shutil.copy2)
+            built = {'ok': True, 'seconds': 0, 'reused': True}
+        else:
+            built = build_assets(ws, nm)
+            if built['ok'] and not any(p.endswith(CLIENT_SUFFIXES) for p in changed) and not (cache / 'dist').exists():
+                shutil.copytree(ws / 'indico/web/static/dist', cache / 'dist')
     dep = Deployment(ws, name, PORT, PORT + 1000, extra_conf=qa_config, clock=qa_clock)
     dep.build = built
     if not built['ok']:
@@ -246,12 +246,13 @@ def run_unit(run_id, track, task_label, a_name, rep, ticket, ws_source, test_tre
     (out / 'result.json').write_text(json.dumps({'row': row, 'qa_rounds': qa_rounds, 'final_commit': final,
                                                  'sessions': [{'label': lb, 'status': o.status, 'cost': cost(o), 'turns': o.result.get('num_turns'),
                                                                'minutes': round(o.duration_s / 60, 2)} for lb, o in sessions]}, indent=1))
-    new = not JOURNAL2.exists()
-    with JOURNAL2.open('a', newline='') as f:
-        w = csv.DictWriter(f, fieldnames=COLUMNS)
-        if new:
-            w.writeheader()
-        w.writerow({k: row.get(k, '') for k in COLUMNS})
+    with locked('journal'):
+        new = not JOURNAL2.exists()
+        with JOURNAL2.open('a', newline='') as f:
+            w = csv.DictWriter(f, fieldnames=COLUMNS)
+            if new:
+                w.writeheader()
+            w.writerow({k: row.get(k, '') for k in COLUMNS})
     return row, final, passed
 
 
@@ -366,7 +367,8 @@ def batch(run_list, max_attempts=3):
                 if inv.error == SESSION_FAILED:
                     __import__('time').sleep((60, 300, 900)[attempt - 1])
         try:
-            print(f'backup: {backup(f"v2 {label}")}', flush=True)
+            with locked('backup'):
+                print(f'backup: {backup(f"v2 {label}")}', flush=True)
         except Exception as ex:  # noqa: BLE001
             print(f'backup failed: {ex}', flush=True)
     return 0

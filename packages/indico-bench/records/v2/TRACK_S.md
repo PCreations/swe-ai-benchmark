@@ -56,3 +56,11 @@ it is refused. In the browser the field is shown pre-filled (48), so a user does
 the field optional, as did S6-A-r2. These are real changes of behaviour for a client posting partial data, but not
 defects a user would meet. Tests stay frozen during the batch; the analysis reports these two cases separately, and the
 owner is asked whether S1/S2 should post the form as the page renders it (then all runs are rescored, oracles only).
+
+## Parallel workers (from Track L, 2026-12-02)
+
+Track L runs on three workers in parallel (`run_parallel.sh`): each has its own roots (`/srv/bw<i>`, `/srv/qw<i>`),
+its own port, and a deny list holding the other workers' roots, so no session can read another run's workspace.
+Builds, the journal and the backup are serialized by file locks. Tasks are split between workers so that a task never
+runs on two workers at once. Agent minutes are measured under shared load from here on and are not comparable with
+Track S; costs are.

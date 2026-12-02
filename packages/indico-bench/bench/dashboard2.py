@@ -59,10 +59,8 @@ def plan(out, run_list):
         for e in lst['runs']:
             entries[(_task(e), e['arm'], e['rep'])] = (lst['name'], e)
     tt = titles()
-    running = None
-    for p in sorted((DATA / 'runs2').glob('*'), key=lambda p: p.stat().st_mtime):
-        if p.is_dir() and not (p / 'result.json').exists() and not (p / 'invalid.json').exists():
-            running = p.name
+    running = {p.name for p in (DATA / 'runs2').glob('*')
+               if p.is_dir() and not (p / 'result.json').exists() and not (p / 'invalid.json').exists()}
     rows = []
     for name, e in entries.values():
         task = _task(e)
@@ -76,7 +74,7 @@ def plan(out, run_list):
                        delivered=int(r.get('defects_hidden') or 0) + int(r.get('defects_regression') or 0))
         elif (d / 'invalid.json').exists():
             row['state'] = 'invalide'
-        elif run_id == running:
+        elif run_id in running:
             row['state'] = 'en cours'
         rows.append(row)
     with open(out, 'w', newline='') as f:

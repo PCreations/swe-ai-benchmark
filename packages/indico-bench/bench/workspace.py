@@ -8,10 +8,10 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from .config import BENCH_ROOT, INDICO
+from .config import BENCH_ROOT, INDICO, SHARED_ROOT
 
-PYTHON = str(next((BENCH_ROOT / 'python').glob('cpython-3.12*/bin/python3.12')))
-PYTHON_311 = str(next((BENCH_ROOT / 'python').glob('cpython-3.11*/bin/python3.11'), PYTHON))
+PYTHON = str(next((SHARED_ROOT / 'python').glob('cpython-3.12*/bin/python3.12')))
+PYTHON_311 = str(next((SHARED_ROOT / 'python').glob('cpython-3.11*/bin/python3.11'), PYTHON))
 
 
 def python_for(dest):

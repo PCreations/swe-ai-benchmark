@@ -10,11 +10,10 @@ import re
 import shutil
 from pathlib import Path
 
-from .config import EFFORT, MODEL, PKG
+from .config import BENCH_ROOT, EFFORT, MODEL, PKG, QA_ROOT
 from .deploy import Deployment
 from .session import Spec, launch
 
-QA_ROOT = Path('/srv/qa')
 REPORT = 'qa-report.md'
 QA_TOOLS = ('Read', 'Write', 'Edit', 'Bash', 'Glob', 'Grep')
 QA_CAPS = {'turns': 80, 'minutes': 40, 'usd': 10}
@@ -81,7 +80,7 @@ def _qa_once(run_id, rnd, ticket, dep: Deployment, out_dir, caps=None):
     o = launch(Spec(run_id=name, workspace=ws, prompt=PROMPT.format(url=info['url'], report=REPORT, no_bug=NO_BUG), tools=QA_TOOLS,
                     model=MODEL, effort=EFFORT, max_turns=caps['turns'], max_minutes=caps['minutes'], max_usd=caps['usd'],
                     out_dir=Path(out_dir), root=QA_ROOT, allowed_domains=(Deployment.HOST,),
-                    extra_deny=('/srv/bench', '/opt/claude-code'),
+                    extra_deny=('/srv/bench', str(BENCH_ROOT), '/opt/claude-code'),
                     extra_env={'NODE_PATH': '/opt/node22/lib/node_modules', 'PLAYWRIGHT_BROWSERS_PATH': '/opt/pw-browsers'}))
     report_path = ws / REPORT
     report = report_path.read_text() if report_path.exists() else None

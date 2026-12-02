@@ -1,0 +1,320 @@
+diff --git a/CHANGES.rst b/CHANGES.rst
+index 8a8f24e..9cbe1da 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -10,6 +10,7 @@ Version 3.3.15
+ Improvements
+ ^^^^^^^^^^^^
+ 
++- Automatically promote people from the registration waiting list when a place becomes available
+ - Only allow logged-in users to generate contribution PDFs (:pr:`7836`)
+ - Include the event's category path in iCalendar exports (:issue:`7711`, :pr:`7885`,
+   thanks :user:`titcsl`)
+diff --git a/indico/modules/events/registration/client/js/components/InviteDialog.jsx b/indico/modules/events/registration/client/js/components/InviteDialog.jsx
+index 371a61e..2d8bbf5 100644
+--- a/indico/modules/events/registration/client/js/components/InviteDialog.jsx
++++ b/indico/modules/events/registration/client/js/components/InviteDialog.jsx
+@@ -267,7 +267,7 @@ export default function InviteDialog({eventId, regformId, onClose, onSuccess}) {
+         'copy_for_sender',
+         'skip_access_check',
+         'lock_email',
+-        ...(metadata?.moderationEnabled ? ['skip_moderation'] : []),
++        'skip_moderation',
+         ...activeMode.extraFields,
+       ]);
+ 
+@@ -290,7 +290,6 @@ export default function InviteDialog({eventId, regformId, onClose, onSuccess}) {
+     [
+       allModes,
+       eventId,
+-      metadata?.moderationEnabled,
+       mode,
+       onClose,
+       onSuccess,
+@@ -328,15 +327,13 @@ export default function InviteDialog({eventId, regformId, onClose, onSuccess}) {
+           />
+         )}
+       </Segment>
+-      {metadata.moderationEnabled && (
+-        <FinalCheckbox
+-          name="skip_moderation"
+-          label={Translate.string('Skip moderation')}
+-          description={Translate.string(
+-            "If enabled, the user's registration will be approved automatically."
+-          )}
+-        />
+-      )}
++      <FinalCheckbox
++        name="skip_moderation"
++        label={Translate.string('Skip moderation')}
++        description={Translate.string(
++          "If enabled, the user's registration will be approved automatically."
++        )}
++      />
+       <FinalCheckbox
+         name="skip_access_check"
+         label={Translate.string('Skip access check')}
+diff --git a/indico/modules/events/registration/controllers/display.py b/indico/modules/events/registration/controllers/display.py
+index c5e8f33..56c870d 100644
+--- a/indico/modules/events/registration/controllers/display.py
++++ b/indico/modules/events/registration/controllers/display.py
+@@ -29,6 +29,7 @@ from indico.modules.events.registration.models.invitations import InvitationStat
+ from indico.modules.events.registration.models.items import PersonalDataType
+ from indico.modules.events.registration.models.registrations import Registration, RegistrationData, RegistrationState
+ from indico.modules.events.registration.notifications import notify_registration_state_update
++from indico.modules.events.registration.operations import promote_from_waiting_list
+ from indico.modules.events.registration.settings import event_registration_settings
+ from indico.modules.events.registration.util import (create_registration, generate_ticket,
+                                                      get_event_regforms_registrations, get_flat_section_submission_data,
+@@ -541,6 +542,7 @@ class RHRegistrationWithdraw(RHRegistrationFormRegistrationBase):
+         self.registration.update_state(withdrawn=True)
+         flash(_('Your registration has been withdrawn.'), 'success')
+         notify_registration_state_update(self.registration)
++        promote_from_waiting_list(self.registration.registration_form)
+         return redirect(url_for('event_registration.display_regform', self.registration.locator.registrant))
+ 
+ 
+diff --git a/indico/modules/events/registration/controllers/management/invitations.py b/indico/modules/events/registration/controllers/management/invitations.py
+index f0084d2..cf037e3 100644
+--- a/indico/modules/events/registration/controllers/management/invitations.py
++++ b/indico/modules/events/registration/controllers/management/invitations.py
+@@ -78,8 +78,6 @@ class RHRegistrationFormInvite(RHManageRegFormBase):
+                  skip_access_check, lock_email, user, users):
+         if not (sender_address := self.event.get_verbose_email_sender(sender_address)):
+             raise BadRequest('Invalid sender address')
+-        if not self.regform.moderation_enabled:
+-            skip_moderation = False
+ 
+         if users:
+             users = InvitationUserSchema(many=True).dump(users)
+@@ -187,7 +185,7 @@ class RHRegistrationFormImportInvites(RHManageRegFormBase):
+                 sender_address,
+                 subject,
+                 body,
+-                skip_moderation=skip_moderation and self.regform.moderation_enabled,
++                skip_moderation=skip_moderation,
+                 skip_access_check=skip_access_check,
+                 skip_existing=skip_existing,
+                 lock_email=lock_email,
+diff --git a/indico/modules/events/registration/controllers/management/reglists.py b/indico/modules/events/registration/controllers/management/reglists.py
+index e5fa8b0..b3ae9be 100644
+--- a/indico/modules/events/registration/controllers/management/reglists.py
++++ b/indico/modules/events/registration/controllers/management/reglists.py
+@@ -48,6 +48,7 @@ from indico.modules.events.registration.forms import (BadgeSettingsForm, CreateM
+                                                       RegistrationExceptionalModificationForm, RejectRegistrantsForm)
+ from indico.modules.events.registration.models.items import PersonalDataType, RegistrationFormItemType
+ from indico.modules.events.registration.models.registrations import Registration, RegistrationData, RegistrationState
++from indico.modules.events.registration.operations import promote_from_waiting_list
+ from indico.modules.events.registration.notifications import (notify_registration_receipt_created,
+                                                               notify_registration_state_update)
+ from indico.modules.events.registration.placeholders.registrations import PicturePlaceholder
+@@ -408,6 +409,8 @@ class RHRegistrationDelete(RHRegistrationsActionBase):
+             registration.log(EventLogRealm.management, LogKind.negative, 'Registration',
+                              f'Registration deleted: {registration.full_name}',
+                              session.user, data={'Email': registration.email})
++        db.session.flush()
++        promote_from_waiting_list(self.regform)
+         num_reg_deleted = len(self.registrations)
+         flash(ngettext('Registration was deleted.',
+                        '{num} registrations were deleted.', num_reg_deleted).format(num=num_reg_deleted), 'success')
+@@ -776,6 +779,8 @@ def _modify_registration_status(registration, approve, rejection_reason='', atta
+     db.session.flush()
+     notify_registration_state_update(registration, attach_rejection_reason=attach_rejection_reason,
+                                      from_management=True)
++    if not approve:
++        promote_from_waiting_list(registration.registration_form)
+     status = 'approved' if approve else 'rejected'
+     logger.info('Registration %s was %s by %s', registration, status, session.user)
+     return True
+@@ -850,6 +855,7 @@ class RHRegistrationManageWithdraw(RHManageRegistrationModerationBase):
+         flash(_('The registration has been withdrawn.'), 'success')
+         logger.info('Registration %r was withdrawn by %r', self.registration, session.user)
+         notify_registration_state_update(self.registration, from_management=True)
++        promote_from_waiting_list(self.registration.registration_form)
+         return jsonify_data(html=_render_registration_details(self.registration))
+ 
+ 
+diff --git a/indico/modules/events/registration/notifications.py b/indico/modules/events/registration/notifications.py
+index bec627e..c304a93 100644
+--- a/indico/modules/events/registration/notifications.py
++++ b/indico/modules/events/registration/notifications.py
+@@ -100,6 +100,10 @@ def notify_registration_state_update(registration, *, attach_rejection_reason=Fa
+         _notify_registration(registration, 'registration_state_update_to_managers.html', to_managers=True)
+ 
+ 
++def notify_registration_waitlist_promotion(registration):
++    _notify_registration(registration, 'registration_waitlist_promoted_to_registrant.html')
++
++
+ def notify_registration_receipt_created(registration, receipt, notify_user=True):
+     if notify_user:
+         _notify_registration(registration, 'registration_receipt_created_to_registrant.html', receipt=receipt)
+diff --git a/indico/modules/events/registration/operations.py b/indico/modules/events/registration/operations.py
+index 66ee493..7b8f6c3 100644
+--- a/indico/modules/events/registration/operations.py
++++ b/indico/modules/events/registration/operations.py
+@@ -11,7 +11,10 @@ from indico.core import signals
+ from indico.core.db import db
+ from indico.modules.events import logger
+ from indico.modules.logs import EventLogRealm, LogKind
++from indico.modules.events.registration.models.registrations import Registration, RegistrationState
++from indico.modules.events.registration.notifications import notify_registration_waitlist_promotion
+ from indico.modules.logs.util import make_diff_log
++from indico.util.i18n import orig_string
+ from indico.util.signals import make_interceptable
+ 
+ 
+@@ -46,10 +49,58 @@ def _log_registration_form_update(regform, changes, extra_log_fields):
+                 data={'Changes': make_diff_log(changes, log_fields)})
+ 
+ 
++def promote_from_waiting_list(regform):
++    """Give the free seats of a form to the people waiting the longest.
++
++    Registrations are promoted in waiting-list order for as long as the form
++    has free seats (always, if it has no limit).
++
++    :return: the list of promoted registrations
++    """
++    promoted = []
++    while True:
++        db.session.flush()
++        db.session.expire(regform, ['active_registration_count'])
++        if regform.limit_reached:
++            break
++        registration = (Registration.query.with_parent(regform)
++                        .filter(Registration.state == RegistrationState.waitlisted, ~Registration.is_deleted)
++                        .order_by(Registration.submitted_dt, Registration.id)
++                        .first())
++        if registration is None:
++            break
++        if not registration.base_price and not registration.price_adjustment and regform.base_price:
++            # the registration fee was not recorded on the registration (e.g. the fee of the form was
++            # set or changed after the person joined the waiting list): charge the current fee of the form
++            registration.base_price = regform.base_price
++            registration.currency = regform.currency
++        invitation = registration.invitation
++        moderation_required = (regform.moderation_enabled and
++                               (not invitation or not invitation.skip_moderation))
++        if moderation_required:
++            registration.state = RegistrationState.pending
++        elif regform.event.has_feature('payment') and registration.price and not registration.is_paid:
++            registration.state = RegistrationState.unpaid
++        else:
++            registration.state = RegistrationState.complete
++        db.session.flush()
++        signals.event.registration_state_updated.send(registration, previous_state=RegistrationState.waitlisted,
++                                                      silent=True)
++        logger.info('Registration %s promoted from the waiting list', registration)
++        registration.log(EventLogRealm.participants, LogKind.positive, 'Registration',
++                         f'Registration promoted from the waiting list: {registration.full_name}',
++                         session.user if session else None,
++                         data={'Email': registration.email, 'New state': orig_string(registration.state.title)})
++        notify_registration_waitlist_promotion(registration)
++        promoted.append(registration)
++    return promoted
++
++
+ @make_interceptable
+ def update_registration_form_settings(regform, data, *, skip=(), _extra_log_fields=None):
+     changes = regform.populate_from_dict(data, skip=skip)
+     db.session.flush()
++    promote_from_waiting_list(regform)
+     signals.event.registration_form_edited.send(regform)
+     logger.info('Registration form %r updated with %r by %r', regform, data, session.user)
+     if changes:
+diff --git a/indico/modules/events/registration/templates/emails/registration_waitlist_promoted_to_registrant.html b/indico/modules/events/registration/templates/emails/registration_waitlist_promoted_to_registrant.html
+new file mode 100644
+index 0000000..09f2ae3
+--- /dev/null
++++ b/indico/modules/events/registration/templates/emails/registration_waitlist_promoted_to_registrant.html
+@@ -0,0 +1,23 @@
++{% extends 'events/registration/emails/registration_creation_to_registrant.html' %}
++{% block registration_body %}{% endblock %}
++
++{% block subject_message -%}
++    {% trans title=event.title %}A place became available for you from the waiting list of {{ title }}{% endtrans %}
++{%- endblock %}
++
++{% block registration_header_text -%}
++    {%- set link %}<a href="{{ event.external_url }}"><strong>{% endset -%}
++    {%- set endlink %}</a></strong>{% endset -%}
++    {% trans title=event.title, at_time=render_registration_info() -%}
++        A place became available and has been given to you, the next person on the waiting list, for the
++        event {{ link }}{{ title }}{{ endlink }} {{ at_time }}.
++    {%- endtrans %}
++    {% if registration.state.name == 'pending' -%}
++        {% trans -%}Your registration is now pending: it requires manual approval and you will be notified once it has been processed.{%- endtrans %}
++    {%- elif registration.state.name == 'unpaid' -%}
++        {% trans -%}Your registration is now awaiting payment.{%- endtrans %}
++        {{ render_text_unpaid() }}
++    {%- else -%}
++        {% trans -%}Your registration is now complete and there is nothing more for you to do.{%- endtrans %}
++    {%- endif %}
++{%- endblock %}
+diff --git a/indico/modules/events/registration/waitlist_test.py b/indico/modules/events/registration/waitlist_test.py
+new file mode 100644
+index 0000000..8a08969
+--- /dev/null
++++ b/indico/modules/events/registration/waitlist_test.py
+@@ -0,0 +1,60 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2026 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++from datetime import timedelta
++
++from indico.modules.events.registration.models.registrations import Registration, RegistrationState
++from indico.modules.events.registration.operations import promote_from_waiting_list
++from indico.util.date_time import now_utc
++
++
++pytest_plugins = 'indico.modules.events.registration.testing.fixtures'
++
++
++def _make(db, regform, n, state, dummy_user):
++    regs = []
++    for i in range(n):
++        reg = Registration(registration_form=regform, first_name=f'F{state.name}{i}',
++                           last_name='L', currency='EUR', email=f'{state.name}{i}@example.com', state=state,
++                           submitted_dt=now_utc() + timedelta(seconds=len(regform.registrations) + i))
++        regform.registrations.append(reg)
++        regs.append(reg)
++    db.session.flush()
++    return regs
++
++
++def test_promote(app, db, dummy_regform, dummy_user, smtp):
++    with app.test_request_context():
++        dummy_regform.registration_limit = 2
++        dummy_regform.waiting_list_enabled = True
++        done = _make(db, dummy_regform, 2, RegistrationState.complete, dummy_user)
++        waiting = _make(db, dummy_regform, 3, RegistrationState.waitlisted, dummy_user)
++        assert promote_from_waiting_list(dummy_regform) == []
++        done[0].update_state(withdrawn=True)
++        assert promote_from_waiting_list(dummy_regform) == [waiting[0]]
++        assert waiting[0].state == RegistrationState.complete
++        assert [w.waitlist_position for w in waiting] == [None, 1, 2]
++        assert len(smtp.outbox) == 1
++        assert 'waiting list' in smtp.outbox[0]['Subject']
++        dummy_regform.registration_limit = None
++        assert len(promote_from_waiting_list(dummy_regform)) == 2
++        assert all(w.state == RegistrationState.complete for w in waiting)
++
++
++def test_promote_unpaid(app, db, dummy_regform, dummy_user, smtp):
++    from indico.modules.events.features.util import set_feature_enabled
++    with app.test_request_context():
++        set_feature_enabled(dummy_regform.event, 'payment', True)
++        dummy_regform.registration_limit = 1
++        dummy_regform.waiting_list_enabled = True
++        dummy_regform.base_price = 10
++        done = _make(db, dummy_regform, 1, RegistrationState.complete, dummy_user)
++        waiting = _make(db, dummy_regform, 1, RegistrationState.waitlisted, dummy_user)
++        done[0].update_state(withdrawn=True)
++        assert promote_from_waiting_list(dummy_regform) == waiting
++        assert waiting[0].state == RegistrationState.unpaid
++        assert waiting[0].price == 10

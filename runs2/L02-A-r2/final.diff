@@ -1,0 +1,1274 @@
+diff --git a/indico/cli/i18n.py b/indico/cli/i18n.py
+index 90d12df..7dd99bf 100644
+--- a/indico/cli/i18n.py
++++ b/indico/cli/i18n.py
+@@ -160,6 +160,23 @@ def compile_catalog_react():
+             f.write(output)
+ 
+ 
++@cli.command('compile')
++@click.argument('target', required=False, default='indico')
++@click.pass_context
++def compile_all(ctx, target):
++    """Compile all translation catalogs (Python and React).
++
++    The optional TARGET argument is accepted for compatibility (``indico i18n compile indico``).
++    """
++    if target not in ('indico', 'all'):
++        raise click.UsageError(f'Unknown target: {target}')
++    ctx.invoke(cli.commands['compile-catalog'], domain='messages', directory=TRANSLATIONS_DIR)
++    try:
++        ctx.invoke(compile_catalog_react)
++    except (OSError, subprocess.CalledProcessError) as exc:
++        click.secho(f'Could not compile React catalogs: {exc}', fg='yellow', err=True)
++
++
+ @cli.command()
+ def check_format_strings():
+     """Check whether format strings match.
+diff --git a/indico/migrations/versions/20231010_1200_a3f1c5b7d2e4_add_recurrence_weekdays_to_reservations.py b/indico/migrations/versions/20231010_1200_a3f1c5b7d2e4_add_recurrence_weekdays_to_reservations.py
+new file mode 100644
+index 0000000..cf1e1ee
+--- /dev/null
++++ b/indico/migrations/versions/20231010_1200_a3f1c5b7d2e4_add_recurrence_weekdays_to_reservations.py
+@@ -0,0 +1,26 @@
++"""Add recurrence_weekdays to reservations
++
++Revision ID: a3f1c5b7d2e4
++Revises: d8562ad31e90
++Create Date: 2023-10-10 12:00:00.000000
++"""
++
++import sqlalchemy as sa
++from alembic import op
++from sqlalchemy.dialects import postgresql
++
++
++# revision identifiers, used by Alembic.
++revision = 'a3f1c5b7d2e4'
++down_revision = 'd8562ad31e90'
++branch_labels = None
++depends_on = None
++
++
++def upgrade():
++    op.add_column('reservations', sa.Column('recurrence_weekdays', postgresql.ARRAY(sa.String()), nullable=True),
++                  schema='roombooking')
++
++
++def downgrade():
++    op.drop_column('reservations', 'recurrence_weekdays', schema='roombooking')
+diff --git a/indico/modules/rb/api.py b/indico/modules/rb/api.py
+index ac12654..f6d63a9 100644
+--- a/indico/modules/rb/api.py
++++ b/indico/modules/rb/api.py
+@@ -21,7 +21,7 @@ from indico.modules.auth import Identity
+ from indico.modules.rb.models.locations import Location
+ from indico.modules.rb.models.reservations import ConflictingOccurrences, RepeatFrequency, RepeatMapping, Reservation
+ from indico.modules.rb.models.rooms import Room
+-from indico.modules.rb.util import rb_check_user_access
++from indico.modules.rb.util import WEEKDAYS, rb_check_user_access
+ from indico.modules.users import User
+ from indico.util.date_time import utc_to_server
+ from indico.web.http_api import HTTPAPIHook
+@@ -315,6 +315,9 @@ def _ical_serialize_repeatability(data):
+     elif data['repeat_frequency'] == RepeatFrequency.WEEK:
+         recur['freq'] = 'weekly'
+         recur['interval'] = data['repeat_interval']
++        if data.get('recurrence_weekdays'):
++            recur['byday'] = [week_days[WEEKDAYS.index(d)] for d in data['recurrence_weekdays']]
++            recur['wkst'] = 'MO'
+     elif data['repeat_frequency'] == RepeatFrequency.MONTH:
+         recur['freq'] = 'monthly'
+         recur['byday'] = f'{start_dt_utc.day // 7}{week_days[start_dt_utc.weekday()]}'
+diff --git a/indico/modules/rb/client/js/common/bookings/BookingDetails.jsx b/indico/modules/rb/client/js/common/bookings/BookingDetails.jsx
+index ded4cb8..70cb511 100644
+--- a/indico/modules/rb/client/js/common/bookings/BookingDetails.jsx
++++ b/indico/modules/rb/client/js/common/bookings/BookingDetails.jsx
+@@ -843,6 +843,7 @@ class BookingDetails extends React.Component {
+         occurrences,
+         dateRange,
+         repetition,
++        recurrenceWeekdays,
+         room,
+         bookedForUser,
+         bookingReason,
+@@ -869,7 +870,7 @@ class BookingDetails extends React.Component {
+       startTime: moment(startDt).format('HH:mm'),
+       endTime: moment(endDt).format('HH:mm'),
+     };
+-    const recurrence = getRecurrenceInfo(repetition);
++    const recurrence = getRecurrenceInfo(repetition, recurrenceWeekdays || []);
+     const showAccept = canAccept && !isAccepted;
+     const showActionButtons = !isCancelled && !isRejected && (canCancel || canReject || showAccept);
+     const activeBookings = _.omitBy(occurrences.bookings, value => _.isEmpty(value));
+diff --git a/indico/modules/rb/client/js/common/bookings/BookingEdit.jsx b/indico/modules/rb/client/js/common/bookings/BookingEdit.jsx
+index 5a82538..914f496 100644
+--- a/indico/modules/rb/client/js/common/bookings/BookingEdit.jsx
++++ b/indico/modules/rb/client/js/common/bookings/BookingEdit.jsx
+@@ -20,6 +20,7 @@ import {camelizeKeys} from 'indico/utils/case';
+ import {serializeDate, serializeTime} from 'indico/utils/date';
+ 
+ import RoomBasicDetails from '../../components/RoomBasicDetails';
++import {getEffectiveWeekdays} from '../../components/WeekdayPicker';
+ import {getRecurrenceInfo, preProcessParameters, serializeRecurrenceInfo} from '../../util';
+ import {ajax as ajaxFilterRules} from '../roomSearch/serializers';
+ import {selectors as userSelectors} from '../user';
+@@ -99,9 +100,17 @@ class BookingEdit extends React.Component {
+   get initialFormValues() {
+     const {
+       user: sessionUser,
+-      booking: {repetition, startDt, endDt, bookedForUser, bookingReason, internalNote},
++      booking: {
++        repetition,
++        recurrenceWeekdays,
++        startDt,
++        endDt,
++        bookedForUser,
++        bookingReason,
++        internalNote,
++      },
+     } = this.props;
+-    const recurrence = getRecurrenceInfo(repetition);
++    const recurrence = getRecurrenceInfo(repetition, recurrenceWeekdays || []);
+     const isSingleBooking = recurrence.type === 'single';
+     const dates = {
+       startDate: serializeDate(startDt),
+@@ -302,6 +311,8 @@ class BookingEdit extends React.Component {
+     } = this.props;
+     const [repeatFrequency, repeatInterval] = serializeRecurrenceInfo(recurrence);
+     const params = {
++      recurrence_weekdays:
++        repeatFrequency === 'WEEK' ? getEffectiveWeekdays(recurrence.weekdays, startDate) : null,
+       start_dt: `${startDate} ${startTime}`,
+       end_dt: `${endDate ? endDate : startDate} ${endTime}`,
+       repeat_frequency: repeatFrequency,
+diff --git a/indico/modules/rb/client/js/common/bookings/BookingEditForm.jsx b/indico/modules/rb/client/js/common/bookings/BookingEditForm.jsx
+index edd33f8..1028653 100644
+--- a/indico/modules/rb/client/js/common/bookings/BookingEditForm.jsx
++++ b/indico/modules/rb/client/js/common/bookings/BookingEditForm.jsx
+@@ -29,6 +29,7 @@ import {PluralTranslate, Translate} from 'indico/react/i18n';
+ import {serializeDate} from 'indico/utils/date';
+ 
+ import {FinalTimeRangePicker} from '../../components/TimeRangePicker';
++import WeekdayPicker from '../../components/WeekdayPicker';
+ import {sanitizeRecurrence} from '../../util';
+ import {selectors as userSelectors} from '../user';
+ 
+@@ -205,6 +206,29 @@ class BookingEditForm extends React.Component {
+               </Field>
+             </Form.Group>
+           )}
++          {recurrence.type === 'every' && recurrence.interval === 'week' && (
++            <Form.Group inline>
++              <label>
++                <Translate>On</Translate>
++              </label>
++              <Field name="recurrence.weekdays" subscription={{value: true}}>
++                {({input: {value: weekdays, onChange}}) => (
++                  <WeekdayPicker
++                    value={weekdays || []}
++                    startDate={dates.startDate}
++                    disabled={submitSucceeded || bookingFinished}
++                    onChange={newWeekdays => {
++                      onChange(newWeekdays);
++                      onBookingPeriodChange(dates, timeSlot, {
++                        ...recurrence,
++                        weekdays: newWeekdays,
++                      });
++                    }}
++                  />
++                )}
++              </Field>
++            </Form.Group>
++          )}
+           {recurrence.type === 'single' ? (
+             <FinalSingleDatePicker
+               name="dates"
+diff --git a/indico/modules/rb/client/js/common/roomSearch/queryString.js b/indico/modules/rb/client/js/common/roomSearch/queryString.js
+index 6572557..396c0f2 100644
+--- a/indico/modules/rb/client/js/common/roomSearch/queryString.js
++++ b/indico/modules/rb/client/js/common/roomSearch/queryString.js
+@@ -29,6 +29,23 @@ export const rules = {
+     validator: v.isIn(['week', 'month']),
+     stateField: 'filters.recurrence.interval',
+   },
++  wd: {
++    validator: () => true,
++    stateField: {
++      serialize: ({filters: {recurrence}}) =>
++        recurrence && recurrence.weekdays && recurrence.weekdays.length ? recurrence.weekdays : undefined,
++      parse: (value, state) => {
++        if (!Array.isArray(value)) {
++          value = [value];
++        }
++        value = value.filter(d => ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].includes(d));
++        if (!state.filters) {
++          state.filters = {};
++        }
++        state.filters.recurrence = {...state.filters.recurrence, weekdays: value};
++      },
++    },
++  },
+   sd: {
+     validator: v.isDate(),
+     stateField: 'filters.dates.startDate',
+diff --git a/indico/modules/rb/client/js/common/roomSearch/reducers.js b/indico/modules/rb/client/js/common/roomSearch/reducers.js
+index 1a2f040..e092645 100644
+--- a/indico/modules/rb/client/js/common/roomSearch/reducers.js
++++ b/indico/modules/rb/client/js/common/roomSearch/reducers.js
+@@ -46,6 +46,7 @@ export function initialRoomFilterStateFactory(namespace) {
+         type: null,
+         number: null,
+         interval: null,
++        weekdays: [],
+       },
+       dates: {
+         startDate: null,
+diff --git a/indico/modules/rb/client/js/common/roomSearch/serializers.js b/indico/modules/rb/client/js/common/roomSearch/serializers.js
+index 55079f9..1356349 100644
+--- a/indico/modules/rb/client/js/common/roomSearch/serializers.js
++++ b/indico/modules/rb/client/js/common/roomSearch/serializers.js
+@@ -9,11 +9,13 @@ import {
+   filterDTHandler,
+   recurrenceFrequencySerializer,
+   recurrenceIntervalSerializer,
++  recurrenceWeekdaysSerializer,
+ } from '../../serializers';
+ 
+ export const ajax = {
+   repeat_frequency: recurrenceFrequencySerializer,
+   repeat_interval: recurrenceIntervalSerializer,
++  recurrence_weekdays: recurrenceWeekdaysSerializer,
+   capacity: ({capacity}) => capacity,
+   favorite: {
+     onlyIf: ({onlyFavorites}) => onlyFavorites,
+diff --git a/indico/modules/rb/client/js/components/BookingBootstrapForm.jsx b/indico/modules/rb/client/js/components/BookingBootstrapForm.jsx
+index b6197fb..cbbed2f 100644
+--- a/indico/modules/rb/client/js/components/BookingBootstrapForm.jsx
++++ b/indico/modules/rb/client/js/components/BookingBootstrapForm.jsx
+@@ -31,6 +31,7 @@ import {selectors as userSelectors} from '../common/user';
+ import {sanitizeRecurrence} from '../util';
+ 
+ import TimeRangePicker from './TimeRangePicker';
++import WeekdayPicker from './WeekdayPicker';
+ 
+ import './BookingBootstrapForm.module.scss';
+ 
+@@ -80,6 +81,7 @@ class BookingBootstrapForm extends React.Component {
+           type: 'single',
+           number: 1,
+           interval: 'week',
++          weekdays: [],
+         },
+         dates: {
+           startDate: startsNextDay ? moment().add(1, 'd') : moment(),
+@@ -119,9 +121,9 @@ class BookingBootstrapForm extends React.Component {
+ 
+   updateBookingType = newType => {
+     const {
+-      recurrence: {number, interval},
++      recurrence: {number, interval, weekdays},
+     } = this.state;
+-    const newState = {...this.state, recurrence: {type: newType, number, interval}};
++    const newState = {...this.state, recurrence: {type: newType, number, interval, weekdays}};
+     sanitizeRecurrence(newState);
+     this.setState(newState, () => {
+       this.triggerChange();
+@@ -130,12 +132,12 @@ class BookingBootstrapForm extends React.Component {
+ 
+   updateNumber = number => {
+     const {
+-      recurrence: {type, interval},
++      recurrence: {type, interval, weekdays},
+     } = this.state;
+     this.setState({number});
+     this.setState(
+       {
+-        recurrence: {type, number: parseInt(number, 10), interval},
++        recurrence: {type, number: parseInt(number, 10), interval, weekdays},
+       },
+       () => {
+         this.triggerChange();
+@@ -145,11 +147,11 @@ class BookingBootstrapForm extends React.Component {
+ 
+   updateInterval = interval => {
+     const {
+-      recurrence: {type, number},
++      recurrence: {type, number, weekdays},
+     } = this.state;
+     this.setState(
+       {
+-        recurrence: {type, number, interval},
++        recurrence: {type, number, interval, weekdays},
+       },
+       () => {
+         this.triggerChange();
+@@ -157,6 +159,15 @@ class BookingBootstrapForm extends React.Component {
+     );
+   };
+ 
++  updateWeekdays = weekdays => {
++    const {
++      recurrence: {type, number, interval},
++    } = this.state;
++    this.setState({recurrence: {type, number, interval, weekdays}}, () => {
++      this.triggerChange();
++    });
++  };
++
+   updateTimes = (startTime, endTime) => {
+     this.setState(
+       {
+@@ -205,7 +216,7 @@ class BookingBootstrapForm extends React.Component {
+   render() {
+     const {
+       timeSlot: {startTime, endTime},
+-      recurrence: {type, number, interval},
++      recurrence: {type, number, interval, weekdays},
+       dates: {startDate, endDate},
+     } = this.state;
+ 
+@@ -287,6 +298,12 @@ class BookingBootstrapForm extends React.Component {
+             />
+           </Form.Group>
+         )}
++        {type === 'every' && interval === 'week' && (
++          <Form.Group inline>
++            <label>{Translate.string('On')}</label>
++            <WeekdayPicker value={weekdays} startDate={startDate} onChange={this.updateWeekdays} />
++          </Form.Group>
++        )}
+         {['every', 'daily'].includes(type) && (
+           <Form.Group inline>
+             <DateRangePicker
+diff --git a/indico/modules/rb/client/js/components/WeekdayPicker.jsx b/indico/modules/rb/client/js/components/WeekdayPicker.jsx
+new file mode 100644
+index 0000000..b066a5c
+--- /dev/null
++++ b/indico/modules/rb/client/js/components/WeekdayPicker.jsx
+@@ -0,0 +1,80 @@
++// This file is part of Indico.
++// Copyright (C) 2002 - 2023 CERN
++//
++// Indico is free software; you can redistribute it and/or
++// modify it under the terms of the MIT License; see the
++// LICENSE file for more details.
++
++import moment from 'moment';
++import PropTypes from 'prop-types';
++import React from 'react';
++import {Button} from 'semantic-ui-react';
++
++import {Translate} from 'indico/react/i18n';
++
++export const WEEKDAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
++
++const weekdayLabels = {
++  mon: Translate.string('Mon'),
++  tue: Translate.string('Tue'),
++  wed: Translate.string('Wed'),
++  thu: Translate.string('Thu'),
++  fri: Translate.string('Fri'),
++  sat: Translate.string('Sat'),
++  sun: Translate.string('Sun'),
++};
++
++/** Get the weekday (mon-sun) of a date (moment or ISO date string). */
++export function getWeekday(date) {
++  // isoWeekday: 1 (Monday) - 7 (Sunday)
++  return WEEKDAYS[moment(date).isoWeekday() - 1];
++}
++
++/** Get the selected weekdays; defaults to the weekday of the start date. */
++export function getEffectiveWeekdays(weekdays, startDate) {
++  if (weekdays && weekdays.length) {
++    return WEEKDAYS.filter(d => weekdays.includes(d));
++  }
++  return startDate ? [getWeekday(startDate)] : [];
++}
++
++export default function WeekdayPicker({value, startDate, onChange, disabled}) {
++  const selected = getEffectiveWeekdays(value, startDate);
++
++  const toggle = day => {
++    const newValue = selected.includes(day) ? selected.filter(d => d !== day) : [...selected, day];
++    if (newValue.length) {
++      onChange(WEEKDAYS.filter(d => newValue.includes(d)));
++    }
++  };
++
++  return (
++    <Button.Group size="small" role="group" aria-label={Translate.string('Weekdays')}>
++      {WEEKDAYS.map(day => (
++        <Button
++          key={day}
++          type="button"
++          toggle
++          active={selected.includes(day)}
++          disabled={disabled}
++          onClick={() => toggle(day)}
++        >
++          {weekdayLabels[day]}
++        </Button>
++      ))}
++    </Button.Group>
++  );
++}
++
++WeekdayPicker.propTypes = {
++  value: PropTypes.arrayOf(PropTypes.string),
++  startDate: PropTypes.oneOfType([PropTypes.string, PropTypes.object]),
++  onChange: PropTypes.func.isRequired,
++  disabled: PropTypes.bool,
++};
++
++WeekdayPicker.defaultProps = {
++  value: [],
++  startDate: null,
++  disabled: false,
++};
+diff --git a/indico/modules/rb/client/js/modules/bookRoom/BookingFilterBar.jsx b/indico/modules/rb/client/js/modules/bookRoom/BookingFilterBar.jsx
+index 9bfcec9..a32e219 100644
+--- a/indico/modules/rb/client/js/modules/bookRoom/BookingFilterBar.jsx
++++ b/indico/modules/rb/client/js/modules/bookRoom/BookingFilterBar.jsx
+@@ -38,6 +38,7 @@ class BookingFilterBar extends React.Component {
+         number: PropTypes.number,
+         type: PropTypes.string,
+         interval: PropTypes.string,
++        weekdays: PropTypes.arrayOf(PropTypes.string),
+       }).isRequired,
+       dates: PropTypes.shape({
+         startDate: PropTypes.string,
+@@ -82,16 +83,21 @@ class BookingFilterBar extends React.Component {
+               name="recurrence"
+               title={<Translate>Recurrence</Translate>}
+               form={(fieldValues, setParentField) => (
+-                <RecurrenceForm setParentField={setParentField} {...fieldValues} />
++                <RecurrenceForm
++                  setParentField={setParentField}
++                  startDate={dates.startDate}
++                  {...fieldValues}
++                />
+               )}
+-              setGlobalState={({type, number, interval}) => {
+-                setFilterParameter('recurrence', {type, number, interval});
++              setGlobalState={({type, number, interval, weekdays}) => {
++                setFilterParameter('recurrence', {type, number, interval, weekdays});
+               }}
+               initialValues={recurrence}
+               defaults={{
+                 type: 'single',
+                 number: 1,
+                 interval: 'week',
++                weekdays: [],
+               }}
+               renderValue={renderRecurrence}
+             />
+diff --git a/indico/modules/rb/client/js/modules/bookRoom/filters/RecurrenceForm.jsx b/indico/modules/rb/client/js/modules/bookRoom/filters/RecurrenceForm.jsx
+index d0dda35..52ad115 100644
+--- a/indico/modules/rb/client/js/modules/bookRoom/filters/RecurrenceForm.jsx
++++ b/indico/modules/rb/client/js/modules/bookRoom/filters/RecurrenceForm.jsx
+@@ -11,6 +11,7 @@ import {Form, Input, Radio, Select} from 'semantic-ui-react';
+ 
+ import {PluralTranslate, Translate} from 'indico/react/i18n';
+ 
++import WeekdayPicker from '../../../components/WeekdayPicker';
+ import {FilterFormComponent} from '../../../common/filters';
+ 
+ import './RecurrenceForm.module.scss';
+@@ -20,6 +21,8 @@ export default class RecurrenceForm extends FilterFormComponent {
+     type: PropTypes.string,
+     interval: PropTypes.string,
+     number: PropTypes.number,
++    weekdays: PropTypes.arrayOf(PropTypes.string),
++    startDate: PropTypes.string,
+     ...FilterFormComponent.propTypes,
+   };
+ 
+@@ -27,6 +30,8 @@ export default class RecurrenceForm extends FilterFormComponent {
+     type: null,
+     interval: null,
+     number: null,
++    weekdays: [],
++    startDate: null,
+   };
+ 
+   constructor(props) {
+@@ -37,6 +42,7 @@ export default class RecurrenceForm extends FilterFormComponent {
+     this.onTypeChange = this.stateChanger('type');
+     this.onNumberChange = this.stateChanger('number', num => Math.abs(parseInt(num, 10)));
+     this.onIntervalChange = this.stateChanger('interval');
++    this.onWeekdaysChange = value => this.stateChanger('weekdays')(null, {value});
+   }
+ 
+   stateChanger(param, sanitizer = v => v) {
+@@ -52,7 +58,7 @@ export default class RecurrenceForm extends FilterFormComponent {
+   }
+ 
+   render() {
+-    const {type, interval, number} = this.state;
++    const {type, interval, number, weekdays, startDate} = this.state;
+     const intervalOptions = [
+       {
+         value: 'week',
+@@ -114,6 +120,11 @@ export default class RecurrenceForm extends FilterFormComponent {
+             />
+           </Form.Field>
+         </Form.Group>
++        {type === 'every' && interval === 'week' && (
++          <Form.Field>
++            <WeekdayPicker value={weekdays} startDate={startDate} onChange={this.onWeekdaysChange} />
++          </Form.Field>
++        )}
+       </Form>
+     );
+   }
+diff --git a/indico/modules/rb/client/js/modules/bookRoom/serializers.js b/indico/modules/rb/client/js/modules/bookRoom/serializers.js
+index 4230c79..a946e61 100644
+--- a/indico/modules/rb/client/js/modules/bookRoom/serializers.js
++++ b/indico/modules/rb/client/js/modules/bookRoom/serializers.js
+@@ -8,6 +8,7 @@
+ import {
+   filterDTHandler,
+   recurrenceIntervalSerializer,
++  recurrenceWeekdaysSerializer,
+   recurrenceFrequencySerializer,
+ } from '../../serializers';
+ 
+@@ -16,6 +17,7 @@ export const ajax = {
+   end_dt: filterDTHandler('end'),
+   repeat_frequency: recurrenceFrequencySerializer,
+   repeat_interval: recurrenceIntervalSerializer,
++  recurrence_weekdays: recurrenceWeekdaysSerializer,
+   reason: ({reason}) => reason,
+   user: {
+     onlyIf: ({usage}) => usage === 'someone',
+diff --git a/indico/modules/rb/client/js/serializers.js b/indico/modules/rb/client/js/serializers.js
+index bb93b9b..1c2bab6 100644
+--- a/indico/modules/rb/client/js/serializers.js
++++ b/indico/modules/rb/client/js/serializers.js
+@@ -5,6 +5,8 @@
+ // modify it under the terms of the MIT License; see the
+ // LICENSE file for more details.
+ 
++import {getEffectiveWeekdays} from './components/WeekdayPicker';
++
+ export const filterDTHandler = prefix => {
+   return function({dates, timeSlot}) {
+     const timePart = timeSlot === undefined ? '' : timeSlot[`${prefix}Time`];
+@@ -47,3 +49,15 @@ export const recurrenceIntervalSerializer = {
+     }
+   },
+ };
++
++export const recurrenceWeekdaysSerializer = {
++  onlyIf: data =>
++    data.recurrence &&
++    data.recurrence.type === 'every' &&
++    data.recurrence.interval === 'week' &&
++    data.dates &&
++    data.dates.startDate,
++  serializer: ({recurrence: {weekdays}, dates: {startDate}}) => {
++    return getEffectiveWeekdays(weekdays, startDate);
++  },
++};
+diff --git a/indico/modules/rb/client/js/util.jsx b/indico/modules/rb/client/js/util.jsx
+index 275b0e2..e32e943 100644
+--- a/indico/modules/rb/client/js/util.jsx
++++ b/indico/modules/rb/client/js/util.jsx
+@@ -156,10 +156,30 @@ PopupParam.defaultProps = {
+   children: null,
+ };
+ 
+-export function renderRecurrence({type, number, interval}, shortcut = true) {
++const weekdayNames = {
++  mon: Translate.string('Mon'),
++  tue: Translate.string('Tue'),
++  wed: Translate.string('Wed'),
++  thu: Translate.string('Thu'),
++  fri: Translate.string('Fri'),
++  sat: Translate.string('Sat'),
++  sun: Translate.string('Sun'),
++};
++
++export function renderRecurrence({type, number, interval, weekdays}, shortcut = true) {
+   if (!type) {
+     return null;
+   }
++  if (type === 'every' && interval === 'week' && !shortcut && weekdays && weekdays.length) {
++    const label = PluralTranslate.string('Weekly', 'Every {number} weeks', number, 'repetition', {
++      number,
++    });
++    const days = Object.keys(weekdayNames)
++      .filter(d => weekdays.includes(d))
++      .map(d => weekdayNames[d])
++      .join(', ');
++    return `${label} (${days})`;
++  }
+   if (type === 'single') {
+     return (
+       <Responsive.Tablet andSmaller onlyIf={shortcut} orElse={Translate.string('Once')}>
+@@ -203,7 +223,7 @@ export function renderRecurrence({type, number, interval}, shortcut = true) {
+   }
+ }
+ 
+-export function getRecurrenceInfo(repetition) {
++export function getRecurrenceInfo(repetition, weekdays = []) {
+   const [repeatFrequency, repeatInterval] = repetition;
+   let type = 'single';
+   let number = '1';
+@@ -219,7 +239,7 @@ export function getRecurrenceInfo(repetition) {
+     interval = 'month';
+     number = repeatInterval;
+   }
+-  return {type, number, interval};
++  return {type, number, interval, weekdays: type === 'every' && interval === 'week' ? weekdays : []};
+ }
+ 
+ export function serializeRecurrenceInfo({type, number, interval}) {
+diff --git a/indico/modules/rb/controllers/backend/bookings.py b/indico/modules/rb/controllers/backend/bookings.py
+index f989eea..415947e 100644
+--- a/indico/modules/rb/controllers/backend/bookings.py
++++ b/indico/modules/rb/controllers/backend/bookings.py
+@@ -31,7 +31,7 @@ from indico.modules.rb.operations.bookings import (get_active_bookings, get_book
+                                                    get_matching_events, get_room_calendar, get_rooms_availability,
+                                                    has_same_slots, should_split_booking, split_booking)
+ from indico.modules.rb.operations.suggestions import get_suggestions
+-from indico.modules.rb.schemas import (CreateBookingSchema, reservation_details_schema,
++from indico.modules.rb.schemas import (CreateBookingSchema, recurrence_weekdays_field, reservation_details_schema,
+                                        reservation_linked_object_data_schema, reservation_occurrences_schema,
+                                        reservation_user_event_schema)
+ from indico.modules.rb.util import (generate_spreadsheet_from_occurrences, get_linked_object, get_prebooking_collisions,
+@@ -62,6 +62,7 @@ class RHTimeline(RHRoomBookingBase):
+         'end_dt': fields.DateTime(required=True),
+         'repeat_frequency': EnumField(RepeatFrequency, load_default='NEVER'),
+         'repeat_interval': fields.Int(load_default=1),
++        'recurrence_weekdays': recurrence_weekdays_field(),
+         'skip_conflicts_with': fields.List(fields.Int(), load_default=None),
+         'admin_override_enabled': fields.Bool(load_default=False)
+     }, location='query')
+@@ -288,6 +289,7 @@ class RHBookingEditCalendars(RHBookingBase):
+         'end_dt': fields.DateTime(required=True),
+         'repeat_frequency': EnumField(RepeatFrequency, load_default='NEVER'),
+         'repeat_interval': fields.Int(load_default=1),
++        'recurrence_weekdays': recurrence_weekdays_field(),
+     }, location='query')
+     def _process(self, **kwargs):
+         return jsonify(get_booking_edit_calendar_data(self.booking, kwargs))
+@@ -323,6 +325,7 @@ class RHUpdateBooking(RHBookingBase):
+             'end_dt': args['end_dt'],
+             'repeat_frequency': args['repeat_frequency'],
+             'repeat_interval': args['repeat_interval'],
++            'recurrence_weekdays': args['recurrence_weekdays'],
+         }
+ 
+         additional_booking_attrs = {}
+@@ -366,9 +369,10 @@ class RHMatchingEvents(RHRoomBookingBase):
+         'end_dt': fields.DateTime(),
+         'repeat_frequency': EnumField(RepeatFrequency, load_default='NEVER'),
+         'repeat_interval': fields.Int(load_default=1),
++        'recurrence_weekdays': recurrence_weekdays_field(),
+     }, location='query')
+-    def _process(self, start_dt, end_dt, repeat_frequency, repeat_interval):
+-        events = get_matching_events(start_dt, end_dt, repeat_frequency, repeat_interval)
++    def _process(self, start_dt, end_dt, repeat_frequency, repeat_interval, recurrence_weekdays):
++        events = get_matching_events(start_dt, end_dt, repeat_frequency, repeat_interval, recurrence_weekdays)
+         return jsonify(reservation_user_event_schema.dump(events))
+ 
+ 
+diff --git a/indico/modules/rb/controllers/backend/common.py b/indico/modules/rb/controllers/backend/common.py
+index 943778e..5c7e671 100644
+--- a/indico/modules/rb/controllers/backend/common.py
++++ b/indico/modules/rb/controllers/backend/common.py
+@@ -9,6 +9,7 @@ from marshmallow_enum import EnumField
+ from webargs import fields
+ 
+ from indico.modules.rb.models.reservations import RepeatFrequency
++from indico.modules.rb.schemas import recurrence_weekdays_field
+ 
+ 
+ search_room_args = {
+@@ -23,6 +24,7 @@ search_room_args = {
+     'end_dt': fields.DateTime(),
+     'repeat_frequency': EnumField(RepeatFrequency),
+     'repeat_interval': fields.Int(load_default=0),
++    'recurrence_weekdays': recurrence_weekdays_field(),
+     'building': fields.Str(),
+     'sw_lat': fields.Float(validate=lambda x: -90 <= x <= 90),
+     'sw_lng': fields.Float(validate=lambda x: -180 <= x <= 180),
+diff --git a/indico/modules/rb/controllers/backend/rooms.py b/indico/modules/rb/controllers/backend/rooms.py
+index 4493cf6..a2400d6 100644
+--- a/indico/modules/rb/controllers/backend/rooms.py
++++ b/indico/modules/rb/controllers/backend/rooms.py
+@@ -86,7 +86,7 @@ class RHSearchRooms(RHRoomBookingBase):
+     def _get_date_range(self, filters):
+         try:
+             start_dt, end_dt = filters['start_dt'], filters['end_dt']
+-            repetition = filters['repeat_frequency'], filters['repeat_interval']
++            repetition = filters['repeat_frequency'], filters['repeat_interval'], filters.get('recurrence_weekdays')
+         except KeyError:
+             return None
+         return [dt.date().isoformat() for dt in ReservationOccurrence.iter_start_time(start_dt, end_dt, repetition)]
+diff --git a/indico/modules/rb/models/reservation_occurrences.py b/indico/modules/rb/models/reservation_occurrences.py
+index b6bd424..3a502bf 100644
+--- a/indico/modules/rb/models/reservation_occurrences.py
++++ b/indico/modules/rb/models/reservation_occurrences.py
+@@ -18,13 +18,14 @@ from indico.core import signals
+ from indico.core.db import db
+ from indico.core.db.sqlalchemy import PyIntEnum
+ from indico.core.db.sqlalchemy.util.queries import db_dates_overlap
+-from indico.core.errors import IndicoError
++from indico.core.errors import IndicoError, UserValueError
+ from indico.modules.rb.models.reservation_edit_logs import ReservationEditLog
+ from indico.modules.rb.models.util import proxy_to_reservation_if_last_valid_occurrence
+-from indico.modules.rb.util import rb_is_admin
++from indico.modules.rb.util import WEEKDAYS, rb_is_admin
+ from indico.util import date_time
+ from indico.util.date_time import format_date
+ from indico.util.enum import IndicoIntEnum
++from indico.util.i18n import _
+ from indico.util.string import format_repr
+ from indico.web.flask.util import url_for
+ 
+@@ -138,7 +139,8 @@ class ReservationOccurrence(db.Model):
+     def iter_start_time(start, end, repetition):
+         from indico.modules.rb.models.reservations import RepeatFrequency
+ 
+-        repeat_frequency, repeat_interval = repetition
++        repeat_frequency, repeat_interval, *rest = repetition
++        recurrence_weekdays = rest[0] if rest else None
+ 
+         if repeat_frequency == RepeatFrequency.NEVER:
+             return [start]
+@@ -151,7 +153,12 @@ class ReservationOccurrence(db.Model):
+         elif repeat_frequency == RepeatFrequency.WEEK:
+             if repeat_interval <= 0:
+                 raise IndicoError('Unsupported interval')
+-            return rrule.rrule(rrule.WEEKLY, dtstart=start, until=end, interval=repeat_interval)
++            weekdays = sorted({WEEKDAYS.index(d) for d in recurrence_weekdays or ()}) or [start.weekday()]
++            days = list(rrule.rrule(rrule.WEEKLY, dtstart=start, until=end, interval=repeat_interval,
++                                    byweekday=weekdays, wkst=rrule.MO))
++            if not days:
++                raise UserValueError(_('The date range does not include any of the selected weekdays.'))
++            return days
+ 
+         elif repeat_frequency == RepeatFrequency.MONTH:
+             if repeat_interval == 0:
+diff --git a/indico/modules/rb/models/reservations.py b/indico/modules/rb/models/reservations.py
+index 8dfbe24..0017b82 100644
+--- a/indico/modules/rb/models/reservations.py
++++ b/indico/modules/rb/models/reservations.py
+@@ -10,6 +10,7 @@ from datetime import datetime
+ 
+ from sqlalchemy import Date, Time
+ from sqlalchemy.event import listens_for
++from sqlalchemy.dialects.postgresql import ARRAY
+ from sqlalchemy.ext.declarative import declared_attr
+ from sqlalchemy.ext.hybrid import hybrid_property
+ from sqlalchemy.orm import joinedload
+@@ -29,7 +30,7 @@ from indico.modules.rb.models.reservation_occurrences import ReservationOccurren
+ from indico.modules.rb.models.room_nonbookable_periods import NonBookablePeriod
+ from indico.modules.rb.notifications.reservations import (notify_cancellation, notify_confirmation, notify_creation,
+                                                           notify_modification, notify_rejection, notify_reset_approval)
+-from indico.modules.rb.util import get_prebooking_collisions, rb_is_admin
++from indico.modules.rb.util import WEEKDAYS, get_prebooking_collisions, rb_is_admin
+ from indico.util.date_time import format_date, format_time, now_utc
+ from indico.util.enum import IndicoIntEnum
+ from indico.util.i18n import _
+@@ -59,7 +60,7 @@ class RepeatMapping:
+     }
+ 
+     @classmethod
+-    def get_message(cls, repeat_frequency, repeat_interval):
++    def get_message(cls, repeat_frequency, repeat_interval, recurrence_weekdays=None):
+         # XXX: move this somewhere else
+         # not translated since it's only used in log messages + emails now
+         if repeat_frequency == RepeatFrequency.NEVER:
+@@ -67,12 +68,16 @@ class RepeatMapping:
+         elif repeat_frequency == RepeatFrequency.DAY:
+             return 'daily booking'
+         elif repeat_frequency == RepeatFrequency.WEEK:
+-            return 'weekly' if repeat_interval == 1 else f'every {repeat_interval} weeks'
++            msg = 'weekly' if repeat_interval == 1 else f'every {repeat_interval} weeks'
++            if recurrence_weekdays:
++                days = ', '.join(d.capitalize() for d in WEEKDAYS if d in recurrence_weekdays)
++                msg = f'{msg} ({days})'
++            return msg
+         elif repeat_frequency == RepeatFrequency.MONTH:
+             return 'monthly' if repeat_interval == 1 else f'every {repeat_interval} months'
+ 
+     @classmethod
+-    def get_short_name(cls, repeat_frequency, repeat_interval):
++    def get_short_name(cls, repeat_frequency, repeat_interval, recurrence_weekdays=None):
+         # for the API
+         try:
+             return cls.mapping[(repeat_frequency, repeat_interval)][2]
+@@ -81,6 +86,30 @@ class RepeatMapping:
+             return 'periodically'
+ 
+ 
++def normalize_recurrence(data, default_weekdays=None):
++    """Normalize recurrence-related booking data.
++
++    For weekly bookings the weekdays are sorted (defaulting to the weekday of the
++    start date) and the start/end dates are moved to the first/last actual
++    occurrence. For all other bookings the weekdays are dropped.
++
++    :return: a copy of the data dict
++    """
++    data = dict(data)
++    if data['repeat_frequency'] != RepeatFrequency.WEEK:
++        data['recurrence_weekdays'] = None
++        return data
++    weekdays = data.get('recurrence_weekdays') or default_weekdays or [WEEKDAYS[data['start_dt'].weekday()]]
++    weekdays = [d for d in WEEKDAYS if d in weekdays]
++    data['recurrence_weekdays'] = weekdays
++    days = ReservationOccurrence.iter_start_time(data['start_dt'], data['end_dt'],
++                                                 (RepeatFrequency.WEEK, data['repeat_interval'], weekdays))
++    first, last = days[0], days[-1]
++    data['start_dt'] = first
++    data['end_dt'] = datetime.combine(last.date(), data['end_dt'].time())
++    return data
++
++
+ class ReservationState(IndicoIntEnum):
+     pending = 1
+     accepted = 2
+@@ -155,6 +184,10 @@ class Reservation(db.Model):
+         nullable=False,
+         default=0
+     )  # 1, 2, 3, etc.
++    recurrence_weekdays = db.Column(
++        ARRAY(db.String),
++        nullable=True
++    )
+     booked_for_id = db.Column(
+         db.Integer,
+         db.ForeignKey('users.users.id'),
+@@ -293,7 +326,16 @@ class Reservation(db.Model):
+ 
+     @property
+     def repetition(self):
+-        return self.repeat_frequency, self.repeat_interval
++        return self.repeat_frequency, self.repeat_interval, self.effective_recurrence_weekdays
++
++    @property
++    def effective_recurrence_weekdays(self):
++        """The weekdays of a weekly booking (the start date's weekday for legacy ones)."""
++        if self.repeat_frequency != RepeatFrequency.WEEK:
++            return None
++        if self.recurrence_weekdays:
++            return [d for d in WEEKDAYS if d in self.recurrence_weekdays]
++        return [WEEKDAYS[self.start_dt.weekday()]]
+ 
+     @property
+     def linked_object(self):
+@@ -325,7 +367,9 @@ class Reservation(db.Model):
+         """
+         from indico.modules.rb import rb_settings
+ 
+-        populate_fields = {'start_dt', 'end_dt', 'repeat_frequency', 'repeat_interval', 'room_id', 'booking_reason'}
++        populate_fields = {'start_dt', 'end_dt', 'repeat_frequency', 'repeat_interval', 'recurrence_weekdays',
++                           'room_id', 'booking_reason'}
++        data = normalize_recurrence(data)
+         if data['repeat_frequency'] == RepeatFrequency.NEVER and data['start_dt'].date() != data['end_dt'].date():
+             raise ValueError('end_dt != start_dt for non-repeating booking')
+ 
+@@ -586,14 +630,14 @@ class Reservation(db.Model):
+         """
+         from indico.modules.rb import rb_settings
+ 
+-        populate_fields = {'start_dt', 'end_dt', 'repeat_frequency', 'repeat_interval', 'booked_for_user',
+-                           'booking_reason'}
++        populate_fields = {'start_dt', 'end_dt', 'repeat_frequency', 'repeat_interval', 'recurrence_weekdays',
++                           'booked_for_user', 'booking_reason'}
+         # fields affecting occurrences
+-        occurrence_fields = {'start_dt', 'end_dt', 'repeat_frequency', 'repeat_interval'}
++        occurrence_fields = {'start_dt', 'end_dt', 'repeat_frequency', 'repeat_interval', 'recurrence_weekdays'}
+         # fields where date and time are compared separately
+         date_time_fields = {'start_dt', 'end_dt'}
+         # fields for the repetition
+-        repetition_fields = {'repeat_frequency', 'repeat_interval'}
++        repetition_fields = {'repeat_frequency', 'repeat_interval', 'recurrence_weekdays'}
+         # pretty names for logging
+         field_names = {
+             'start_dt/date': 'start date',
+@@ -605,6 +649,8 @@ class Reservation(db.Model):
+             'booking_reason': 'booking reason',
+         }
+ 
++        # keep the existing weekdays if none are specified for a booking that stays weekly
++        data = normalize_recurrence(data, default_weekdays=self.recurrence_weekdays)
+         self.room.check_advance_days(data['end_dt'].date(), user)
+         self.room.check_bookable_hours(data['start_dt'].time(), data['end_dt'].time(), user)
+ 
+@@ -612,6 +658,7 @@ class Reservation(db.Model):
+             populate_fields.add('internal_note')
+ 
+         changes = {}
++        repetition_changed = False
+         update_occurrences = False
+         old_repetition = self.repetition
+ 
+@@ -620,6 +667,8 @@ class Reservation(db.Model):
+                 continue
+             old = getattr(self, field)
+             new = data[field]
++            if field == 'recurrence_weekdays':
++                old = old_repetition[2]
+             converter = str
+             if old != new:
+                 # Booked for user updates the (redundant) name
+@@ -642,15 +691,17 @@ class Reservation(db.Model):
+                     if old.time() != new.time():
+                         changes[field + '/time'] = {'old': old.time(), 'new': new.time(), 'converter': format_time}
+                 elif field in repetition_fields:
+-                    # Repetition needs special handling since it consists of two fields but they are tied together
+-                    # We simply update it whenever we encounter such a change; after the last change we end up with
+-                    # the correct change data
+-                    changes['repetition'] = {'old': old_repetition,
+-                                             'new': self.repetition,
+-                                             'converter': lambda x: RepeatMapping.get_message(*x)}
++                    # Repetition needs special handling since it consists of multiple fields tied together,
++                    # so the change is recorded once all fields have been applied (see below)
++                    repetition_changed = True
+                 else:
+                     changes[field] = {'old': old, 'new': new, 'converter': converter}
+ 
++        if repetition_changed:
++            changes['repetition'] = {'old': old_repetition,
++                                     'new': self.repetition,
++                                     'converter': lambda x: RepeatMapping.get_message(*x)}
++
+         if not changes:
+             return False
+ 
+diff --git a/indico/modules/rb/models/reservations_test.py b/indico/modules/rb/models/reservations_test.py
+index fab7f84..5f64326 100644
+--- a/indico/modules/rb/models/reservations_test.py
++++ b/indico/modules/rb/models/reservations_test.py
+@@ -118,7 +118,8 @@ def test_location_name(dummy_reservation, dummy_location):
+ 
+ 
+ def test_repetition(dummy_reservation):
+-    assert (dummy_reservation.repeat_frequency, dummy_reservation.repeat_interval) == dummy_reservation.repetition
++    assert (dummy_reservation.repeat_frequency, dummy_reservation.repeat_interval,
++            dummy_reservation.effective_recurrence_weekdays) == dummy_reservation.repetition
+ 
+ 
+ # ======================================================================================================================
+diff --git a/indico/modules/rb/operations/bookings.py b/indico/modules/rb/operations/bookings.py
+index 5bd07b9..0d266cb 100644
+--- a/indico/modules/rb/operations/bookings.py
++++ b/indico/modules/rb/operations/bookings.py
+@@ -30,7 +30,7 @@ from indico.modules.rb.models.rooms import Room
+ from indico.modules.rb.operations.blockings import filter_blocked_rooms, get_rooms_blockings, group_blocked_rooms
+ from indico.modules.rb.operations.conflicts import get_concurrent_pre_bookings, get_rooms_conflicts
+ from indico.modules.rb.operations.misc import get_rooms_nonbookable_periods, get_rooms_unbookable_hours
+-from indico.modules.rb.util import (group_by_occurrence_date, serialize_availability, serialize_blockings,
++from indico.modules.rb.util import (WEEKDAYS, group_by_occurrence_date, serialize_availability, serialize_blockings,
+                                     serialize_booking_details, serialize_nonbookable_periods, serialize_occurrences,
+                                     serialize_unbookable_hours)
+ from indico.util.date_time import iterdays, overlaps, server_to_utc
+@@ -68,13 +68,15 @@ def group_nonbookable_periods(periods, dates):
+ 
+ 
+ def get_existing_room_occurrences(room, start_dt, end_dt, repeat_frequency=RepeatFrequency.NEVER, repeat_interval=None,
+-                                  allow_overlapping=False, only_accepted=False, skip_booking_id=None):
++                                  allow_overlapping=False, only_accepted=False, skip_booking_id=None,
++                                  recurrence_weekdays=None):
+     return get_existing_rooms_occurrences([room], start_dt, end_dt, repeat_frequency, repeat_interval,
+-                                          allow_overlapping, only_accepted, skip_booking_id).get(room.id, [])
++                                          allow_overlapping, only_accepted, skip_booking_id,
++                                          recurrence_weekdays=recurrence_weekdays).get(room.id, [])
+ 
+ 
+ def get_existing_rooms_occurrences(rooms, start_dt, end_dt, repeat_frequency, repeat_interval, allow_overlapping=False,
+-                                   only_accepted=False, skip_booking_id=None):
++                                   only_accepted=False, skip_booking_id=None, recurrence_weekdays=None):
+     room_ids = [room.id for room in rooms]
+     query = (ReservationOccurrence.query
+              .filter(ReservationOccurrence.is_valid, Reservation.room_id.in_(room_ids))
+@@ -89,7 +91,8 @@ def get_existing_rooms_occurrences(rooms, start_dt, end_dt, repeat_frequency, re
+     if only_accepted:
+         query = query.filter(Reservation.is_accepted)
+     if repeat_frequency != RepeatFrequency.NEVER:
+-        candidates = ReservationOccurrence.create_series(start_dt, end_dt, (repeat_frequency, repeat_interval))
++        candidates = ReservationOccurrence.create_series(start_dt, end_dt, (repeat_frequency, repeat_interval,
++                                                                            recurrence_weekdays))
+         dates = [candidate.start_dt for candidate in candidates]
+         query = query.filter(db.cast(ReservationOccurrence.start_dt, db.Date).in_(dates))
+     if skip_booking_id is not None:
+@@ -100,12 +103,14 @@ def get_existing_rooms_occurrences(rooms, start_dt, end_dt, repeat_frequency, re
+ 
+ 
+ def get_rooms_availability(rooms, start_dt, end_dt, repeat_frequency, repeat_interval, skip_conflicts_with=None,
+-                           admin_override_enabled=False, skip_past_conflicts=False):
++                           admin_override_enabled=False, skip_past_conflicts=False, recurrence_weekdays=None):
+     availability = {}
+-    candidates = ReservationOccurrence.create_series(start_dt, end_dt, (repeat_frequency, repeat_interval))
++    candidates = ReservationOccurrence.create_series(start_dt, end_dt, (repeat_frequency, repeat_interval,
++                                                                        recurrence_weekdays))
+     date_range = sorted({cand.start_dt.date() for cand in candidates})
+     occurrences = get_existing_rooms_occurrences(rooms, start_dt.replace(hour=0, minute=0),
+-                                                 end_dt.replace(hour=23, minute=59), repeat_frequency, repeat_interval)
++                                                 end_dt.replace(hour=23, minute=59), repeat_frequency, repeat_interval,
++                                                 recurrence_weekdays=recurrence_weekdays)
+     blocked_rooms = get_rooms_blockings(rooms, start_dt.date(), end_dt.date())
+     nonoverridable_blocked_rooms = group_blocked_rooms(filter_blocked_rooms(blocked_rooms,
+                                                                             nonoverridable_only=True,
+@@ -119,7 +124,8 @@ def get_rooms_availability(rooms, start_dt, end_dt, repeat_frequency, repeat_int
+         rooms, start_dt.replace(tzinfo=None), end_dt.replace(tzinfo=None),
+         repeat_frequency, repeat_interval, nonoverridable_blocked_rooms,
+         nonbookable_periods, unbookable_hours, skip_conflicts_with,
+-        allow_admin=admin_override_enabled, skip_past_conflicts=skip_past_conflicts
++        allow_admin=admin_override_enabled, skip_past_conflicts=skip_past_conflicts,
++        recurrence_weekdays=recurrence_weekdays
+     )
+     dates = list(candidate.start_dt.date() for candidate in candidates)
+     for room in rooms:
+@@ -354,17 +360,27 @@ def get_active_bookings(limit, start_dt, last_reservation_id=None, **filters):
+     return group_by_occurrence_date(query, sort_by=lambda obj: (obj.start_dt, obj.reservation_id)), rows_left
+ 
+ 
++def _get_new_weekdays(new_data):
++    """Get the normalized weekdays of new booking data (``None`` unless weekly)."""
++    if new_data['repeat_frequency'] != RepeatFrequency.WEEK:
++        return None
++    return [d for d in WEEKDAYS if d in (new_data.get('recurrence_weekdays') or
++                                         [WEEKDAYS[new_data['start_dt'].weekday()]])]
++
++
+ def has_same_dates(old_booking, new_booking):
+     return (old_booking.start_dt == new_booking['start_dt'] and
+             old_booking.end_dt == new_booking['end_dt'] and
+             old_booking.repeat_interval == new_booking['repeat_interval'] and
+-            old_booking.repeat_frequency == new_booking['repeat_frequency'])
++            old_booking.repeat_frequency == new_booking['repeat_frequency'] and
++            old_booking.repetition[2] == _get_new_weekdays(new_booking))
+ 
+ 
+ def has_same_slots(old_booking, new_booking):
+     if (
+         old_booking.repeat_interval != new_booking['repeat_interval']
+         or old_booking.repeat_frequency != new_booking['repeat_frequency']
++        or old_booking.repetition[2] != _get_new_weekdays(new_booking)
+     ):
+         return False
+     return old_booking.start_dt <= new_booking['start_dt'] and old_booking.end_dt >= new_booking['end_dt']
+@@ -380,7 +396,8 @@ def should_split_booking(booking, new_data):
+     times_changed = new_data['start_dt'].time() != old_start_time or new_data['end_dt'].time() != old_end_time
+     new_repeat_frequency = new_data['repeat_frequency']
+     new_repeat_interval = new_data['repeat_interval']
+-    repetition_changed = (new_repeat_frequency, new_repeat_interval) != (old_repeat_frequency, old_repeat_interval)
++    repetition_changed = ((new_repeat_frequency, new_repeat_interval, _get_new_weekdays(new_data)) !=
++                          (old_repeat_frequency, old_repeat_interval, booking.repetition[2]))
+     return is_ongoing_booking and (times_changed or repetition_changed)
+ 
+ 
+@@ -411,6 +428,7 @@ def split_booking(booking, new_booking_data):
+             'end_dt': new_end_dt,
+             'repeat_frequency': booking.repeat_frequency,
+             'repeat_interval': booking.repeat_interval,
++            'recurrence_weekdays': booking.repetition[2],
+         }
+ 
+         booking.modify(old_booking_data, session.user)
+@@ -439,13 +457,14 @@ def split_booking(booking, new_booking_data):
+     return resv
+ 
+ 
+-def get_matching_events(start_dt, end_dt, repeat_frequency, repeat_interval):
++def get_matching_events(start_dt, end_dt, repeat_frequency, repeat_interval, recurrence_weekdays=None):
+     """Get events suitable for booking linking.
+ 
+     This finds events that overlap with an occurrence of a booking
+     with the given dates where the user is a manager.
+     """
+-    occurrences = ReservationOccurrence.create_series(start_dt, end_dt, (repeat_frequency, repeat_interval))
++    occurrences = ReservationOccurrence.create_series(start_dt, end_dt, (repeat_frequency, repeat_interval,
++                                                                        recurrence_weekdays))
+     excluded_categories = rb_settings.get('excluded_categories')
+     return (Event.query
+             .filter(~Event.is_deleted,
+diff --git a/indico/modules/rb/operations/conflicts.py b/indico/modules/rb/operations/conflicts.py
+index 5d02f7b..ab5e048 100644
+--- a/indico/modules/rb/operations/conflicts.py
++++ b/indico/modules/rb/operations/conflicts.py
+@@ -22,13 +22,14 @@ from indico.util.iterables import group_list
+ 
+ def get_rooms_conflicts(rooms, start_dt, end_dt, repeat_frequency, repeat_interval, blocked_rooms,
+                         nonbookable_periods, unbookable_hours, skip_conflicts_with=None, allow_admin=False,
+-                        skip_past_conflicts=False):
++                        skip_past_conflicts=False, recurrence_weekdays=None):
+     rooms_conflicts = defaultdict(set)
+     rooms_pre_conflicts = defaultdict(set)
+     rooms_conflicting_candidates = defaultdict(set)
+     skip_conflicts_with = skip_conflicts_with or []
+ 
+-    candidates = ReservationOccurrence.create_series(start_dt, end_dt, (repeat_frequency, repeat_interval))
++    candidates = ReservationOccurrence.create_series(start_dt, end_dt, (repeat_frequency, repeat_interval,
++                                                                        recurrence_weekdays))
+     room_ids = [room.id for room in rooms]
+     query = (ReservationOccurrence.query
+              .filter(Reservation.room_id.in_(room_ids),
+diff --git a/indico/modules/rb/operations/rooms.py b/indico/modules/rb/operations/rooms.py
+index 5e48f4a..044233f 100644
+--- a/indico/modules/rb/operations/rooms.py
++++ b/indico/modules/rb/operations/rooms.py
+@@ -178,7 +178,7 @@ def search_for_rooms(filters, allow_admin=False, availability=None):
+         return query
+ 
+     start_dt, end_dt = filters['start_dt'], filters['end_dt']
+-    repeatability = (filters['repeat_frequency'], filters['repeat_interval'])
++    repeatability = (filters['repeat_frequency'], filters['repeat_interval'], filters.get('recurrence_weekdays'))
+     availability_filters = [Room.filter_available(start_dt, end_dt, repeatability, include_blockings=False,
+                                                   include_pre_bookings=False)]
+     if not (allow_admin and rb_is_admin(session.user)):
+diff --git a/indico/modules/rb/operations/suggestions.py b/indico/modules/rb/operations/suggestions.py
+index 72412a6..c417769 100644
+--- a/indico/modules/rb/operations/suggestions.py
++++ b/indico/modules/rb/operations/suggestions.py
+@@ -34,7 +34,9 @@ def get_suggestions(filters, limit=None):
+     else:
+         suggestions = sort_suggestions(get_recurring_booking_suggestions(rooms, filters['start_dt'], filters['end_dt'],
+                                                                          filters['repeat_frequency'],
+-                                                                         filters['repeat_interval'], limit=limit))
++                                                                         filters['repeat_interval'], limit=limit,
++                                                                         recurrence_weekdays=filters.get(
++                                                                             'recurrence_weekdays')))
+     for entry in suggestions:
+         entry['room_id'] = entry.pop('room').id
+     return suggestions
+@@ -79,16 +81,19 @@ def get_single_booking_suggestions(rooms, start_dt, end_dt, limit=None):
+     return data
+ 
+ 
+-def get_recurring_booking_suggestions(rooms, start_dt, end_dt, repeat_frequency, repeat_interval, limit=None):
++def get_recurring_booking_suggestions(rooms, start_dt, end_dt, repeat_frequency, repeat_interval, limit=None,
++                                      recurrence_weekdays=None):
+     data = []
+     booking_days = end_dt - start_dt
+     booking_length = booking_days.days + 1
+-    candidates = ReservationOccurrence.create_series(start_dt, end_dt, (repeat_frequency, repeat_interval))
++    candidates = ReservationOccurrence.create_series(start_dt, end_dt, (repeat_frequency, repeat_interval,
++                                                                        recurrence_weekdays))
+     blocked_rooms = group_blocked_rooms(get_rooms_blockings(rooms, start_dt.date(), end_dt.date()))
+     unbookable_hours = get_rooms_unbookable_hours(rooms)
+     nonbookable_periods = get_rooms_nonbookable_periods(rooms, start_dt, end_dt)
+     conflicts = get_rooms_conflicts(rooms, start_dt, end_dt, repeat_frequency, repeat_interval, blocked_rooms,
+-                                    nonbookable_periods, unbookable_hours)[0]
++                                    nonbookable_periods, unbookable_hours,
++                                    recurrence_weekdays=recurrence_weekdays)[0]
+     for room in rooms:
+         if limit and len(data) == limit:
+             break
+diff --git a/indico/modules/rb/schemas.py b/indico/modules/rb/schemas.py
+index d15fd69..dbeedbf 100644
+--- a/indico/modules/rb/schemas.py
++++ b/indico/modules/rb/schemas.py
+@@ -34,7 +34,7 @@ from indico.modules.rb.models.room_bookable_hours import BookableHours
+ from indico.modules.rb.models.room_features import RoomFeature
+ from indico.modules.rb.models.room_nonbookable_periods import NonBookablePeriod
+ from indico.modules.rb.models.rooms import Room
+-from indico.modules.rb.util import rb_is_admin
++from indico.modules.rb.util import WEEKDAYS, rb_is_admin
+ from indico.modules.users.schemas import UserSchema
+ from indico.util.i18n import _
+ from indico.util.marshmallow import (ModelList, NaiveDateTime, Principal, PrincipalList, PrincipalPermissionList,
+@@ -235,11 +235,12 @@ class ReservationDetailsSchema(mm.SQLAlchemyAutoSchema):
+     link = Nested(ReservationLinkSchema)
+     start_dt = NaiveDateTime()
+     end_dt = NaiveDateTime()
++    recurrence_weekdays = Function(lambda booking: booking.effective_recurrence_weekdays)
+ 
+     class Meta:
+         model = Reservation
+-        fields = ('id', 'start_dt', 'end_dt', 'repetition', 'booking_reason', 'created_dt', 'booked_for_user',
+-                  'room_id', 'created_by_user', 'edit_logs', 'permissions',
++        fields = ('id', 'start_dt', 'end_dt', 'repetition', 'recurrence_weekdays', 'booking_reason', 'created_dt',
++                  'booked_for_user', 'room_id', 'created_by_user', 'edit_logs', 'permissions',
+                   'is_cancelled', 'is_rejected', 'is_accepted', 'is_pending', 'rejection_reason',
+                   'is_linked_to_object', 'link', 'state', 'external_details_url', 'internal_note')
+ 
+@@ -350,11 +351,22 @@ class RBUserSchema(UserSchema):
+         return has_managed_rooms(user)
+ 
+ 
++def _validate_unique_weekdays(value):
++    if len(set(value)) != len(value):
++        raise ValidationError('Duplicate weekdays')
++
++
++def recurrence_weekdays_field():
++    return fields.List(fields.String(validate=validate.OneOf(WEEKDAYS)), validate=_validate_unique_weekdays,
++                       load_default=None, allow_none=True)
++
++
+ class CreateBookingSchema(mm.Schema):
+     start_dt = fields.DateTime(required=True)
+     end_dt = fields.DateTime(required=True)
+     repeat_frequency = EnumField(RepeatFrequency, required=True)
+     repeat_interval = fields.Int(load_default=0, validate=lambda x: x >= 0)
++    recurrence_weekdays = recurrence_weekdays_field()
+     room_id = fields.Int(required=True)
+     booked_for_user = Principal(data_key='user', allow_external_users=True)
+     booking_reason = fields.String(data_key='reason', validate=validate.Length(min=3), required=True)
+@@ -569,9 +581,11 @@ class RoomLegacyMinimalAPISchema(RoomSchema):
+ 
+ 
+ class ReservationLegacyAPISchema(ReservationSchema):
++    recurrence_weekdays = Function(lambda booking: booking.effective_recurrence_weekdays)
++
+     # XXX: this schema is legacy due to its camelCased keys; do not use it in any new code
+     class Meta(ReservationSchema.Meta):
+-        fields = ('id', 'repeat_frequency', 'repeat_interval', 'booked_for_name',
++        fields = ('id', 'repeat_frequency', 'repeat_interval', 'recurrence_weekdays', 'booked_for_name',
+                   'external_details_url', 'booking_reason', 'is_accepted', 'is_cancelled', 'is_rejected',
+                   'location_name', 'contact_email')
+ 
+diff --git a/indico/modules/rb/templates/emails/reservations/creation_email_to_user.txt b/indico/modules/rb/templates/emails/reservations/creation_email_to_user.txt
+index 26e8b69..dc55a5c 100644
+--- a/indico/modules/rb/templates/emails/reservations/creation_email_to_user.txt
++++ b/indico/modules/rb/templates/emails/reservations/creation_email_to_user.txt
+@@ -27,7 +27,7 @@
+                     {%- endtrans %}
+                 {%- else -%}
+                     {% trans room=reservation.room.full_name, name=reservation.booked_for_name, map=RepeatMapping.get_message(reservation.repeat_frequency,
+-                             reservation.repeat_interval), from=reservation.start_dt|format_skeleton('EEEEddMMyyyy'), to=reservation.end_dt|format_skeleton('EEEEddMMyyyy'),
++                             reservation.repeat_interval, reservation.effective_recurrence_weekdays), from=reservation.start_dt|format_skeleton('EEEEddMMyyyy'), to=reservation.end_dt|format_skeleton('EEEEddMMyyyy'),
+                              start=reservation.start_dt|format_time(), end=reservation.end_dt|format_time(), linebreak='\n' -%}
+                         The conference room {{ room }}{{ linebreak }}
+                         has been pre-booked for {{ name }}{{ linebreak }}
+@@ -44,7 +44,7 @@
+                     {%- endtrans %}
+                 {%- else -%}
+                     {% trans room=reservation.room.full_name, name=reservation.booked_for_name, map=RepeatMapping.get_message(reservation.repeat_frequency,
+-                             reservation.repeat_interval), from=reservation.start_dt|format_skeleton('EEEEddMMyyyy'), to=reservation.end_dt|format_skeleton('EEEEddMMyyyy'),
++                             reservation.repeat_interval, reservation.effective_recurrence_weekdays), from=reservation.start_dt|format_skeleton('EEEEddMMyyyy'), to=reservation.end_dt|format_skeleton('EEEEddMMyyyy'),
+                              start=reservation.start_dt|format_time(), end=reservation.end_dt|format_time(), linebreak='\n' -%}
+                         The conference room {{ room }}{{ linebreak }}
+                         has been booked for {{ name }}{{ linebreak }}
+diff --git a/indico/modules/rb/util.py b/indico/modules/rb/util.py
+index 1fbea9d..f386259 100644
+--- a/indico/modules/rb/util.py
++++ b/indico/modules/rb/util.py
+@@ -32,6 +32,7 @@ from indico.util.iterables import group_list
+ from indico.util.string import crc32
+ 
+ 
++WEEKDAYS = ('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun')
+ ROOM_PHOTO_DIMENSIONS = (290, 170)
+ TempReservationOccurrence = namedtuple('ReservationOccurrenceTmp', ('start_dt', 'end_dt', 'reservation'))
+ TempReservationConcurrentOccurrence = namedtuple('ReservationOccurrenceTmp', ('start_dt', 'end_dt', 'reservations'))
+@@ -207,7 +208,8 @@ def serialize_booking_details(booking):
+     end_dt = datetime.combine(booking.end_dt, time.max)
+     unbookable_hours = get_rooms_unbookable_hours([booking.room]).get(booking.room.id, [])
+     other_bookings = get_existing_room_occurrences(booking.room, start_dt, end_dt, booking.repeat_frequency,
+-                                                   booking.repeat_interval, skip_booking_id=booking.id)
++                                                   booking.repeat_interval, skip_booking_id=booking.id,
++                                                   recurrence_weekdays=booking.repetition[2])
+     blocked_rooms = get_rooms_blockings([booking.room], start_dt.date(), end_dt.date())
+     overridable_blockings = group_blocked_rooms(filter_blocked_rooms(blocked_rooms,
+                                                                      overridable_only=True,

@@ -37,3 +37,12 @@ run is discarded for this infrastructure reason, independent of its outcome
 (`runs2-superseded/S6-C-r1-crashed-chain-ref`), and run again. The runner now moves an existing branch to
 `refs/superseded/<run>-<n>` before recording a rerun; the superseded branches of S6-A-r1, S7-A-r1 and S6-C-r1 were moved
 there by hand.
+
+## Note for the analysis: chain regressions are "outstanding", not "new"
+
+`chain_regressions` of a step counts the hidden tests of earlier steps that passed at some earlier step and fail at
+this one. A regression introduced at step k and left unfixed is therefore counted again at k+1, k+2... (seen first on
+chain A-r1: two S1/S2 tests broken at S6, still broken at S7). The Track S analysis reports both counts: outstanding
+(as recorded) and new at this step (failing now, passing at the previous step's delivery, from consecutive
+`oracle.json` files), and delivered defects per step use the new ones, so that a regression is charged once, to the
+step that caused it.

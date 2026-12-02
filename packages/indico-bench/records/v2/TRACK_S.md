@@ -28,3 +28,12 @@ request context only when the task declares one).
 The three affected runs are superseded (`runs2-superseded/*-clock-masked-request-context`) and rerun: chain A-r1 and
 C-r1 were reset to their S5 head (S6/S7 hidden tests removed from their `passed_hidden`), so that every S6 run of every
 arm is measured with the same control.
+
+## 4. Rerun of S6-C-r1 stopped at the chain-recording step (2026-12-02 09:38 UTC)
+
+The rerun completed (implementation, two QA rounds, oracles) but recording its code in the chain repository failed:
+the branch `S6-C-r1` of the superseded run was still there and git refused to overwrite it. The batch stopped. The
+run is discarded for this infrastructure reason, independent of its outcome
+(`runs2-superseded/S6-C-r1-crashed-chain-ref`), and run again. The runner now moves an existing branch to
+`refs/superseded/<run>-<n>` before recording a rerun; the superseded branches of S6-A-r1, S7-A-r1 and S6-C-r1 were moved
+there by hand.

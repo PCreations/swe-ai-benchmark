@@ -202,6 +202,13 @@ def run_unit(run_id, track, task_label, a_name, rep, ticket, ws_source, test_tre
         if not (Path(chain_repo) / '.git').exists():
             Path(chain_repo).mkdir(parents=True, exist_ok=True)
             subprocess.run(['git', 'init', '-q', str(chain_repo)], check=True)
+        # A rerun of a superseded step: keep the earlier code under refs/superseded/, then record the new one.
+        if subprocess.run(['git', '-C', str(chain_repo), 'rev-parse', '-q', '--verify', f'refs/heads/{run_id}'], capture_output=True).returncode == 0:
+            n = 1
+            while subprocess.run(['git', '-C', str(chain_repo), 'rev-parse', '-q', '--verify', f'refs/superseded/{run_id}-{n}'], capture_output=True).returncode == 0:
+                n += 1
+            subprocess.run(['git', '-C', str(chain_repo), 'update-ref', f'refs/superseded/{run_id}-{n}', f'refs/heads/{run_id}'], check=True)
+            subprocess.run(['git', '-C', str(chain_repo), 'update-ref', '-d', f'refs/heads/{run_id}'], check=True)
         subprocess.run(['git', '-C', str(chain_repo), 'fetch', '-q', str(ws), f'{final}:refs/heads/{run_id}'], check=True)
 
     s1 = {'defects_stage1': 0}

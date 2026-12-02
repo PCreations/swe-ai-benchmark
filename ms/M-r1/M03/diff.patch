@@ -1,0 +1,164 @@
+diff --git a/libs/api/care-pathway/entrypoint/tests/acceptance/cases/list-monitored-patients.cases.ts b/libs/api/care-pathway/entrypoint/tests/acceptance/cases/list-monitored-patients.cases.ts
+new file mode 100644
+index 000000000..668bcffba
+--- /dev/null
++++ b/libs/api/care-pathway/entrypoint/tests/acceptance/cases/list-monitored-patients.cases.ts
+@@ -0,0 +1,31 @@
++import type { PatientCalendarDsl } from '../dsl/patient-calendar.dsl.js'
++import type { AcceptanceSuite } from '../spec/acceptance-suite.js'
++
++export const listMonitoredPatientsSuite: AcceptanceSuite<PatientCalendarDsl> = {
++  feature: 'The Signals list shows the patients being monitored',
++  scenarios: [
++    {
++      name: 'a patient whose pathway started a program is listed as monitored',
++      run: async (calendar) => {
++        // given
++        await calendar.givenPatientEnrolled({ patient: 'Alice' })
++        await calendar.givenFollowingProgramAskingModuleBeforeEveryCure({
++          daysBefore: 2,
++          module: 'fever check',
++          patient: 'Alice',
++        })
++        // then
++        await calendar.expectMonitoredPatients({ patients: ['Alice'] })
++      },
++    },
++    {
++      name: 'a patient enrolled without a started program is not listed as monitored',
++      run: async (calendar) => {
++        // given
++        await calendar.givenPatientEnrolled({ patient: 'Bob' })
++        // then
++        await calendar.expectMonitoredPatients({ patients: [] })
++      },
++    },
++  ],
++}
+diff --git a/libs/api/care-pathway/entrypoint/tests/acceptance/drivers/in-process/patient-calendar.in-process.driver.ts b/libs/api/care-pathway/entrypoint/tests/acceptance/drivers/in-process/patient-calendar.in-process.driver.ts
+index 35ab3ab04..8580e718e 100644
+--- a/libs/api/care-pathway/entrypoint/tests/acceptance/drivers/in-process/patient-calendar.in-process.driver.ts
++++ b/libs/api/care-pathway/entrypoint/tests/acceptance/drivers/in-process/patient-calendar.in-process.driver.ts
+@@ -480,6 +480,13 @@ export class PatientCalendarInProcessDriver implements PatientCalendarDriver {
+     })
+   }
+ 
++  async expectMonitoredPatients(props: { patients: string[] }): Promise<void> {
++    expect(
++      await this.module.listMonitoredPatientIds.query(),
++      'the monitored patients listed are not the expected ones',
++    ).toEqual(props.patients)
++  }
++
+   async expectNothingDispatched(props: { patient: string }): Promise<void> {
+     expect(
+       [...this.captures.values()].filter(
+diff --git a/libs/api/care-pathway/entrypoint/tests/acceptance/dsl/patient-calendar.dsl.ts b/libs/api/care-pathway/entrypoint/tests/acceptance/dsl/patient-calendar.dsl.ts
+index 18949430a..7be4ad750 100644
+--- a/libs/api/care-pathway/entrypoint/tests/acceptance/dsl/patient-calendar.dsl.ts
++++ b/libs/api/care-pathway/entrypoint/tests/acceptance/dsl/patient-calendar.dsl.ts
+@@ -42,6 +42,7 @@ export type PatientCalendarDsl = {
+     month: string
+     patient: string
+   }): Promise<void>
++  expectMonitoredPatients(props: { patients: string[] }): Promise<void>
+   expectNothingDispatched(props: { patient: string }): Promise<void>
+   givenCaptureAnswered(props: {
+     event: string
+@@ -113,6 +114,7 @@ export type PatientCalendarDriver = {
+     month: string
+     patient: string
+   }): Promise<void>
++  expectMonitoredPatients(props: { patients: string[] }): Promise<void>
+   expectNothingDispatched(props: { patient: string }): Promise<void>
+   givenCaptureAnswered(props: {
+     event: string
+@@ -208,6 +210,10 @@ export const createPatientCalendarDsl: DslFactory<
+         month: props.month,
+         patient: context.alias(props.patient),
+       }),
++    expectMonitoredPatients: (props) =>
++      driver.expectMonitoredPatients({
++        patients: props.patients.map((patient) => context.alias(patient)),
++      }),
+     expectNothingDispatched: (props) =>
+       driver.expectNothingDispatched({ patient: context.alias(props.patient) }),
+     givenCaptureAnswered: (props) =>
+diff --git a/libs/api/care-pathway/entrypoint/tests/acceptance/list-monitored-patients.spec.ts b/libs/api/care-pathway/entrypoint/tests/acceptance/list-monitored-patients.spec.ts
+new file mode 100644
+index 000000000..4adeb0d56
+--- /dev/null
++++ b/libs/api/care-pathway/entrypoint/tests/acceptance/list-monitored-patients.spec.ts
+@@ -0,0 +1,20 @@
++import { listMonitoredPatientsSuite } from './cases/list-monitored-patients.cases.js'
++import {
++  activeChannel,
++  createPatientCalendarDriver,
++} from './drivers/driver-factory.js'
++import { createPatientCalendarDsl } from './dsl/patient-calendar.dsl.js'
++import { createDslContext } from './support/dsl-context.js'
++
++describe(listMonitoredPatientsSuite.feature, () => {
++  for (const scenario of listMonitoredPatientsSuite.scenarios) {
++    test(scenario.name, async () => {
++      await scenario.run(
++        createPatientCalendarDsl(
++          createPatientCalendarDriver(activeChannel()),
++          createDslContext(),
++        ),
++      )
++    })
++  }
++})
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-monitored-patients.query-adapter.spec.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-monitored-patients.query-adapter.spec.ts
+new file mode 100644
+index 000000000..6cbb36bdb
+--- /dev/null
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-monitored-patients.query-adapter.spec.ts
+@@ -0,0 +1,20 @@
++import { Prisma } from '@prisma/client'
++
++import { PrismaMonitoredPatientsQueryAdapter } from './prisma-monitored-patients.query-adapter.js'
++
++describe('PrismaMonitoredPatientsQueryAdapter', () => {
++  it('asks for the pathways holding a pinned program version, not the activation label', async () => {
++    const findMany = vi.fn().mockResolvedValue([{ patientId: 'p1' }])
++    const adapter = new PrismaMonitoredPatientsQueryAdapter({
++      pathway: { findMany },
++    } as unknown as Prisma.TransactionClient)
++
++    const ids = await adapter.listMonitoredPatientIds()
++
++    expect(ids).toEqual(['p1'])
++    expect(findMany).toHaveBeenCalledWith({
++      select: { patientId: true },
++      where: { pinnedVersion: { not: Prisma.DbNull } },
++    })
++  })
++})
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-monitored-patients.query-adapter.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-monitored-patients.query-adapter.ts
+index 7bcb7bd7e..4f4554e9f 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-monitored-patients.query-adapter.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-monitored-patients.query-adapter.ts
+@@ -1,14 +1,18 @@
+-import { type MonitoredPatientsQueryPort } from '@moonshot/api-care-pathway-application'
++import { Prisma } from '@prisma/client'
+ 
+-import type { Prisma } from '@prisma/client'
++import { type MonitoredPatientsQueryPort } from '@moonshot/api-care-pathway-application'
+ 
++// A patient is monitored when the pathway holds a pinned program version, the
++// same rule the in-memory adapter and the rest of care-pathway apply. The
++// activation label is not read: a migration may have cleared the version and
++// left the label behind.
+ export class PrismaMonitoredPatientsQueryAdapter implements MonitoredPatientsQueryPort {
+   constructor(private readonly prisma: Prisma.TransactionClient) {}
+ 
+   async listMonitoredPatientIds(): Promise<string[]> {
+     const rows = await this.prisma.pathway.findMany({
+       select: { patientId: true },
+-      where: { activeProgramVersion: { not: null } },
++      where: { pinnedVersion: { not: Prisma.DbNull } },
+     })
+     return rows.map((row) => row.patientId)
+   }

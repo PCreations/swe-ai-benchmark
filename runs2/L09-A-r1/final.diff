@@ -1,0 +1,317 @@
+diff --git a/indico/modules/events/contributions/controllers/management.py b/indico/modules/events/contributions/controllers/management.py
+index fa5e179..87c37dc 100644
+--- a/indico/modules/events/contributions/controllers/management.py
++++ b/indico/modules/events/contributions/controllers/management.py
+@@ -164,7 +164,9 @@ class RHContributionListCustomize(RHManageContributionsBase):
+     def _process_GET(self):
+         return jsonify_template('events/contributions/contrib_list_filter.html',
+                                 filters=self.list_generator.list_config['filters'],
+-                                static_items=self.list_generator.static_items)
++                                static_items=self.list_generator.static_items,
++                                contrib_fields=self.list_generator.get_all_contribution_fields(),
++                                visible_items=self.list_generator.get_visible_items())
+ 
+     def _process_POST(self):
+         self.list_generator.store_configuration()
+diff --git a/indico/modules/events/contributions/lists.py b/indico/modules/events/contributions/lists.py
+index ab5b733..4e3f5eb 100644
+--- a/indico/modules/events/contributions/lists.py
++++ b/indico/modules/events/contributions/lists.py
+@@ -13,6 +13,7 @@ from sqlalchemy.orm import joinedload, subqueryload
+ 
+ from indico.core.db import db
+ from indico.modules.events.contributions.models.contributions import Contribution
++from indico.modules.events.contributions.models.fields import ContributionField, ContributionFieldValue
+ from indico.modules.events.contributions.models.persons import ContributionPersonLink
+ from indico.modules.events.models.persons import EventPerson
+ from indico.modules.events.registration.models.forms import RegistrationForm
+@@ -29,10 +30,12 @@ class ContributionListGenerator(ListGeneratorBase):
+     endpoint = '.manage_contributions'
+     list_link_type = 'contribution'
+     check_access = False
++    show_contribution_fields = True
+ 
+     def __init__(self, event):
+         super().__init__(event)
+-        self.default_list_config = {'filters': {'items': {}}}
++        self.default_list_config = {'items': ('type', 'session', 'track'),
++                                    'filters': {'fields': {}, 'items': {}}}
+ 
+         session_empty = {None: _('No session')}
+         track_empty = {None: _('No track')}
+@@ -57,6 +60,35 @@ class ContributionListGenerator(ListGeneratorBase):
+ 
+         self.list_config = self._get_config()
+ 
++    def get_all_contribution_fields(self):
++        """Return the list of contribution fields for the event."""
++        return self.event.contribution_fields.all() if self.show_contribution_fields else []
++
++    def get_visible_items(self):
++        return list(self.list_config.get('items', self.default_list_config['items']))
++
++    def get_visible_fields(self):
++        """Return the custom fields whose column is visible, in form order."""
++        if not self.show_contribution_fields:
++            return []
++        ids = {i for i in self.get_visible_items() if isinstance(i, int)}
++        if not ids:
++            return []
++        return (ContributionField.query.with_parent(self.event)
++                .filter(ContributionField.id.in_(ids))
++                .order_by(ContributionField.position)
++                .all())
++
++    def _get_filters_from_request(self):
++        filters = super()._get_filters_from_request()
++        if self.show_contribution_fields:
++            for field in self.event.contribution_fields:
++                if field.field_type == 'single_choice':
++                    options = [x if x != 'None' else None for x in request.form.getlist(f'field_{field.id}')]
++                    if options:
++                        filters['fields'][str(field.id)] = options
++        return filters
++
+     def _build_query(self):
+         timetable_entry_strategy = joinedload('timetable_entry')
+         timetable_entry_strategy.lazyload('*')
+@@ -65,6 +97,7 @@ class ContributionListGenerator(ListGeneratorBase):
+                 .options(timetable_entry_strategy,
+                          joinedload('session'),
+                          subqueryload('person_links'),
++                         subqueryload('field_values'),
+                          db.undefer('subcontribution_count'),
+                          db.undefer('attachment_count'),
+                          db.undefer('is_scheduled')))
+@@ -86,9 +119,31 @@ class ContributionListGenerator(ListGeneratorBase):
+                                                 ~RegistrationForm.is_deleted)))
+ 
+     def _filter_list_entries(self, query, filters):
+-        if not filters.get('items'):
++        field_filters = filters.get('fields') if self.show_contribution_fields else None
++        if not filters.get('items') and not field_filters:
+             return query
+         criteria = []
++        filters = {**filters, 'items': filters.get('items') or {}}
++        for field_id, field_values in (field_filters or {}).items():
++            field_values = set(field_values)
++            field_criteria = []
++            if None in field_values:
++                field_values.discard(None)
++                field_criteria += [
++                    ~Contribution.field_values.any(ContributionFieldValue.contribution_field_id == field_id),
++                    Contribution.field_values.any(db.and_(
++                        ContributionFieldValue.contribution_field_id == field_id,
++                        ContributionFieldValue.data.op('#>>')('{}').is_(None)
++                    ))
++                ]
++            if field_values:
++                field_criteria.append(Contribution.field_values.any(db.and_(
++                    ContributionFieldValue.contribution_field_id == field_id,
++                    ContributionFieldValue.data.op('#>>')('{}').in_(field_values)
++                )))
++            if field_criteria:
++                criteria.append(db.or_(*field_criteria))
++
+         if 'status' in filters['items']:
+             filtered_statuses = filters['items']['status']
+             status_criteria = []
+@@ -150,7 +205,8 @@ class ContributionListGenerator(ListGeneratorBase):
+         selected_entry = request.args.get('selected')
+         selected_entry = int(selected_entry) if selected_entry else None
+         registered_persons = get_registered_event_persons(self.event)
+-        return {'contribs': contributions, 'sessions': sessions, 'tracks': tracks, 'total_entries': total_entries,
++        visible_items = self.get_visible_items()
++        return {'visible_items': visible_items, 'visible_fields': self.get_visible_fields(),'contribs': contributions, 'sessions': sessions, 'tracks': tracks, 'total_entries': total_entries,
+                 'total_duration': total_duration, 'selected_entry': selected_entry,
+                 'registered_persons': registered_persons}
+ 
+@@ -185,6 +241,7 @@ class ContributionDisplayListGenerator(ContributionListGenerator):
+     endpoint = '.contribution_list'
+     list_link_type = 'contribution_display'
+     check_access = True
++    show_contribution_fields = False
+ 
+     def __init__(self, event):
+         super().__init__(event)
+diff --git a/indico/modules/events/contributions/lists_test.py b/indico/modules/events/contributions/lists_test.py
+index af13264..a4c0b9d 100644
+--- a/indico/modules/events/contributions/lists_test.py
++++ b/indico/modules/events/contributions/lists_test.py
+@@ -70,3 +70,22 @@ def test_filter_contrib_entries(app, dummy_event, create_user, create_contributi
+     assert result['contribs'] == [
+         unregistered_speaker_registered_author_contribution
+     ]
++
++
++def test_filter_contrib_custom_fields(app, dummy_event, create_contribution):
++    from indico.modules.events.contributions.models.fields import ContributionField
++    field = ContributionField(event=dummy_event, title='QA', description='', field_type='single_choice',
++                              field_data={'options': [{'id': 'a', 'option': 'Yes'}, {'id': 'b', 'option': 'No'}]})
++    dummy_event.contribution_fields.append(field)
++    c1 = create_contribution(dummy_event, 'One')
++    c2 = create_contribution(dummy_event, 'Two')
++    c3 = create_contribution(dummy_event, 'Three')
++    c1.set_custom_field(field.id, 'a')
++    c2.set_custom_field(field.id, 'b')
++    with app.test_request_context():
++        list_gen = ContributionListGenerator(dummy_event)
++        assert list_gen.get_list_kwargs()['contribs'] == [c1, c2, c3]
++        list_gen.list_config['filters'] = {'items': {}, 'fields': {str(field.id): ['a']}}
++        assert list_gen.get_list_kwargs()['contribs'] == [c1]
++        list_gen.list_config['filters'] = {'items': {}, 'fields': {str(field.id): ['b', None]}}
++        assert list_gen.get_list_kwargs()['contribs'] == [c2, c3]
+diff --git a/indico/modules/events/contributions/templates/contrib_list_filter.html b/indico/modules/events/contributions/templates/contrib_list_filter.html
+index 3e0cc31..0b24d01 100644
+--- a/indico/modules/events/contributions/templates/contrib_list_filter.html
++++ b/indico/modules/events/contributions/templates/contrib_list_filter.html
+@@ -1,21 +1,28 @@
+ {% from 'forms/_form.html' import form_header, form_footer, form_rows %}
+ 
+-{% macro _render_column_selector(item_id, item) %}
+-    {% set filters = filters['items'] %}
++{% macro _render_column_selector(item_id, item, filter_choices=none, is_field=false) %}
++    {% set filters = filters.get('fields', {}) if is_field else filters['items'] %}
++    {% set filter_choices = item.filter_choices if filter_choices is none and not is_field else filter_choices %}
++    {% set item_key = item_id|string %}
+     <div class="label-group list-column">
+         <div class="i-label title-wrapper"
+-             data-id="{{ item.personal_data_type.name if item.personal_data_type else item_id }}">
++             data-id="{{ item_id }}">
+             <div class="title">{{ item.title }}</div>
++            {% if visible_items is defined %}
++                <div class="actions">
++                    <span class="visibility icon-eye"></span>
++                </div>
++            {% endif %}
+         </div>
+-        {% if item.filter_choices %}
++        {% if filter_choices %}
+             <div class="i-label filter">
+                 <a class="icon-filter" data-toggle="dropdown"></a>
+                 <ul class="i-dropdown" style="display: none">
+-                    {% for value, caption in item.filter_choices.items() %}
++                    {% for value, caption in filter_choices.items() %}
+                         <li>
+                             <input type="checkbox" name="field_{{ item_id }}" value="{{ value }}"
+                                    id="field-{{ item_id }}-option-{{ value }}"
+-                                   {% if value in filters.get(item_id, []) %} checked {% endif %}>
++                                   {% if value in filters.get(item_key, []) %} checked {% endif %}>
+                             <label for="field-{{ item_id }}-option-{{ value }}">
+                                 {{ caption }}
+                             </label>
+@@ -54,11 +61,23 @@
+ <form class="list-filter" method="POST">
+     <div class="list-filter-content">
+         <h3>{% trans %}Available filtering options{% endtrans %}</h3>
++        {% if visible_items is defined %}
++            <input id="visible-items" type="hidden" name="visible_items"
++                   value="{{ visible_items | tojson | forceescape }}">
++        {% endif %}
+         <div class="flexrow f-wrap">
+             {% for item_id, item in static_items.items() %}
+                 {{ _render_column_selector(item_id, item) }}
+             {% endfor %}
+         </div>
++        {% if contrib_fields %}
++            <h3>{% trans %}Contribution fields{% endtrans %}</h3>
++            <div class="flexrow f-wrap">
++                {% for field in contrib_fields %}
++                    {{ _render_column_selector(field.id, field, field.filter_choices if field.field_type == 'single_choice' else {}, true) }}
++                {% endfor %}
++            </div>
++        {% endif %}
+     </div>
+     <div class="bottom-buttons">
+         <input class="i-button big highlight" type="submit" data-disabled-until-change
+diff --git a/indico/modules/events/contributions/templates/management/_contribution_list.html b/indico/modules/events/contributions/templates/management/_contribution_list.html
+index 11ceb8f..c9ab791 100644
+--- a/indico/modules/events/contributions/templates/management/_contribution_list.html
++++ b/indico/modules/events/contributions/templates/management/_contribution_list.html
+@@ -2,10 +2,12 @@
+ {% from 'attachments/_management_info_column.html' import render_attachment_info %}
+ {% from 'events/_affiliation.html' import render_affiliation %}
+ 
+-{% macro render_contrib_list(event, total_entries, contribs, sessions, tracks, registered_persons) %}
++{% macro render_contrib_list(event, total_entries, contribs, sessions, tracks, registered_persons, visible_items, visible_fields) %}
+     {% if contribs %}
+         {% set has_codes = contribs|selectattr('code')|any %}
+-        {% set has_types = contribs|selectattr('type')|any %}
++        {% set has_types = 'type' in visible_items and contribs|selectattr('type')|any %}
++        {% set show_session = 'session' in visible_items %}
++        {% set show_track = 'track' in visible_items %}
+         <form method="POST">
+             <input type="hidden" name="csrf_token" value="{{ session.csrf_token }}">
+             <div class="js-list-table-wrapper">
+@@ -43,12 +45,19 @@
+                             <th class="i-table">
+                                 {% trans %}Subcontributions{% endtrans %}
+                             </th>
+-                            <th class="i-table">
+-                                {% trans %}Session{% endtrans %}
+-                            </th>
+-                            <th class="i-table">
+-                                {% trans %}Track{% endtrans %}
+-                            </th>
++                            {% if show_session %}
++                                <th class="i-table">
++                                    {% trans %}Session{% endtrans %}
++                                </th>
++                            {% endif %}
++                            {% if show_track %}
++                                <th class="i-table">
++                                    {% trans %}Track{% endtrans %}
++                                </th>
++                            {% endif %}
++                            {% for field in visible_fields %}
++                                <th class="i-table">{{ field.title }}</th>
++                            {% endfor %}
+                             <th class="i-table material-column">
+                                 {% trans %}Material{% endtrans %}
+                             </th>
+@@ -182,6 +191,7 @@
+                                         </span>
+                                     </a>
+                                 </td>
++                                {% if show_session %}
+                                 <td class="i-table">
+                                     <button class="i-button {{ 'session-item-picker' if not event.is_locked else 'disabled' }}"
+                                             style="{{ contrib.session.colors.css if contrib.session }}"
+@@ -201,6 +211,8 @@
+                                         {% if not event.is_locked %}<span class="icon-arrow-down"></span>{% endif %}
+                                     </button>
+                                 </td>
++                                {% endif %}
++                                {% if show_track %}
+                                 <td class="i-table">
+                                     <button class="i-button {{ 'track-item-picker' if not event.is_locked else 'disabled' }}"
+                                             data-href="{{ url_for('.manage_contrib_rest', contrib) }}"
+@@ -219,6 +231,15 @@
+                                         {% if not event.is_locked %}<span class="icon-arrow-down"></span>{% endif %}
+                                     </button>
+                                 </td>
++                                {% endif %}
++                                {% for field in visible_fields %}
++                                    {% set friendly = contrib.get_field_value(field.id) %}
++                                    <td class="i-table">
++                                        <span class="vertical-aligner">
++                                            {% if friendly is not none and friendly != '' %}{{ friendly }}{% else %}<em>{% trans %}n/a{% endtrans %}</em>{% endif %}
++                                        </span>
++                                    </td>
++                                {% endfor %}
+                                 {{ render_attachment_info(contrib) }}
+                                 <td class="i-table actions-column hide-if-locked">
+                                     <div class="group right entry-action-buttons vertical-aligner">
+diff --git a/indico/modules/events/contributions/templates/management/contributions.html b/indico/modules/events/contributions/templates/management/contributions.html
+index 7324c2c..ecb6e45 100644
+--- a/indico/modules/events/contributions/templates/management/contributions.html
++++ b/indico/modules/events/contributions/templates/management/contributions.html
+@@ -200,7 +200,7 @@
+             </div>
+         </div>
+         <div class="list-content" id="contribution-list">
+-            {{ render_contrib_list(event, total_entries, contribs, sessions, tracks, registered_persons) }}
++            {{ render_contrib_list(event, total_entries, contribs, sessions, tracks, registered_persons, visible_items, visible_fields) }}
+         </div>
+         <div id="filter-placeholder"></div>
+     </div>

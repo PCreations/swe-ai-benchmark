@@ -21,6 +21,7 @@ def titles():
         f = PKG / f'trackS/S{k}/ticket.md'
         if f.exists():
             out[f'S{k}'] = f.read_text().splitlines()[0].lstrip('# ').strip()
+    out['P8'] = 'Sonde de dette : S8 implémentée par le bras A sur le code de la chaîne'
     return out
 
 
@@ -29,6 +30,8 @@ def main(out):
     rows = []
     for p in (DATA / 'runs2').glob('*/result.json'):
         r = dict(json.loads(p.read_text())['row'])
+        if r['track'] == 'P':  # debt probe: its own line, not step S8 of the chain's arm
+            r['task'] = 'P8'
         r['title'] = tt.get(r['task'], '')
         r['total_cost_usd'] = round(sum(float(r.get(k) or 0) for k in ('agent_cost_usd', 'qa_cost_usd')), 4)
         # Runs recorded before the review was dropped: delivered defects recomputed without it.
@@ -44,13 +47,17 @@ def main(out):
 
 
 
+def _task(e):
+    return e.get('task') or ('P8' if e['track'] == 'P' else f'S{e["step"]}')
+
+
 def plan(out, run_list):
     """One row per planned run of a v2 run list, with its state: done, running, invalid or to do."""
     lists = [json.loads((PKG / x).read_text()) if not x.startswith('/') else json.loads(open(x).read()) for x in str(run_list).split(',')]
     entries = {}
     for lst in lists:
         for e in lst['runs']:
-            entries[(e.get('task') or f'S{e["step"]}', e['arm'], e['rep'])] = (lst['name'], e)
+            entries[(_task(e), e['arm'], e['rep'])] = (lst['name'], e)
     tt = titles()
     running = None
     for p in sorted((DATA / 'runs2').glob('*'), key=lambda p: p.stat().st_mtime):
@@ -58,7 +65,7 @@ def plan(out, run_list):
             running = p.name
     rows = []
     for name, e in entries.values():
-        task = e.get('task') or f'S{e["step"]}'
+        task = _task(e)
         run_id = f'{task}-{e["arm"]}-r{e["rep"]}'
         d = DATA / 'runs2' / run_id
         row = {'run': run_id, 'list': name, 'track': e['track'], 'task': task, 'title': tt.get(task, ''), 'arm': e['arm'],

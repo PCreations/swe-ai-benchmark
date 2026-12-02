@@ -1,0 +1,1156 @@
+diff --git a/CHANGES.rst b/CHANGES.rst
+index a35a9c3..67fa9dc 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -22,6 +22,8 @@ Improvements
+   promoted registrants, when a registration is withdrawn, rejected or deleted or the capacity is raised
+ - Let managers promote a registration of the waiting list out of order (even beyond the capacity) and move
+   a registration back to the end of the waiting list
++- Let registrants with a completed registration ask to transfer their seat to someone else; managers approve or
++  reject the request from the registration details page, and both people are notified by email
+ 
+ Bugfixes
+ ^^^^^^^^
+diff --git a/indico/migrations/versions/20261202_1000_d9e3a5b7c1f2_add_registration_transfers.py b/indico/migrations/versions/20261202_1000_d9e3a5b7c1f2_add_registration_transfers.py
+new file mode 100644
+index 0000000..cf5155b
+--- /dev/null
++++ b/indico/migrations/versions/20261202_1000_d9e3a5b7c1f2_add_registration_transfers.py
+@@ -0,0 +1,41 @@
++"""Add registration transfers
++
++Revision ID: d9e3a5b7c1f2
++Revises: c4a8e1f7d2b6
++Create Date: 2026-12-02 10:00:00.000000
++"""
++
++import sqlalchemy as sa
++from alembic import op
++
++from indico.core.db.sqlalchemy import UTCDateTime
++
++
++# revision identifiers, used by Alembic.
++revision = 'd9e3a5b7c1f2'
++down_revision = 'c4a8e1f7d2b6'
++branch_labels = None
++depends_on = None
++
++
++def upgrade():
++    op.create_table(
++        'registration_transfers',
++        sa.Column('id', sa.Integer(), nullable=False),
++        sa.Column('registration_id', sa.Integer(), nullable=False),
++        sa.Column('first_name', sa.String(), nullable=False),
++        sa.Column('last_name', sa.String(), nullable=False),
++        sa.Column('email', sa.String(), nullable=False),
++        sa.Column('state', sa.Integer(), nullable=False),
++        sa.Column('requested_dt', UTCDateTime, nullable=False),
++        sa.CheckConstraint('email = lower(email)', name='lowercase_email'),
++        sa.CheckConstraint('state = ANY (ARRAY[0, 1, 2])', name='valid_enum_state'),
++        sa.ForeignKeyConstraint(['registration_id'], ['event_registration.registrations.id']),
++        sa.PrimaryKeyConstraint('id'),
++        schema='event_registration'
++    )
++    op.create_index(None, 'registration_transfers', ['registration_id'], schema='event_registration')
++
++
++def downgrade():
++    op.drop_table('registration_transfers', schema='event_registration')
+diff --git a/indico/modules/events/registration/blueprint.py b/indico/modules/events/registration/blueprint.py
+index 7da831f..ec15c59 100644
+--- a/indico/modules/events/registration/blueprint.py
++++ b/indico/modules/events/registration/blueprint.py
+@@ -99,6 +99,10 @@ _bp.add_url_rule('/manage/registration/<int:reg_form_id>/registrations/<int:regi
+                  'registration_waitlist_promote', reglists.RHRegistrationWaitlistPromote, methods=('POST',))
+ _bp.add_url_rule('/manage/registration/<int:reg_form_id>/registrations/<int:registration_id>/waitlist/demote',
+                  'registration_waitlist_demote', reglists.RHRegistrationWaitlistDemote, methods=('POST',))
++_bp.add_url_rule('/manage/registration/<int:reg_form_id>/transfers/<int:transfer_id>/approve',
++                 'approve_registration_transfer', reglists.RHRegistrationTransferApprove, methods=('POST',))
++_bp.add_url_rule('/manage/registration/<int:reg_form_id>/transfers/<int:transfer_id>/reject',
++                 'reject_registration_transfer', reglists.RHRegistrationTransferReject, methods=('POST',))
+ _bp.add_url_rule('/manage/registration/<int:reg_form_id>/registrations/<int:registration_id>/close-modification',
+                  'registration_close_modification',
+                  reglists.RHRegistrationRemoveModification, methods=('POST',))
+@@ -248,6 +252,8 @@ _bp.add_url_rule('/registrations/<int:reg_form_id>/edit', 'edit_registration_dis
+                  display.RHRegistrationDisplayEdit, methods=('GET', 'POST'))
+ _bp.add_url_rule('/registrations/<int:reg_form_id>/withdraw', 'withdraw_registration',
+                  display.RHRegistrationWithdraw, methods=('POST',))
++_bp.add_url_rule('/registrations/<int:reg_form_id>/transfer', 'request_registration_transfer',
++                 display.RHRegistrationTransferRequest, methods=('GET', 'POST'))
+ _bp.add_url_rule('/registrations/<int:reg_form_id>/check-email', 'check_email', display.RHRegistrationFormCheckEmail)
+ _bp.add_url_rule('/registrations/<int:reg_form_id>/decline-invitation', 'decline_invitation',
+                  display.RHRegistrationFormDeclineInvitation, methods=('POST',))
+diff --git a/indico/modules/events/registration/controllers/display.py b/indico/modules/events/registration/controllers/display.py
+index 56c870d..846b218 100644
+--- a/indico/modules/events/registration/controllers/display.py
++++ b/indico/modules/events/registration/controllers/display.py
+@@ -29,7 +29,8 @@ from indico.modules.events.registration.models.invitations import InvitationStat
+ from indico.modules.events.registration.models.items import PersonalDataType
+ from indico.modules.events.registration.models.registrations import Registration, RegistrationData, RegistrationState
+ from indico.modules.events.registration.notifications import notify_registration_state_update
+-from indico.modules.events.registration.operations import promote_from_waiting_list
++from indico.modules.events.registration.forms import RegistrationTransferForm
++from indico.modules.events.registration.operations import promote_from_waiting_list, request_registration_transfer
+ from indico.modules.events.registration.settings import event_registration_settings
+ from indico.modules.events.registration.util import (create_registration, generate_ticket,
+                                                      get_event_regforms_registrations, get_flat_section_submission_data,
+@@ -45,7 +46,7 @@ from indico.util.i18n import _
+ from indico.util.marshmallow import UUIDString
+ from indico.web.args import use_kwargs
+ from indico.web.flask.util import send_file, url_for
+-from indico.web.util import ExpectedError
++from indico.web.util import ExpectedError, jsonify_data, jsonify_form
+ 
+ 
+ class ForbiddenPrivateRegistrationForm(Forbidden):
+@@ -546,6 +547,21 @@ class RHRegistrationWithdraw(RHRegistrationFormRegistrationBase):
+         return redirect(url_for('event_registration.display_regform', self.registration.locator.registrant))
+ 
+ 
++class RHRegistrationTransferRequest(RHRegistrationFormRegistrationBase):
++    """Ask the organizers to transfer a seat to somebody else."""
++
++    _JSON_ERRORS = True
++
++    def _process_GET(self):
++        return jsonify_form(RegistrationTransferForm(), submit=_('Request transfer'), disabled_until_change=False)
++
++    def _process_POST(self):
++        request_registration_transfer(self.registration, first_name=request.form.get('first_name'),
++                                      last_name=request.form.get('last_name'), email=request.form.get('email'))
++        flash(_('Your transfer request has been sent to the organizers.'), 'success')
++        return jsonify_data()
++
++
+ class RHRegistrationFormDeclineInvitation(InvitationMixin, RHRegistrationFormBase):
+     """Decline an invitation to register."""
+ 
+diff --git a/indico/modules/events/registration/controllers/display_test.py b/indico/modules/events/registration/controllers/display_test.py
+index b4401c2..52d7adf 100644
+--- a/indico/modules/events/registration/controllers/display_test.py
++++ b/indico/modules/events/registration/controllers/display_test.py
+@@ -13,11 +13,14 @@ from werkzeug.exceptions import Forbidden, UnprocessableEntity
+ from indico.modules.events.registration.controllers.display import (RHRegistrationDisplayEdit, RHRegistrationForm,
+                                                                     RHRegistrationWithdraw)
+ from indico.modules.events.registration.controllers.management.fields import _fill_form_field_with_data
++from indico.modules.events.features.util import set_feature_enabled
+ from indico.modules.events.registration.models.form_fields import RegistrationFormField
+ from indico.modules.events.registration.models.forms import ModificationMode
+ from indico.modules.events.registration.models.invitations import RegistrationInvitation
+ from indico.modules.events.registration.models.items import RegistrationFormSection
+ from indico.modules.events.registration.models.registrations import RegistrationState
++from indico.modules.events.registration.models.transfers import RegistrationTransferState
++from indico.modules.events.registration.operations import request_registration_transfer
+ from indico.modules.events.registration.util import create_registration
+ from indico.testing.util import extract_emails
+ from indico.util.date_time import now_utc
+@@ -648,3 +651,67 @@ def test_withdrawal_by_registrant_promotes_head_of_waiting_list(db, smtp, dummy_
+     assert waiters[0].state == RegistrationState.complete
+     assert [w.waitlist_position for w in waiters] == [None, 1, 2]
+     assert 'waiting list' in extract_emails(smtp, one=True, to='wait0@example.test')['Subject']
++
++
++@pytest.fixture
++def registration_feature(db, dummy_event):
++    set_feature_enabled(dummy_event, 'registration', True)
++
++
++def _transfer_url(regform, token=None):
++    url = f'/event/{regform.event_id}/registrations/{regform.id}/transfer'
++    return f'{url}?token={token}' if token else url
++
++
++TRANSFER_DATA = {'first_name': 'Cavia', 'last_name': 'Porcellus', 'email': 'cavia@example.test'}
++
++
++@pytest.mark.usefixtures('registration_feature', 'no_csrf_check')
++@pytest.mark.parametrize('use_token', (False, True))
++def test_transfer_request_by_registrant(db, test_client, dummy_regform, dummy_reg, dummy_user, use_token):
++    if not use_token:
++        with test_client.session_transaction() as sess:
++            sess.set_session_user(dummy_user)
++    resp = test_client.post(_transfer_url(dummy_regform, dummy_reg.uuid if use_token else None), data=TRANSFER_DATA)
++    assert resp.status_code == 200
++    assert resp.json['success']
++    transfer, = dummy_reg.transfers
++    assert transfer.state == RegistrationTransferState.pending
++    assert (transfer.first_name, transfer.last_name, transfer.email) == ('Cavia', 'Porcellus', 'cavia@example.test')
++    # nothing changes in the registration until the managers decide
++    assert dummy_reg.email == '1337@example.test'
++    assert dummy_reg.user == dummy_user
++
++
++@pytest.mark.usefixtures('registration_feature', 'no_csrf_check')
++def test_transfer_request_invalid_email(db, test_client, dummy_regform, dummy_reg, dummy_user):
++    with test_client.session_transaction() as sess:
++        sess.set_session_user(dummy_user)
++    resp = test_client.post(_transfer_url(dummy_regform), data=TRANSFER_DATA | {'email': 'not-an-email'})
++    assert resp.status_code == 400
++    assert resp.json['error']['message']
++    assert not dummy_reg.transfers
++
++
++@pytest.mark.usefixtures('registration_feature', 'no_csrf_check')
++def test_transfer_request_only_by_registrant(db, test_client, dummy_regform, dummy_reg, create_user):
++    # not logged in, no token
++    resp = test_client.post(_transfer_url(dummy_regform), data=TRANSFER_DATA)
++    assert resp.status_code in (302, 401, 403)
++    # logged in but registered by somebody else
++    with test_client.session_transaction() as sess:
++        sess.set_session_user(create_user(2, email='other@example.test'))
++    resp = test_client.post(_transfer_url(dummy_regform), data=TRANSFER_DATA)
++    assert resp.status_code == 403
++    assert not dummy_reg.transfers
++
++
++@pytest.mark.usefixtures('registration_feature')
++def test_transfer_pending_shown_on_summary(db, test_client, dummy_regform, dummy_reg):
++    url = f'/event/{dummy_regform.event_id}/registrations/{dummy_regform.id}/?token={dummy_reg.uuid}'
++    assert 'cavia@example.test' not in test_client.get(url).text
++    request_registration_transfer(dummy_reg, **TRANSFER_DATA)
++    resp = test_client.get(url)
++    assert resp.status_code == 200
++    assert 'Cavia Porcellus' in resp.text
++    assert 'cavia@example.test' in resp.text
+diff --git a/indico/modules/events/registration/controllers/management/__init__.py b/indico/modules/events/registration/controllers/management/__init__.py
+index 17ab656..b5b2694 100644
+--- a/indico/modules/events/registration/controllers/management/__init__.py
++++ b/indico/modules/events/registration/controllers/management/__init__.py
+@@ -15,6 +15,7 @@ from indico.modules.events.registration.lists import RegistrationListGenerator
+ from indico.modules.events.registration.models.form_fields import RegistrationFormField
+ from indico.modules.events.registration.models.forms import RegistrationForm
+ from indico.modules.events.registration.models.registrations import Registration
++from indico.modules.events.registration.models.transfers import RegistrationTransfer
+ from indico.util.i18n import _
+ 
+ 
+@@ -69,6 +70,34 @@ class RHManageRegistrationModerationBase(RHManageRegistrationBase):
+     PERMISSION = ('registration', 'registration_moderation')
+ 
+ 
++class RHManageRegistrationTransferBase(RHManageRegFormBase):
++    """Base class for deciding a seat transfer request."""
++
++    PERMISSION = ('registration', 'registration_moderation')
++    _JSON_ERRORS = True
++
++    normalize_url_spec = {
++        'locators': {
++            lambda self: self.transfer
++        }
++    }
++
++    def _process_args(self):
++        RHManageRegFormBase._process_args(self)
++        self.transfer = (RegistrationTransfer.query
++                         .join(RegistrationTransfer.registration)
++                         .filter(RegistrationTransfer.id == request.view_args['transfer_id'],
++                                 Registration.registration_form == self.regform,
++                                 ~Registration.is_deleted)
++                         .one())
++
++    def _check_access(self):
++        RHManageRegFormBase._check_access(self)
++        permissions = self.PERMISSION if isinstance(self.PERMISSION, (tuple, set, list)) else (self.PERMISSION,)
++        if not any(self.transfer.registration.can_manage(session.user, p) for p in permissions):
++            raise Forbidden(_('You are not authorized to manage this registration.'))
++
++
+ class RHManageRegistrationFieldActionBase(RHManageRegFormBase):
+     """Base class for a specific registration field."""
+ 
+diff --git a/indico/modules/events/registration/controllers/management/reglists.py b/indico/modules/events/registration/controllers/management/reglists.py
+index 978badf..c24c7e0 100644
+--- a/indico/modules/events/registration/controllers/management/reglists.py
++++ b/indico/modules/events/registration/controllers/management/reglists.py
+@@ -41,7 +41,8 @@ from indico.modules.events.registration.controllers import (CheckEmailMixin, Reg
+ from indico.modules.events.registration.controllers.management import (RHManageRegFormBase, RHManageRegFormsBase,
+                                                                        RHManageRegistrationBase,
+                                                                        RHManageRegistrationFieldActionBase,
+-                                                                       RHManageRegistrationModerationBase)
++                                                                       RHManageRegistrationModerationBase,
++                                                                       RHManageRegistrationTransferBase)
+ from indico.modules.events.registration.forms import (BadgeSettingsForm, CreateMultipleRegistrationsForm,
+                                                       EmailRegistrantsForm, ImportRegistrationsForm, PublishReceiptForm,
+                                                       RegistrationBasePriceForm,
+@@ -50,9 +51,11 @@ from indico.modules.events.registration.models.items import PersonalDataType, Re
+ from indico.modules.events.registration.models.registrations import Registration, RegistrationData, RegistrationState
+ from indico.modules.events.registration.notifications import (notify_registration_receipt_created,
+                                                               notify_registration_state_update)
+-from indico.modules.events.registration.operations import (demote_registration_to_waiting_list,
++from indico.modules.events.registration.operations import (approve_registration_transfer,
++                                                           demote_registration_to_waiting_list,
+                                                            promote_from_waiting_list,
+-                                                           promote_registration_from_waiting_list)
++                                                           promote_registration_from_waiting_list,
++                                                           reject_registration_transfer)
+ from indico.modules.events.registration.placeholders.registrations import PicturePlaceholder
+ from indico.modules.events.registration.settings import event_badge_settings
+ from indico.modules.events.registration.util import (ActionMenuEntry, create_registration,
+@@ -879,6 +882,24 @@ class RHRegistrationWaitlistDemote(RHManageRegistrationModerationBase):
+         return jsonify_data(html=_render_registration_details(self.registration))
+ 
+ 
++class RHRegistrationTransferApprove(RHManageRegistrationTransferBase):
++    """Let a manager approve a seat transfer request."""
++
++    def _process(self):
++        approve_registration_transfer(self.transfer)
++        flash(_('The seat transfer has been approved.'), 'success')
++        return jsonify_data(html=_render_registration_details(self.transfer.registration))
++
++
++class RHRegistrationTransferReject(RHManageRegistrationTransferBase):
++    """Let a manager reject a seat transfer request."""
++
++    def _process(self):
++        reject_registration_transfer(self.transfer)
++        flash(_('The seat transfer has been rejected.'), 'success')
++        return jsonify_data(html=_render_registration_details(self.transfer.registration))
++
++
+ class RHRegistrationScheduleModification(RHManageRegistrationBase):
+     """Let a manager schedule the registration modification deadline."""
+ 
+diff --git a/indico/modules/events/registration/controllers/management/reglists_test.py b/indico/modules/events/registration/controllers/management/reglists_test.py
+index cfae075..1fb10b5 100644
+--- a/indico/modules/events/registration/controllers/management/reglists_test.py
++++ b/indico/modules/events/registration/controllers/management/reglists_test.py
+@@ -27,9 +27,12 @@ from indico.modules.events.registration.controllers.management.reglists import (
+                                                                                 RHRegistrationsBasePrice,
+                                                                                 RHRegistrationsConfigBadges,
+                                                                                 RHRegistrationsExportCSV)
++from indico.modules.events.features.util import set_feature_enabled
+ from indico.modules.events.registration.models.form_fields import RegistrationFormField
+ from indico.modules.events.registration.models.items import RegistrationFormSection
+ from indico.modules.events.registration.models.registrations import Registration, RegistrationState
++from indico.modules.events.registration.models.transfers import RegistrationTransferState
++from indico.modules.events.registration.operations import request_registration_transfer
+ from indico.modules.events.registration.util import create_registration
+ from indico.testing.util import extract_emails
+ from indico.util.date_time import now_utc
+@@ -377,3 +380,120 @@ def test_manager_move_back_of_waitlisted_is_refused(db, dummy_regform, manager_r
+     with pytest.raises(UserValueError):
+         manager_request(RHRegistrationWaitlistDemote, waiters[0])
+     assert [w.waitlist_position for w in waiters] == [1, 2, 3]
++
++
++@pytest.fixture
++def registration_feature(db, dummy_event):
++    set_feature_enabled(dummy_event, 'registration', True)
++
++
++def _transfer_url(regform, transfer, action):
++    return f'/event/{regform.event_id}/manage/registration/{regform.id}/transfers/{transfer.id}/{action}'
++
++
++@pytest.fixture
++def pending_transfer(db, dummy_regform, dummy_reg):
++    return request_registration_transfer(dummy_reg, first_name='Cavia', last_name='Porcellus',
++                                         email='cavia@example.test')
++
++
++@pytest.fixture
++def manager_client(test_client, create_user):
++    with test_client.session_transaction() as sess:
++        sess.set_session_user(create_user(2, admin=True, email='manager@example.test'))
++    return test_client
++
++
++@pytest.mark.usefixtures('registration_feature', 'no_csrf_check', 'smtp')
++def test_transfer_approve(db, smtp, manager_client, dummy_regform, dummy_reg, dummy_user, create_user,
++                          pending_transfer):
++    new_user = create_user(3, email='cavia@example.test')
++    old_token = dummy_reg.uuid
++    resp = manager_client.post(_transfer_url(dummy_regform, pending_transfer, 'approve'))
++    assert resp.status_code == 200
++    assert resp.json['success']
++    assert pending_transfer.state == RegistrationTransferState.approved
++    assert (dummy_reg.first_name, dummy_reg.last_name, dummy_reg.email) == ('Cavia', 'Porcellus', 'cavia@example.test')
++    assert dummy_reg.user == new_user
++    assert dummy_reg.state == RegistrationState.complete
++    assert dummy_reg.get_personal_data()['email'] == 'cavia@example.test'
++    # the former registrant's link stops working
++    assert dummy_reg.uuid != old_token
++    resp = manager_client.get(f'/event/{dummy_regform.event_id}/registrations/{dummy_regform.id}/?token={old_token}')
++    assert resp.status_code == 404
++    # both parties are told
++    extract_emails(smtp, one=True, to='1337@example.test')
++    recipient_mail = extract_emails(smtp, one=True, to='cavia@example.test')
++    assert old_token not in recipient_mail.get_body().get_content()
++    assert dummy_reg.uuid in recipient_mail.get_body().get_content()
++
++
++@pytest.mark.usefixtures('registration_feature', 'no_csrf_check')
++def test_transfer_reject(db, smtp, manager_client, dummy_regform, dummy_reg, dummy_user, pending_transfer):
++    resp = manager_client.post(_transfer_url(dummy_regform, pending_transfer, 'reject'))
++    assert resp.status_code == 200
++    assert resp.json['success']
++    assert pending_transfer.state == RegistrationTransferState.rejected
++    assert dummy_reg.email == '1337@example.test'
++    assert dummy_reg.user == dummy_user
++    extract_emails(smtp, one=True, to='1337@example.test')
++    assert not [m for m in smtp.outbox if 'cavia@example.test' in m['To']]
++
++
++@pytest.mark.usefixtures('registration_feature', 'no_csrf_check')
++@pytest.mark.parametrize(('first', 'second'), (('approve', 'approve'), ('approve', 'reject'), ('reject', 'approve'),
++                                           ('reject', 'reject')))
++def test_transfer_cannot_be_decided_twice(db, smtp, manager_client, dummy_regform, dummy_reg, pending_transfer,
++                                          first, second):
++    assert manager_client.post(_transfer_url(dummy_regform, pending_transfer, first)).status_code == 200
++    state = pending_transfer.state
++    resp = manager_client.post(_transfer_url(dummy_regform, pending_transfer, second))
++    assert resp.status_code == 400
++    assert resp.json['error']['message']
++    assert pending_transfer.state == state
++
++
++@pytest.mark.usefixtures('registration_feature', 'no_csrf_check')
++def test_transfer_approve_refused_after_withdrawal(db, smtp, manager_client, dummy_regform, dummy_reg,
++                                                   pending_transfer):
++    dummy_reg.state = RegistrationState.withdrawn
++    db.session.flush()
++    resp = manager_client.post(_transfer_url(dummy_regform, pending_transfer, 'approve'))
++    assert resp.status_code == 400
++    assert resp.json['error']['message']
++    assert pending_transfer.state == RegistrationTransferState.pending
++    assert dummy_reg.email == '1337@example.test'
++    assert not smtp.outbox
++
++
++@pytest.mark.usefixtures('registration_feature', 'no_csrf_check')
++@pytest.mark.parametrize('action', ('approve', 'reject'))
++def test_transfer_decision_only_by_managers(db, smtp, test_client, dummy_regform, dummy_reg, dummy_user,
++                                            pending_transfer, action):
++    with test_client.session_transaction() as sess:
++        sess.set_session_user(dummy_user)  # the registrant is not a manager
++    resp = test_client.post(_transfer_url(dummy_regform, pending_transfer, action))
++    assert resp.status_code == 403
++    assert pending_transfer.state == RegistrationTransferState.pending
++    assert dummy_reg.email == '1337@example.test'
++
++
++@pytest.mark.usefixtures('registration_feature')
++def test_transfer_shown_in_registration_details(db, manager_client, dummy_regform, dummy_reg, pending_transfer):
++    resp = manager_client.get(f'/event/{dummy_regform.event_id}/manage/registration/{dummy_regform.id}'
++                              f'/registrations/{dummy_reg.id}/')
++    assert resp.status_code == 200
++    assert 'Cavia Porcellus' in resp.text
++    assert 'cavia@example.test' in resp.text
++    assert _transfer_url(dummy_regform, pending_transfer, 'approve') in resp.text
++    assert _transfer_url(dummy_regform, pending_transfer, 'reject') in resp.text
++
++
++@pytest.mark.usefixtures('registration_feature')
++def test_transfer_approve_reloads_page(db, manager_client, dummy_regform, dummy_reg, pending_transfer):
++    # the page heading shows the registrant's name and is outside the updated fragment, so approving must reload
++    resp = manager_client.get(f'/event/{dummy_regform.event_id}/manage/registration/{dummy_regform.id}'
++                              f'/registrations/{dummy_reg.id}/')
++    url = _transfer_url(dummy_regform, pending_transfer, 'approve')
++    button = next(b for b in resp.text.split('<button') if url in b)
++    assert 'data-reload-after' in button.split('>')[0]
+diff --git a/indico/modules/events/registration/forms.py b/indico/modules/events/registration/forms.py
+index 00e9cfd..69a7a29 100644
+--- a/indico/modules/events/registration/forms.py
++++ b/indico/modules/events/registration/forms.py
+@@ -713,3 +713,11 @@ class MultiFormsAnnouncementForm(IndicoForm):
+     message = IndicoMarkdownField('Message', render_kw={'rows': 10},
+                                   description=_('You can enter an announcement text that is displayed when there are '
+                                                 'multiple registration forms for the user to choose from.'))
++
++
++class RegistrationTransferForm(IndicoForm):
++    first_name = StringField(_('First name'), [DataRequired()])
++    last_name = StringField(_('Last name'), [DataRequired()])
++    email = StringField(_('Email'), [DataRequired()],
++                        description=_('The person who will take your place. They will be notified by email once '
++                                      'the organizers have approved the transfer.'))
+diff --git a/indico/modules/events/registration/models/registrations.py b/indico/modules/events/registration/models/registrations.py
+index fa3e25a..1cec3b2 100644
+--- a/indico/modules/events/registration/models/registrations.py
++++ b/indico/modules/events/registration/models/registrations.py
+@@ -418,6 +418,12 @@ class Registration(db.Model):
+     def is_active(cls):
+         return ~cls.is_cancelled & ~cls.is_deleted
+ 
++    @property
++    def pending_transfer(self):
++        """The pending seat transfer request of this registration, if any."""
++        from indico.modules.events.registration.models.transfers import RegistrationTransferState
++        return next((t for t in self.transfers if t.state == RegistrationTransferState.pending), None)
++
+     @property
+     def waitlist_position(self):
+         """The 1-based position on the waiting list, or None if not on it."""
+diff --git a/indico/modules/events/registration/models/transfers.py b/indico/modules/events/registration/models/transfers.py
+new file mode 100644
+index 0000000..6b7b188
+--- /dev/null
++++ b/indico/modules/events/registration/models/transfers.py
+@@ -0,0 +1,91 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2026 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++from indico.core.db import db
++from indico.core.db.sqlalchemy import PyIntEnum, UTCDateTime
++from indico.util.date_time import now_utc
++from indico.util.enum import RichIntEnum
++from indico.util.i18n import _
++from indico.util.locators import locator_property
++from indico.util.string import format_repr
++
++
++class RegistrationTransferState(RichIntEnum):
++    __titles__ = [_('Pending'), _('Approved'), _('Rejected')]
++    pending = 0
++    approved = 1
++    rejected = 2
++
++
++class RegistrationTransfer(db.Model):
++    """A request to transfer the seat of a registration to somebody else."""
++
++    __tablename__ = 'registration_transfers'
++    __table_args__ = (db.CheckConstraint('email = lower(email)', 'lowercase_email'),
++                      {'schema': 'event_registration'})
++
++    #: The ID of the transfer request
++    id = db.Column(
++        db.Integer,
++        primary_key=True
++    )
++    #: The ID of the registration whose seat would be transferred
++    registration_id = db.Column(
++        db.Integer,
++        db.ForeignKey('event_registration.registrations.id'),
++        index=True,
++        nullable=False
++    )
++    #: The first name of the recipient
++    first_name = db.Column(
++        db.String,
++        nullable=False
++    )
++    #: The last name of the recipient
++    last_name = db.Column(
++        db.String,
++        nullable=False
++    )
++    #: The email address of the recipient
++    email = db.Column(
++        db.String,
++        nullable=False
++    )
++    #: The state of the request
++    state = db.Column(
++        PyIntEnum(RegistrationTransferState),
++        nullable=False,
++        default=RegistrationTransferState.pending
++    )
++    #: When the transfer was requested
++    requested_dt = db.Column(
++        UTCDateTime,
++        nullable=False,
++        default=now_utc
++    )
++
++    #: The registration whose seat would be transferred
++    registration = db.relationship(
++        'Registration',
++        lazy=True,
++        backref=db.backref(
++            'transfers',
++            order_by='RegistrationTransfer.requested_dt, RegistrationTransfer.id',
++            lazy=True
++        )
++    )
++
++    @locator_property
++    def locator(self):
++        return dict(self.registration.registration_form.locator, transfer_id=self.id)
++
++    @property
++    def full_name(self):
++        return f'{self.first_name} {self.last_name}'
++
++    def __repr__(self):
++        return format_repr(self, 'id', 'registration_id', 'email', 'state')
+diff --git a/indico/modules/events/registration/notifications.py b/indico/modules/events/registration/notifications.py
+index 2d71489..0a8b31f 100644
+--- a/indico/modules/events/registration/notifications.py
++++ b/indico/modules/events/registration/notifications.py
+@@ -120,3 +120,29 @@ def notify_registration_receipt_created(registration, receipt, notify_user=True)
+     if registration.registration_form.organizer_notifications_enabled:
+         _notify_registration(registration, 'registration_receipt_created_to_managers.html', to_managers=True,
+                              receipt=receipt)
++
++
++def _notify_registration_transfer(registration, template_name, to, transfer, **kwargs):
++    sender_address = registration.registration_form.notification_sender_address
++    with registration.event.force_event_locale(None, allow_session=False):
++        tpl = get_template_module(f'events/registration/emails/{template_name}', registration=registration,
++                                  transfer=transfer, **kwargs)
++        mail = make_email(to_list=to, template=tpl, html=True, sender_address=sender_address)
++    user = session.user if session else None
++    send_email(mail, obj=registration.registration_form.event, module='Registration', user=user,
++               log_metadata={'registration_id': registration.id})
++
++
++def notify_registration_transfer_approved(transfer, former_name, former_email):
++    """Tell both the former registrant and the recipient about an approved transfer."""
++    registration = transfer.registration
++    _notify_registration_transfer(registration, 'registration_transfer_approved_to_former_registrant.html',
++                                  former_email, transfer, former_name=former_name)
++    _notify_registration_transfer(registration, 'registration_transfer_approved_to_recipient.html',
++                                  registration.email, transfer)
++
++
++def notify_registration_transfer_rejected(transfer):
++    """Tell the requester that the transfer was not accepted."""
++    _notify_registration_transfer(transfer.registration, 'registration_transfer_rejected_to_registrant.html',
++                                  transfer.registration.email, transfer)
+diff --git a/indico/modules/events/registration/operations.py b/indico/modules/events/registration/operations.py
+index ac7be3d..eaac04a 100644
+--- a/indico/modules/events/registration/operations.py
++++ b/indico/modules/events/registration/operations.py
+@@ -5,20 +5,27 @@
+ # modify it under the terms of the MIT License; see the
+ # LICENSE file for more details.
+ 
++from uuid import uuid4
++
+ from flask import session
+ 
+ from indico.core import signals
+ from indico.core.db import db
+ from indico.core.errors import UserValueError
+ from indico.modules.events import logger
++from indico.modules.events.registration.models.items import RegistrationFormItemType
+ from indico.modules.events.registration.models.registrations import Registration, RegistrationState
+-from indico.modules.events.registration.notifications import (notify_registration_waiting_list_demotion,
++from indico.modules.events.registration.models.transfers import RegistrationTransfer, RegistrationTransferState
++from indico.modules.events.registration.notifications import (notify_registration_transfer_approved,
++                                                              notify_registration_transfer_rejected,
++                                                              notify_registration_waiting_list_demotion,
+                                                                   notify_registration_waiting_list_promotion)
+ from indico.modules.logs import EventLogRealm, LogKind
+ from indico.modules.logs.util import make_diff_log
+ from indico.util.i18n import _
+ from indico.util.date_time import now_utc
+ from indico.util.signals import make_interceptable
++from indico.util.string import validate_email
+ 
+ 
+ def _log_registration_form_update(regform, changes, extra_log_fields):
+@@ -160,3 +167,100 @@ def update_registration_form_settings(regform, data, *, skip=(), _extra_log_fiel
+         _log_registration_form_update(regform, changes, _extra_log_fields)
+     if 'registration_limit' in changes:
+         promote_from_waiting_list(regform)
++
++
++def request_registration_transfer(registration, *, first_name, last_name, email):
++    """Record a request to transfer the seat of a registration to somebody else.
++
++    Nothing changes in the registration until the managers approve the request.
++
++    :return: the new pending `RegistrationTransfer`
++    :raise UserValueError: if the request is refused
++    """
++    first_name = (first_name or '').strip()
++    last_name = (last_name or '').strip()
++    email = (email or '').strip().lower()
++    if not first_name or not last_name or not email:
++        raise UserValueError(_('The first name, last name and email address of the new registrant are required.'))
++    if not validate_email(email):
++        raise UserValueError(_('The email address of the new registrant is not valid.'))
++    if registration.is_deleted or registration.state != RegistrationState.complete:
++        raise UserValueError(_('Only a completed registration can be transferred.'))
++    if registration.pending_transfer:
++        raise UserValueError(_('There is already a pending transfer request for this registration.'))
++    transfer = RegistrationTransfer(registration=registration, first_name=first_name, last_name=last_name,
++                                    email=email)
++    db.session.flush()
++    logger.info('Registration %r: seat transfer to %s requested', registration, email)
++    registration.log(EventLogRealm.participants, LogKind.change, 'Registration',
++                     f'Seat transfer requested for {registration.full_name}: to {transfer.full_name}',
++                     session.user if session else None, data={'Recipient email': email})
++    return transfer
++
++
++def _check_transfer_pending(transfer):
++    if transfer.state != RegistrationTransferState.pending:
++        raise UserValueError(_('This transfer request has already been decided.'))
++
++
++def approve_registration_transfer(transfer):
++    """Give a registration to the recipient of a pending transfer request.
++
++    The registration keeps everything but its owner: its name, email and linked
++    user become the recipient's, and its access links are renewed so the former
++    registrant cannot use the old ones.  Both are notified.
++
++    :raise UserValueError: if the request is not pending or the recipient already
++                           has a registration in the form
++    """
++    from indico.modules.users.util import get_user_by_email
++
++    _check_transfer_pending(transfer)
++    registration = transfer.registration
++    if registration.is_deleted or registration.state != RegistrationState.complete:
++        raise UserValueError(_('Only a completed registration can be transferred.'))
++    former_name, former_email = registration.full_name, registration.email
++    new_user = get_user_by_email(transfer.email)
++    conflict_criteria = [Registration.email == transfer.email]
++    if new_user:
++        conflict_criteria.append(Registration.user_id == new_user.id)
++    if (Registration.query
++            .with_parent(registration.registration_form)
++            .filter(Registration.id != registration.id, ~Registration.is_deleted, db.or_(*conflict_criteria),
++                    Registration.state.notin_([RegistrationState.rejected, RegistrationState.withdrawn]))
++            .has_rows()):
++        raise UserValueError(_('The recipient already has a registration in this form.'))
++    values = {'first_name': transfer.first_name, 'last_name': transfer.last_name, 'email': transfer.email}
++    with db.session.no_autoflush:
++        for key, value in values.items():
++            setattr(registration, key, value)
++        for regdata in registration.data:
++            field = regdata.field_data.field
++            if field.type == RegistrationFormItemType.field_pd and field.personal_data_type.column in values:
++                regdata.data = values[field.personal_data_type.column]
++        registration.user = new_user
++        registration.uuid = str(uuid4())
++        registration.ticket_uuid = str(uuid4())
++    transfer.state = RegistrationTransferState.approved
++    db.session.flush()
++    logger.info('Registration %r transferred to %s', registration, transfer.email)
++    registration.log(EventLogRealm.management, LogKind.change, 'Registration',
++                     f'Seat transfer approved: {former_name} to {transfer.full_name}',
++                     session.user if session else None, data={'Former email': former_email, 'Email': transfer.email})
++    notify_registration_transfer_approved(transfer, former_name, former_email)
++
++
++def reject_registration_transfer(transfer):
++    """Reject a pending transfer request, leaving the registration unchanged.
++
++    :raise UserValueError: if the request is not pending
++    """
++    _check_transfer_pending(transfer)
++    transfer.state = RegistrationTransferState.rejected
++    db.session.flush()
++    registration = transfer.registration
++    logger.info('Seat transfer of %r to %s rejected', registration, transfer.email)
++    registration.log(EventLogRealm.management, LogKind.negative, 'Registration',
++                     f'Seat transfer rejected for {registration.full_name}: to {transfer.full_name}',
++                     session.user if session else None, data={'Recipient email': transfer.email})
++    notify_registration_transfer_rejected(transfer)
+diff --git a/indico/modules/events/registration/operations_test.py b/indico/modules/events/registration/operations_test.py
+index 7ebc916..ec14be4 100644
+--- a/indico/modules/events/registration/operations_test.py
++++ b/indico/modules/events/registration/operations_test.py
+@@ -11,9 +11,13 @@ from indico.modules.events.registration.forms import RegistrationFormEditForm
+ from indico.modules.events.registration.models.invitations import InvitationState, RegistrationInvitation
+ from indico.modules.events.registration.models.registrations import RegistrationState
+ from indico.core.errors import UserValueError
+-from indico.modules.events.registration.operations import (demote_registration_to_waiting_list,
++from indico.modules.events.registration.models.transfers import RegistrationTransferState
++from indico.modules.events.registration.operations import (approve_registration_transfer,
++                                                           demote_registration_to_waiting_list,
+                                                            promote_from_waiting_list,
+                                                            promote_registration_from_waiting_list,
++                                                           reject_registration_transfer,
++                                                           request_registration_transfer,
+                                                            update_registration_form_settings)
+ from indico.modules.events.registration.util import create_registration
+ from indico.testing.util import extract_emails
+@@ -281,3 +285,200 @@ def test_demotion_refused_when_paid(db, dummy_regform, mocker):
+         demote_registration_to_waiting_list(seats[0])
+     assert seats[0].state == RegistrationState.complete
+     assert waiters[0].state == RegistrationState.waitlisted
++
++
++# Seat transfers
++
++@pytest.fixture
++def transfer_reg(db, dummy_regform, create_user):
++    create_user(2, email='cavia@example.test')
++    return create_registration(dummy_regform, {'email': 'old@example.test', 'first_name': 'Old', 'last_name': 'Owner'},
++                               management=True, notify_user=False)
++
++
++def _request(reg, **kwargs):
++    data = {'first_name': 'Cavia', 'last_name': 'Porcellus', 'email': 'Cavia@Example.test'} | kwargs
++    return request_registration_transfer(reg, **data)
++
++
++@pytest.mark.usefixtures('request_context')
++@pytest.mark.parametrize('state', (RegistrationState.withdrawn, RegistrationState.rejected,
++                                   RegistrationState.unpaid, RegistrationState.pending))
++def test_transfer_approval_only_for_completed_registrations(db, smtp, transfer_reg, state):
++    transfer = _request(transfer_reg)
++    transfer_reg.state = state
++    with pytest.raises(UserValueError):
++        approve_registration_transfer(transfer)
++    assert transfer.state == RegistrationTransferState.pending
++    assert transfer_reg.email == 'old@example.test'
++    assert not smtp.outbox
++
++
++@pytest.mark.usefixtures('request_context')
++def test_transfer_approval_refused_for_deleted_registration(db, transfer_reg):
++    transfer = _request(transfer_reg)
++    transfer_reg.is_deleted = True
++    with pytest.raises(UserValueError):
++        approve_registration_transfer(transfer)
++    assert transfer.state == RegistrationTransferState.pending
++
++
++@pytest.mark.usefixtures('request_context')
++def test_transfer_rejection_still_possible_after_withdrawal(db, smtp, transfer_reg):
++    transfer = _request(transfer_reg)
++    transfer_reg.state = RegistrationState.withdrawn
++    reject_registration_transfer(transfer)
++    assert transfer.state == RegistrationTransferState.rejected
++
++
++@pytest.mark.usefixtures('request_context')
++def test_transfer_request_is_recorded_without_changes(db, dummy_event, transfer_reg):
++    transfer = _request(transfer_reg)
++    assert transfer.state == RegistrationTransferState.pending
++    assert transfer.registration == transfer_reg
++    assert transfer.email == 'cavia@example.test'
++    assert (now_utc() - transfer.requested_dt).total_seconds() < 60
++    assert transfer_reg.email == 'old@example.test'
++    assert any('transfer requested' in e.summary and 'Cavia Porcellus' in e.summary for e in dummy_event.log_entries)
++
++
++@pytest.mark.usefixtures('request_context')
++@pytest.mark.parametrize('kwargs', ({'first_name': ''}, {'first_name': '   '}, {'last_name': ''}, {'email': ''},
++                                    {'email': 'nope'}, {'email': 'a@b'}))
++def test_transfer_request_requires_valid_fields(db, transfer_reg, kwargs):
++    with pytest.raises(UserValueError):
++        _request(transfer_reg, **kwargs)
++    assert not transfer_reg.transfers
++
++
++@pytest.mark.usefixtures('request_context')
++def test_transfer_request_strips_whitespace(db, transfer_reg):
++    transfer = _request(transfer_reg, first_name=' Cavia ', last_name=' Porcellus ')
++    assert (transfer.first_name, transfer.last_name) == ('Cavia', 'Porcellus')
++
++
++@pytest.mark.usefixtures('request_context')
++@pytest.mark.parametrize('state', (RegistrationState.pending, RegistrationState.unpaid, RegistrationState.waitlisted,
++                                   RegistrationState.withdrawn, RegistrationState.rejected))
++def test_transfer_request_only_for_completed_registrations(db, transfer_reg, state):
++    transfer_reg.state = state
++    with pytest.raises(UserValueError):
++        _request(transfer_reg)
++    assert not transfer_reg.transfers
++
++
++@pytest.mark.usefixtures('request_context')
++def test_transfer_request_only_one_pending(db, transfer_reg):
++    _request(transfer_reg)
++    with pytest.raises(UserValueError):
++        _request(transfer_reg, first_name='Other')
++    assert len(transfer_reg.transfers) == 1
++
++
++@pytest.mark.usefixtures('request_context')
++def test_transfer_request_again_after_rejection(db, transfer_reg):
++    reject_registration_transfer(_request(transfer_reg))
++    assert _request(transfer_reg).state == RegistrationTransferState.pending
++
++
++@pytest.mark.usefixtures('request_context')
++def test_transfer_approval_changes_ownership(db, dummy_event, transfer_reg, create_user):
++    recipient = create_user(2, email='cavia@example.test')
++    old_user = transfer_reg.user
++    assert old_user is None  # no account with the old email
++    old_uuid, old_ticket_uuid = transfer_reg.uuid, transfer_reg.ticket_uuid
++    approve_registration_transfer(_request(transfer_reg))
++    assert (transfer_reg.first_name, transfer_reg.last_name, transfer_reg.email) == ('Cavia', 'Porcellus',
++                                                                                    'cavia@example.test')
++    personal_data = transfer_reg.get_personal_data()
++    assert (personal_data['first_name'], personal_data['last_name'], personal_data['email']) == (
++        'Cavia', 'Porcellus', 'cavia@example.test')
++    assert {d.data for d in transfer_reg.data if d.field_data.field.personal_data_type
++            and d.field_data.field.personal_data_type.name in ('first_name', 'last_name', 'email')} == {
++        'Cavia', 'Porcellus', 'cavia@example.test'}
++    assert transfer_reg.user == recipient
++    assert transfer_reg.state == RegistrationState.complete
++    assert transfer_reg.uuid != old_uuid
++    assert transfer_reg.ticket_uuid != old_ticket_uuid
++
++
++@pytest.mark.usefixtures('request_context')
++def test_transfer_approval_unlinks_former_account_and_keeps_data(db, dummy_regform, create_user):
++    former = create_user(5, email='former@example.test')
++    reg = create_registration(dummy_regform, {'email': former.email, 'first_name': 'Former', 'last_name': 'Owner'},
++                              management=True, notify_user=False)
++    assert reg.user == former
++    reg.checked_in = True
++    data_before = {d.field_data_id: d.data for d in reg.data
++                   if d.field_data.field.personal_data_type.name not in ('first_name', 'last_name', 'email')}
++    approve_registration_transfer(_request(reg, email='nobody@example.test'))
++    assert reg.user is None
++    assert reg.checked_in
++    assert reg.state == RegistrationState.complete
++    assert {d.field_data_id: d.data for d in reg.data
++            if d.field_data.field.personal_data_type.name not in ('first_name', 'last_name', 'email')} == data_before
++
++
++@pytest.mark.usefixtures('request_context')
++def test_transfer_approval_emails(db, smtp, transfer_reg):
++    approve_registration_transfer(_request(transfer_reg))
++    former = extract_emails(smtp, one=True, to='old@example.test')
++    assert 'Cavia Porcellus' in former.get_body().get_content()
++    recipient = extract_emails(smtp, one=True, to='cavia@example.test')
++    assert transfer_reg.uuid in recipient.get_body().get_content()
++    assert transfer_reg.uuid not in former.get_body().get_content()
++
++
++@pytest.mark.usefixtures('request_context')
++def test_transfer_approval_is_logged(db, dummy_event, transfer_reg):
++    approve_registration_transfer(_request(transfer_reg))
++    summaries = [e.summary for e in dummy_event.log_entries]
++    assert any('transfer' in s.lower() and 'approved' in s.lower() for s in summaries)
++
++
++@pytest.mark.usefixtures('request_context')
++def test_transfer_approval_refused_when_recipient_already_registered(db, smtp, dummy_regform, transfer_reg):
++    create_registration(dummy_regform, {'email': 'cavia@example.test', 'first_name': 'Already', 'last_name': 'There'},
++                        management=True, notify_user=False)
++    transfer = _request(transfer_reg)
++    with pytest.raises(UserValueError):
++        approve_registration_transfer(transfer)
++    assert transfer.state == RegistrationTransferState.pending
++    assert transfer_reg.email == 'old@example.test'
++    assert not smtp.outbox
++
++
++@pytest.mark.usefixtures('request_context')
++def test_transfer_approval_allowed_when_recipient_registration_withdrawn(db, dummy_regform, transfer_reg):
++    other = create_registration(dummy_regform, {'email': 'cavia@example.test', 'first_name': 'A', 'last_name': 'B'},
++                                management=True, notify_user=False)
++    other.state = RegistrationState.withdrawn
++    db.session.flush()
++    approve_registration_transfer(_request(transfer_reg))
++    assert transfer_reg.email == 'cavia@example.test'
++
++
++@pytest.mark.usefixtures('request_context')
++def test_transfer_rejection(db, dummy_event, smtp, transfer_reg):
++    transfer = _request(transfer_reg)
++    reject_registration_transfer(transfer)
++    assert transfer.state == RegistrationTransferState.rejected
++    assert transfer_reg.email == 'old@example.test'
++    assert (transfer_reg.first_name, transfer_reg.last_name) == ('Old', 'Owner')
++    mail = extract_emails(smtp, one=True, to='old@example.test')
++    assert 'not' in mail['Subject'].lower() or 'reject' in mail['Subject'].lower()
++    assert not [m for m in smtp.outbox if 'cavia@example.test' in m['To']]
++    assert any('reject' in e.summary.lower() for e in dummy_event.log_entries)
++
++
++@pytest.mark.usefixtures('request_context')
++@pytest.mark.parametrize('decision', (approve_registration_transfer, reject_registration_transfer))
++@pytest.mark.parametrize('state', (RegistrationTransferState.approved, RegistrationTransferState.rejected))
++def test_transfer_decision_refused_unless_pending(db, smtp, transfer_reg, decision, state):
++    transfer = _request(transfer_reg)
++    transfer.state = state
++    with pytest.raises(UserValueError):
++        decision(transfer)
++    assert transfer.state == state
++    assert transfer_reg.email == 'old@example.test'
++    assert not smtp.outbox
+diff --git a/indico/modules/events/registration/templates/display/registration_summary.html b/indico/modules/events/registration/templates/display/registration_summary.html
+index 230f1e2..f5a2a92 100644
+--- a/indico/modules/events/registration/templates/display/registration_summary.html
++++ b/indico/modules/events/registration/templates/display/registration_summary.html
+@@ -57,6 +57,15 @@
+                     {%- trans %}Proceed to checkout{% endtrans -%}
+                 </a>.
+             {% endif %}
++            {% set pending_transfer = registration.pending_transfer %}
++            {% if pending_transfer %}
++                <div class="text">
++                    {% trans recipient=pending_transfer.full_name, email=pending_transfer.email -%}
++                        Your request to transfer your seat to {{ recipient }} ({{ email }}) is awaiting the
++                        organizers' decision.
++                    {%- endtrans %}
++                </div>
++            {% endif %}
+             {% if registration.can_be_modified and not regform.is_modification_open %}
+                 <div class="text">
+                     {% trans modification_end_dt=registration.modification_end_dt|format_date(timezone=registration.event.tzinfo) -%}
+@@ -83,6 +92,14 @@
+                         {% trans %}Modify{% endtrans %}
+                     </a>
+                 {% endif %}
++                {% if registration.state.name == 'complete' and not pending_transfer %}
++                    <button class="i-button icon-user"
++                            data-href="{{ url_for('.request_registration_transfer', registration.locator.registrant) }}"
++                            data-title="{% trans %}Transfer my seat{% endtrans %}"
++                            data-ajax-dialog data-reload-after>
++                        {% trans %}Transfer my seat{% endtrans %}
++                    </button>
++                {% endif %}
+                 {% if registration.can_be_withdrawn %}
+                     <button class="i-button icon-exit"
+                             data-href="{{ url_for('.withdraw_registration', registration.locator.registrant) }}"
+diff --git a/indico/modules/events/registration/templates/emails/registration_transfer_approved_to_former_registrant.html b/indico/modules/events/registration/templates/emails/registration_transfer_approved_to_former_registrant.html
+new file mode 100644
+index 0000000..fe0be35
+--- /dev/null
++++ b/indico/modules/events/registration/templates/emails/registration_transfer_approved_to_former_registrant.html
+@@ -0,0 +1,18 @@
++{% extends 'events/registration/emails/base_registration.html' %}
++
++{% block subject_message -%}
++    {% trans title=event.title %}Your seat for {{ title }} has been transferred{% endtrans %}
++{%- endblock %}
++{% block subject_name %}{% endblock %}
++
++{% block registration_header -%}
++    {%- set strong %}<a href="{{ event.external_url }}"><strong>{% endset -%}
++    {%- set endstrong %}</a></strong>{% endset -%}
++    <p>{% trans name=former_name %}Dear {{ name }},{% endtrans %}</p>
++    <p>
++        {% trans title=event.title, strong=strong, endstrong=endstrong, recipient=transfer.full_name -%}
++            Your seat for the event {{ strong }}{{ title }}{{ endstrong }} has been transferred to
++            {{ recipient }}, as you requested. You can no longer access this registration.
++        {%- endtrans %}
++    </p>
++{%- endblock %}
+diff --git a/indico/modules/events/registration/templates/emails/registration_transfer_approved_to_recipient.html b/indico/modules/events/registration/templates/emails/registration_transfer_approved_to_recipient.html
+new file mode 100644
+index 0000000..c3792c7
+--- /dev/null
++++ b/indico/modules/events/registration/templates/emails/registration_transfer_approved_to_recipient.html
+@@ -0,0 +1,26 @@
++{% extends 'events/registration/emails/base_registration.html' %}
++
++{% block subject_message -%}
++    {% trans title=event.title %}A seat for {{ title }} has been transferred to you{% endtrans %}
++{%- endblock %}
++{% block subject_name %}{% endblock %}
++
++{% block registration_header -%}
++    {%- set strong %}<a href="{{ event.external_url }}"><strong>{% endset -%}
++    {%- set endstrong %}</a></strong>{% endset -%}
++    <p>{% trans name=registration.full_name %}Dear {{ name }},{% endtrans %}</p>
++    <p>
++        {% trans title=event.title, strong=strong, endstrong=endstrong -%}
++            A seat at the event {{ strong }}{{ title }}{{ endstrong }} has been transferred to you.
++        {%- endtrans %}
++    </p>
++{%- endblock %}
++
++{% block registration_footer %}
++    <p>
++        {% trans %}To manage your registration follow this link:{% endtrans %}
++        <a href="{{ url_for('event_registration.display_regform', registration.locator.uuid, _external=true) }}">
++            {% trans %}Manage my registration{% endtrans %}
++        </a>
++    </p>
++{% endblock %}
+diff --git a/indico/modules/events/registration/templates/emails/registration_transfer_rejected_to_registrant.html b/indico/modules/events/registration/templates/emails/registration_transfer_rejected_to_registrant.html
+new file mode 100644
+index 0000000..464f683
+--- /dev/null
++++ b/indico/modules/events/registration/templates/emails/registration_transfer_rejected_to_registrant.html
+@@ -0,0 +1,25 @@
++{% extends 'events/registration/emails/base_registration.html' %}
++
++{% block subject_message -%}
++    {% trans title=event.title %}Seat transfer rejected for {{ title }}{% endtrans %}
++{%- endblock %}
++
++{% block registration_header -%}
++    {%- set strong %}<a href="{{ event.external_url }}"><strong>{% endset -%}
++    {%- set endstrong %}</a></strong>{% endset -%}
++    <p>{% trans name=registration.full_name %}Dear {{ name }},{% endtrans %}</p>
++    <p>
++        {% trans title=event.title, strong=strong, endstrong=endstrong, recipient=transfer.full_name -%}
++            Your request to transfer your seat for the event {{ strong }}{{ title }}{{ endstrong }} to
++            {{ recipient }} was not accepted by the organizers. Your registration is unchanged.
++        {%- endtrans %}
++    </p>
++{%- endblock %}
++
++{% block registration_footer %}
++    <p>
++        <a href="{{ url_for('event_registration.display_regform', registration.locator.registrant, _external=true) }}">
++            {% trans %}Manage my registration{% endtrans %}
++        </a>
++    </p>
++{% endblock %}
+diff --git a/indico/modules/events/registration/templates/management/_registration_details.html b/indico/modules/events/registration/templates/management/_registration_details.html
+index 445bdc7..6d0a974 100644
+--- a/indico/modules/events/registration/templates/management/_registration_details.html
++++ b/indico/modules/events/registration/templates/management/_registration_details.html
+@@ -33,6 +33,11 @@
+               (can_manage_registration or can_moderate) %}
+             {{ _render_waitlist_demote(registration) }}
+         {% endif %}
++        {% if can_manage_registration or can_moderate %}
++            {% for transfer in registration.transfers if transfer.state.name == 'pending' %}
++                {{ _render_transfer_request(registration, transfer) }}
++            {% endfor %}
++        {% endif %}
+         {% block render_withdraw_actions scoped %}
+             {% if registration.state.name not in ('rejected', 'withdrawn') and (can_manage_registration or can_moderate) %}
+                 {{ _render_withdraw_actions(registration) }}
+@@ -392,6 +397,45 @@
+     </div>
+ {% endmacro %}
+ 
++{% macro _render_transfer_request(registration, transfer) %}
++    <div class="action-box">
++        <div class="section">
++            <div class="icon icon-user"></div>
++            <div class="text">
++                <div class="label">
++                    {% trans %}Seat transfer requested{% endtrans %}
++                </div>
++                {% trans requester=registration.full_name, recipient=transfer.full_name, email=transfer.email,
++                         dt=transfer.requested_dt|format_datetime(timezone=registration.event.tzinfo) -%}
++                    {{ requester }} asked on {{ dt }} to transfer their seat to {{ recipient }} ({{ email }}).
++                {%- endtrans %}
++            </div>
++            <div class="toolbar">
++                <div class="group">
++                    {% if registration.state.name == 'complete' %}
++                    <button class="i-button highlight"
++                            data-href="{{ url_for('.approve_registration_transfer', registration.registration_form, transfer_id=transfer.id) }}"
++                            data-reload-after
++                            data-method="POST"
++                            data-title="{% trans %}Approve transfer{% endtrans %}"
++                            data-confirm="{% trans %}Are you sure that you want to approve this transfer? The registration will be given to the new person and both will be notified by email.{% endtrans %}">
++                        {% trans %}Approve{% endtrans %}
++                    </button>
++                    {% endif %}
++                    <button class="i-button danger"
++                            data-href="{{ url_for('.reject_registration_transfer', registration.registration_form, transfer_id=transfer.id) }}"
++                            data-update="#registration-details"
++                            data-method="POST"
++                            data-title="{% trans %}Reject transfer{% endtrans %}"
++                            data-confirm="{% trans %}Are you sure that you want to reject this transfer? The registrant will be notified by email.{% endtrans %}">
++                        {% trans %}Reject{% endtrans %}
++                    </button>
++                </div>
++            </div>
++        </div>
++    </div>
++{% endmacro %}
++
+ {% macro _render_withdraw_actions(registration) %}
+     <div class="action-box">
+         <div class="section">

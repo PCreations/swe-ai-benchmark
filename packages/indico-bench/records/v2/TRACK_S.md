@@ -64,3 +64,9 @@ its own port, and a deny list holding the other workers' roots, so no session ca
 Builds, the journal and the backup are serialized by file locks. Tasks are split between workers so that a task never
 runs on two workers at once. Agent minutes are measured under shared load from here on and are not comparable with
 Track S; costs are.
+
+Two limits of this isolation, checked after the fact rather than prevented (changing them mid-batch would change the
+conditions between runs): all sessions share the PostgreSQL credential, so a session could in principle connect to
+another run's database; and all deployments share one host name, so a QA session could in principle reach another
+worker's port. The Track L analysis audits every transcript for both (another run's database name or a listing of
+databases; a port other than the worker's own) and discards any run where it happened.

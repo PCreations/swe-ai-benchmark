@@ -1,0 +1,480 @@
+diff --git a/apps/api/src/infrastructure/care-pathway/program-template-preview.adapter.ts b/apps/api/src/infrastructure/care-pathway/program-template-preview.adapter.ts
+new file mode 100644
+index 000000000..c853f6808
+--- /dev/null
++++ b/apps/api/src/infrastructure/care-pathway/program-template-preview.adapter.ts
+@@ -0,0 +1,45 @@
++import type {
++  ProgramTemplatePreviewPort,
++  ProgramTemplatePreviewView,
++} from '@moonshot/api-care-pathway-application'
++import type { ClinicalIntentionModule } from '@moonshot/api-clinical-intention-entrypoint'
++
++type ProgramTemplatePreviewSurface = Pick<
++  ClinicalIntentionModule,
++  'getProgramTemplateDefinition'
++>
++
++// Reads the template catalog's definition, which states a scenario without an
++// anchor as such, unlike the activation read that refuses it.
++export class ProgramTemplatePreviewAdapter implements ProgramTemplatePreviewPort {
++  constructor(private readonly module: ProgramTemplatePreviewSurface) {}
++
++  async previewOf(
++    programTemplateId: string,
++  ): Promise<null | ProgramTemplatePreviewView> {
++    const definition =
++      await this.module.getProgramTemplateDefinition.query(programTemplateId)
++    if (definition.isErr()) return null
++    const { name, scenarios } = definition.unwrap()
++    return {
++      name,
++      scenarios: scenarios.map((scenario) => {
++        const moduleNames = new Map<string, string>()
++        for (const step of scenario.steps) {
++          const requests =
++            step.kind === 'periodic'
++              ? step.control.requests
++              : step.controls.flatMap((control) => control.requests)
++          for (const request of requests)
++            if (request.moduleName !== null)
++              moduleNames.set(request.moduleId, request.moduleName)
++        }
++        return {
++          anchor: scenario.anchor,
++          moduleNames: [...moduleNames.values()],
++          name: scenario.name,
++        }
++      }),
++    }
++  }
++}
+diff --git a/apps/api/src/main.ts b/apps/api/src/main.ts
+index f1d821af4..19da81b41 100644
+--- a/apps/api/src/main.ts
++++ b/apps/api/src/main.ts
+@@ -240,6 +240,7 @@ import { KeycloakPatientAccountAdapter } from './infrastructure/account/patient-
+ import { AuthPractitionerAccountAdapter } from './infrastructure/account/practitioner-account.adapter.js'
+ import { ClinicalTrialProgramsAdapter } from './infrastructure/care-pathway/clinical-trial-programs.adapter.js'
+ import { OrganisationPatientReach } from './infrastructure/care-pathway/organisation-patient-reach.adapter.js'
++import { ProgramTemplatePreviewAdapter } from './infrastructure/care-pathway/program-template-preview.adapter.js'
+ import { PatientEnrollmentPatientClinicalTrialAdapter } from './infrastructure/care-pathway/patient-clinical-trial.adapter.js'
+ import { ReferringOrganizationPatientTimezoneAdapter } from './infrastructure/care-pathway/patient-timezone.adapter.js'
+ import { InstrumentSourceAdapter } from './infrastructure/clinical-intention/instrument-source.adapter.js'
+@@ -863,6 +864,9 @@ const carePathwayModule = createCarePathwayModule({
+   captureRequestRepository: new PrismaCaptureRequestRepository(prisma),
+   clinicalTrialPrograms: new ClinicalTrialProgramsAdapter(clinicalTrialModule),
+   patientAgendaQuery: new PrismaPatientAgendaQueryAdapter(prisma),
++  programTemplatePreviews: new ProgramTemplatePreviewAdapter(
++    clinicalIntentionModule,
++  ),
+   patientClinicalTrials: new PatientEnrollmentPatientClinicalTrialAdapter(
+     patientEnrollmentModule,
+   ),
+diff --git a/libs/api/care-pathway/application/src/index.ts b/libs/api/care-pathway/application/src/index.ts
+index 5c9edde48..ee1889c6a 100644
+--- a/libs/api/care-pathway/application/src/index.ts
++++ b/libs/api/care-pathway/application/src/index.ts
+@@ -62,6 +62,7 @@ export {
+   InvalidPatientEventsPeriodError,
+   type InvalidPatientEventsPeriodReason,
+ } from './lib/errors/invalid-patient-events-period.error.js'
++export { ProgramNotOfferedError } from './lib/errors/program-not-offered.error.js'
+ export { PatientNotFoundError } from './lib/errors/patient-not-found.error.js'
+ export { WorkingCalendarNotFoundError } from './lib/errors/working-calendar-not-found.error.js'
+ export {
+@@ -74,6 +75,17 @@ export {
+   type GetOfferedProgramsQueryProps,
+   type OfferedProgramView,
+ } from './lib/get-offered-programs.query.js'
++export {
++  GetProgramPreviewQuery,
++  type GetProgramPreviewQueryProps,
++  type ProgramPreviewView,
++} from './lib/get-program-preview.query.js'
++export {
++  type ProgramTemplateAnchorView,
++  type ProgramTemplatePreviewPort,
++  type ProgramTemplatePreviewView,
++  type ProgramTemplateScenarioPreviewView,
++} from './lib/ports/outbound/program-template-preview.port.js'
+ export {
+   GetPatientAgendaQuery,
+   type GetPatientAgendaQueryProps,
+diff --git a/libs/api/care-pathway/application/src/lib/errors/program-not-offered.error.ts b/libs/api/care-pathway/application/src/lib/errors/program-not-offered.error.ts
+new file mode 100644
+index 000000000..fac142886
+--- /dev/null
++++ b/libs/api/care-pathway/application/src/lib/errors/program-not-offered.error.ts
+@@ -0,0 +1,16 @@
++import { DomainError } from '@moonshot/utils'
++
++// The program is not one the patient's clinical trial conducts, or its
++// template is no longer catalogued: either way it is not offered to them.
++export class ProgramNotOfferedError extends DomainError {
++  readonly _tag = 'ProgramNotOfferedError'
++
++  constructor(
++    readonly patientId: string,
++    readonly programTemplateId: string,
++  ) {
++    super(
++      `Program "${programTemplateId}" is not offered to patient "${patientId}"`,
++    )
++  }
++}
+diff --git a/libs/api/care-pathway/application/src/lib/get-program-preview.query.ts b/libs/api/care-pathway/application/src/lib/get-program-preview.query.ts
+new file mode 100644
+index 000000000..f3e703ae8
+--- /dev/null
++++ b/libs/api/care-pathway/application/src/lib/get-program-preview.query.ts
+@@ -0,0 +1,76 @@
++import { Result } from '@moonshot/utils'
++
++import { type PatientNotFoundError } from './errors/patient-not-found.error.js'
++import { ProgramNotOfferedError } from './errors/program-not-offered.error.js'
++import { type ClinicalTrialProgramsPort } from './ports/outbound/clinical-trial-programs.port.js'
++import { type PatientClinicalTrialPort } from './ports/outbound/patient-clinical-trial.port.js'
++import { type PatientReachPort } from './ports/outbound/patient-reach.port.js'
++import {
++  type ProgramTemplatePreviewPort,
++  type ProgramTemplatePreviewView,
++} from './ports/outbound/program-template-preview.port.js'
++
++export type ProgramPreviewView = ProgramTemplatePreviewView & {
++  programTemplateId: string
++}
++
++export type GetProgramPreviewQueryProps = {
++  patientId: string
++  practitionerProfileId: string
++  programTemplateId: string
++}
++
++export class GetProgramPreviewQuery {
++  private readonly clinicalTrialPrograms: ClinicalTrialProgramsPort
++  private readonly patientClinicalTrials: PatientClinicalTrialPort
++  private readonly patientReach: PatientReachPort
++  private readonly programTemplates: ProgramTemplatePreviewPort
++
++  constructor(props: {
++    clinicalTrialPrograms: ClinicalTrialProgramsPort
++    patientClinicalTrials: PatientClinicalTrialPort
++    patientReach: PatientReachPort
++    programTemplates: ProgramTemplatePreviewPort
++  }) {
++    this.clinicalTrialPrograms = props.clinicalTrialPrograms
++    this.patientClinicalTrials = props.patientClinicalTrials
++    this.patientReach = props.patientReach
++    this.programTemplates = props.programTemplates
++  }
++
++  async query(
++    props: GetProgramPreviewQueryProps,
++  ): Promise<
++    Result<ProgramPreviewView, PatientNotFoundError | ProgramNotOfferedError>
++  > {
++    const visible = await this.patientReach.ensureVisible({
++      patientId: props.patientId,
++      practitionerProfileId: props.practitionerProfileId,
++    })
++    if (visible.isErr()) return Result.err(visible.error)
++
++    const notOffered = (): Result<ProgramPreviewView, ProgramNotOfferedError> =>
++      Result.err(
++        new ProgramNotOfferedError(props.patientId, props.programTemplateId),
++      )
++
++    const clinicalTrialId = await this.patientClinicalTrials.clinicalTrialOf(
++      props.patientId,
++    )
++    if (clinicalTrialId === null) return notOffered()
++
++    const programs =
++      await this.clinicalTrialPrograms.programsOf(clinicalTrialId)
++    const conducted = programs.some(
++      ({ name, programTemplateId }) =>
++        name !== null && programTemplateId === props.programTemplateId,
++    )
++    if (!conducted) return notOffered()
++
++    const preview = await this.programTemplates.previewOf(
++      props.programTemplateId,
++    )
++    if (preview === null) return notOffered()
++    return Result.ok({ ...preview, programTemplateId: props.programTemplateId })
++  }
++}
+diff --git a/libs/api/care-pathway/application/src/lib/ports/outbound/program-template-preview.port.ts b/libs/api/care-pathway/application/src/lib/ports/outbound/program-template-preview.port.ts
+new file mode 100644
+index 000000000..9ad43c76c
+--- /dev/null
++++ b/libs/api/care-pathway/application/src/lib/ports/outbound/program-template-preview.port.ts
+@@ -0,0 +1,26 @@
++export type ProgramTemplateAnchorView =
++  | { eventSubType?: string; eventType: string; kind: 'patient-event' }
++  | { kind: 'patient-enrollment' }
++  | { kind: 'program-activation' }
++
++// A scenario as the template catalog states it. `anchor` is null when the
++// template declares none yet; `moduleNames` are the names of the modules the
++// scenario expects, each listed once.
++export type ProgramTemplateScenarioPreviewView = {
++  anchor: null | ProgramTemplateAnchorView
++  moduleNames: string[]
++  name: string
++}
++
++export type ProgramTemplatePreviewView = {
++  name: string
++  scenarios: ProgramTemplateScenarioPreviewView[]
++}
++
++// The template catalog belongs to another context: the pathway only reads a
++// template to preview it. `null` when the catalog no longer lists it.
++export interface ProgramTemplatePreviewPort {
++  previewOf(
++    programTemplateId: string,
++  ): Promise<null | ProgramTemplatePreviewView>
++}
+diff --git a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.adapters.ts b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.adapters.ts
+index 9f092af94..c9a06d79a 100644
+--- a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.adapters.ts
++++ b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.adapters.ts
+@@ -11,6 +11,7 @@ import type {
+   PathwayMonitoringReaderPort,
+   PatientAgendaQueryPort,
+   PatientClinicalTrialPort,
++  ProgramTemplatePreviewPort,
+   PatientEventsQueryPort,
+   PatientProgramsQueryPort,
+   PatientReachPort,
+@@ -58,6 +59,8 @@ export type CarePathwayAdapters = {
+   // The clinical trial a patient takes part in, which patient enrollment
+   // owns.
+   readonly patientClinicalTrials: PatientClinicalTrialPort
++  // The template catalog, read to preview a program offered to a patient.
++  readonly programTemplatePreviews: ProgramTemplatePreviewPort
+   // A patient's events over a bounded period, as a practitioner's calendar
+   // reads them: a pure read outside any transaction, distinct from the
+   // posed-events read the projector derives from.
+diff --git a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts
+index b1a3497c3..a143f1842 100644
+--- a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts
++++ b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts
+@@ -16,6 +16,7 @@ import {
+   GetPatientAgendaQuery,
+   GetPatientEventsQuery,
+   GetPatientProgramsQuery,
++  GetProgramPreviewQuery,
+   ListMonitoredPatientIdsQuery,
+   MonitoringProcessManager,
+   MoveMonitoringCaptureRequestUsecase,
+@@ -54,6 +55,7 @@ export type CarePathwayModule = {
+   readonly getPatientAgenda: GetPatientAgendaQuery
+   readonly getPatientEvents: GetPatientEventsQuery
+   readonly getPatientPrograms: GetPatientProgramsQuery
++  readonly getProgramPreview: GetProgramPreviewQuery
+   readonly listMonitoredPatientIds: ListMonitoredPatientIdsQuery
+   readonly monitoringProcessManager: MonitoringProcessManager
+   readonly moveMonitoringCaptureRequest: MoveMonitoringCaptureRequestUsecase
+@@ -162,6 +164,12 @@ export function createCarePathwayModule(
+       patientClinicalTrials: adapters.patientClinicalTrials,
+       patientReach: adapters.patientReach,
+     }),
++    getProgramPreview: new GetProgramPreviewQuery({
++      clinicalTrialPrograms: adapters.clinicalTrialPrograms,
++      patientClinicalTrials: adapters.patientClinicalTrials,
++      patientReach: adapters.patientReach,
++      programTemplates: adapters.programTemplatePreviews,
++    }),
+     getPatientPrograms: new GetPatientProgramsQuery({
+       patientPrograms: adapters.patientProgramsQuery,
+       patientReach: adapters.patientReach,
+diff --git a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.router.ts b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.router.ts
+index 4403c6d51..50e85e972 100644
+--- a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.router.ts
++++ b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.router.ts
+@@ -23,6 +23,7 @@ import {
+   getPatientAgendaSchema,
+   getPatientEventsSchema,
+   getPatientProgramsSchema,
++  getProgramPreviewSchema,
+   planPatientEventSchema,
+   recordCaptureAnswerSchema,
+   reschedulePatientEventSchema,
+@@ -34,6 +35,7 @@ import {
+   toPatientEventContract,
+   toPatientProgramContract,
+   toProgramActivationPreviewContract,
++  toProgramPreviewContract,
+ } from './care-pathway.views.js'
+ import { ONCO_IV_CHEMO_PRESET } from './presets/onco-iv-chemo.preset.js'
+ 
+@@ -44,6 +46,7 @@ import type {
+   PatientEventContract,
+   PatientProgramContract,
+   ProgramActivationPreviewContract,
++  ProgramPreviewContract,
+ } from './care-pathway.views.js'
+ import type { ApiTrpc, BaseContext } from '@moonshot/api-trpc-kernel'
+ 
+@@ -253,6 +256,18 @@ export function createCarePathwayRouter<TCtx extends BaseContext>({
+           return programs.value.map(toOfferedProgramContract)
+         }),
+ 
++      getProgramPreview: t.practitionerProcedure
++        .input(getProgramPreviewSchema)
++        .query(async ({ ctx, input }): Promise<ProgramPreviewContract> => {
++          const preview = await module.getProgramPreview.query({
++            patientId: input.patientId,
++            practitionerProfileId: ctx.profile.profile.id,
++            programTemplateId: input.programTemplateId,
++          })
++          if (preview.isErr()) throw t.toTrpcError(preview.unwrapErr())
++          return toProgramPreviewContract(preview.value)
++        }),
++
+       addPatientEvent: t.practitionerProcedure
+         .input(addPatientEventSchema)
+         .mutation(async ({ ctx, input }) => {
+@@ -275,12 +290,13 @@ export function createCarePathwayRouter<TCtx extends BaseContext>({
+       archivePatientEventByPractitioner: t.practitionerProcedure
+         .input(archivePatientEventByPractitionerSchema)
+         .mutation(async ({ ctx, input }) => {
+-          const result =
+-            await module.archivePatientEventByPractitioner.execute({
++          const result = await module.archivePatientEventByPractitioner.execute(
++            {
+               expectedVersion: input.expectedVersion,
+               patientEventId: input.patientEventId,
+               practitionerProfileId: ctx.profile.profile.id,
+-            })
++            },
++          )
+           if (result.isErr()) throw t.toTrpcError(result.unwrapErr())
+           return { patientEventId: input.patientEventId }
+         }),
+diff --git a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.views.ts b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.views.ts
+index 66b91c9e5..490e6a449 100644
+--- a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.views.ts
++++ b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.views.ts
+@@ -3,6 +3,7 @@ import {
+   type PatientEventTimeRangeView,
+   type PatientEventView,
+   type PatientProgramView,
++  type ProgramPreviewView,
+ } from '@moonshot/api-care-pathway-application'
+ import {
+   type ResolutionWarning,
+@@ -407,3 +408,36 @@ export function toOfferedProgramContract(
+ ): OfferedProgramContract {
+   return { name: program.name, programTemplateId: program.programTemplateId }
+ }
++
++/**
++ * Public tRPC contract for the preview of a program offered for a patient: its
++ * scenarios, what each anchors on (`null` when the template declares no anchor
++ * yet) and the names of the modules each expects.
++ */
++export type ProgramPreviewContract = {
++  name: string
++  programTemplateId: string
++  scenarios: {
++    anchor:
++      | null
++      | { eventSubType?: string; eventType: string; kind: 'patient-event' }
++      | { kind: 'patient-enrollment' }
++      | { kind: 'program-activation' }
++    modules: string[]
++    name: string
++  }[]
++}
++
++export function toProgramPreviewContract(
++  program: ProgramPreviewView,
++): ProgramPreviewContract {
++  return {
++    name: program.name,
++    programTemplateId: program.programTemplateId,
++    scenarios: program.scenarios.map((scenario) => ({
++      anchor: scenario.anchor === null ? null : { ...scenario.anchor },
++      modules: [...scenario.moduleNames],
++      name: scenario.name,
++    })),
++  }
++}
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-program-template-preview.adapter.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-program-template-preview.adapter.ts
+new file mode 100644
+index 000000000..3b254b65a
+--- /dev/null
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-program-template-preview.adapter.ts
+@@ -0,0 +1,25 @@
++import {
++  type ProgramTemplatePreviewPort,
++  type ProgramTemplatePreviewView,
++} from '@moonshot/api-care-pathway-application'
++
++export class InMemoryProgramTemplatePreviews implements ProgramTemplatePreviewPort {
++  private readonly templates = new Map<string, ProgramTemplatePreviewView>()
++
++  catalogue(props: {
++    preview: ProgramTemplatePreviewView
++    programTemplateId: string
++  }): void {
++    this.templates.set(props.programTemplateId, props.preview)
++  }
++
++  previewOf(
++    programTemplateId: string,
++  ): Promise<null | ProgramTemplatePreviewView> {
++    return Promise.resolve(this.templates.get(programTemplateId) ?? null)
++  }
++
++  uncatalogue(programTemplateId: string): void {
++    this.templates.delete(programTemplateId)
++  }
++}
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/index.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/index.ts
+index 27e94eaff..a0d31b994 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/index.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/index.ts
+@@ -5,6 +5,7 @@ export {
+   InMemoryCarePathwayOutboxWriter,
+   type StoredCarePathwayOutboxRecord,
+ } from './in-memory-care-pathway-outbox.writer.js'
++export { InMemoryProgramTemplatePreviews } from './in-memory-program-template-preview.adapter.js'
+ export { InMemoryClinicalTrialPrograms } from './in-memory-clinical-trial-programs.adapter.js'
+ export { InMemoryExpirableCaptures } from './in-memory-expirable-captures.adapter.js'
+ export {
+diff --git a/libs/api/shared-kernel/trpc-kernel/src/lib/error-mapping.ts b/libs/api/shared-kernel/trpc-kernel/src/lib/error-mapping.ts
+index 2f9edcbad..4d0fb4738 100644
+--- a/libs/api/shared-kernel/trpc-kernel/src/lib/error-mapping.ts
++++ b/libs/api/shared-kernel/trpc-kernel/src/lib/error-mapping.ts
+@@ -572,6 +572,8 @@ export function toTrpcError(error: DomainError): TRPCError {
+             message: PATIENT_IDENTIFIERS_TAKEN,
+           })
+     }
++    case 'ProgramNotOfferedError':
++      return new TRPCError({ code: 'BAD_REQUEST', message: error.message })
+     case 'PatientNotFoundError':
+       return new TRPCError({ code: 'NOT_FOUND', message: error.message })
+     case 'PatientOrganizationScopeForbiddenError':
+diff --git a/libs/shared/validators/src/lib/care-pathway.schema.ts b/libs/shared/validators/src/lib/care-pathway.schema.ts
+index 320c397c3..aca1440a0 100644
+--- a/libs/shared/validators/src/lib/care-pathway.schema.ts
++++ b/libs/shared/validators/src/lib/care-pathway.schema.ts
+@@ -309,6 +309,13 @@ export const getOfferedProgramsSchema = z.object({
+ 
+ export type GetOfferedProgramsInput = z.infer<typeof getOfferedProgramsSchema>
+ 
++export const getProgramPreviewSchema = z.object({
++  patientId: z.uuid(),
++  programTemplateId: z.uuid(),
++})
++
++export type GetProgramPreviewInput = z.infer<typeof getProgramPreviewSchema>
++
+ export const getPatientProgramsSchema = z.object({
+   patientId: z.uuid(),
+ })

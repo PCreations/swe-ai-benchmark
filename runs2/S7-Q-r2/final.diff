@@ -1,0 +1,371 @@
+diff --git a/CHANGES.rst b/CHANGES.rst
+index 98bfdb9..97341fd 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -28,6 +28,8 @@ Improvements
+   already registered or while another request is pending
+ - Give people promoted from the waiting list of a paid registration form a payment deadline (48 hours by
+   default, configurable); registrations not paid in time are withdrawn and the next person is promoted
++- Show the number of registrations on the waiting list on the management and (if the registration count is
++  published) public registration pages, and add a "Waiting list position" column to registration list exports
+ 
+ Bugfixes
+ ^^^^^^^^
+diff --git a/indico/modules/events/registration/controllers/display_test.py b/indico/modules/events/registration/controllers/display_test.py
+index fec7455..b0d7d59 100644
+--- a/indico/modules/events/registration/controllers/display_test.py
++++ b/indico/modules/events/registration/controllers/display_test.py
+@@ -5,6 +5,7 @@
+ # modify it under the terms of the MIT License; see the
+ # LICENSE file for more details.
+ 
++import re
+ from datetime import timedelta
+ 
+ import pytest
+@@ -833,3 +834,36 @@ def test_summary_without_deadline_does_not_mention_it(db, smtp, test_client, dum
+     assert resp.status_code == 200
+     assert 'Awaiting your payment' in resp.text
+     assert 'next person' not in resp.text
++
++
++@pytest.fixture
++def waiting_list_form(db, dummy_regform, create_regform):
++    """A form of capacity 2 with its two seats taken and three registrants waiting."""
++    # a second form, so that the list of forms is shown rather than redirecting to the only form
++    create_regform(dummy_regform.event, title='Other form', id=421, start_dt=now_utc(False))
++    _full_form_with_waiting_list(db, dummy_regform, waiting=3)
++    return dummy_regform
++
++
++@pytest.mark.usefixtures('registration_feature')
++def test_public_pages_show_waiting_list_count_when_published(db, test_client, waiting_list_form):
++    waiting_list_form.publish_registration_count = True
++    db.session.flush()
++    event_id = waiting_list_form.event_id
++    resp = test_client.get(f'/event/{event_id}/registrations/{waiting_list_form.id}/')
++    assert resp.status_code == 200
++    assert '3 on the waiting list' in resp.text
++    resp = test_client.get(f'/event/{event_id}/registrations/')
++    assert resp.status_code == 200
++    assert '3 on the waiting list' in resp.text
++
++
++@pytest.mark.usefixtures('registration_feature')
++def test_public_pages_hide_waiting_list_count_when_not_published(db, test_client, waiting_list_form):
++    waiting_list_form.publish_registration_count = False
++    db.session.flush()
++    event_id = waiting_list_form.event_id
++    for url in (f'/event/{event_id}/registrations/{waiting_list_form.id}/', f'/event/{event_id}/registrations/'):
++        resp = test_client.get(url)
++        assert resp.status_code == 200
++        assert not re.search(r'\d+ on the waiting list', resp.text)
+diff --git a/indico/modules/events/registration/controllers/management/reglists.py b/indico/modules/events/registration/controllers/management/reglists.py
+index c24c7e0..914c5e3 100644
+--- a/indico/modules/events/registration/controllers/management/reglists.py
++++ b/indico/modules/events/registration/controllers/management/reglists.py
+@@ -579,7 +579,8 @@ class RHRegistrationsExportCSV(RHRegistrationsExportBase):
+     def _process(self):
+         headers, rows = generate_spreadsheet_from_registrations(self.registrations, self.export_config['regform_items'],
+                                                                 self.export_config['static_item_ids'],
+-                                                                extra_columns=self.export_config['extra_columns'])
++                                                                extra_columns=self.export_config['extra_columns'],
++                                                                include_waiting_list=self.regform.waiting_list_enabled)
+         return send_csv('registrations.csv', headers, rows)
+ 
+ 
+@@ -589,7 +590,8 @@ class RHRegistrationsExportExcel(RHRegistrationsExportBase):
+     def _process(self):
+         headers, rows = generate_spreadsheet_from_registrations(self.registrations, self.export_config['regform_items'],
+                                                                 self.export_config['static_item_ids'],
+-                                                                extra_columns=self.export_config['extra_columns'])
++                                                                extra_columns=self.export_config['extra_columns'],
++                                                                include_waiting_list=self.regform.waiting_list_enabled)
+         column_formats = get_registration_spreadsheet_column_formats(self.export_config['regform_items'])
+         return send_xlsx('registrations.xlsx', headers, rows, tz=self.event.tzinfo, column_formats=column_formats)
+ 
+diff --git a/indico/modules/events/registration/controllers/management/reglists_test.py b/indico/modules/events/registration/controllers/management/reglists_test.py
+index c862654..25acb9a 100644
+--- a/indico/modules/events/registration/controllers/management/reglists_test.py
++++ b/indico/modules/events/registration/controllers/management/reglists_test.py
+@@ -5,6 +5,9 @@
+ # modify it under the terms of the MIT License; see the
+ # LICENSE file for more details.
+ 
++import csv
++import io
++import zipfile
+ from datetime import timedelta
+ from decimal import Decimal
+ 
+@@ -529,3 +532,71 @@ def test_manager_sees_the_payment_deadline(db, dummy_event, manager_client, dumm
+     resp = manager_client.get(url)
+     assert resp.status_code == 200
+     assert 'Payment deadline' in resp.text
++
++
++@pytest.fixture
++def waiting_list_form(db, dummy_regform, dummy_user):
++    set_feature_enabled(dummy_regform.event, 'registration', True)
++    dummy_user.is_admin = True
++    dummy_regform.start_dt = now_utc(False)
++    dummy_regform.waiting_list_enabled = True
++    for i in range(3):
++        create_registration(dummy_regform, {'email': f'seat{i}@example.test', 'first_name': 'S', 'last_name': str(i)},
++                            management=True, notify_user=False)
++    dummy_regform.registration_limit = 3
++    db.session.flush()
++    for i in range(2):
++        db.session.expire(dummy_regform)
++        create_registration(dummy_regform, {'email': f'wait{i}@example.test', 'first_name': 'W', 'last_name': str(i)},
++                            notify_user=False)
++    db.session.flush()
++    return dummy_regform
++
++
++def _manager_get(test_client, dummy_user, regform, path):
++    with test_client.session_transaction() as sess:
++        sess.set_session_user(dummy_user)
++    return test_client.get(f'/event/{regform.event_id}/manage/registration/{path}')
++
++
++def test_csv_export_has_waiting_list_position_column(test_client, dummy_user, waiting_list_form):
++    resp = _manager_get(test_client, dummy_user, waiting_list_form,
++                        f'{waiting_list_form.id}/registrations/registrations.csv')
++    assert resp.status_code == 200
++    rows = list(csv.DictReader(io.StringIO(resp.text)))
++    assert len(rows) == 5
++    assert {r['Name']: r['Waiting list position'] for r in rows} == {
++        'S 0': '', 'S 1': '', 'S 2': '', 'W 0': '1', 'W 1': '2'
++    }
++
++
++def test_excel_export_has_waiting_list_position_column(test_client, dummy_user, waiting_list_form):
++    resp = _manager_get(test_client, dummy_user, waiting_list_form,
++                        f'{waiting_list_form.id}/registrations/registrations.xlsx')
++    assert resp.status_code == 200
++    with zipfile.ZipFile(io.BytesIO(resp.data)) as xlsx:
++        assert 'Waiting list position' in xlsx.read('xl/sharedStrings.xml').decode()
++
++
++def test_export_without_waiting_list_has_no_position_column(test_client, dummy_user, waiting_list_form):
++    waiting_list_form.waiting_list_enabled = False
++    resp = _manager_get(test_client, dummy_user, waiting_list_form,
++                        f'{waiting_list_form.id}/registrations/registrations.csv')
++    assert resp.status_code == 200
++    assert 'Waiting list position' not in resp.text
++
++
++def test_management_pages_show_waiting_list(test_client, dummy_user, waiting_list_form):
++    for path in ('', f'{waiting_list_form.id}/'):
++        resp = _manager_get(test_client, dummy_user, waiting_list_form, path)
++        assert resp.status_code == 200
++        assert '3 / 3' in resp.text
++        assert '2 on the waiting list' in resp.text
++
++
++def test_management_pages_hide_waiting_list_when_disabled(test_client, dummy_user, waiting_list_form):
++    waiting_list_form.waiting_list_enabled = False
++    for path in ('', f'{waiting_list_form.id}/'):
++        resp = _manager_get(test_client, dummy_user, waiting_list_form, path)
++        assert resp.status_code == 200
++        assert 'on the waiting list' not in resp.text
+diff --git a/indico/modules/events/registration/models/forms.py b/indico/modules/events/registration/models/forms.py
+index b9ad916..a47dcf1 100644
+--- a/indico/modules/events/registration/models/forms.py
++++ b/indico/modules/events/registration/models/forms.py
+@@ -694,6 +694,14 @@ def _mappers_configured():
+              .scalar_subquery())
+     RegistrationForm.active_registration_count = column_property(query, deferred=True)
+ 
++    query = (select([db.func.count(Registration.id)])
++             .where(db.and_(Registration.registration_form_id == RegistrationForm.id,
++                            ~Registration.is_deleted,
++                            Registration.state == RegistrationState.waitlisted))
++             .correlate_except(Registration)
++             .scalar_subquery())
++    RegistrationForm.waiting_list_count = column_property(query, deferred=True)
++
+     query = (select([db.func.coalesce(db.func.sum(Registration.occupied_slots), 0)])
+              .where((Registration.registration_form_id == RegistrationForm.id) & ~Registration.is_deleted)
+              .correlate_except(Registration)
+diff --git a/indico/modules/events/registration/models/forms_test.py b/indico/modules/events/registration/models/forms_test.py
+index e9501ee..8947d77 100644
+--- a/indico/modules/events/registration/models/forms_test.py
++++ b/indico/modules/events/registration/models/forms_test.py
+@@ -88,3 +88,18 @@ def test_waiting_list_availability(db, dummy_regform, limit, waiting_list, regis
+     db.session.expire(dummy_regform)
+     assert dummy_regform.is_active == expected_active
+     assert dummy_regform.is_waiting_list_active == expected_waiting
++
++
++def test_waiting_list_count(db, dummy_regform):
++    from indico.modules.events.registration.models.registrations import RegistrationState
++    from indico.modules.events.registration.util import create_registration
++
++    regs = [create_registration(dummy_regform, {'email': f'{i}@example.test', 'first_name': 'A', 'last_name': str(i)},
++                                management=True, notify_user=False) for i in range(4)]
++    regs[0].state = RegistrationState.waitlisted
++    regs[1].state = RegistrationState.waitlisted
++    regs[2].state = RegistrationState.waitlisted
++    regs[2].is_deleted = True
++    db.session.flush()
++    db.session.expire(dummy_regform)
++    assert dummy_regform.waiting_list_count == 2
+diff --git a/indico/modules/events/registration/templates/display/regform_display.html b/indico/modules/events/registration/templates/display/regform_display.html
+index 444b543..863e2f9 100644
+--- a/indico/modules/events/registration/templates/display/regform_display.html
++++ b/indico/modules/events/registration/templates/display/regform_display.html
+@@ -49,6 +49,18 @@
+     {% endif %}
+     {{ render_regform_info(regform) }}
+ 
++    {% if not management and regform.publish_registration_count %}
++        <div class="regform-registration-count">
++            <span class="icon-user" title="{% trans %}Total registrations{% endtrans %}">
++                {{- regform.active_registration_count -}}
++                {%- if regform.registration_limit %} / {{ regform.registration_limit }}{% endif -%}
++            </span>
++            {% if regform.waiting_list_enabled %}
++                <span>{% trans count=regform.waiting_list_count %}{{ count }} on the waiting list{% endtrans %}</span>
++            {% endif %}
++        </div>
++    {% endif %}
++
+     {% if invitation %}
+         {{ render_invitation_info(invitation) }}
+     {% endif %}
+diff --git a/indico/modules/events/registration/templates/display/regform_list.html b/indico/modules/events/registration/templates/display/regform_list.html
+index d70b49e..cd81ef4 100644
+--- a/indico/modules/events/registration/templates/display/regform_list.html
++++ b/indico/modules/events/registration/templates/display/regform_list.html
+@@ -61,9 +61,11 @@
+                         {% if regform.publish_registration_count %}
+                             <td class="icon-user">
+                                 {{- regform.active_registration_count -}}
+-                                {%- if regform.registration_limit %}
+-                                    / {{ regform.registration_limit }}
+-                                {%- endif -%}
++                                {%- if regform.registration_limit %} / {{ regform.registration_limit }}{% endif -%}
++                                {%- if regform.waiting_list_enabled %}
++                                    <br>
++                                    <small>{% trans count=regform.waiting_list_count %}{{ count }} on the waiting list{% endtrans %}</small>
++                                {%- endif %}
+                             </td>
+                         {% else %}
+                             <td></td>
+diff --git a/indico/modules/events/registration/templates/management/regform.html b/indico/modules/events/registration/templates/management/regform.html
+index 396444c..47cd68f 100644
+--- a/indico/modules/events/registration/templates/management/regform.html
++++ b/indico/modules/events/registration/templates/management/regform.html
+@@ -118,11 +118,14 @@
+                 <div class="group">
+                     {% block registrations_count_label %}
+                         <span class="i-button label icon-user" title="{% trans %}Total registrations{% endtrans %}">
+-                            {{ regform.get_managed_registration_count(session.user) }}
+-                            {%- if regform.registration_limit %}
+-                                / {{ regform.registration_limit }}
+-                            {%- endif -%}
++                            {{- regform.get_managed_registration_count(session.user) -}}
++                            {%- if regform.registration_limit %} / {{ regform.registration_limit }}{% endif -%}
+                         </span>
++                        {% if regform.waiting_list_enabled %}
++                            <span class="i-button label icon-time">
++                                {%- trans count=regform.waiting_list_count %}{{ count }} on the waiting list{% endtrans -%}
++                            </span>
++                        {% endif %}
+                     {% endblock %}
+                 </div>
+                 <div class="group">
+diff --git a/indico/modules/events/registration/templates/management/regform_list.html b/indico/modules/events/registration/templates/management/regform_list.html
+index 104047d..82dbfef 100644
+--- a/indico/modules/events/registration/templates/management/regform_list.html
++++ b/indico/modules/events/registration/templates/management/regform_list.html
+@@ -154,10 +154,13 @@
+                                 {% block existing_count scoped %}
+                                     <span class="badge">
+                                         {{- regform.get_managed_registration_count(session.user) -}}
+-                                        {% if regform.registration_limit %}
+-                                            / {{ regform.registration_limit }}
+-                                        {%- endif -%}
++                                        {%- if regform.registration_limit %} / {{ regform.registration_limit }}{% endif -%}
+                                     </span>
++                                    {% if regform.waiting_list_enabled %}
++                                        <span class="badge waiting-list-count">
++                                            {%- trans count=regform.waiting_list_count %}{{ count }} on the waiting list{% endtrans -%}
++                                        </span>
++                                    {% endif %}
+                                 {% endblock %}
+                             </a>
+                         </div>
+diff --git a/indico/modules/events/registration/util.py b/indico/modules/events/registration/util.py
+index 8c5e338..4195d52 100644
+--- a/indico/modules/events/registration/util.py
++++ b/indico/modules/events/registration/util.py
+@@ -616,14 +616,19 @@ def get_registration_spreadsheet_column_formats(regform_items):
+     }
+ 
+ 
+-def generate_spreadsheet_from_registrations(registrations, regform_items, static_items, extra_columns=()):
++def generate_spreadsheet_from_registrations(registrations, regform_items, static_items, extra_columns=(), *,
++                                            include_waiting_list=None):
+     """Generate a spreadsheet data from a given registration list.
+ 
+     :param registrations: The list of registrations to include in the file
+     :param regform_items: The registration form items to be used as columns
+     :param static_items: Registration form information as extra columns
+     :param extra_columns: Custom list items from the `registrant_list_items` signal
++    :param include_waiting_list: Whether to add the "Waiting list position" column; by default
++                                 it is added if the form of the registrations has a waiting list
+     """
++    if include_waiting_list is None:
++        include_waiting_list = any(r.registration_form.waiting_list_enabled for r in registrations)
+     field_names = ['ID', 'Name']
+     special_item_mapping = {
+         'reg_date': ('Registration date', lambda x: x.submitted_dt),
+@@ -646,6 +651,8 @@ def generate_spreadsheet_from_registrations(registrations, regform_items, static
+             field_names.append(unique_col('{} ({})'.format(item.title, 'Departure'), item.id))
+     field_names.extend(title for name, (title, fn) in special_item_mapping.items() if name in static_items)
+     field_names.extend(str(col.title) for col in extra_columns)
++    if include_waiting_list:
++        field_names.append('Waiting list position')
+     rows = []
+     for registration in registrations:
+         data = registration.data_by_field
+@@ -681,6 +688,8 @@ def generate_spreadsheet_from_registrations(registrations, regform_items, static
+         for col in extra_columns:
+             col_data = col.data.get(registration)
+             registration_dict[str(col.title)] = col_data.text_value if col_data else ''
++        if include_waiting_list:
++            registration_dict['Waiting list position'] = registration.waitlist_position or ''
+         rows.append(registration_dict)
+     return field_names, rows
+ 
+diff --git a/indico/modules/events/registration/util_test.py b/indico/modules/events/registration/util_test.py
+index 1c9852d..ca8f037 100644
+--- a/indico/modules/events/registration/util_test.py
++++ b/indico/modules/events/registration/util_test.py
+@@ -1216,3 +1216,23 @@ def test_reset_approval_requires_modifiable_complete_registration(dummy_reg, dum
+     assert dummy_reg.can_be_modified == modifiable
+     dummy_reg.sync_state(_skip_moderation=False)
+     assert dummy_reg.state == RegistrationState.pending
++
++
++def test_spreadsheet_waiting_list_position_column(db, dummy_regform):
++    from indico.modules.events.registration.util import generate_spreadsheet_from_registrations
++
++    dummy_regform.waiting_list_enabled = True
++    regs = [create_registration(dummy_regform, {'email': f'{i}@example.test', 'first_name': 'A', 'last_name': str(i)},
++                                management=True, notify_user=False) for i in range(3)]
++    regs[1].state = RegistrationState.waitlisted
++    regs[2].state = RegistrationState.waitlisted
++    db.session.flush()
++    headers, rows = generate_spreadsheet_from_registrations(regs, [], set())
++    assert headers[-1] == 'Waiting list position'
++    assert [r['Waiting list position'] for r in rows] == ['', 1, 2]
++    dummy_regform.waiting_list_enabled = False
++    headers, rows = generate_spreadsheet_from_registrations(regs, [], set())
++    assert 'Waiting list position' not in headers
++    assert 'Waiting list position' not in rows[0]
++    headers, rows = generate_spreadsheet_from_registrations(regs, [], set(), include_waiting_list=True)
++    assert 'Waiting list position' in headers

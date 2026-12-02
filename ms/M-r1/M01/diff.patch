@@ -1,0 +1,2378 @@
+diff --git a/libs/api/care-pathway/GLOSSARY.md b/libs/api/care-pathway/GLOSSARY.md
+index e7ecf982f..081c5c456 100644
+--- a/libs/api/care-pathway/GLOSSARY.md
++++ b/libs/api/care-pathway/GLOSSARY.md
+@@ -55,6 +55,7 @@ the `Capture` aggregate, never by a capture-request row.
+ | -------------------------- | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+ | Patient event              | `PatientEvent`                                  | A concrete event in a patient's calendar — a planned cure — that scenarios anchored on its type derive from. It is planned, added by hand, moved and canceled only for an enrolled patient, whose pathway holds the zone every instant of the event is stated in; a plan or an addition for a patient never enrolled is refused (`PatientEventWithoutPathwayError`). Rescheduling moves it in place, keeping its identity, up to the end of its planned day in the patient's zone; from the next day on, the move is refused (`PatientEventDatePassedError`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+ | Cancellation reason        | `CancellationReason`                            | Why a practitioner last called a patient event off: `patient-hospitalized`, `medical-contraindication`, `patients-request`, `organizational-issue`, or `other`, which alone carries a free text and is refused without one (`OtherCancellationReasonWithoutTextError`); any other reason is refused with a text (`CancellationReasonTextOutsideOtherError`). The cancellation records it with the practitioner who canceled (`canceledBy`), so an event that is not canceled has neither; the database refuses an unknown code, and a text on any reason but `other`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
++| Archive                    | `PatientEvent.archive`                          | A practitioner takes out of the calendar a patient event entered by mistake, canceled or not, at the version they read. The event is kept, recorded as archived (`archivedAt` in the patient's zone, `archivedBy`), and no read returns it: it reads as not found, so archiving it again, or acting on it at all, is refused as `PatientEventNotFoundError` before any version is compared. What it prescribed stops as on a cancellation — `patient-event-archived` withdraws its pending capture requests, a planning delivered afterwards projects none — while a capture already answered stays received. |
+ | Changed meanwhile          | `PractitionerPatientEventAccess`                | What a practitioner's write on a patient event answers when the event no longer stands at the version they read, or when a concurrent write wins the save: a `CONFLICT` under the `PATIENT_EVENT_VERSION_CONFLICT` marker. An event of a patient outside their organizations is answered exactly as one that does not exist, before its version is ever compared. The version read is the one the period read carries on each event.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+ | Correction                 | `PatientEvent.correct`, `PatientEventCorrected` | A practitioner fixing what was entered wrong on a patient event, as they read it: its day, its hours and its description, never its type. Unlike a rescheduling it may set a past day, leaves a canceled event canceled, and emits no `patient-event-rescheduled`. A passed event is corrected onto any day, today or a later one included: the pathway's zone decides no day a correction may set, it only dates the correction, which is refused for a patient with no pathway. A correction that changes nothing is not recorded. Only a day corrected on an event the monitoring anchors on, and not canceled, is announced as `patient-event-corrected`, whose capture requests are then recomputed as for a rescheduling.                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+ | Monitoring capture request | `MonitoringCaptureRequest`                      | One dated act a scenario derives from one patient event: a module, a due day and its window, carrying the lifecycle status of what was asked. The plan, not the dispatch.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+diff --git a/libs/api/care-pathway/application/src/index.ts b/libs/api/care-pathway/application/src/index.ts
+index 9d495a1e7..7d4205a67 100644
+--- a/libs/api/care-pathway/application/src/index.ts
++++ b/libs/api/care-pathway/application/src/index.ts
+@@ -15,6 +15,10 @@ export {
+   type CancelMonitoringCaptureRequestCommand,
+   CancelMonitoringCaptureRequestUsecase,
+ } from './lib/cancel-monitoring-capture-request.usecase.js'
++export {
++  type ArchivePatientEventByPractitionerCommand,
++  ArchivePatientEventByPractitionerUsecase,
++} from './lib/archive-patient-event-by-practitioner.usecase.js'
+ export {
+   type CancelPatientEventByPractitionerCommand,
+   CancelPatientEventByPractitionerUsecase,
+@@ -37,6 +41,7 @@ export {
+   type CaptureRequestCanceledProjection,
+   type CaptureRequestedProjection,
+   CaptureRequestProjector,
++  type PatientEventArchivedProjection,
+   type PatientEventCanceledProjection,
+   type PatientEventPlannedProjection,
+ } from './lib/capture-request.projector.js'
+diff --git a/libs/api/care-pathway/application/src/lib/archive-patient-event-by-practitioner.usecase.spec.ts b/libs/api/care-pathway/application/src/lib/archive-patient-event-by-practitioner.usecase.spec.ts
+new file mode 100644
+index 000000000..9c303d8c1
+--- /dev/null
++++ b/libs/api/care-pathway/application/src/lib/archive-patient-event-by-practitioner.usecase.spec.ts
+@@ -0,0 +1,198 @@
++import {
++  type CaptureSnapshot,
++  Pathway,
++  type PathwaySnapshot,
++  PatientEvent,
++  type PatientEventSnapshot,
++} from '@moonshot/api-care-pathway-domain'
++import {
++  IanaTimezone,
++  Instant,
++  PlainDate,
++  toZonedDateTime,
++} from '@moonshot/dates'
++
++import { type StoredCarePathwayOutboxRecord } from '../../../infrastructure/src/lib/adapters/outbound/in-memory/in-memory-care-pathway-outbox.writer.js'
++import { InMemoryPathwayRepository } from '../../../infrastructure/src/lib/adapters/outbound/in-memory/in-memory-pathway.repository.js'
++import { InMemoryPatientReach } from '../../../infrastructure/src/lib/adapters/outbound/in-memory/in-memory-patient-reach.adapter.js'
++import { InMemoryTransactionRunner } from '../../../infrastructure/src/lib/adapters/outbound/in-memory/in-memory-transaction-runner.js'
++import { MutableClock } from '../../../infrastructure/src/lib/adapters/outbound/mutable-clock.js'
++import { ArchivePatientEventByPractitionerUsecase } from './archive-patient-event-by-practitioner.usecase.js'
++
++const NOW = Instant.from('2026-10-01T08:00:00Z')
++
++function setup() {
++  const patientEvents = new Map<string, PatientEventSnapshot>()
++  const pathways = new Map<string, PathwaySnapshot>()
++  const captures = new Map<string, CaptureSnapshot>()
++  const outbox = new Map<string, StoredCarePathwayOutboxRecord>()
++  const tx = new InMemoryTransactionRunner({
++    captures,
++    outbox,
++    pathways,
++    patientEvents,
++  })
++  const reach = new InMemoryPatientReach()
++  reach.refer({ organisation: 'lyon', patientId: 'alice' })
++  const practitioner = reach.practitionerOf(['lyon'])
++  const usecase = new ArchivePatientEventByPractitionerUsecase({
++    clock: new MutableClock(NOW),
++    patientReach: reach,
++    tx,
++  })
++  return { outbox, patientEvents, pathways, practitioner, reach, tx, usecase }
++}
++
++async function planCure(context: ReturnType<typeof setup>, id = 'cure') {
++  const pathwayRepository = new InMemoryPathwayRepository(context.pathways)
++  const enrolled = Pathway.enroll(
++    { id: 'alice', patientId: 'alice', timezone: IanaTimezone.from('UTC') },
++    NOW,
++  ).unwrap()
++  await pathwayRepository.save(enrolled)
++  const planned = PatientEvent.plan(
++    {
++      eventSubType: { kind: 'unstated' },
++      id,
++      patientId: 'alice',
++      plannedDay: PlainDate.from('2026-10-14'),
++      timezone: IanaTimezone.from('UTC'),
++      type: 'cure',
++    },
++    NOW,
++  ).unwrap()
++  await context.tx.run(async ({ outbox, patientEvents }) => {
++    const saved = await patientEvents.save(planned)
++    await outbox.append(planned.pullDomainEvents())
++    return saved
++  })
++}
++
++async function cancelCure(context: ReturnType<typeof setup>) {
++  await context.tx.run(async ({ patientEvents }) => {
++    const loaded = (await patientEvents.getById('cure')).unwrap()
++    const canceled = loaded
++      .cancel({}, toZonedDateTime(NOW, IanaTimezone.from('UTC')))
++      .unwrap()
++    return patientEvents.save(canceled)
++  })
++}
++
++describe('ArchivePatientEventByPractitionerUsecase', () => {
++  it('refuses an event nobody ever planned as not found', async () => {
++    const context = setup()
++    await planCure(context)
++
++    const result = await context.usecase.execute({
++      expectedVersion: 1,
++      patientEventId: 'never-planned',
++      practitionerProfileId: context.practitioner,
++    })
++
++    expect(result.unwrapErr()._tag).toBe('PatientEventNotFoundError')
++    expect(context.patientEvents.get('cure')?.archivedAt).toBeUndefined()
++  })
++
++  it('refuses an event of a patient outside the practitioner’s organisations as not found', async () => {
++    const context = setup()
++    await planCure(context)
++
++    const result = await context.usecase.execute({
++      expectedVersion: 1,
++      patientEventId: 'cure',
++      practitionerProfileId: context.reach.practitionerOf(['paris']),
++    })
++
++    expect(result.unwrapErr()._tag).toBe('PatientEventNotFoundError')
++    expect(context.patientEvents.get('cure')?.archivedAt).toBeUndefined()
++  })
++
++  it('refuses an event already archived as not found, at the version the archive left it at', async () => {
++    const context = setup()
++    await planCure(context)
++    await context.usecase.execute({
++      expectedVersion: 1,
++      patientEventId: 'cure',
++      practitionerProfileId: context.practitioner,
++    })
++
++    const again = await context.usecase.execute({
++      expectedVersion: 2,
++      patientEventId: 'cure',
++      practitionerProfileId: context.practitioner,
++    })
++
++    expect(again.unwrapErr()._tag).toBe('PatientEventNotFoundError')
++  })
++
++  it('refuses a second archive at the version read before the first one as not found, not as changed meanwhile', async () => {
++    const context = setup()
++    await planCure(context)
++    await context.usecase.execute({
++      expectedVersion: 1,
++      patientEventId: 'cure',
++      practitionerProfileId: context.practitioner,
++    })
++
++    const second = await context.usecase.execute({
++      expectedVersion: 1,
++      patientEventId: 'cure',
++      practitionerProfileId: context.practitioner,
++    })
++
++    expect(second.unwrapErr()._tag).toBe('PatientEventNotFoundError')
++  })
++
++  it('refuses an archive at a version the event no longer stands at as changed meanwhile, leaving it unchanged', async () => {
++    const context = setup()
++    await planCure(context)
++    await cancelCure(context)
++
++    const result = await context.usecase.execute({
++      expectedVersion: 1,
++      patientEventId: 'cure',
++      practitionerProfileId: context.practitioner,
++    })
++
++    expect(result.unwrapErr()._tag).toBe('PatientEventVersionConflictError')
++    const stored = context.patientEvents.get('cure')
++    expect(stored?.version).toBe(2)
++    expect(stored?.archivedAt).toBeUndefined()
++    expect(stored?.canceledAt).not.toBeNull()
++  })
++
++  it('announces the archive of a standing event', async () => {
++    const context = setup()
++    await planCure(context)
++
++    await context.usecase.execute({
++      expectedVersion: 1,
++      patientEventId: 'cure',
++      practitionerProfileId: context.practitioner,
++    })
++
++    expect(eventNames(context)).toEqual([
++      'patient-event-planned',
++      'patient-event-archived',
++    ])
++  })
++
++  it('announces nothing of the archive of an event already canceled, whose follow-up already stopped', async () => {
++    const context = setup()
++    await planCure(context)
++    await cancelCure(context)
++
++    const result = await context.usecase.execute({
++      expectedVersion: 2,
++      patientEventId: 'cure',
++      practitionerProfileId: context.practitioner,
++    })
++
++    expect(result.isOk()).toBe(true)
++    expect(eventNames(context)).toEqual(['patient-event-planned'])
++  })
++})
++
++function eventNames(context: ReturnType<typeof setup>): string[] {
++  return [...context.outbox.values()].map((row) => row.eventName)
++}
+diff --git a/libs/api/care-pathway/application/src/lib/archive-patient-event-by-practitioner.usecase.ts b/libs/api/care-pathway/application/src/lib/archive-patient-event-by-practitioner.usecase.ts
+new file mode 100644
+index 000000000..c3ea2224b
+--- /dev/null
++++ b/libs/api/care-pathway/application/src/lib/archive-patient-event-by-practitioner.usecase.ts
+@@ -0,0 +1,83 @@
++import {
++  type PatientEventNotFoundError,
++  type PatientEventVersionConflictError,
++  PatientEventWithoutPathwayError,
++  type TransactionRunner,
++} from '@moonshot/api-care-pathway-domain'
++import { type Clock, toZonedDateTime } from '@moonshot/dates'
++import { Result } from '@moonshot/utils'
++
++import { type PatientReachPort } from './ports/outbound/patient-reach.port.js'
++import { PractitionerPatientEventAccess } from './practitioner-patient-event-access.js'
++
++export type ArchivePatientEventByPractitionerCommand = {
++  expectedVersion: number
++  patientEventId: string
++  practitionerProfileId: string
++}
++
++// A practitioner takes out of the calendar an event entered by mistake. The
++// record is kept; what it prescribed stops as on a cancellation.
++export class ArchivePatientEventByPractitionerUsecase {
++  private readonly access: PractitionerPatientEventAccess
++  private readonly clock: Clock
++  private readonly tx: TransactionRunner
++
++  constructor({
++    clock,
++    patientReach,
++    tx,
++  }: {
++    clock: Clock
++    patientReach: PatientReachPort
++    tx: TransactionRunner
++  }) {
++    this.access = new PractitionerPatientEventAccess(patientReach)
++    this.clock = clock
++    this.tx = tx
++  }
++
++  async execute(
++    command: ArchivePatientEventByPractitionerCommand,
++  ): Promise<
++    Result<
++      void,
++      | PatientEventNotFoundError
++      | PatientEventVersionConflictError
++      | PatientEventWithoutPathwayError
++    >
++  > {
++    return this.tx.run(async ({ outbox, pathways, patientEvents }) => {
++      const loaded = await this.access.loadAsRead({
++        expectedVersion: command.expectedVersion,
++        patientEventId: command.patientEventId,
++        patientEvents,
++        practitionerProfileId: command.practitionerProfileId,
++      })
++      if (loaded.isErr()) return Result.err(loaded.error)
++
++      const { patientId } = loaded.value.toSnapshot()
++      const pathway = await pathways.getByPatientId(patientId)
++      if (pathway.isErr()) {
++        return Result.err(
++          new PatientEventWithoutPathwayError({
++            patientEventId: command.patientEventId,
++            patientId,
++          }),
++        )
++      }
++
++      const archived = loaded.value.archive(
++        { archivedBy: command.practitionerProfileId },
++        toZonedDateTime(this.clock.now(), pathway.value.timezone()),
++      )
++      if (archived.isErr()) return Result.err(archived.error)
++
++      const saved = await patientEvents.save(archived.value)
++      if (saved.isErr()) return Result.err(saved.error)
++
++      await outbox.append(archived.value.pullDomainEvents())
++      return Result.ok(undefined)
++    })
++  }
++}
+diff --git a/libs/api/care-pathway/application/src/lib/capture-request.projector.ts b/libs/api/care-pathway/application/src/lib/capture-request.projector.ts
+index 75c7d44ce..d3ae96d7d 100644
+--- a/libs/api/care-pathway/application/src/lib/capture-request.projector.ts
++++ b/libs/api/care-pathway/application/src/lib/capture-request.projector.ts
+@@ -68,6 +68,8 @@ export type CaptureRequestCanceledProjection = {
+   captureRequestKey: CaptureRequestKeyProps
+ }
+ 
++export type PatientEventArchivedProjection = PatientEventCanceledProjection
++
+ export type PatientEventCanceledProjection = {
+   patientEventId: string
+   patientId: string
+@@ -251,6 +253,14 @@ export class CaptureRequestProjector {
+     )
+   }
+ 
++  // On PatientEventArchived: what the event prescribed stops exactly as on its
++  // cancellation.
++  onPatientEventArchived(
++    command: PatientEventArchivedProjection,
++  ): Promise<Result<void, CaptureRequestNotYetProjectedError>> {
++    return this.onPatientEventCanceled(command)
++  }
++
+   // On PatientEventPlanned and PatientEventRescheduled alike: both
+   // resolve to "this patient event now projects these capture request windows".
+   //
+@@ -286,10 +296,18 @@ export class CaptureRequestProjector {
+         // outbox record that triggers this reaction are written in one
+         // transaction, so the row is committed before the event can be
+         // delivered. Only a readable, canceled event stops the projection.
++        // An archived event reads as not found, yet it prescribes nothing
++        // either: it is told from one that never was by the repository.
+         const patientEvent = await patientEvents.getById(command.patientEventId)
+         if (patientEvent.isOk() && patientEvent.value.isCanceled()) {
+           return Result.ok(null)
+         }
++        if (
++          patientEvent.isErr() &&
++          (await patientEvents.isArchived(command.patientEventId))
++        ) {
++          return Result.ok(null)
++        }
+         const pathway = await pathways.getByPatientId(command.patientId)
+         return pathway.isErr()
+           ? Result.err(pathway.error)
+diff --git a/libs/api/care-pathway/domain/src/lib/entities/patient-event.entity.ts b/libs/api/care-pathway/domain/src/lib/entities/patient-event.entity.ts
+index ab0456b00..e2eac9257 100644
+--- a/libs/api/care-pathway/domain/src/lib/entities/patient-event.entity.ts
++++ b/libs/api/care-pathway/domain/src/lib/entities/patient-event.entity.ts
+@@ -13,7 +13,9 @@ import { type InvalidEventSubTypeError } from '../errors/invalid-event-sub-type.
+ import { type InvalidPatientEventTimeRangeError } from '../errors/invalid-patient-event-time-range.error.js'
+ import { PatientEventAlreadyCanceledError } from '../errors/patient-event-already-canceled.error.js'
+ import { PatientEventDatePassedError } from '../errors/patient-event-date-passed.error.js'
++import { PatientEventNotFoundError } from '../errors/patient-event-not-found.error.js'
+ import { PatientEventWithoutPathwayError } from '../errors/patient-event-without-pathway.error.js'
++import { PatientEventArchived } from '../events/patient-event-archived.event.js'
+ import { PatientEventCanceled } from '../events/patient-event-canceled.event.js'
+ import { PatientEventCorrected } from '../events/patient-event-corrected.event.js'
+ import { PatientEventPlanned } from '../events/patient-event-planned.event.js'
+@@ -41,6 +43,8 @@ const INITIAL_VERSION = 0
+ 
+ export type PatientEventSnapshot = PatientEventTimeRangeSnapshot & {
+   anchorsMonitoring: boolean
++  archivedAt?: ZonedDateTime
++  archivedBy?: string
+   canceledAt: null | ZonedDateTime
+   canceledBy?: string
+   cancellationReason?: CancellationReasonSnapshot
+@@ -60,8 +64,14 @@ type PatientEventCancellation = {
+   reason?: CancellationReason
+ }
+ 
++type PatientEventArchival = {
++  at: ZonedDateTime
++  by: string
++}
++
+ type PatientEventProps = {
+   anchorsMonitoring: boolean
++  archival?: null | PatientEventArchival
+   cancellation?: null | PatientEventCancellation
+   description: null | string
+   events?: readonly DomainEvent<Instant>[]
+@@ -153,6 +163,7 @@ export class PatientEvent extends AggregateRoot {
+   private readonly plannedDay: PlainDate
+   private readonly timeRange: null | PatientEventTimeRange
+   private readonly cancellation: null | PatientEventCancellation
++  private readonly archival: null | PatientEventArchival
+   private readonly description: null | string
+   private readonly provenance: PatientEventProvenance
+   // Whether the monitoring engine anchors its capture requests on this event.
+@@ -171,6 +182,7 @@ export class PatientEvent extends AggregateRoot {
+     this.plannedDay = props.plannedDay
+     this.timeRange = props.timeRange
+     this.cancellation = props.cancellation ?? null
++    this.archival = props.archival ?? null
+     this.description = props.description
+     this.provenance = props.provenance
+     this.anchorsMonitoring = props.anchorsMonitoring
+@@ -325,6 +337,10 @@ export class PatientEvent extends AggregateRoot {
+   static fromSnapshot(snapshot: PatientEventSnapshot): PatientEvent {
+     return new PatientEvent({
+       anchorsMonitoring: snapshot.anchorsMonitoring,
++      archival:
++        snapshot.archivedAt === undefined || snapshot.archivedBy === undefined
++          ? null
++          : { at: snapshot.archivedAt, by: snapshot.archivedBy },
+       cancellation: cancellationFromSnapshot(snapshot),
+       description: snapshot.description ?? null,
+       eventSubType: eventSubTypeFromSnapshot(snapshot),
+@@ -354,6 +370,7 @@ export class PatientEvent extends AggregateRoot {
+     return Result.ok(
+       new PatientEvent({
+         anchorsMonitoring: this.anchorsMonitoring,
++        archival: this.archival,
+         cancellation: this.cancellation,
+         description: this.description,
+         eventSubType: this.eventSubType,
+@@ -413,6 +430,7 @@ export class PatientEvent extends AggregateRoot {
+     return Result.ok({
+       corrected: new PatientEvent({
+         anchorsMonitoring: this.anchorsMonitoring,
++        archival: this.archival,
+         cancellation: this.cancellation,
+         description,
+         eventSubType: this.eventSubType,
+@@ -491,6 +509,54 @@ export class PatientEvent extends AggregateRoot {
+     )
+   }
+ 
++  isArchived(): boolean {
++    return this.archival !== null
++  }
++
++  // Archiving keeps the record, canceled or not, and takes it out of every
++  // read. What it prescribed stops like a cancellation does, unless a
++  // cancellation already stopped it. An archived event is not there to be
++  // archived again.
++  archive(
++    props: { archivedBy: string },
++    archivedAt: ZonedDateTime,
++  ): Result<PatientEvent, PatientEventNotFoundError> {
++    if (this.archival !== null)
++      return Result.err(new PatientEventNotFoundError(this.id))
++
++    return Result.ok(
++      new PatientEvent({
++        anchorsMonitoring: this.anchorsMonitoring,
++        archival: { at: archivedAt, by: props.archivedBy },
++        cancellation: this.cancellation,
++        description: this.description,
++        eventSubType: this.eventSubType,
++        events:
++          this.anchorsMonitoring && this.cancellation === null
++            ? [
++                new PatientEventArchived({
++                  aggregateVersion: this.nextVersion(),
++                  archivedAt,
++                  eventSubType: eventSubTypeStatementSnapshotOf(
++                    this.eventSubType,
++                  ),
++                  patientEventId: this.id,
++                  patientId: this.patientId,
++                  type: this.type,
++                }),
++              ]
++            : [],
++        id: this.id,
++        patientId: this.patientId,
++        plannedDay: this.plannedDay,
++        provenance: this.provenance,
++        timeRange: this.timeRange,
++        type: this.type,
++        version: this.currentVersion(),
++      }),
++    )
++  }
++
+   pullDomainEvents(): readonly DomainEvent<Instant>[] {
+     const pulled = [...this.domainEvents]
+     this.domainEvents.length = 0
+@@ -500,6 +566,9 @@ export class PatientEvent extends AggregateRoot {
+   toSnapshot(): PatientEventSnapshot {
+     return {
+       anchorsMonitoring: this.anchorsMonitoring,
++      ...(this.archival === null
++        ? {}
++        : { archivedAt: this.archival.at, archivedBy: this.archival.by }),
+       ...cancellationSnapshotOf(this.cancellation),
+       ...(this.description === null ? {} : { description: this.description }),
+       ...(this.eventSubType.kind === 'stated'
+diff --git a/libs/api/care-pathway/domain/src/lib/events/index.ts b/libs/api/care-pathway/domain/src/lib/events/index.ts
+index 6121740e8..d000b85f6 100644
+--- a/libs/api/care-pathway/domain/src/lib/events/index.ts
++++ b/libs/api/care-pathway/domain/src/lib/events/index.ts
+@@ -8,6 +8,7 @@ export { CaptureRequested } from './capture-requested.event.js'
+ export { type EventSubTypeStatementValue } from './event-sub-type-statement-value.js'
+ export { ModuleCaptureSent } from './module-capture-sent.event.js'
+ export { PatientEnrolled } from './patient-enrolled.event.js'
++export { PatientEventArchived } from './patient-event-archived.event.js'
+ export { PatientEventCanceled } from './patient-event-canceled.event.js'
+ export { PatientEventCorrected } from './patient-event-corrected.event.js'
+ export { PatientEventPlanned } from './patient-event-planned.event.js'
+diff --git a/libs/api/care-pathway/domain/src/lib/events/patient-event-archived.event.ts b/libs/api/care-pathway/domain/src/lib/events/patient-event-archived.event.ts
+new file mode 100644
+index 000000000..ff9145837
+--- /dev/null
++++ b/libs/api/care-pathway/domain/src/lib/events/patient-event-archived.event.ts
+@@ -0,0 +1,34 @@
++import { type Instant, type ZonedDateTime } from '@moonshot/dates'
++import { DomainEvent } from '@moonshot/utils'
++
++import { type EventSubTypeStatementValue } from './event-sub-type-statement-value.js'
++import { type PatientEventTypeValue } from './patient-event-type-value.js'
++
++// An archived event leaves the calendar for good: what it prescribed stops
++// exactly as on a cancellation.
++export class PatientEventArchived extends DomainEvent<Instant> {
++  readonly name = 'patient-event-archived'
++  readonly aggregateVersion: number
++  readonly archivedAt: ZonedDateTime
++  readonly eventSubType: EventSubTypeStatementValue
++  readonly patientEventId: string
++  readonly patientId: string
++  readonly type: PatientEventTypeValue
++
++  constructor(props: {
++    aggregateVersion: number
++    archivedAt: ZonedDateTime
++    eventSubType: EventSubTypeStatementValue
++    patientEventId: string
++    patientId: string
++    type: PatientEventTypeValue
++  }) {
++    super(props.archivedAt.instant())
++    this.aggregateVersion = props.aggregateVersion
++    this.archivedAt = props.archivedAt
++    this.eventSubType = props.eventSubType
++    this.patientEventId = props.patientEventId
++    this.patientId = props.patientId
++    this.type = props.type
++  }
++}
+diff --git a/libs/api/care-pathway/domain/src/lib/ports/outbound/patient-event.repository.ts b/libs/api/care-pathway/domain/src/lib/ports/outbound/patient-event.repository.ts
+index b8b000a30..e2517bb81 100644
+--- a/libs/api/care-pathway/domain/src/lib/ports/outbound/patient-event.repository.ts
++++ b/libs/api/care-pathway/domain/src/lib/ports/outbound/patient-event.repository.ts
+@@ -4,8 +4,11 @@ import { type PatientEvent } from '../../entities/patient-event.entity.js'
+ import { type PatientEventNotFoundError } from '../../errors/patient-event-not-found.error.js'
+ import { type PatientEventVersionConflictError } from '../../errors/patient-event-version-conflict.error.js'
+ 
+-// Write port for the PatientEvent aggregate.
++// Write port for the PatientEvent aggregate. An archived event is kept but
++// never loaded: it reads as not found, and `isArchived` is the one way to tell
++// it from an event that never existed.
+ export interface PatientEventRepository {
++  isArchived(id: string): Promise<boolean>
+   getById(id: string): Promise<Result<PatientEvent, PatientEventNotFoundError>>
+   save(
+     patientEvent: PatientEvent,
+diff --git a/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/capture-request-projection.event-handler.ts b/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/capture-request-projection.event-handler.ts
+index 032f2a70b..162827bed 100644
+--- a/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/capture-request-projection.event-handler.ts
++++ b/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/capture-request-projection.event-handler.ts
+@@ -21,8 +21,10 @@ import {
+   CAPTURE_RECEIVED_EVENT_NAME,
+   CAPTURE_REQUEST_CANCELED_EVENT_NAME,
+   CAPTURE_REQUESTED_EVENT_NAME,
++  PATIENT_EVENT_ARCHIVED_EVENT_NAME,
+   PATIENT_EVENT_CANCELED_EVENT_NAME,
+ } from './care-pathway-event-names.js'
++import { patientEventArchivedPayloadReader } from './patient-event-archived-payload.readers.js'
+ import { patientEventCanceledPayloadReader } from './patient-event-canceled-payload.readers.js'
+ 
+ // The capture requests read model is one projection, so every event it applies
+@@ -52,6 +54,8 @@ export class CaptureRequestProjectionEventHandler implements EventHandler {
+         return this.onCaptureRequestCanceled(envelope)
+       case CAPTURE_REQUESTED_EVENT_NAME:
+         return this.onCaptureRequested(envelope)
++      case PATIENT_EVENT_ARCHIVED_EVENT_NAME:
++        return this.onPatientEventArchived(envelope)
+       case PATIENT_EVENT_CANCELED_EVENT_NAME:
+         return this.onPatientEventCanceled(envelope)
+       default:
+@@ -126,6 +130,21 @@ export class CaptureRequestProjectionEventHandler implements EventHandler {
+     )
+   }
+ 
++  private async onPatientEventArchived(
++    envelope: EventEnvelope,
++  ): Promise<EventHandlerResult> {
++    const payload = patientEventArchivedPayloadReader.safeParse(
++      envelope.payload,
++    )
++    if (!payload.success) return malformed(envelope)
++    return outcomeOf(
++      await this.captureRequestProjector.onPatientEventArchived({
++        patientEventId: payload.data.patientEventId,
++        patientId: payload.data.patientId,
++      }),
++    )
++  }
++
+   private async onPatientEventCanceled(
+     envelope: EventEnvelope,
+   ): Promise<EventHandlerResult> {
+diff --git a/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/care-pathway-event-names.ts b/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/care-pathway-event-names.ts
+index b2d932d4a..383ff4cdb 100644
+--- a/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/care-pathway-event-names.ts
++++ b/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/care-pathway-event-names.ts
+@@ -8,6 +8,7 @@ export const CAPTURE_EXPIRED_EVENT_NAME = 'capture-expired'
+ export const CAPTURE_RECEIVED_EVENT_NAME = 'capture-received'
+ export const CAPTURE_REQUESTED_EVENT_NAME = 'capture-requested'
+ export const CAPTURE_REQUEST_CANCELED_EVENT_NAME = 'capture-request-canceled'
++export const PATIENT_EVENT_ARCHIVED_EVENT_NAME = 'patient-event-archived'
+ export const PATIENT_EVENT_CANCELED_EVENT_NAME = 'patient-event-canceled'
+ export const PATIENT_EVENT_CORRECTED_EVENT_NAME = 'patient-event-corrected'
+ export const PATIENT_EVENT_RESCHEDULED_EVENT_NAME = 'patient-event-rescheduled'
+diff --git a/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/index.ts b/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/index.ts
+index aeed5b008..f09197155 100644
+--- a/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/index.ts
++++ b/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/index.ts
+@@ -13,6 +13,7 @@ export {
+   CAPTURE_RECEIVED_EVENT_NAME,
+   CAPTURE_REQUEST_CANCELED_EVENT_NAME,
+   CAPTURE_REQUESTED_EVENT_NAME,
++  PATIENT_EVENT_ARCHIVED_EVENT_NAME,
+   PATIENT_EVENT_CANCELED_EVENT_NAME,
+   PATIENT_EVENT_CORRECTED_EVENT_NAME,
+   PATIENT_EVENT_PLANNED_EVENT_NAME,
+@@ -27,6 +28,7 @@ export {
+   SEND_MODULE_CAPTURE_SUBSCRIPTION,
+ } from './care-pathway.consumers.js'
+ export { DispatchCaptureEventHandler } from './dispatch-capture.event-handler.js'
++export { patientEventArchivedPayloadReader } from './patient-event-archived-payload.readers.js'
+ export { patientEventCanceledPayloadReader } from './patient-event-canceled-payload.readers.js'
+ export { patientEventPlannedPayloadReader } from './patient-event-planned-payload.readers.js'
+ export { ProjectCaptureRequestsOnPatientEventPlannedEventHandler } from './project-capture-requests-on-patient-event-planned.event-handler.js'
+diff --git a/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/patient-event-archived-payload.readers.ts b/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/patient-event-archived-payload.readers.ts
+new file mode 100644
+index 000000000..544daf974
+--- /dev/null
++++ b/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/patient-event-archived-payload.readers.ts
+@@ -0,0 +1,11 @@
++import { z } from 'zod'
++
++// Consumer-side tolerant reader for the `patient-event-archived` payload the
++// capture request projection handler consumes. Re-declared independently from
++// the infrastructure producer type (the entrypoint layer never imports
++// infrastructure). Zod strips unknown keys, so a producer adding a field never
++// breaks this reader.
++export const patientEventArchivedPayloadReader = z.object({
++  patientEventId: z.string().min(1),
++  patientId: z.string().min(1),
++})
+diff --git a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts
+index 08feea546..b1a3497c3 100644
+--- a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts
++++ b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts
+@@ -2,6 +2,7 @@ import {
+   ActivateProgramUsecase,
+   AddPatientEventUsecase,
+   ApplyPresetUsecase,
++  ArchivePatientEventByPractitionerUsecase,
+   CancelMonitoringCaptureRequestUsecase,
+   CancelPatientEventByPractitionerUsecase,
+   CancelPatientEventUsecase,
+@@ -39,6 +40,7 @@ export type CarePathwayModule = {
+   readonly activateProgram: ActivateProgramUsecase
+   readonly addPatientEvent: AddPatientEventUsecase
+   readonly applyPreset: ApplyPresetUsecase
++  readonly archivePatientEventByPractitioner: ArchivePatientEventByPractitionerUsecase
+   readonly cancelMonitoringCaptureRequest: CancelMonitoringCaptureRequestUsecase
+   readonly cancelPatientEvent: CancelPatientEventUsecase
+   readonly cancelPatientEventByPractitioner: CancelPatientEventByPractitionerUsecase
+@@ -117,6 +119,12 @@ export function createCarePathwayModule(
+       patientTimezones: adapters.patientTimezones,
+       tx: transactionRunner,
+     }),
++    archivePatientEventByPractitioner:
++      new ArchivePatientEventByPractitionerUsecase({
++        clock,
++        patientReach: adapters.patientReach,
++        tx: transactionRunner,
++      }),
+     cancelPatientEvent: new CancelPatientEventUsecase(transactionRunner, clock),
+     cancelPatientEventByPractitioner:
+       new CancelPatientEventByPractitionerUsecase({
+diff --git a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.router.ts b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.router.ts
+index 0c536c060..c4a93ccbf 100644
+--- a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.router.ts
++++ b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.router.ts
+@@ -13,6 +13,7 @@ import {
+   addPatientEventSchema,
+   advanceTimeSchema,
+   applyPresetSchema,
++  archivePatientEventByPractitionerSchema,
+   cancelMonitoringCaptureRequestSchema,
+   cancelPatientEventByPractitionerSchema,
+   cancelPatientEventSchema,
+@@ -283,6 +284,20 @@ export function createCarePathwayRouter<TCtx extends BaseContext>({
+           return { patientEventId: input.patientEventId }
+         }),
+ 
++      archivePatientEventByPractitioner: t.practitionerProcedure
++        .input(archivePatientEventByPractitionerSchema)
++        .mutation(async ({ ctx, input }) => {
++          const result = await module.archivePatientEventByPractitioner.execute(
++            {
++              expectedVersion: input.expectedVersion,
++              patientEventId: input.patientEventId,
++              practitionerProfileId: ctx.profile.profile.id,
++            },
++          )
++          if (result.isErr()) throw t.toTrpcError(result.unwrapErr())
++          return { patientEventId: input.patientEventId }
++        }),
++
+       correctPatientEvent: t.practitionerProcedure
+         .input(correctPatientEventSchema)
+         .mutation(async ({ ctx, input }) => {
+diff --git a/libs/api/care-pathway/entrypoint/tests/acceptance/archive-patient-event.spec.ts b/libs/api/care-pathway/entrypoint/tests/acceptance/archive-patient-event.spec.ts
+new file mode 100644
+index 000000000..4a82752bd
+--- /dev/null
++++ b/libs/api/care-pathway/entrypoint/tests/acceptance/archive-patient-event.spec.ts
+@@ -0,0 +1,20 @@
++import { archivePatientEventSuite } from './cases/archive-patient-event.cases.js'
++import {
++  activeChannel,
++  createPatientCalendarDriver,
++} from './drivers/driver-factory.js'
++import { createPatientCalendarDsl } from './dsl/patient-calendar.dsl.js'
++import { createDslContext } from './support/dsl-context.js'
++
++describe(archivePatientEventSuite.feature, () => {
++  for (const scenario of archivePatientEventSuite.scenarios) {
++    test(scenario.name, async () => {
++      await scenario.run(
++        createPatientCalendarDsl(
++          createPatientCalendarDriver(activeChannel()),
++          createDslContext(),
++        ),
++      )
++    })
++  }
++})
+diff --git a/libs/api/care-pathway/entrypoint/tests/acceptance/cases/archive-patient-event.cases.ts b/libs/api/care-pathway/entrypoint/tests/acceptance/cases/archive-patient-event.cases.ts
+new file mode 100644
+index 000000000..7532a149e
+--- /dev/null
++++ b/libs/api/care-pathway/entrypoint/tests/acceptance/cases/archive-patient-event.cases.ts
+@@ -0,0 +1,191 @@
++import type { PatientCalendarDsl } from '../dsl/patient-calendar.dsl.js'
++import type { AcceptanceSuite } from '../spec/acceptance-suite.js'
++
++export const archivePatientEventSuite: AcceptanceSuite<PatientCalendarDsl> = {
++  feature: 'A practitioner archives an event of a patient’s calendar',
++  scenarios: [
++    {
++      name: 'a planned event archived at the version read is no longer read back, the other events staying',
++      run: async (calendar) => {
++        // given
++        await calendar.givenPatientEnrolled({ patient: 'Alice' })
++        await calendar.givenEventPlanned({
++          day: '2026-11-03',
++          event: 'mistaken cure',
++          patient: 'Alice',
++        })
++        await calendar.givenEventPlanned({
++          day: '2026-11-14',
++          event: 'cure',
++          patient: 'Alice',
++        })
++        // when
++        await calendar.archiveEvent({ event: 'mistaken cure' })
++        // then
++        await calendar.expectCalendarRead({
++          events: ['cure'],
++          month: '2026-11',
++          patient: 'Alice',
++        })
++      },
++    },
++    {
++      name: 'a canceled event archived at the version read is no longer read back, struck through or otherwise',
++      run: async (calendar) => {
++        // given
++        await calendar.givenPatientEnrolled({ patient: 'Alice' })
++        await calendar.givenEventPlanned({
++          day: '2026-10-14',
++          event: 'cure',
++          patient: 'Alice',
++        })
++        await calendar.givenEventCanceled({ event: 'cure' })
++        // when
++        await calendar.archiveEvent({ event: 'cure' })
++        // then
++        await calendar.expectCalendarRead({
++          events: [],
++          month: '2026-10',
++          patient: 'Alice',
++        })
++      },
++    },
++    {
++      name: 'an archive of an event of a patient outside the practitioner’s organisations is refused as not found, and the event stays unchanged',
++      run: async (calendar) => {
++        // given
++        await calendar.givenPatientEnrolled({ patient: 'Alice' })
++        await calendar.givenEventPlanned({
++          day: '2026-10-14',
++          event: 'cure',
++          patient: 'Alice',
++        })
++        // when
++        await calendar.archiveEvent({
++          by: 'Paris cardiology unit',
++          event: 'cure',
++        })
++        // then
++        await calendar.expectArchiveRefusedAsNotFound({ event: 'cure' })
++        await calendar.expectCalendarRead({
++          events: ['cure'],
++          month: '2026-10',
++          patient: 'Alice',
++        })
++      },
++    },
++    {
++      name: 'an archived event is still stored, recorded as archived by the archiving practitioner at the instant of the archive in the patient’s time zone',
++      run: async (calendar) => {
++        // given
++        await calendar.givenPatientEnrolled({
++          patient: 'Alice',
++          timezone: 'Europe/Paris',
++        })
++        await calendar.givenEventPlanned({
++          day: '2026-10-14',
++          event: 'cure',
++          patient: 'Alice',
++        })
++        await calendar.givenItIs({ at: '2026-10-01T10:00[Europe/Paris]' })
++        // when
++        await calendar.archiveEvent({ event: 'cure' })
++        // then
++        await calendar.expectEventKeptArchived({
++          at: '2026-10-01T10:00[Europe/Paris]',
++          event: 'cure',
++        })
++      },
++    },
++    {
++      name: 'archiving an event whose capture the patient already answered is accepted, and that capture stays received with its answer',
++      run: async (calendar) => {
++        // given
++        await calendar.givenPatientEnrolled({ patient: 'Alice' })
++        await calendar.givenFollowingProgramAskingModuleBeforeEveryCure({
++          daysBefore: 2,
++          module: 'M',
++          patient: 'Alice',
++        })
++        await calendar.givenEventPlanned({
++          day: '2026-08-10',
++          event: 'cure',
++          patient: 'Alice',
++        })
++        await calendar.givenCaptureAnswered({
++          event: 'cure',
++          module: 'M',
++          on: '2026-08-08',
++          patient: 'Alice',
++        })
++        // when
++        await calendar.archiveEvent({ event: 'cure' })
++        // then
++        await calendar.expectArchiveAccepted({ event: 'cure' })
++        await calendar.expectCaptureRequestStanding({
++          module: 'M',
++          on: '2026-08-08',
++          patient: 'Alice',
++          status: 'received',
++        })
++      },
++    },
++    {
++      name: 'archiving an event before its window opens withdraws its pending capture request, and no capture is ever dispatched for it',
++      run: async (calendar) => {
++        // given
++        await calendar.givenPatientEnrolled({ patient: 'Alice' })
++        await calendar.givenFollowingProgramAskingModuleBeforeEveryCure({
++          daysBefore: 2,
++          module: 'M',
++          patient: 'Alice',
++        })
++        await calendar.givenEventPlanned({
++          day: '2026-08-10',
++          event: 'cure',
++          patient: 'Alice',
++        })
++        // when
++        await calendar.archiveEvent({ event: 'cure' })
++        // then
++        await calendar.expectCaptureRequestStanding({
++          module: 'M',
++          on: '2026-08-08',
++          patient: 'Alice',
++          status: 'canceled',
++        })
++        await calendar.whenMonitoringTicksOn({ day: '2026-08-08' })
++        await calendar.expectNothingDispatched({ patient: 'Alice' })
++      },
++    },
++    {
++      name: 'a planning delivered again after its event was archived projects no capture request, and no capture is ever dispatched for it',
++      run: async (calendar) => {
++        // given
++        await calendar.givenPatientEnrolled({ patient: 'Alice' })
++        await calendar.givenFollowingProgramAskingModuleBeforeEveryCure({
++          daysBefore: 2,
++          module: 'M',
++          patient: 'Alice',
++        })
++        await calendar.givenEventPlanned({
++          day: '2026-08-10',
++          event: 'cure',
++          patient: 'Alice',
++        })
++        await calendar.archiveEvent({ event: 'cure' })
++        // when
++        await calendar.deliverPlanningAgain({ event: 'cure' })
++        // then
++        await calendar.expectCaptureRequestStanding({
++          module: 'M',
++          on: '2026-08-08',
++          patient: 'Alice',
++          status: 'canceled',
++        })
++        await calendar.whenMonitoringTicksOn({ day: '2026-08-08' })
++        await calendar.expectNothingDispatched({ patient: 'Alice' })
++      },
++    },
++  ],
++}
+diff --git a/libs/api/care-pathway/entrypoint/tests/acceptance/drivers/driver-factory.ts b/libs/api/care-pathway/entrypoint/tests/acceptance/drivers/driver-factory.ts
+new file mode 100644
+index 000000000..6d9af9aa6
+--- /dev/null
++++ b/libs/api/care-pathway/entrypoint/tests/acceptance/drivers/driver-factory.ts
+@@ -0,0 +1,22 @@
++import { PatientCalendarInProcessDriver } from './in-process/patient-calendar.in-process.driver.js'
++
++import type { PatientCalendarDriver } from '../dsl/patient-calendar.dsl.js'
++
++// The in-process channel is the only one this suite runs on: the module's use
++// cases over its in-memory adapters, with no database, container or server.
++export type Channel = 'in-process'
++
++export function activeChannel(): Channel {
++  const configured = process.env['ACCEPTANCE_CHANNEL'] ?? 'in-process'
++  if (configured !== 'in-process') {
++    throw new Error(`Unknown acceptance channel "${configured}"`)
++  }
++  return configured
++}
++
++export function createPatientCalendarDriver(
++  // The channel is named by the binding; only one exists so far.
++  _channel: Channel,
++): PatientCalendarDriver {
++  return new PatientCalendarInProcessDriver()
++}
+diff --git a/libs/api/care-pathway/entrypoint/tests/acceptance/drivers/in-process/patient-calendar.in-process.driver.ts b/libs/api/care-pathway/entrypoint/tests/acceptance/drivers/in-process/patient-calendar.in-process.driver.ts
+new file mode 100644
+index 000000000..62b38896b
+--- /dev/null
++++ b/libs/api/care-pathway/entrypoint/tests/acceptance/drivers/in-process/patient-calendar.in-process.driver.ts
+@@ -0,0 +1,470 @@
++import { expect } from 'vitest'
++
++import { type CaptureRequestReadModel } from '@moonshot/api-care-pathway-application'
++import {
++  type CaptureSnapshot,
++  type PathwaySnapshot,
++  type PatientEventSnapshot,
++} from '@moonshot/api-care-pathway-domain'
++import {
++  IanaTimezone,
++  Instant,
++  PlainDate,
++  plainDateAtTimeInZone,
++  plainDateStartOfDayInZone,
++  PlainTime,
++} from '@moonshot/dates'
++
++import {
++  InMemoryCaptureRequestRepository,
++  InMemoryClinicalTrialPrograms,
++  InMemoryExpirableCaptures,
++  InMemoryLabResultRequestSender,
++  InMemoryMonitoredPatientsQueryAdapter,
++  InMemoryOpenCaptures,
++  InMemoryPathwayMonitoringReader,
++  InMemoryPatientAgendaQueryAdapter,
++  InMemoryPatientClinicalTrials,
++  InMemoryPatientEventsQueryAdapter,
++  InMemoryPatientProgramsQueryAdapter,
++  InMemoryPatientReach,
++  InMemoryPatientTimezones,
++  InMemoryPosedPatientEvents,
++  InMemoryQuestionnaireSender,
++  InMemoryTransactionRunner,
++  type StoredCarePathwayOutboxRecord,
++} from '../../../../../infrastructure/src/lib/adapters/outbound/in-memory/index.js'
++import { MutableClock } from '../../../../../infrastructure/src/lib/adapters/outbound/mutable-clock.js'
++import { SeededWorkingCalendarAdapter } from '../../../../../infrastructure/src/lib/adapters/outbound/working-calendar/seeded-working-calendar.adapter.js'
++import { createCarePathwayConsumers } from '../../../../src/lib/adapters/inbound/event-delivery/care-pathway.consumers.js'
++import {
++  type CarePathwayModule,
++  createCarePathwayModule,
++} from '../../../../src/lib/care-pathway.module.js'
++
++import type {
++  CaptureRequestStatus,
++  PatientCalendarDriver,
++} from '../../dsl/patient-calendar.dsl.js'
++import type { ConsumerRegistration } from '@moonshot/api-event-delivery-contracts'
++import type { Result } from '@moonshot/utils'
++
++const WORLD_STARTS_AT = '2026-07-01T00:00:00Z'
++const TOPIC = 'care-pathway'
++const MAX_STALLED_ROUNDS = 3
++
++type Archival = Result<void, { _tag: string }>
++
++// The in-process channel: the module's own use cases and consumers over the
++// shared in-memory adapters, the outbox delivered to the consumers by hand in
++// the order it was written, as the delivery runtime does.
++export class PatientCalendarInProcessDriver implements PatientCalendarDriver {
++  private readonly captureRequests = new Map<string, CaptureRequestReadModel>()
++  private readonly captures = new Map<string, CaptureSnapshot>()
++  private readonly clock = new MutableClock(Instant.from(WORLD_STARTS_AT))
++  private readonly delivered = new Set<string>()
++  private readonly outbox = new Map<string, StoredCarePathwayOutboxRecord>()
++  private readonly pathways = new Map<string, PathwaySnapshot>()
++  private readonly patientEvents = new Map<string, PatientEventSnapshot>()
++  private readonly patientEventPatients = new Map<string, string>()
++  private readonly questionnaires = new InMemoryQuestionnaireSender()
++  private readonly reach = new InMemoryPatientReach()
++  private readonly timezones = new InMemoryPatientTimezones()
++  private readonly module: CarePathwayModule
++  private readonly consumers: readonly ConsumerRegistration[]
++  private lastArchival: Archival | undefined
++  private monitoredZone = IanaTimezone.from('UTC')
++
++  constructor() {
++    const transactionRunner = new InMemoryTransactionRunner({
++      captures: this.captures,
++      outbox: this.outbox,
++      pathways: this.pathways,
++      patientEvents: this.patientEvents,
++    })
++    this.module = createCarePathwayModule({
++      captureRequestRepository: new InMemoryCaptureRequestRepository(
++        this.captureRequests,
++      ),
++      clinicalTrialPrograms: new InMemoryClinicalTrialPrograms(),
++      clock: this.clock,
++      expirableCaptures: new InMemoryExpirableCaptures(this.captures),
++      labResultRequestSender: new InMemoryLabResultRequestSender(),
++      monitoredPatientsQuery: new InMemoryMonitoredPatientsQueryAdapter(
++        this.pathways,
++      ),
++      openCaptures: new InMemoryOpenCaptures(this.captures),
++      pathwayMonitoringReader: new InMemoryPathwayMonitoringReader(
++        this.pathways,
++      ),
++      patientAgendaQuery: new InMemoryPatientAgendaQueryAdapter(
++        this.captureRequests,
++        this.pathways,
++      ),
++      patientClinicalTrials: new InMemoryPatientClinicalTrials(),
++      patientEventsQuery: new InMemoryPatientEventsQueryAdapter(
++        this.patientEvents,
++      ),
++      patientProgramsQuery: new InMemoryPatientProgramsQueryAdapter(
++        this.pathways,
++      ),
++      patientReach: this.reach,
++      patientTimezones: this.timezones,
++      posedPatientEvents: new InMemoryPosedPatientEvents(this.patientEvents),
++      questionnaireSender: this.questionnaires,
++      transactionRunner,
++      workingCalendars: new SeededWorkingCalendarAdapter(),
++    })
++    this.consumers = createCarePathwayConsumers({
++      captureRequestProjection: {
++        projector: this.module.captureRequestProjector,
++        topic: TOPIC,
++      },
++      dispatchCapture: { topic: TOPIC, useCase: this.module.dispatchCapture },
++      projectCaptureRequestsOnPatientEventPlanned: {
++        processManager: this.module.monitoringProcessManager,
++        topic: TOPIC,
++      },
++      sendModuleCapture: {
++        topic: TOPIC,
++        useCase: this.module.sendModuleCapture,
++      },
++    })
++  }
++
++  async givenPatientEnrolled(props: {
++    patient: string
++    referredBy: string
++    timezone: string
++  }): Promise<void> {
++    this.reach.refer({
++      organisation: props.referredBy,
++      patientId: props.patient,
++    })
++    this.timezones.referIn(props.patient, IanaTimezone.from(props.timezone))
++    this.monitoredZone = IanaTimezone.from(props.timezone)
++    const enrolled = await this.module.enrollPatient.execute({
++      id: props.patient,
++      patientId: props.patient,
++    })
++    this.orFail(enrolled, `${props.patient} could not be enrolled`)
++    await this.deliver()
++  }
++
++  async givenFollowingProgramAskingModuleBeforeEveryCure(props: {
++    daysBefore: number
++    module: string
++    patient: string
++  }): Promise<void> {
++    const activated = await this.module.activateProgram.execute({
++      activatedBy: { kind: 'system' },
++      modules: [
++        {
++          moduleId: props.module,
++          moduleType: 'questionnaire',
++          sensors: [{ sensorType: 'pro-ctcae-fever' }],
++        },
++      ],
++      patientId: props.patient,
++      programVersion: 'asks-module-before-every-cure-v1',
++      scenarios: [
++        {
++          anchor: { eventType: 'cure', kind: 'patient-event' },
++          scenarioId: 'before-every-cure',
++          steps: [
++            {
++              controls: [
++                {
++                  controlId: 'before-cure',
++                  offset: {
++                    amount: -props.daysBefore,
++                    basis: 'calendar',
++                    unit: 'days',
++                  },
++                  requests: [
++                    {
++                      moduleId: props.module,
++                      window: {
++                        close: { kind: 'at-anchor' },
++                        open: { amount: 0, basis: 'calendar', unit: 'days' },
++                      },
++                    },
++                  ],
++                },
++              ],
++              kind: 'explicit',
++            },
++          ],
++        },
++      ],
++    })
++    this.orFail(activated, `${props.patient} could not follow the program`)
++    await this.deliver()
++  }
++
++  async givenEventPlanned(props: {
++    day: string
++    event: string
++    patient: string
++    type: string
++  }): Promise<void> {
++    const planned = await this.module.planPatientEvent.execute({
++      id: props.event,
++      patientId: props.patient,
++      plannedDay: PlainDate.from(props.day),
++      type: 'cure',
++    })
++    this.orFail(
++      planned,
++      `the ${props.type} "${props.event}" could not be planned`,
++    )
++    this.patientEventPatients.set(props.event, props.patient)
++    await this.deliver()
++  }
++
++  async givenEventCanceled(props: { event: string }): Promise<void> {
++    const canceled = await this.module.cancelPatientEvent.execute({
++      id: props.event,
++    })
++    this.orFail(canceled, `"${props.event}" could not be canceled`)
++    await this.deliver()
++  }
++
++  async givenItIs(props: { at: string }): Promise<void> {
++    this.clock.set(instantOf(props.at))
++  }
++
++  async givenCaptureAnswered(props: {
++    event: string
++    module: string
++    on: string
++    patient: string
++  }): Promise<void> {
++    await this.whenMonitoringTicksOn({ day: props.on })
++    const requested = this.captureRequestOf(props)
++    if (requested?.status !== 'sent') {
++      throw new Error(
++        `the capture of ${props.on} was not sent to ${props.patient}`,
++      )
++    }
++    const answered = await this.module.recordCaptureAnswer.execute({
++      captureRequestKey: requested.key,
++      occurredAt: this.clock.now(),
++    })
++    this.orFail(answered, `the capture of ${props.on} could not be answered`)
++    await this.deliver()
++  }
++
++  async archiveEvent(props: { by: string; event: string }): Promise<void> {
++    // The practitioner addresses the event directly, at the version it stands
++    // at when they read it.
++    const stored = this.patientEvents.get(props.event)
++    this.lastArchival =
++      await this.module.archivePatientEventByPractitioner.execute({
++        expectedVersion: stored?.version ?? 0,
++        patientEventId: props.event,
++        practitionerProfileId: this.reach.practitionerOf([props.by]),
++      })
++    await this.deliver()
++  }
++
++  async deliverPlanningAgain(props: { event: string }): Promise<void> {
++    const planning = [...this.outbox.values()].find(
++      (row) =>
++        row.eventName === 'patient-event-planned' &&
++        row.payload.name === 'patient-event-planned' &&
++        row.payload.patientEventId === props.event,
++    )
++    if (planning === undefined) {
++      throw new Error(`the planning of "${props.event}" was never recorded`)
++    }
++    for (const key of [...this.delivered]) {
++      if (key.endsWith(`:${planning.eventId}`)) this.delivered.delete(key)
++    }
++    await this.deliver()
++  }
++
++  async whenMonitoringTicksOn(props: { day: string }): Promise<void> {
++    this.clock.set(
++      plainDateStartOfDayInZone(PlainDate.from(props.day), this.monitoredZone),
++    )
++    await this.module.monitoringProcessManager.onDueTick({
++      at: this.clock.now(),
++    })
++    await this.deliver()
++  }
++
++  async expectArchiveAccepted(props: { event: string }): Promise<void> {
++    expect(
++      this.lastArchival?.isOk(),
++      `archiving "${props.event}" was not accepted`,
++    ).toBe(true)
++  }
++
++  async expectArchiveRefusedAsNotFound(props: {
++    event: string
++  }): Promise<void> {
++    expect(
++      this.lastArchival?.isErr() === true
++        ? this.lastArchival.unwrapErr()._tag
++        : 'accepted',
++      `archiving "${props.event}" was not refused as not found`,
++    ).toBe('PatientEventNotFoundError')
++  }
++
++  async expectCalendarRead(props: {
++    by: string
++    events: string[]
++    month: string
++    patient: string
++  }): Promise<void> {
++    const start = PlainDate.from(`${props.month}-01`)
++    const read = await this.module.getPatientEvents.query({
++      patientId: props.patient,
++      period: { end: start.addMonths(1).addDays(-1), start },
++      practitionerProfileId: this.reach.practitionerOf([props.by]),
++    })
++    this.orFail(read, `${props.month} could not be read for ${props.patient}`)
++    expect(
++      read.unwrap().map((event) => event.id),
++      `reading ${props.month} did not return the expected events`,
++    ).toEqual(props.events)
++  }
++
++  async expectCaptureRequestStanding(props: {
++    module: string
++    on: string
++    patient: string
++    status: CaptureRequestStatus
++  }): Promise<void> {
++    const standing = [...this.captureRequests.values()].find(
++      (row) =>
++        row.patientId === props.patient &&
++        row.key.moduleId === props.module &&
++        row.dueDay.serialize() === props.on,
++    )
++    expect(
++      standing?.status,
++      `the capture request of ${props.on} is not ${props.status}`,
++    ).toBe(props.status)
++  }
++
++  async expectEventKeptArchived(props: {
++    at: string
++    by: string
++    event: string
++  }): Promise<void> {
++    const stored = this.patientEvents.get(props.event)
++    expect(stored, `"${props.event}" is no longer stored`).toBeDefined()
++    expect(
++      stored?.archivedBy,
++      `"${props.event}" is not recorded as archived by ${props.by}`,
++    ).toBe(this.reach.practitionerOf([props.by]))
++    expect(
++      {
++        instant: stored?.archivedAt?.instant().serialize(),
++        timezone: stored?.archivedAt?.timezone().serialize(),
++      },
++      `"${props.event}" is not recorded as archived at ${props.at}`,
++    ).toEqual({
++      instant: instantOf(props.at).serialize(),
++      timezone: zoneOf(props.at).serialize(),
++    })
++  }
++
++  async expectNothingDispatched(props: { patient: string }): Promise<void> {
++    expect(
++      [...this.captures.values()].filter(
++        (capture) => capture.patientId === props.patient,
++      ),
++      `a capture was created for ${props.patient}`,
++    ).toEqual([])
++    expect(
++      this.questionnaires.sent.filter(
++        (sent) => sent.patientId === props.patient,
++      ),
++      `a questionnaire was sent to ${props.patient}`,
++    ).toEqual([])
++  }
++
++  private captureRequestOf(props: {
++    module: string
++    on: string
++    patient: string
++  }): CaptureRequestReadModel | undefined {
++    return [...this.captureRequests.values()].find(
++      (row) =>
++        row.patientId === props.patient &&
++        row.key.moduleId === props.module &&
++        row.dueDay.serialize() === props.on,
++    )
++  }
++
++  // Delivers every recorded event to every consumer that has not had it yet,
++  // in the order recorded, until nothing is left to deliver. A consumer asking
++  // for a retry gets the next round; one still asking after the last fails the
++  // step, as the runtime would dead-letter it.
++  private async deliver(): Promise<void> {
++    let stalledRounds = 0
++    for (;;) {
++      let failure: string | undefined
++      let progressed = false
++      const rows = [...this.outbox.values()].sort(
++        (first, second) => first.position - second.position,
++      )
++      for (const row of rows) {
++        for (const consumer of this.consumers) {
++          const key = `${consumer.subscription}:${row.eventId}`
++          if (this.delivered.has(key)) continue
++          const result = await consumer.handler.handle({
++            aggregateId: row.aggregateId,
++            eventId: row.eventId,
++            eventName: row.eventName,
++            occurredAt: row.occurredAt,
++            orderingKey: row.orderingKey,
++            payload: row.payload,
++            schemaVersion: row.schemaVersion,
++          })
++          if (result.status === 'failed') {
++            failure = `${row.eventName}: ${result.reason}`
++            continue
++          }
++          this.delivered.add(key)
++          progressed = true
++        }
++      }
++      if (progressed) {
++        stalledRounds = 0
++        continue
++      }
++      if (failure === undefined) return
++      stalledRounds += 1
++      if (stalledRounds >= MAX_STALLED_ROUNDS) {
++        throw new Error(`an event could not be delivered (${failure})`)
++      }
++    }
++  }
++
++  private orFail<T>(result: Result<T, { _tag: string }>, what: string): void {
++    if (result.isErr()) throw new Error(`${what}: ${result.unwrapErr()._tag}`)
++  }
++}
++
++function zoneOf(at: string): IanaTimezone {
++  const zone = /\[(.+)\]$/.exec(at)?.[1]
++  if (zone === undefined) throw new Error(`"${at}" states no time zone`)
++  return IanaTimezone.from(zone)
++}
++
++// A wall-clock time stated in its zone, as "2026-10-01T10:00[Europe/Paris]".
++function instantOf(at: string): Instant {
++  const [day, time] = at.replace(/\[.+\]$/, '').split('T')
++  if (day === undefined || time === undefined) {
++    throw new Error(`"${at}" is not a date and a time`)
++  }
++  return plainDateAtTimeInZone({
++    plainDate: PlainDate.from(day),
++    time: PlainTime.from(time),
++    timezone: zoneOf(at),
++  })
++}
+diff --git a/libs/api/care-pathway/entrypoint/tests/acceptance/dsl/patient-calendar.dsl.ts b/libs/api/care-pathway/entrypoint/tests/acceptance/dsl/patient-calendar.dsl.ts
+new file mode 100644
+index 000000000..5ccf0ab52
+--- /dev/null
++++ b/libs/api/care-pathway/entrypoint/tests/acceptance/dsl/patient-calendar.dsl.ts
+@@ -0,0 +1,183 @@
++import { type DslContext, type DslFactory } from '../support/dsl-context.js'
++import { reportInScenarioWords } from '../support/report-in-scenario-words.js'
++
++export type CaptureRequestStatus = 'canceled' | 'received'
++
++// The DSL a scenario reads: values the scenario does not state are filled
++// here, and every name it states is aliased before the driver sees it.
++export type PatientCalendarDsl = {
++  archiveEvent(props: { by?: string; event: string }): Promise<void>
++  deliverPlanningAgain(props: { event: string }): Promise<void>
++  expectArchiveAccepted(props: { event: string }): Promise<void>
++  expectArchiveRefusedAsNotFound(props: { event: string }): Promise<void>
++  expectCalendarRead(props: {
++    by?: string
++    events: string[]
++    month: string
++    patient: string
++  }): Promise<void>
++  expectCaptureRequestStanding(props: {
++    module: string
++    on: string
++    patient: string
++    status: CaptureRequestStatus
++  }): Promise<void>
++  expectEventKeptArchived(props: {
++    at: string
++    by?: string
++    event: string
++  }): Promise<void>
++  expectNothingDispatched(props: { patient: string }): Promise<void>
++  givenCaptureAnswered(props: {
++    event: string
++    module: string
++    on: string
++    patient: string
++  }): Promise<void>
++  givenEventCanceled(props: { event: string }): Promise<void>
++  givenEventPlanned(props: {
++    day: string
++    event: string
++    patient: string
++  }): Promise<void>
++  givenFollowingProgramAskingModuleBeforeEveryCure(props: {
++    daysBefore: number
++    module: string
++    patient: string
++  }): Promise<void>
++  givenItIs(props: { at: string }): Promise<void>
++  givenPatientEnrolled(props: {
++    patient: string
++    referredBy?: string
++    timezone?: string
++  }): Promise<void>
++  whenMonitoringTicksOn(props: { day: string }): Promise<void>
++}
++
++// The driver contract: the same verbs, every default filled, every identity
++// aliased.
++export type PatientCalendarDriver = {
++  archiveEvent(props: { by: string; event: string }): Promise<void>
++  deliverPlanningAgain(props: { event: string }): Promise<void>
++  expectArchiveAccepted(props: { event: string }): Promise<void>
++  expectArchiveRefusedAsNotFound(props: { event: string }): Promise<void>
++  expectCalendarRead(props: {
++    by: string
++    events: string[]
++    month: string
++    patient: string
++  }): Promise<void>
++  expectCaptureRequestStanding(props: {
++    module: string
++    on: string
++    patient: string
++    status: CaptureRequestStatus
++  }): Promise<void>
++  expectEventKeptArchived(props: {
++    at: string
++    by: string
++    event: string
++  }): Promise<void>
++  expectNothingDispatched(props: { patient: string }): Promise<void>
++  givenCaptureAnswered(props: {
++    event: string
++    module: string
++    on: string
++    patient: string
++  }): Promise<void>
++  givenEventCanceled(props: { event: string }): Promise<void>
++  givenEventPlanned(props: {
++    day: string
++    event: string
++    patient: string
++    type: string
++  }): Promise<void>
++  givenFollowingProgramAskingModuleBeforeEveryCure(props: {
++    daysBefore: number
++    module: string
++    patient: string
++  }): Promise<void>
++  givenItIs(props: { at: string }): Promise<void>
++  givenPatientEnrolled(props: {
++    patient: string
++    referredBy: string
++    timezone: string
++  }): Promise<void>
++  whenMonitoringTicksOn(props: { day: string }): Promise<void>
++}
++
++const REFERRING_UNIT = 'Lyon oncology unit'
++const PATIENT_TIMEZONE = 'UTC'
++const EVENT_TYPE = 'cure'
++
++export const createPatientCalendarDsl: DslFactory<
++  PatientCalendarDriver,
++  PatientCalendarDsl
++> = (channelDriver, context: DslContext) => {
++  const driver = reportInScenarioWords(channelDriver, context)
++  const unit = (stated: string | undefined) =>
++    context.alias(stated ?? REFERRING_UNIT)
++  return {
++    archiveEvent: (props) =>
++      driver.archiveEvent({
++        by: unit(props.by),
++        event: context.alias(props.event),
++      }),
++    deliverPlanningAgain: (props) =>
++      driver.deliverPlanningAgain({ event: context.alias(props.event) }),
++    expectArchiveAccepted: (props) =>
++      driver.expectArchiveAccepted({ event: context.alias(props.event) }),
++    expectArchiveRefusedAsNotFound: (props) =>
++      driver.expectArchiveRefusedAsNotFound({
++        event: context.alias(props.event),
++      }),
++    expectCalendarRead: (props) =>
++      driver.expectCalendarRead({
++        by: unit(props.by),
++        events: props.events.map((event) => context.alias(event)),
++        month: props.month,
++        patient: context.alias(props.patient),
++      }),
++    expectCaptureRequestStanding: (props) =>
++      driver.expectCaptureRequestStanding({
++        ...props,
++        patient: context.alias(props.patient),
++      }),
++    expectEventKeptArchived: (props) =>
++      driver.expectEventKeptArchived({
++        at: props.at,
++        by: unit(props.by),
++        event: context.alias(props.event),
++      }),
++    expectNothingDispatched: (props) =>
++      driver.expectNothingDispatched({ patient: context.alias(props.patient) }),
++    givenCaptureAnswered: (props) =>
++      driver.givenCaptureAnswered({
++        ...props,
++        event: context.alias(props.event),
++        patient: context.alias(props.patient),
++      }),
++    givenEventCanceled: (props) =>
++      driver.givenEventCanceled({ event: context.alias(props.event) }),
++    givenEventPlanned: (props) =>
++      driver.givenEventPlanned({
++        day: props.day,
++        event: context.alias(props.event),
++        patient: context.alias(props.patient),
++        type: EVENT_TYPE,
++      }),
++    givenFollowingProgramAskingModuleBeforeEveryCure: (props) =>
++      driver.givenFollowingProgramAskingModuleBeforeEveryCure({
++        ...props,
++        patient: context.alias(props.patient),
++      }),
++    givenItIs: (props) => driver.givenItIs(props),
++    givenPatientEnrolled: (props) =>
++      driver.givenPatientEnrolled({
++        patient: context.alias(props.patient),
++        referredBy: unit(props.referredBy),
++        timezone: props.timezone ?? PATIENT_TIMEZONE,
++      }),
++    whenMonitoringTicksOn: (props) => driver.whenMonitoringTicksOn(props),
++  }
++}
+diff --git a/libs/api/care-pathway/entrypoint/tests/acceptance/spec/acceptance-suite.ts b/libs/api/care-pathway/entrypoint/tests/acceptance/spec/acceptance-suite.ts
+new file mode 100644
+index 000000000..04443ba8f
+--- /dev/null
++++ b/libs/api/care-pathway/entrypoint/tests/acceptance/spec/acceptance-suite.ts
+@@ -0,0 +1,31 @@
++export type Scenario<Dsl, Name extends string = string> = {
++  readonly name: Name
++  readonly run: (dsl: Dsl) => Promise<void>
++}
++
++export type AcceptanceSuite<Dsl, Names extends string = string> = {
++  readonly feature: string
++  readonly scenarios: readonly Scenario<Dsl, Names>[]
++}
++
++export type ScenarioName<Suite extends AcceptanceSuite<never>> =
++  Suite['scenarios'][number]['name']
++
++export type ScenarioNames<Suite extends AcceptanceSuite<never>> =
++  readonly ScenarioName<Suite>[]
++
++export function scenarioByName<Suite extends AcceptanceSuite<never>>(
++  suite: Suite,
++  name: ScenarioName<Suite>,
++): Suite['scenarios'][number] {
++  const scenario = suite.scenarios.find((candidate) => candidate.name === name)
++  if (!scenario) {
++    const available = suite.scenarios
++      .map((candidate) => candidate.name)
++      .join('\n  - ')
++    throw new Error(
++      `No scenario named "${name}" in suite "${suite.feature}". Available:\n  - ${available}`,
++    )
++  }
++  return scenario
++}
+diff --git a/libs/api/care-pathway/entrypoint/tests/acceptance/support/alias-registry.ts b/libs/api/care-pathway/entrypoint/tests/acceptance/support/alias-registry.ts
+new file mode 100644
+index 000000000..a5d1fdd00
+--- /dev/null
++++ b/libs/api/care-pathway/entrypoint/tests/acceptance/support/alias-registry.ts
+@@ -0,0 +1,118 @@
++import type { UniqueScope } from './unique-scope.js'
++
++export type AliasRegistry = {
++  alias(name: string): string
++  aliasEmail(email: string): string
++  aliasNumber(written: string): string
++  unalias(text: string): string
++}
++
++type Translation = { aliased: string; isNumber: boolean; name: string }
++
++const NUMBER_BLOCK_LENGTH = 4
++const FNV_OFFSET_BASIS = 0x811c9dc5
++const FNV_PRIME = 0x01000193
++
++export function createAliasRegistry(scope: UniqueScope): AliasRegistry {
++  const translations = new Map<string, Translation>()
++  const numbersByPrefix = new Map<string, string>()
++  const numberShift = deriveNumberShift(scope)
++
++  const remember = (props: Translation): string => {
++    translations.set(props.aliased, props)
++    return props.aliased
++  }
++
++  return {
++    alias: (name) =>
++      remember({ aliased: scope.alias(name), name, isNumber: false }),
++    aliasEmail: (email) =>
++      remember({
++        aliased: scope.aliasEmail(email),
++        name: email,
++        isNumber: false,
++      }),
++    aliasNumber: (written) => {
++      const digits = extractDigits(written)
++      if (digits === '') {
++        throw new Error(
++          `"${written}" has no digit, so the scenario cannot make it unique as a number.`,
++        )
++      }
++      const blockLength = Math.min(NUMBER_BLOCK_LENGTH, digits.length)
++      const prefix = `${digits.length}:${digits.slice(0, -blockLength)}`
++      const known = numbersByPrefix.get(prefix)
++      if (known !== undefined && extractDigits(known) !== digits) {
++        throw new Error(
++          `"${written}" and "${known}" differ only in their last ${blockLength} digits, ` +
++            'which the scenario shifts to stay unique, so their order would not hold. ' +
++            'Make the numbers differ earlier.',
++        )
++      }
++      numbersByPrefix.set(prefix, known ?? written)
++      const block = shiftDigits({
++        digits: digits.slice(-blockLength),
++        shift: numberShift,
++      })
++      return remember({
++        aliased: replaceLastDigits({ written, block }),
++        name: written,
++        isNumber: true,
++      })
++    },
++    unalias: (text) =>
++      [...translations.values()]
++        .sort((first, second) => second.aliased.length - first.aliased.length)
++        .reduce(
++          (translated, translation) =>
++            readBack({ text: translated, translation }),
++          text,
++        ),
++  }
++}
++
++// A number is read back only where it stands whole: a shorter number's alias can
++// sit inside a longer one's digits.
++function readBack(props: { text: string; translation: Translation }): string {
++  const { aliased, name, isNumber } = props.translation
++  if (!isNumber) return props.text.split(aliased).join(name)
++  return props.text.replaceAll(
++    new RegExp(`(?<!\\d)${escapeRegExp(aliased)}(?!\\d)`, 'g'),
++    () => name,
++  )
++}
++
++function escapeRegExp(text: string): string {
++  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
++}
++
++function deriveNumberShift(scope: UniqueScope): number {
++  return [...scope.alias('')].reduce(
++    (current, character) =>
++      Math.imul(current ^ (character.codePointAt(0) ?? 0), FNV_PRIME) >>> 0,
++    FNV_OFFSET_BASIS,
++  )
++}
++
++// Shifting rather than replacing keeps two distinct numbers distinct, and every
++// writing of one number ends on the same shifted digits.
++function shiftDigits(props: { digits: string; shift: number }): string {
++  const modulus = 10 ** props.digits.length
++  return String(
++    (Number(props.digits) + (props.shift % modulus)) % modulus,
++  ).padStart(props.digits.length, '0')
++}
++
++function replaceLastDigits(props: { block: string; written: string }): string {
++  return [...props.written].reduceRight(
++    ({ text, block }, character) =>
++      /\d/.test(character) && block !== ''
++        ? { text: `${block.slice(-1)}${text}`, block: block.slice(0, -1) }
++        : { text: `${character}${text}`, block },
++    { text: '', block: props.block },
++  ).text
++}
++
++function extractDigits(written: string): string {
++  return written.replaceAll(/\D/g, '')
++}
+diff --git a/libs/api/care-pathway/entrypoint/tests/acceptance/support/dsl-context.ts b/libs/api/care-pathway/entrypoint/tests/acceptance/support/dsl-context.ts
+new file mode 100644
+index 000000000..e4ce8985d
+--- /dev/null
++++ b/libs/api/care-pathway/entrypoint/tests/acceptance/support/dsl-context.ts
+@@ -0,0 +1,47 @@
++import { createAliasRegistry } from './alias-registry.js'
++import { createTokenScope } from './unique-scope.js'
++
++import type { AliasRegistry } from './alias-registry.js'
++import type { UniqueScope } from './unique-scope.js'
++
++export type Sequence = {
++  nextNumber(): number
++}
++
++export type DslContext = AliasRegistry & Sequence
++
++export type DslFactory<Driver, Dsl> = (
++  driver: Driver,
++  context: DslContext,
++) => Dsl
++
++// Long enough that two scenarios, in this run or another, never share a token.
++const SCENARIO_TOKEN_LENGTH = 12
++const TOKEN_ALPHABET = 'abcdefghijklmnopqrstuvwxyz'
++
++export function createDslContext(
++  props: { scope?: UniqueScope } = {},
++): DslContext {
++  const scope = props.scope ?? createTokenScope(generateScenarioToken())
++  return { ...createAliasRegistry(scope), ...createSequence() }
++}
++
++function createSequence(): Sequence {
++  let last = 0
++  return {
++    nextNumber: () => {
++      last += 1
++      return last
++    },
++  }
++}
++
++// Letters only, so a number or a date a scenario searches for never matches
++// inside a token.
++function generateScenarioToken(): string {
++  const random = crypto.getRandomValues(new Uint8Array(SCENARIO_TOKEN_LENGTH))
++  return Array.from(
++    random,
++    (value) => TOKEN_ALPHABET[value % TOKEN_ALPHABET.length],
++  ).join('')
++}
+diff --git a/libs/api/care-pathway/entrypoint/tests/acceptance/support/report-in-scenario-words.ts b/libs/api/care-pathway/entrypoint/tests/acceptance/support/report-in-scenario-words.ts
+new file mode 100644
+index 000000000..8cf3e4ed9
+--- /dev/null
++++ b/libs/api/care-pathway/entrypoint/tests/acceptance/support/report-in-scenario-words.ts
+@@ -0,0 +1,102 @@
++import type { AliasRegistry } from './alias-registry.js'
++
++type Translator = Pick<AliasRegistry, 'unalias'>
++
++const COMPARED_VALUES = ['actual', 'expected'] as const
++
++export function reportInScenarioWords<Driver extends object>(
++  driver: Driver,
++  context: Translator,
++): Driver {
++  const reportFailure = (failure: unknown): never => {
++    throw translateFailure({ context, failure })
++  }
++  return new Proxy(driver, {
++    get(target, property) {
++      const step: unknown = Reflect.get(target, property)
++      if (typeof step !== 'function') return step
++      return (...args: unknown[]): unknown => {
++        try {
++          const outcome: unknown = Reflect.apply(step, target, args)
++          return outcome instanceof Promise
++            ? outcome.catch(reportFailure)
++            : outcome
++        } catch (failure: unknown) {
++          return reportFailure(failure)
++        }
++      }
++    },
++  })
++}
++
++// The failure is rewritten in place rather than replaced, so its class and the
++// values a test runner diffs survive; a frozen one is reported as it was raised.
++function translateFailure(props: {
++  context: Translator
++  failure: unknown
++}): unknown {
++  const { context, failure } = props
++  if (!(failure instanceof Error) || !Object.isExtensible(failure)) {
++    return failure
++  }
++  const message = failure.message
++  const translated = context.unalias(message)
++  rewrite({ failure, key: 'message', value: translated })
++  if (typeof failure.stack === 'string') {
++    rewrite({
++      failure,
++      key: 'stack',
++      value: failure.stack.replace(message, () => translated),
++    })
++  }
++  for (const key of COMPARED_VALUES) {
++    if (key in failure) {
++      rewrite({
++        failure,
++        key,
++        value: translateValue({ context, value: Reflect.get(failure, key) }),
++      })
++    }
++  }
++  return failure
++}
++
++function rewrite(props: { failure: Error; key: string; value: unknown }): void {
++  Object.defineProperty(props.failure, props.key, {
++    configurable: true,
++    enumerable: Object.prototype.propertyIsEnumerable.call(
++      props.failure,
++      props.key,
++    ),
++    value: props.value,
++    writable: true,
++  })
++}
++
++function translateValue(props: {
++  context: Translator
++  value: unknown
++}): unknown {
++  const { context, value } = props
++  if (typeof value === 'string') return context.unalias(value)
++  if (Array.isArray(value)) {
++    return value.map((item: unknown) =>
++      translateValue({ context, value: item }),
++    )
++  }
++  if (isPlainObject(value)) {
++    return Object.fromEntries(
++      Object.entries(value).map(([key, item]) => [
++        key,
++        translateValue({ context, value: item }),
++      ]),
++    )
++  }
++  return value
++}
++
++function isPlainObject(value: unknown): value is Record<string, unknown> {
++  if (typeof value !== 'object' || value === null) return false
++  const prototype: unknown = Object.getPrototypeOf(value)
++  return prototype === Object.prototype || prototype === null
++}
+diff --git a/libs/api/care-pathway/entrypoint/tests/acceptance/support/unique-scope.ts b/libs/api/care-pathway/entrypoint/tests/acceptance/support/unique-scope.ts
+new file mode 100644
+index 000000000..970728279
+--- /dev/null
++++ b/libs/api/care-pathway/entrypoint/tests/acceptance/support/unique-scope.ts
+@@ -0,0 +1,36 @@
++const SEGMENT_SEPARATOR = '_'
++const EMAIL_LOCAL_PART_MAX_LENGTH = 64
++
++// A strategy leads the value with its scope, so every value one scenario (or one
++// run) creates shares a recognisable prefix: it never collides with another
++// scenario's, and a clean-up job can find it.
++export type UniqueScope = {
++  alias(value: string): string
++  aliasEmail(email: string): string
++}
++
++export function createTokenScope(token: string): UniqueScope {
++  const scoped = (value: string): string =>
++    `${token}${SEGMENT_SEPARATOR}${value}`
++
++  return {
++    alias: scoped,
++    aliasEmail(email: string): string {
++      const domainAt = email.lastIndexOf('@')
++      if (domainAt <= 0 || domainAt === email.length - 1) {
++        throw new Error(
++          `"${email}" is not an email address, so it cannot be made unique to the scenario.`,
++        )
++      }
++      const aliased = scoped(email)
++      const localPartLength = aliased.lastIndexOf('@')
++      if (localPartLength > EMAIL_LOCAL_PART_MAX_LENGTH) {
++        throw new Error(
++          `Making "${email}" unique to the scenario gives a ${localPartLength}-character local part, ` +
++            `over the ${EMAIL_LOCAL_PART_MAX_LENGTH} an address allows. Shorten the address the scenario uses.`,
++        )
++      }
++      return aliased
++    },
++  }
++}
+diff --git a/libs/api/care-pathway/entrypoint/tests/acceptance/support/with-defaults.ts b/libs/api/care-pathway/entrypoint/tests/acceptance/support/with-defaults.ts
+new file mode 100644
+index 000000000..14780520a
+--- /dev/null
++++ b/libs/api/care-pathway/entrypoint/tests/acceptance/support/with-defaults.ts
+@@ -0,0 +1,20 @@
++type Shared<T> = T extends readonly (infer E)[] ? readonly E[] : T
++
++type Filled<P, K> = K extends keyof P ? Shared<Exclude<P[K], undefined>> : never
++
++export type WithDefaults<P, D> = Omit<P, keyof D> & {
++  [K in keyof D]-?: Filled<P, K>
++}
++
++export function withDefaults<
++  P extends object,
++  D extends { [K in keyof D]-?: Filled<P, K> },
++>(props: { defaults: D; stated: P }): WithDefaults<P, D> {
++  const filled: Record<string, unknown> = { ...props.defaults }
++  for (const [key, value] of Object.entries(props.stated)) {
++    if (value !== undefined) filled[key] = value
++  }
++  // Safe cast: every key `WithDefaults` makes required is filled from
++  // `defaults`, and a stated value only replaces it with one of the same field.
++  return filled as WithDefaults<P, D>
++}
+diff --git a/libs/api/care-pathway/infrastructure/prisma/care-pathway.prisma b/libs/api/care-pathway/infrastructure/prisma/care-pathway.prisma
+index 124185c4a..6fde931b5 100644
+--- a/libs/api/care-pathway/infrastructure/prisma/care-pathway.prisma
++++ b/libs/api/care-pathway/infrastructure/prisma/care-pathway.prisma
+@@ -77,6 +77,11 @@ model PatientEvent {
+   cancellationReason           String?   @map("cancellation_reason") @db.VarChar(32)
+   cancellationReasonOtherText  String?   @map("cancellation_reason_other_text")
+   canceledByPractitionerProfileId String? @map("canceled_by_practitioner_profile_id")
++  /// When, in which zone and by whom the event was archived. An archived
++  /// event is kept, and read by nothing.
++  archivedAt                   DateTime? @map("archived_at") @db.Timestamptz(3)
++  archivedAtTimezone           String?   @map("archived_at_timezone")
++  archivedByPractitionerProfileId String? @map("archived_by_practitioner_profile_id")
+   version                      Int       @default(0)
+   createdAt                    DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+   updatedAt                    DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-patient-event.repository.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-patient-event.repository.ts
+index a8ddd1e27..910535926 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-patient-event.repository.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-patient-event.repository.ts
+@@ -12,11 +12,16 @@ export class InMemoryPatientEventRepository implements PatientEventRepository {
+     private readonly patientEvents = new Map<string, PatientEventSnapshot>(),
+   ) {}
+ 
++  async isArchived(id: string): Promise<boolean> {
++    return this.patientEvents.get(id)?.archivedAt !== undefined
++  }
++
+   async getById(
+     id: string,
+   ): Promise<Result<PatientEvent, PatientEventNotFoundError>> {
+     const snapshot = this.patientEvents.get(id)
+-    if (!snapshot) return Result.err(new PatientEventNotFoundError(id))
++    if (!snapshot || snapshot.archivedAt !== undefined)
++      return Result.err(new PatientEventNotFoundError(id))
+     return Result.ok(PatientEvent.fromSnapshot(snapshot))
+   }
+ 
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-patient-events.query-adapter.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-patient-events.query-adapter.ts
+index 30e6f74d2..e6a9bb9cb 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-patient-events.query-adapter.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-patient-events.query-adapter.ts
+@@ -68,6 +68,7 @@ export class InMemoryPatientEventsQueryAdapter implements PatientEventsQueryPort
+       .filter(
+         (snapshot) =>
+           snapshot.patientId === props.patientId &&
++          snapshot.archivedAt === undefined &&
+           isWithin(snapshot, props.period),
+       )
+       .map(toView)
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-posed-patient-events.adapter.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-posed-patient-events.adapter.ts
+index 7070a2f7c..1ca7d6176 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-posed-patient-events.adapter.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-posed-patient-events.adapter.ts
+@@ -14,7 +14,9 @@ export class InMemoryPosedPatientEvents implements PosedPatientEventsPort {
+       [...this.patientEvents.values()]
+         .filter(
+           (snapshot) =>
+-            snapshot.patientId === patientId && snapshot.anchorsMonitoring,
++            snapshot.patientId === patientId &&
++            snapshot.anchorsMonitoring &&
++            snapshot.archivedAt === undefined,
+         )
+         .map((snapshot) => posedFrom(snapshot)),
+     )
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-transaction-runner.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-transaction-runner.ts
+index 6b67d7c5e..d53d6b974 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-transaction-runner.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-transaction-runner.ts
+@@ -112,6 +112,10 @@ class UndoablePatientEventRepository implements PatientEventRepository {
+     return this.inner.getById(id)
+   }
+ 
++  isArchived(id: string) {
++    return this.inner.isArchived(id)
++  }
++
+   async save(patientEvent: PatientEvent) {
+     recordBeforeWrite({
+       store: this.patientEvents,
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-patient-event.repository.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-patient-event.repository.ts
+index ebd430fb7..d6109d743 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-patient-event.repository.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-patient-event.repository.ts
+@@ -34,6 +34,9 @@ type PatientEventRow = PatientEventGestureColumns & {
+   addedAtTimezone: null | string
+   addedByPractitionerProfileId: null | string
+   anchorsMonitoring: boolean
++  archivedAt?: Date | null
++  archivedAtTimezone?: null | string
++  archivedByPractitionerProfileId?: null | string
+   canceledAt: Date | null
+   canceledAtTimezone: null | string
+   description: null | string
+@@ -118,6 +121,39 @@ function provenanceColumnsOf(provenance: PatientEventProvenance): {
+   }
+ }
+ 
++function archivalSnapshotOf(
++  row: PatientEventRow,
++): Pick<PatientEventSnapshot, 'archivedAt' | 'archivedBy'> {
++  if (row.archivedAt === null || row.archivedAt === undefined) return {}
++  if (
++    row.archivedAtTimezone === null ||
++    row.archivedAtTimezone === undefined ||
++    row.archivedByPractitionerProfileId === null ||
++    row.archivedByPractitionerProfileId === undefined
++  ) {
++    throw new Error(`unreadable archival for patient event "${row.id}"`)
++  }
++  return {
++    archivedAt: zonedOf(row, {
++      at: row.archivedAt,
++      timezone: row.archivedAtTimezone,
++    }),
++    archivedBy: row.archivedByPractitionerProfileId,
++  }
++}
++
++function archivalColumnsOf(snapshot: PatientEventSnapshot): {
++  archivedAt: Date | null
++  archivedAtTimezone: null | string
++  archivedByPractitionerProfileId: null | string
++} {
++  return {
++    archivedAt: snapshot.archivedAt?.instant().toDate() ?? null,
++    archivedAtTimezone: snapshot.archivedAt?.timezone().serialize() ?? null,
++    archivedByPractitionerProfileId: snapshot.archivedBy ?? null,
++  }
++}
++
+ function toSnapshot(row: PatientEventRow): PatientEventSnapshot {
+   if (!isPatientEventType(row.type)) {
+     throw new Error(
+@@ -126,6 +162,7 @@ function toSnapshot(row: PatientEventRow): PatientEventSnapshot {
+   }
+   return {
+     anchorsMonitoring: row.anchorsMonitoring,
++    ...archivalSnapshotOf(row),
+     canceledAt: toCanceledAt(row),
+     ...(row.description === null ? {} : { description: row.description }),
+     ...(row.eventSubType === null ? {} : { eventSubType: row.eventSubType }),
+@@ -143,11 +180,20 @@ function toSnapshot(row: PatientEventRow): PatientEventSnapshot {
+ export class PrismaPatientEventRepository implements PatientEventRepository {
+   constructor(private readonly prisma: Prisma.TransactionClient) {}
+ 
++  async isArchived(id: string): Promise<boolean> {
++    const row = await this.prisma.patientEvent.findUnique({
++      select: { archivedAt: true },
++      where: { id },
++    })
++    return row !== null && row.archivedAt !== null
++  }
++
+   async getById(
+     id: string,
+   ): Promise<Result<PatientEvent, PatientEventNotFoundError>> {
+     const row = await this.prisma.patientEvent.findUnique({ where: { id } })
+-    if (!row) return Result.err(new PatientEventNotFoundError(id))
++    if (!row || row.archivedAt !== null)
++      return Result.err(new PatientEventNotFoundError(id))
+     return Result.ok(PatientEvent.fromSnapshot(toSnapshot(row)))
+   }
+ 
+@@ -176,6 +222,7 @@ export class PrismaPatientEventRepository implements PatientEventRepository {
+           type: snapshot.type,
+           ...provenanceColumnsOf(snapshot.provenance),
+           anchorsMonitoring: snapshot.anchorsMonitoring,
++          ...archivalColumnsOf(snapshot),
+           ...gestureColumnsOf(snapshot),
+           version: patientEvent.nextVersion(),
+         },
+@@ -199,6 +246,7 @@ export class PrismaPatientEventRepository implements PatientEventRepository {
+         canceledAt: snapshot.canceledAt?.instant().toDate() ?? null,
+         canceledAtTimezone: snapshot.canceledAt?.timezone().serialize() ?? null,
+         description: snapshot.description ?? null,
++        ...archivalColumnsOf(snapshot),
+         ...gestureColumnsOf(snapshot),
+         version: patientEvent.nextVersion(),
+       },
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-patient-events.query-adapter.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-patient-events.query-adapter.ts
+index 801ca6bf6..a3ae777f2 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-patient-events.query-adapter.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-patient-events.query-adapter.ts
+@@ -76,6 +76,7 @@ export class PrismaPatientEventsQueryAdapter implements PatientEventsQueryPort {
+         version: true,
+       },
+       where: {
++        archivedAt: null,
+         patientId: { equals: props.patientId },
+         plannedDate: {
+           gte: dateColumnOf(props.period.start),
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-posed-patient-events.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-posed-patient-events.ts
+index 86449a867..34e761c77 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-posed-patient-events.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-posed-patient-events.ts
+@@ -52,6 +52,7 @@ export class PrismaPosedPatientEvents implements PosedPatientEventsPort {
+       },
+       where: {
+         anchorsMonitoring: { equals: true },
++        archivedAt: null,
+         patientId: { equals: patientId },
+       },
+     })
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/events/care-pathway-event.serializer.ts b/libs/api/care-pathway/infrastructure/src/lib/events/care-pathway-event.serializer.ts
+index 4365bfa65..5f1c9200a 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/events/care-pathway-event.serializer.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/events/care-pathway-event.serializer.ts
+@@ -8,6 +8,7 @@ import {
+   type EventSubTypeStatementValue,
+   type ModuleCaptureSent,
+   type PatientEnrolled,
++  type PatientEventArchived,
+   type PatientEventCanceled,
+   type PatientEventCorrected,
+   type PatientEventPlanned,
+@@ -33,6 +34,7 @@ export type CarePathwayEvent =
+   | CaptureRequested
+   | ModuleCaptureSent
+   | PatientEnrolled
++  | PatientEventArchived
+   | PatientEventCanceled
+   | PatientEventCorrected
+   | PatientEventPlanned
+@@ -93,6 +95,16 @@ export type PatientEventCorrectedPayload = Omit<
+   'name' | 'rescheduledAt'
+ > & { correctedAt: ZonedDateTimeSnapshot; name: 'patient-event-corrected' }
+ 
++export type PatientEventArchivedPayload = {
++  aggregateVersion: number
++  archivedAt: ZonedDateTimeSnapshot
++  name: 'patient-event-archived'
++  occurredAt: string
++  patientEventId: string
++  patientId: string
++  type: PatientEventTypeValue
++}
++
+ export type PatientEventCanceledPayload = {
+   aggregateVersion: number
+   canceledAt: ZonedDateTimeSnapshot
+@@ -189,6 +201,7 @@ export type CarePathwayEventPayload =
+   | CaptureRequestedPayload
+   | ModuleCaptureSentPayload
+   | PatientEnrolledPayload
++  | PatientEventArchivedPayload
+   | PatientEventCanceledPayload
+   | PatientEventCorrectedPayload
+   | PatientEventPlannedPayload
+@@ -205,6 +218,7 @@ const CARE_PATHWAY_EVENT_NAMES: ReadonlySet<string> = new Set(
+     'module-capture-sent': true,
+     'capture-request-canceled': true,
+     'patient-enrolled': true,
++    'patient-event-archived': true,
+     'patient-event-canceled': true,
+     'patient-event-corrected': true,
+     'patient-event-rescheduled': true,
+@@ -290,6 +304,16 @@ export function serializeCarePathwayEvent(
+         plannedDate: event.plannedDay.serialize(),
+         type: event.type,
+       }
++    case 'patient-event-archived':
++      return {
++        aggregateVersion: event.aggregateVersion,
++        archivedAt: event.archivedAt.serialize(),
++        name: event.name,
++        occurredAt: event.occurredAt.serialize(),
++        patientEventId: event.patientEventId,
++        patientId: event.patientId,
++        type: event.type,
++      }
+     case 'patient-event-canceled':
+       return {
+         aggregateVersion: event.aggregateVersion,
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/events/care-pathway-outbox-record.mapper.ts b/libs/api/care-pathway/infrastructure/src/lib/events/care-pathway-outbox-record.mapper.ts
+index c17a3108b..82d5a4918 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/events/care-pathway-outbox-record.mapper.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/events/care-pathway-outbox-record.mapper.ts
+@@ -57,6 +57,7 @@ function aggregateIdFor(payload: CarePathwayEventPayload): string {
+     case 'patient-enrolled':
+     case 'patient-program-activated':
+       return payload.patientId
++    case 'patient-event-archived':
+     case 'patient-event-canceled':
+     case 'patient-event-corrected':
+     case 'patient-event-rescheduled':
+diff --git a/libs/shared/prisma/prisma/migrations/20261029090000_archive_patient_events/migration.sql b/libs/shared/prisma/prisma/migrations/20261029090000_archive_patient_events/migration.sql
+new file mode 100644
+index 000000000..61a93c297
+--- /dev/null
++++ b/libs/shared/prisma/prisma/migrations/20261029090000_archive_patient_events/migration.sql
+@@ -0,0 +1,9 @@
++BEGIN;
++SET LOCAL lock_timeout = '3s';
++
++-- AlterTable
++ALTER TABLE "care_pathway"."patient_events" ADD COLUMN     "archived_at" TIMESTAMPTZ(3),
++ADD COLUMN     "archived_at_timezone" TEXT,
++ADD COLUMN     "archived_by_practitioner_profile_id" TEXT;
++
++COMMIT;
+diff --git a/libs/shared/validators/src/lib/care-pathway.schema.ts b/libs/shared/validators/src/lib/care-pathway.schema.ts
+index 6502921ab..4ff2e4cef 100644
+--- a/libs/shared/validators/src/lib/care-pathway.schema.ts
++++ b/libs/shared/validators/src/lib/care-pathway.schema.ts
+@@ -394,6 +394,15 @@ export type CancelPatientEventByPractitionerInput = z.infer<
+   typeof cancelPatientEventByPractitionerSchema
+ >
+ 
++export const archivePatientEventByPractitionerSchema = z.object({
++  expectedVersion: z.number().int().nonnegative(),
++  patientEventId: z.uuid(),
++})
++
++export type ArchivePatientEventByPractitionerInput = z.infer<
++  typeof archivePatientEventByPractitionerSchema
++>
++
+ // Stable marker the API puts on the BAD_REQUEST refusing a cancellation
+ // reason, `other` without its text or a text on any other code, so a caller
+ // tells it apart from a malformed input without matching on prose.

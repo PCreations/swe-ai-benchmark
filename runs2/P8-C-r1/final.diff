@@ -1,0 +1,242 @@
+diff --git a/indico/migrations/versions/20261202_1400_c07b8c9daebf_add_waitlist_priority.py b/indico/migrations/versions/20261202_1400_c07b8c9daebf_add_waitlist_priority.py
+new file mode 100644
+index 0000000..bef758b
+--- /dev/null
++++ b/indico/migrations/versions/20261202_1400_c07b8c9daebf_add_waitlist_priority.py
+@@ -0,0 +1,26 @@
++"""Add waiting list priority
++
++Revision ID: c07b8c9daebf
++Revises: bf6a7b8c9dae
++Create Date: 2026-12-02 14:00:00.000000
++"""
++
++import sqlalchemy as sa
++from alembic import op
++
++
++# revision identifiers, used by Alembic.
++revision = 'c07b8c9daebf'
++down_revision = 'bf6a7b8c9dae'
++branch_labels = None
++depends_on = None
++
++
++def upgrade():
++    op.add_column('registrations', sa.Column('waitlist_priority', sa.Boolean(), nullable=False,
++                                             server_default='false'), schema='event_registration')
++    op.alter_column('registrations', 'waitlist_priority', server_default=None, schema='event_registration')
++
++
++def downgrade():
++    op.drop_column('registrations', 'waitlist_priority', schema='event_registration')
+diff --git a/indico/modules/events/registration/blueprint.py b/indico/modules/events/registration/blueprint.py
+index fadf556..4ea2c1d 100644
+--- a/indico/modules/events/registration/blueprint.py
++++ b/indico/modules/events/registration/blueprint.py
+@@ -99,6 +99,8 @@ _bp.add_url_rule('/manage/registration/<int:reg_form_id>/registrations/<int:regi
+                  'hide_registration', reglists.RHRegistrationHide, methods=('POST',))
+ _bp.add_url_rule('/manage/registration/<int:reg_form_id>/registrations/<int:registration_id>/waitlist/promote',
+                  'manage_waitlist_promote', reglists.RHRegistrationWaitlistPromote, methods=('POST',))
++_bp.add_url_rule('/manage/registration/<int:reg_form_id>/registrations/<int:registration_id>/waitlist/priority',
++                 'manage_waitlist_priority', reglists.RHRegistrationWaitlistPriority, methods=('POST',))
+ _bp.add_url_rule('/manage/registration/<int:reg_form_id>/registrations/<int:registration_id>/waitlist/demote',
+                  'manage_waitlist_demote', reglists.RHRegistrationWaitlistDemote, methods=('POST',))
+ _bp.add_url_rule('/manage/registration/<int:reg_form_id>/registrations/<int:registration_id>/withdraw',
+diff --git a/indico/modules/events/registration/controllers/management/reglists.py b/indico/modules/events/registration/controllers/management/reglists.py
+index 88cce97..bc7bb08 100644
+--- a/indico/modules/events/registration/controllers/management/reglists.py
++++ b/indico/modules/events/registration/controllers/management/reglists.py
+@@ -56,7 +56,8 @@ from indico.modules.events.registration.operations import (TransferError, Waitli
+                                                            move_registration_to_waitlist,
+                                                            promote_registration_manually,
+                                                            promote_waitlisted_registrations,
+-                                                           reject_registration_transfer)
++                                                           reject_registration_transfer,
++                                                           set_waitlist_priority)
+ from indico.modules.events.registration.placeholders.registrations import PicturePlaceholder
+ from indico.modules.events.registration.settings import event_badge_settings
+ from indico.modules.events.registration.util import (ActionMenuEntry, create_registration,
+@@ -923,6 +924,22 @@ class RHRegistrationWaitlistPromote(RHManageRegistrationModerationBase):
+         return jsonify_data(html=_render_registration_details(self.registration))
+ 
+ 
++class RHRegistrationWaitlistPriority(RHManageRegistrationModerationBase):
++    """Mark a waitlisted registration as priority, or remove the mark."""
++
++    def _process(self):
++        priority = request.form.get('priority', '').lower() in ('1', 'true', 'on', 'yes')
++        try:
++            set_waitlist_priority(self.registration, priority)
++        except WaitlistError as exc:
++            raise NoReportError.wrap_exc(BadRequest(str(exc)))
++        if priority:
++            flash(_('The registration has been marked as priority.'), 'success')
++        else:
++            flash(_('The priority of the registration has been removed.'), 'success')
++        return jsonify_data(html=_render_registration_details(self.registration))
++
++
+ class RHRegistrationWaitlistDemote(RHManageRegistrationModerationBase):
+     """Move a registration back to the end of the waiting list."""
+ 
+diff --git a/indico/modules/events/registration/models/registrations.py b/indico/modules/events/registration/models/registrations.py
+index 74b0f76..48d7ec9 100644
+--- a/indico/modules/events/registration/models/registrations.py
++++ b/indico/modules/events/registration/models/registrations.py
+@@ -196,6 +196,12 @@ class Registration(db.Model):
+         UTCDateTime,
+         nullable=True
+     )
++    #: Whether the registration has priority on the waiting list
++    waitlist_priority = db.Column(
++        db.Boolean,
++        nullable=False,
++        default=False
++    )
+     #: The deadline for paying a place offered from the waiting list
+     payment_deadline_dt = db.Column(
+         UTCDateTime,
+@@ -437,13 +443,19 @@ class Registration(db.Model):
+         if self.id is None:
+             db.session.flush()
+         my_dt = self.waitlist_entry_dt
++        my_priority = bool(self.waitlist_priority)
+         waitlist_dt = db.func.coalesce(Registration.waitlisted_dt, Registration.submitted_dt)
++        same_group = db.and_(Registration.waitlist_priority == my_priority,
++                             db.or_(waitlist_dt < my_dt,
++                                    db.and_(waitlist_dt == my_dt, Registration.id < self.id)))
++        conds = [same_group]
++        if not my_priority:
++            conds.append(Registration.waitlist_priority.is_(True))
+         earlier = (Registration.query
+                    .filter(Registration.registration_form_id == self.registration_form_id,
+                            Registration.state == RegistrationState.waitlisted,
+                            ~Registration.is_deleted,
+-                           db.or_(waitlist_dt < my_dt,
+-                                  db.and_(waitlist_dt == my_dt, Registration.id < self.id)))
++                           db.or_(*conds))
+                    .count())
+         return earlier + 1
+ 
+@@ -830,6 +842,7 @@ class Registration(db.Model):
+             except OverflowError:
+                 # absurd delay stored before validation existed: cap it instead of failing the promotion
+                 self.payment_deadline_dt = now + timedelta(hours=8760)
++        self.waitlist_priority = False
+         # the generic state change log entry is skipped: promotions get their own one
+         signals.event.registration_state_updated.send(self, previous_state=RegistrationState.waitlisted, silent=True)
+ 
+@@ -840,6 +853,7 @@ class Registration(db.Model):
+         previous_state = self.state
+         self.state = RegistrationState.waitlisted
+         self.waitlisted_dt = now_utc()
++        self.waitlist_priority = False
+         self.payment_deadline_dt = None
+         # the generic state change log entry is skipped: this action gets its own one
+         signals.event.registration_state_updated.send(self, previous_state=previous_state, silent=True)
+diff --git a/indico/modules/events/registration/operations.py b/indico/modules/events/registration/operations.py
+index d7ebb0d..b2ea571 100644
+--- a/indico/modules/events/registration/operations.py
++++ b/indico/modules/events/registration/operations.py
+@@ -106,6 +106,27 @@ def promote_registration_manually(registration, *, force=False):
+     notify_registration_waitlist_promotion(registration)
+ 
+ 
++def set_waitlist_priority(registration, priority):
++    """Mark a waitlisted registration as priority, or remove the mark.
++
++    :raise WaitlistError: if the registration is not on the waiting list
++    """
++    if registration.is_deleted or registration.state != RegistrationState.waitlisted:
++        raise WaitlistError(_('This registration is not on the waiting list.'))
++    priority = bool(priority)
++    if bool(registration.waitlist_priority) == priority:
++        return
++    registration.waitlist_priority = priority
++    db.session.flush()
++    logger.info('Registration %r waiting list priority set to %r by %r', registration, priority, session.user)
++    if priority:
++        msg = f'Registration for "{registration.full_name}" has been marked as priority on the waiting list'
++    else:
++        msg = f'Priority on the waiting list has been removed for "{registration.full_name}"'
++    registration.log(EventLogRealm.management, LogKind.change, 'Registration', msg,
++                     session.user if session else None, data={'Priority': 'Yes' if priority else 'No'})
++
++
+ def move_registration_to_waitlist(registration):
+     """Move a registration holding a place to the end of the waiting list.
+ 
+@@ -148,7 +169,8 @@ def promote_waitlisted_registrations(regform, exclude=()):
+     db.session.flush()
+     waiting = (Registration.query.with_parent(regform)
+                .filter(Registration.state == RegistrationState.waitlisted, ~Registration.is_deleted)
+-               .order_by(db.func.coalesce(Registration.waitlisted_dt, Registration.submitted_dt), Registration.id)
++               .order_by(Registration.waitlist_priority.desc(),
++                         db.func.coalesce(Registration.waitlisted_dt, Registration.submitted_dt), Registration.id)
+                .all())
+     waiting = [r for r in waiting if r not in exclude]
+     promoted = []
+diff --git a/indico/modules/events/registration/templates/management/_registration_details.html b/indico/modules/events/registration/templates/management/_registration_details.html
+index e776b10..fc746ce 100644
+--- a/indico/modules/events/registration/templates/management/_registration_details.html
++++ b/indico/modules/events/registration/templates/management/_registration_details.html
+@@ -22,6 +22,9 @@
+                             {% trans position=registration.waitlist_position -%}
+                                 This registration is on the waiting list (position {{ position }})
+                             {%- endtrans %}
++                            {%- if registration.waitlist_priority %}
++                                &ndash; {% trans %}Priority{% endtrans %}
++                            {%- endif %}
+                         </div>
+                     </div>
+                 {% elif registration.state.name in ('rejected', 'withdrawn') %}
+@@ -400,6 +403,18 @@
+                                 data-confirm="{% trans %}This will exceed the capacity of the registration form if it is full. Are you sure?{% endtrans %}">
+                             {% trans %}Force promotion{% endtrans %}
+                         </button>
++                        <button class="i-button"
++                                data-href="{{ url_for('.manage_waitlist_priority', registration) }}"
++                                data-params='{"priority": "{{ 0 if registration.waitlist_priority else 1 }}"}'
++                                data-update="#registration-details"
++                                data-method="POST"
++                                data-title="{% trans %}Priority{% endtrans %}">
++                            {% if registration.waitlist_priority %}
++                                {% trans %}Remove priority{% endtrans %}
++                            {% else %}
++                                {% trans %}Mark as priority{% endtrans %}
++                            {% endif %}
++                        </button>
+                     </div>
+                 </div>
+             </div>
+diff --git a/indico/modules/events/registration/util.py b/indico/modules/events/registration/util.py
+index 9edbfea..6f15567 100644
+--- a/indico/modules/events/registration/util.py
++++ b/indico/modules/events/registration/util.py
+@@ -652,6 +652,7 @@ def generate_spreadsheet_from_registrations(registrations, regform_items, static
+     include_waitlist = bool(regform and regform.waiting_list_enabled)
+     if include_waitlist:
+         field_names.append('Waiting list position')
++        field_names.append('Priority')
+         waitlist_positions = {r.id: pos for pos, r in enumerate(_get_waitlist_ordered(regform), 1)}
+     rows = []
+     for registration in registrations:
+@@ -690,6 +691,8 @@ def generate_spreadsheet_from_registrations(registrations, regform_items, static
+             registration_dict[str(col.title)] = col_data.text_value if col_data else ''
+         if include_waitlist:
+             registration_dict['Waiting list position'] = waitlist_positions.get(registration.id, '')
++            registration_dict['Priority'] = ('Yes' if registration.id in waitlist_positions
++                                             and registration.waitlist_priority else '')
+         rows.append(registration_dict)
+     return field_names, rows
+ 
+@@ -699,7 +702,7 @@ def _get_waitlist_ordered(regform):
+     waitlist_dt = db.func.coalesce(Registration.waitlisted_dt, Registration.submitted_dt)
+     return (Registration.query.with_parent(regform)
+             .filter(Registration.state == RegistrationState.waitlisted, ~Registration.is_deleted)
+-            .order_by(waitlist_dt, Registration.id)
++            .order_by(Registration.waitlist_priority.desc(), waitlist_dt, Registration.id)
+             .all())
+ 
+ 

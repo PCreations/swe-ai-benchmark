@@ -1,0 +1,30 @@
+# Track S full batch: incidents and protocol changes (2026-12-01/02)
+
+Run list `runs/v2-trackS.json` (36 runs: 6 chains A/C/Q x r1/r2, steps S1-S7, interleaved). Sonnet 5.5, effort medium.
+
+## 1. Container restart during S6-A-r1 (2026-12-01 ~21:50 UTC)
+
+The run was cut off mid-QA. Its partial directory is kept in `runs2-superseded/S6-A-r1-interrupted-restart`;
+the run was restarted from scratch.
+
+## 2. S6: the QA waited in real time (S6-A-r1, attempt 1, invalid QA_NO_REPORT)
+
+S6 withdraws unpaid waiting-list offers after a payment delay of at least one hour, checked by a periodic job. The QA
+waited for real time to pass, ran out of time twice, and the run was invalid
+(`runs2-superseded/S6-A-r1-invalid-qa-waited-real-time`).
+Change: S6's `task.json` gets `qa_clock`; the QA instance serves `bench/qa_clock.py`, a tester's control that moves the
+stored payment deadlines (the ticket's Expected interface, `Registration.payment_deadline_dt`) N hours earlier and then
+calls `expire_waitlist_offers()` once, as the hidden tests do. The QA is told about it in `accounts.md`. The
+implementer never sees it. No arm had reached S6 before the change.
+
+## 3. S6: the clock control hid a production failure (S6-A-r1, S6-C-r1, and S7-A-r1 built on S6-A-r1)
+
+The first version of the control ran the job inside a Flask request context. Both S6-A-r1 and S6-C-r1 delivered a job
+that only works inside a web request (an existing registration-log signal handler reads the request): it would crash
+when run by the scheduler, and the hidden test `test_expired_offer_is_withdrawn_and_next_promoted` caught it, but the QA
+could not see it and reported no bug, so the implementer never got the chance to fix it.
+Change: the control now runs the job with an application context only, as Celery does (the task's own wrapper adds a
+request context only when the task declares one).
+The three affected runs are superseded (`runs2-superseded/*-clock-masked-request-context`) and rerun: chain A-r1 and
+C-r1 were reset to their S5 head (S6/S7 hidden tests removed from their `passed_hidden`), so that every S6 run of every
+arm is measured with the same control.

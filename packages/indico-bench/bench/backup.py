@@ -28,7 +28,7 @@ def main(message='backup'):
             git('checkout', '-q', '-b', BRANCH, 'FETCH_HEAD')
         else:
             git('checkout', '-q', '--orphan', BRANCH)
-    for name in ('runs', 'runs2'):
+    for name in ('runs', 'runs2', 'runs2-superseded'):
         if (DATA / name).exists():
             shutil.rmtree(CLONE / name, ignore_errors=True)
             shutil.copytree(DATA / name, CLONE / name)

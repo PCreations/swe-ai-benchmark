@@ -26,7 +26,10 @@ from indico.web.flask.app import make_app
 from indico.core.db import db
 clock, hours = json.loads(sys.argv[1]), float(sys.argv[2])
 app = make_app(testing=False)
-with app.app_context(), app.test_request_context():
+# An application context only, as in Celery: no request context. The job is called as the scheduler would call it
+# (the task's own wrapper sets up whatever context the task declares), so code that wrongly needs a web request fails
+# here as it would in production. (A request context here hid such failures from the QA in S6-A-r1 and S6-C-r1.)
+with app.app_context():
     moved = 0
     for mod, model, col in clock['shift']:
         cls = getattr(importlib.import_module(mod), model)

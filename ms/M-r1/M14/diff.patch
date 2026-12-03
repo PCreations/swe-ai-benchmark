@@ -1,0 +1,865 @@
+diff --git a/acceptance-tests.json b/acceptance-tests.json
+index c41408de9..20ef71c97 100644
+--- a/acceptance-tests.json
++++ b/acceptance-tests.json
+@@ -1 +1 @@
+-{"status": "complete", "mode": "add a scenario", "target": "care-pathway", "channels": ["in-process"], "step": 8, "artifacts": ["libs/api/care-pathway/entrypoint/tests/acceptance/cases/get-offered-programs.cases.ts", "cases/activate-trial-program.cases.ts", "cases/get-program-preview.cases.ts", "dsl/patient-calendar.dsl.ts (givenPractitionerAffiliated, whenPractitionerLooksForProgram, expectProgramsOffered, expectNoProgramOffered, expectRefusedAsNotATrialMember, expectPatientFollowsNothing)", "drivers/in-process/patient-calendar.in-process.driver.ts", "cases: already-following (offer, activation), no-trial offer, simultaneous activations", "dsl: expectRefusedAsProgramAlreadyActive, expectNoProgramAvailable, expectOneActivationRefusedAsProgramAlreadyActive, givenColleagueAffiliated, whenTwoPractitionersActivateProgramAtTheSameTime"], "stepMemories": {"0": "suite present; in-process substrate conformant", "1-3": "happy paths gain an affiliation given; one sad path each for offer, preview, activation; membership variants (other org, suspended, other trial) in unit specs", "7": "care-pathway entrypoint + application, organisation-provisioning application vitest green; tsc clean on touched projects", "M13": "one program per patient: ProgramAlreadyActive/NoProgramAvailable errors, order member>active>none in offer and activation, race retried then refused; order/variants (admin-activated, open pathway race) in unit specs"}}
+\ No newline at end of file
++{"status": "complete", "mode": "add a scenario", "target": "care-pathway", "channels": ["in-process"], "step": 8, "artifacts": ["libs/api/care-pathway/entrypoint/tests/acceptance/cases/get-offered-programs.cases.ts", "cases/activate-trial-program.cases.ts", "cases/get-program-preview.cases.ts", "dsl/patient-calendar.dsl.ts (givenPractitionerAffiliated, whenPractitionerLooksForProgram, expectProgramsOffered, expectNoProgramOffered, expectRefusedAsNotATrialMember, expectPatientFollowsNothing)", "drivers/in-process/patient-calendar.in-process.driver.ts", "cases: already-following (offer, activation), no-trial offer, simultaneous activations", "dsl: expectRefusedAsProgramAlreadyActive, expectNoProgramAvailable, expectOneActivationRefusedAsProgramAlreadyActive, givenColleagueAffiliated, whenTwoPractitionersActivateProgramAtTheSameTime", "cases/give-capture-own-identity.cases.ts + give-capture-own-identity.spec.ts; dsl: expectCaptureAnnouncedUnderItsOwnId, expectCaptureAnnouncedOnceUnderItsOwnId, expectAnswerLinkCarriesCaptureId"], "stepMemories": {"0": "suite present; in-process substrate conformant", "1-3": "happy paths gain an affiliation given; one sad path each for offer, preview, activation; membership variants (other org, suspended, other trial) in unit specs", "7": "care-pathway entrypoint + application, organisation-provisioning application vitest green; tsc clean on touched projects", "M13": "one program per patient: ProgramAlreadyActive/NoProgramAvailable errors, order member>active>none in offer and activation, race retried then refused; order/variants (admin-activated, open pathway race) in unit specs", "M14": "capture gets a minted UUID at dispatch (Capture.request/miss take id); CaptureRepository.getByKey is the idempotency lookup, used by dispatch/cancel/expire/answer/recalculate; one happy + one sad (dispatched twice) scenario; UUID/key-uniqueness/injected-id variants in unit specs"}}
+\ No newline at end of file
+diff --git a/libs/api/care-pathway/application/src/lib/cancel-capture.usecase.ts b/libs/api/care-pathway/application/src/lib/cancel-capture.usecase.ts
+index 396d6be64..60c568ec3 100644
+--- a/libs/api/care-pathway/application/src/lib/cancel-capture.usecase.ts
++++ b/libs/api/care-pathway/application/src/lib/cancel-capture.usecase.ts
+@@ -35,8 +35,9 @@ export class CancelCaptureUsecase {
+     >
+   > {
+     return this.tx.run(async ({ captures, outbox }) => {
+-      const id = CaptureRequestKey.create(command.captureRequestKey).serialize()
+-      const loaded = await captures.getById(id)
++      const loaded = await captures.getByKey(
++        CaptureRequestKey.create(command.captureRequestKey).toSnapshot(),
++      )
+       if (loaded.isErr()) return Result.err(loaded.error)
+ 
+       const capture = loaded.value
+diff --git a/libs/api/care-pathway/application/src/lib/dispatch-due-captures.usecase.spec.ts b/libs/api/care-pathway/application/src/lib/dispatch-due-captures.usecase.spec.ts
+new file mode 100644
+index 000000000..905ea6cca
+--- /dev/null
++++ b/libs/api/care-pathway/application/src/lib/dispatch-due-captures.usecase.spec.ts
+@@ -0,0 +1,117 @@
++import {
++  type CaptureSnapshot,
++  PinnedModuleVersion,
++} from '@moonshot/api-care-pathway-domain'
++import {
++  Instant,
++  PlainDate,
++  toZonedDateTime,
++  IanaTimezone,
++} from '@moonshot/dates'
++
++import { InMemoryTransactionRunner } from '../../../infrastructure/src/lib/adapters/outbound/in-memory/in-memory-transaction-runner.js'
++import { DispatchDueCapturesUsecase } from './dispatch-due-captures.usecase.js'
++import { type CaptureRequestReadModel } from './ports/outbound/capture-request.read-model.js'
++
++const UTC = IanaTimezone.from('UTC')
++const NOW = Instant.from('2026-11-12T09:00:00Z')
++const UUID =
++  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
++
++function captureRequest(
++  rank = 0,
++  closes = '2026-11-14T23:59:59Z',
++): CaptureRequestReadModel {
++  return {
++    closesDay: PlainDate.from('2026-11-14'),
++    closesOn: toZonedDateTime(Instant.from(closes), UTC),
++    dueDay: PlainDate.from('2026-11-12'),
++    key: {
++      controlId: 'c',
++      moduleId: 'QLQ-C30',
++      patientEventId: 'cure 1',
++      rank,
++      scenarioId: 's',
++    },
++    module: PinnedModuleVersion.create({
++      moduleId: 'QLQ-C30',
++      moduleType: 'questionnaire',
++      sensors: [],
++    }).toSnapshot(),
++    opensDay: PlainDate.from('2026-11-12'),
++    opensOn: toZonedDateTime(Instant.from('2026-11-12T00:00:00Z'), UTC),
++    patientId: 'alice',
++    status: 'pending',
++    timezone: 'UTC',
++  } as unknown as CaptureRequestReadModel
++}
++
++function setup(newId?: () => string) {
++  const captures = new Map<string, CaptureSnapshot>()
++  const outbox = new Map()
++  const tx = new InMemoryTransactionRunner({
++    captures,
++    outbox,
++    pathways: new Map(),
++    patientEvents: new Map(),
++  })
++  const errors: unknown[] = []
++  const usecase = new DispatchDueCapturesUsecase({
++    clock: { now: () => NOW },
++    newId,
++    onError: (error) => errors.push(error),
++    tx,
++  })
++  return { captures, errors, usecase }
++}
++
++describe('DispatchDueCapturesUsecase', () => {
++  it('gives a new capture a UUID of its own, never its request key', async () => {
++    const { captures, usecase } = setup()
++
++    await usecase.execute([captureRequest()], NOW)
++
++    const [capture] = [...captures.values()]
++    expect(captures.size).toBe(1)
++    expect(capture?.id).toMatch(UUID)
++  })
++
++  it('mints the id through the injected generator', async () => {
++    const { captures, usecase } = setup(() => 'minted-id')
++
++    await usecase.execute([captureRequest()], NOW)
++
++    expect([...captures.keys()]).toEqual(['minted-id'])
++  })
++
++  it('gives a missed capture an id of its own too', async () => {
++    const { captures, usecase } = setup()
++
++    await usecase.execute([captureRequest(0, '2026-11-12T08:00:00Z')], NOW)
++
++    const [capture] = [...captures.values()]
++    expect(capture?.status).toBe('missed')
++    expect(capture?.id).toMatch(UUID)
++  })
++
++  it('looks the capture up by key before minting: a second dispatch keeps the first id and mints none', async () => {
++    let minted = 0
++    const { captures, usecase } = setup(() => `id-${++minted}`)
++
++    const first = await usecase.execute([captureRequest()], NOW)
++    const second = await usecase.execute([captureRequest()], NOW)
++
++    expect(first).toHaveLength(1)
++    expect(second).toHaveLength(0)
++    expect([...captures.keys()]).toEqual(['id-1'])
++    expect(minted).toBe(1)
++  })
++
++  it('gives two control repeats two captures with two ids', async () => {
++    const { captures, usecase } = setup()
++
++    await usecase.execute([captureRequest(0), captureRequest(1)], NOW)
++
++    expect(new Set(captures.keys()).size).toBe(2)
++  })
++})
+diff --git a/libs/api/care-pathway/application/src/lib/dispatch-due-captures.usecase.ts b/libs/api/care-pathway/application/src/lib/dispatch-due-captures.usecase.ts
+index 095d12c08..439069a20 100644
+--- a/libs/api/care-pathway/application/src/lib/dispatch-due-captures.usecase.ts
++++ b/libs/api/care-pathway/application/src/lib/dispatch-due-captures.usecase.ts
+@@ -1,3 +1,5 @@
++import { randomUUID } from 'node:crypto'
++
+ import {
+   Capture,
+   type CaptureVersionConflictError,
+@@ -39,8 +41,8 @@ function isClosedAt(
+ // cancel/capture flip already settled must never be dispatched off the
+ // window move alone). Each capture request gets its own transaction: one capture
+ // is one aggregate write, so a failure on one capture request never stalls or
+-// rolls back its siblings. Also idempotent by the natural key
+-// `Capture.request` derives its id from, so calling it twice for the same
++// rolls back its siblings. Also idempotent by the capture request key — the
++// capture is looked up by it before an id is minted — so calling it twice for the same
+ // still-pending capture request — once inline on the anchoring event, once on a
+ // later tick — still yields exactly one capture; it never flips an
+ // capture request's status, that transition is owned by the capture request
+@@ -51,6 +53,7 @@ function isClosedAt(
+ export class DispatchDueCapturesUsecase {
+   private readonly tx: TransactionRunner
+   private readonly clock: Clock
++  private readonly newId: () => string
+   private readonly onError: (
+     error: unknown,
+     key: CaptureRequestKeySnapshot,
+@@ -59,6 +62,7 @@ export class DispatchDueCapturesUsecase {
+   constructor({
+     tx,
+     clock,
++    newId = () => randomUUID(),
+     onError = (error, key) =>
+       console.error('due-capture dispatch failed', {
+         error,
+@@ -72,11 +76,13 @@ export class DispatchDueCapturesUsecase {
+       }),
+   }: {
+     clock: Clock
++    newId?: () => string
+     onError?: (error: unknown, key: CaptureRequestKeySnapshot) => void
+     tx: TransactionRunner
+   }) {
+     this.tx = tx
+     this.clock = clock
++    this.newId = newId
+     this.onError = onError
+   }
+ 
+@@ -114,12 +120,18 @@ export class DispatchDueCapturesUsecase {
+     Result<'created' | 'existing' | 'missed', CaptureVersionConflictError>
+   > {
+     return this.tx.run(async ({ captures, outbox }) => {
++      // The key is the idempotency key: a capture already dispatched for it
++      // is left alone, and only a new one is given an id of its own.
++      const existing = await captures.getByKey(captureRequest.key)
++      if (existing.isOk()) return Result.ok('existing')
++
+       const timezone = IanaTimezone.from(captureRequest.timezone)
+       const build = windowClosed ? Capture.miss : Capture.request
+       const capture = build(
+         {
+           closesOn: captureRequest.closesOn,
+           dueDay: captureRequest.dueDay,
++          id: this.newId(),
+           key: captureRequest.key,
+           module: PinnedModuleVersion.fromSnapshot(captureRequest.module),
+           patientId: captureRequest.patientId,
+@@ -127,13 +139,11 @@ export class DispatchDueCapturesUsecase {
+         },
+         this.clock.now(),
+       )
+-      const existing = await captures.getById(capture.captureId())
+-      if (existing.isOk()) return Result.ok('existing')
+ 
+       const saved = await captures.save(capture)
+-      // Losing the race to a concurrent dispatch is benign: the id is derived
+-      // from the natural key, so the row the winner inserted is this very
+-      // capture, and its events are the winner's to publish. The version
++      // Losing the race to a concurrent dispatch is benign: the store refuses a
++      // second capture for a key, so the row the winner inserted is this very
++      // slot's capture, and its events are the winner's to publish. The version
+       // conflict is unreachable from here — this path only ever inserts a
+       // freshly built capture — so discriminating is defensive. It is what
+       // stops a capture being reported as requested but never written, the
+diff --git a/libs/api/care-pathway/application/src/lib/expire-capture.usecase.ts b/libs/api/care-pathway/application/src/lib/expire-capture.usecase.ts
+index d96552d05..c08c15b30 100644
+--- a/libs/api/care-pathway/application/src/lib/expire-capture.usecase.ts
++++ b/libs/api/care-pathway/application/src/lib/expire-capture.usecase.ts
+@@ -36,8 +36,9 @@ export class ExpireCaptureUsecase {
+     >
+   > {
+     return this.tx.run(async ({ captures, outbox }) => {
+-      const id = CaptureRequestKey.create(command.captureRequestKey).serialize()
+-      const loaded = await captures.getById(id)
++      const loaded = await captures.getByKey(
++        CaptureRequestKey.create(command.captureRequestKey).toSnapshot(),
++      )
+       if (loaded.isErr()) return Result.err(loaded.error)
+ 
+       const capture = loaded.value
+diff --git a/libs/api/care-pathway/application/src/lib/recalculate-capture-closing.usecase.ts b/libs/api/care-pathway/application/src/lib/recalculate-capture-closing.usecase.ts
+index 59e98ca29..3872c0f94 100644
+--- a/libs/api/care-pathway/application/src/lib/recalculate-capture-closing.usecase.ts
++++ b/libs/api/care-pathway/application/src/lib/recalculate-capture-closing.usecase.ts
+@@ -59,7 +59,7 @@ export class RecalculateCaptureClosingUsecase {
+     return this.tx.run(
+       async ({ captures, outbox, pathways, posedPatientEvents }) => {
+         const key = CaptureRequestKey.create(command.captureRequestKey)
+-        const loaded = await captures.getById(key.serialize())
++        const loaded = await captures.getByKey(key.toSnapshot())
+         if (loaded.isErr()) return Result.err(loaded.error)
+         const pathway = await pathways.getByPatientId(command.patientId)
+         if (pathway.isErr()) return Result.err(pathway.error)
+diff --git a/libs/api/care-pathway/application/src/lib/record-capture-answer.usecase.ts b/libs/api/care-pathway/application/src/lib/record-capture-answer.usecase.ts
+index 763307b43..686752557 100644
+--- a/libs/api/care-pathway/application/src/lib/record-capture-answer.usecase.ts
++++ b/libs/api/care-pathway/application/src/lib/record-capture-answer.usecase.ts
+@@ -45,8 +45,9 @@ export class RecordCaptureAnswerUsecase {
+     >
+   > {
+     return this.tx.run(async ({ captures, outbox }) => {
+-      const id = CaptureRequestKey.create(command.captureRequestKey).serialize()
+-      const loaded = await captures.getById(id)
++      const loaded = await captures.getByKey(
++        CaptureRequestKey.create(command.captureRequestKey).toSnapshot(),
++      )
+       if (loaded.isErr()) return Result.err(loaded.error)
+ 
+       const capture = loaded.value
+diff --git a/libs/api/care-pathway/application/src/lib/send-module-capture.usecase.spec.ts b/libs/api/care-pathway/application/src/lib/send-module-capture.usecase.spec.ts
+index f477e01ab..b703e7a1d 100644
+--- a/libs/api/care-pathway/application/src/lib/send-module-capture.usecase.spec.ts
++++ b/libs/api/care-pathway/application/src/lib/send-module-capture.usecase.spec.ts
+@@ -31,6 +31,7 @@ async function setup(
+         IanaTimezone.from('UTC'),
+       ),
+       dueDay: PlainDate.from('2026-11-12'),
++      id: '3f6c1d0e-8a52-4b7e-9c1a-2d5e7f9a0b11',
+       key: {
+         controlId: 'c',
+         moduleId: 'QLQ-C30',
+diff --git a/libs/api/care-pathway/domain/src/lib/entities/capture.entity.spec.ts b/libs/api/care-pathway/domain/src/lib/entities/capture.entity.spec.ts
+index d59572cef..149b55f60 100644
+--- a/libs/api/care-pathway/domain/src/lib/entities/capture.entity.spec.ts
++++ b/libs/api/care-pathway/domain/src/lib/entities/capture.entity.spec.ts
+@@ -21,6 +21,7 @@ function request(): Capture {
+     {
+       closesOn: toZonedDateTime(CLOSES, UTC),
+       dueDay: PlainDate.from('2026-11-12'),
++      id: '3f6c1d0e-8a52-4b7e-9c1a-2d5e7f9a0b11',
+       key: {
+         controlId: 'c',
+         moduleId: 'QLQ-C30',
+@@ -204,6 +205,7 @@ describe('A missed Capture', () => {
+       {
+         closesOn: toZonedDateTime(CLOSES, UTC),
+         dueDay: PlainDate.from('2026-11-12'),
++        id: '3f6c1d0e-8a52-4b7e-9c1a-2d5e7f9a0b11',
+         key: {
+           controlId: 'c',
+           moduleId: 'QLQ-C30',
+@@ -323,6 +325,7 @@ describe('A canceled Capture', () => {
+       {
+         closesOn: toZonedDateTime(CLOSES, UTC),
+         dueDay: PlainDate.from('2026-11-12'),
++        id: '3f6c1d0e-8a52-4b7e-9c1a-2d5e7f9a0b11',
+         key: {
+           controlId: 'c',
+           moduleId: 'QLQ-C30',
+@@ -345,3 +348,17 @@ describe('A canceled Capture', () => {
+     expect(capture.toSnapshot().status).toBe('missed')
+   })
+ })
++
++describe('The identity of a Capture', () => {
++  it('is the id it is given, not its request key, and its events carry it', () => {
++    const capture = request()
++
++    expect(capture.captureId()).toBe('3f6c1d0e-8a52-4b7e-9c1a-2d5e7f9a0b11')
++    expect(capture.toSnapshot().id).toBe(capture.captureId())
++    expect(
++      capture
++        .pullDomainEvents()
++        .map((event) => (event as unknown as { captureId: string }).captureId),
++    ).toEqual([capture.captureId()])
++  })
++})
+diff --git a/libs/api/care-pathway/domain/src/lib/entities/capture.entity.ts b/libs/api/care-pathway/domain/src/lib/entities/capture.entity.ts
+index 931e4c51e..af5a87ae3 100644
+--- a/libs/api/care-pathway/domain/src/lib/entities/capture.entity.ts
++++ b/libs/api/care-pathway/domain/src/lib/entities/capture.entity.ts
+@@ -107,11 +107,11 @@ export class Capture extends AggregateRoot {
+     this.domainEvents = [...(props.events ?? [])]
+   }
+ 
+-  // The capture's id is derived from its natural key, not generated: two
+-  // requests for the same patient event, scenario, control point and module
+-  // always resolve to the same capture, which is what makes a repeated
+-  // capture request idempotent without a dedicated uniqueness guard — while
+-  // two control points of one scenario stay two captures.
++  // The capture has an identity of its own, minted by the caller at dispatch
++  // (a UUID), so the internal request key never leaves the system as an id.
++  // The request key stays the idempotency key: the caller looks the capture up
++  // by key before minting an id, and the store refuses a second capture for a
++  // key.
+   // The pinned module travels with the capture rather than being re-resolved
+   // at send time: the pathway's pinned version can be replaced by a later
+   // activation, and a capture must send the module it was requested for.
+@@ -119,6 +119,7 @@ export class Capture extends AggregateRoot {
+     props: {
+       closesOn: ZonedDateTime
+       dueDay: PlainDate
++      id: string
+       key: CaptureRequestKeySnapshot
+       module: PinnedModuleVersion
+       patientId: string
+@@ -127,7 +128,7 @@ export class Capture extends AggregateRoot {
+     occurredAt: Instant,
+   ): Capture {
+     const key = CaptureRequestKey.create(props.key)
+-    const id = key.serialize()
++    const id = props.id
+     const requestedAt = toZonedDateTime(occurredAt, props.timezone)
+     return new Capture({
+       closesOn: props.closesOn,
+@@ -165,7 +166,7 @@ export class Capture extends AggregateRoot {
+     occurredAt: Instant,
+   ): Capture {
+     const key = CaptureRequestKey.create(props.key)
+-    const id = key.serialize()
++    const id = props.id
+     const missedAt = toZonedDateTime(occurredAt, props.timezone)
+     return new Capture({
+       closesOn: props.closesOn,
+@@ -379,10 +380,7 @@ export class Capture extends AggregateRoot {
+     return toZonedDateTime(instant, this.timezone)
+   }
+ 
+-  // The id the capture is stored under, derived from its key here and nowhere
+-  // else: a caller that needs it before the write — an idempotency lookup —
+-  // reads it off the aggregate rather than re-deriving it from its own reading
+-  // of the key, which is how the two derivations could disagree.
++  // The id the capture is stored under and its events carry.
+   captureId(): string {
+     return this.id
+   }
+diff --git a/libs/api/care-pathway/domain/src/lib/ports/outbound/capture.repository.ts b/libs/api/care-pathway/domain/src/lib/ports/outbound/capture.repository.ts
+index c35a2b45a..5b94b1817 100644
+--- a/libs/api/care-pathway/domain/src/lib/ports/outbound/capture.repository.ts
++++ b/libs/api/care-pathway/domain/src/lib/ports/outbound/capture.repository.ts
+@@ -1,6 +1,7 @@
+ import { type Result } from '@moonshot/utils'
+ 
+ import { type Capture } from '../../entities/capture.entity.js'
++import { type CaptureRequestKeySnapshot } from '../../value-objects/capture-request-key.js'
+ import { type CaptureAlreadyRequestedError } from '../../errors/capture-already-requested.error.js'
+ import { type CaptureNotFoundError } from '../../errors/capture-not-found.error.js'
+ import { type CaptureVersionConflictError } from '../../errors/capture-version-conflict.error.js'
+@@ -14,6 +15,11 @@ import { type CaptureVersionConflictError } from '../../errors/capture-version-c
+ // conflict rather than a silent overwrite.
+ export interface CaptureRepository {
+   getById(id: string): Promise<Result<Capture, CaptureNotFoundError>>
++  // The request key is the capture's idempotency key: at most one capture
++  // exists for it, whatever id it was given.
++  getByKey(
++    key: CaptureRequestKeySnapshot,
++  ): Promise<Result<Capture, CaptureNotFoundError>>
+   save(
+     capture: Capture,
+   ): Promise<
+diff --git a/libs/api/care-pathway/entrypoint/tests/acceptance/cases/give-capture-own-identity.cases.ts b/libs/api/care-pathway/entrypoint/tests/acceptance/cases/give-capture-own-identity.cases.ts
+new file mode 100644
+index 000000000..28040f197
+--- /dev/null
++++ b/libs/api/care-pathway/entrypoint/tests/acceptance/cases/give-capture-own-identity.cases.ts
+@@ -0,0 +1,65 @@
++import type { PatientCalendarDsl } from '../dsl/patient-calendar.dsl.js'
++import type { AcceptanceSuite } from '../spec/acceptance-suite.js'
++
++export const giveCaptureOwnIdentitySuite: AcceptanceSuite<PatientCalendarDsl> =
++  {
++    feature: 'A dispatched capture has its own identity',
++    scenarios: [
++      {
++        name: 'a dispatched capture is announced and linked to the patient under its own id',
++        run: async (calendar) => {
++          // given
++          await calendar.givenPatientEnrolled({ patient: 'Alice' })
++          await calendar.givenFollowingProgramOpeningWindowAfterEveryCure({
++            answerableForDays: 2,
++            module: 'QLQ-C30',
++            opensAfterDays: 2,
++            patient: 'Alice',
++          })
++          await calendar.givenEventPlanned({
++            day: '2026-11-10',
++            event: 'cure 1',
++            patient: 'Alice',
++          })
++          // when
++          await calendar.whenMonitoringTicksOn({ day: '2026-11-12' })
++          // then
++          await calendar.expectCaptureAnnouncedUnderItsOwnId({
++            event: 'cure 1',
++            module: 'QLQ-C30',
++          })
++          await calendar.expectAnswerLinkCarriesCaptureId({
++            event: 'cure 1',
++            module: 'QLQ-C30',
++            patient: 'Alice',
++          })
++        },
++      },
++      {
++        name: 'a slot dispatched twice keeps the one capture and its first id',
++        run: async (calendar) => {
++          // given
++          await calendar.givenPatientEnrolled({ patient: 'Alice' })
++          await calendar.givenFollowingProgramOpeningWindowAfterEveryCure({
++            answerableForDays: 2,
++            module: 'QLQ-C30',
++            opensAfterDays: 2,
++            patient: 'Alice',
++          })
++          await calendar.givenEventPlanned({
++            day: '2026-11-10',
++            event: 'cure 1',
++            patient: 'Alice',
++          })
++          await calendar.whenMonitoringTicksOn({ day: '2026-11-12' })
++          // when
++          await calendar.whenMonitoringTicksOn({ day: '2026-11-13' })
++          // then
++          await calendar.expectCaptureAnnouncedOnceUnderItsOwnId({
++            event: 'cure 1',
++            module: 'QLQ-C30',
++          })
++        },
++      },
++    ],
++  }
+diff --git a/libs/api/care-pathway/entrypoint/tests/acceptance/drivers/in-process/patient-calendar.in-process.driver.ts b/libs/api/care-pathway/entrypoint/tests/acceptance/drivers/in-process/patient-calendar.in-process.driver.ts
+index 4ca53bb07..8b7569558 100644
+--- a/libs/api/care-pathway/entrypoint/tests/acceptance/drivers/in-process/patient-calendar.in-process.driver.ts
++++ b/libs/api/care-pathway/entrypoint/tests/acceptance/drivers/in-process/patient-calendar.in-process.driver.ts
+@@ -5,6 +5,7 @@ import {
+   type ProgramTemplateGrammar,
+ } from '@moonshot/api-care-pathway-application'
+ import {
++  CaptureRequestKey,
+   type CaptureSnapshot,
+   type PathwaySnapshot,
+   type PatientEventSnapshot,
+@@ -68,6 +69,8 @@ import type { Result } from '@moonshot/utils'
+ 
+ const WORLD_STARTS_AT = '2026-07-01T00:00:00Z'
+ const TOPIC = 'care-pathway'
++const UUID =
++  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+ const MAX_STALLED_ROUNDS = 3
+ 
+ // The second practitioner of a unit: same reach, another identity.
+@@ -934,6 +937,76 @@ export class PatientCalendarInProcessDriver implements PatientCalendarDriver {
+     await this.deliver()
+   }
+ 
++  async expectCaptureAnnouncedUnderItsOwnId(props: {
++    event: string
++    module: string
++  }): Promise<void> {
++    const capture = this.onlyCaptureOfSlot(props)
++    expect(
++      capture.id,
++      `the capture of "${props.event}" is not identified by a UUID of its own`,
++    ).toMatch(UUID)
++    expect(
++      capture.id,
++      `the capture of "${props.event}" is still identified by its request key`,
++    ).not.toBe(CaptureRequestKey.create(capture.key).serialize())
++    expect(
++      this.announcedCaptureIds(capture),
++      `the availability of "${props.event}" does not carry the capture's own id`,
++    ).toEqual([capture.id])
++  }
++
++  async expectCaptureAnnouncedOnceUnderItsOwnId(props: {
++    event: string
++    module: string
++  }): Promise<void> {
++    const capture = this.onlyCaptureOfSlot(props)
++    expect(
++      this.announcedCaptureIds(capture),
++      `the slot of "${props.event}" was not announced exactly once under the capture's id`,
++    ).toEqual([capture.id])
++  }
++
++  async expectAnswerLinkCarriesCaptureId(props: {
++    event: string
++    module: string
++    patient: string
++  }): Promise<void> {
++    const capture = this.onlyCaptureOfSlot(props)
++    expect(
++      this.questionnaires.sent
++        .filter((sent) => sent.patientId === props.patient)
++        .map((sent) => sent.captureId),
++      `${props.patient}'s answer link does not carry the capture's own id`,
++    ).toEqual([capture.id])
++  }
++
++  private onlyCaptureOfSlot(props: {
++    event: string
++    module: string
++  }): CaptureSnapshot {
++    const captures = this.capturesOfSlot(props)
++    expect(
++      captures.length,
++      `"${props.event}" has no single capture for ${props.module}`,
++    ).toBe(1)
++    return captures[0] as CaptureSnapshot
++  }
++
++  private announcedCaptureIds(capture: CaptureSnapshot): unknown[] {
++    return [...this.outbox.values()]
++      .filter(
++        (row) =>
++          row.eventName === 'capture-requested' &&
++          row.payload.patientEventId === capture.key.patientEventId &&
++          row.payload.scenarioId === capture.key.scenarioId &&
++          row.payload.controlId === capture.key.controlId &&
++          row.payload.moduleId === capture.key.moduleId &&
++          row.payload.rank === capture.key.rank,
++      )
++      .map((row) => row.payload.captureId)
++  }
++
+   async expectCapturesOfSlot(props: {
+     event: string
+     module: string
+diff --git a/libs/api/care-pathway/entrypoint/tests/acceptance/dsl/patient-calendar.dsl.ts b/libs/api/care-pathway/entrypoint/tests/acceptance/dsl/patient-calendar.dsl.ts
+index 722be8261..af8c24e46 100644
+--- a/libs/api/care-pathway/entrypoint/tests/acceptance/dsl/patient-calendar.dsl.ts
++++ b/libs/api/care-pathway/entrypoint/tests/acceptance/dsl/patient-calendar.dsl.ts
+@@ -80,6 +80,19 @@ export type PatientCalendarDsl = {
+     patient: string
+     status: CaptureRequestStatus
+   }): Promise<void>
++  expectCaptureAnnouncedUnderItsOwnId(props: {
++    event: string
++    module: string
++  }): Promise<void>
++  expectCaptureAnnouncedOnceUnderItsOwnId(props: {
++    event: string
++    module: string
++  }): Promise<void>
++  expectAnswerLinkCarriesCaptureId(props: {
++    event: string
++    module: string
++    patient: string
++  }): Promise<void>
+   expectCapturesOfSlot(props: {
+     event: string
+     module: string
+@@ -299,6 +312,19 @@ export type PatientCalendarDriver = {
+     patient: string
+     status: CaptureRequestStatus
+   }): Promise<void>
++  expectCaptureAnnouncedUnderItsOwnId(props: {
++    event: string
++    module: string
++  }): Promise<void>
++  expectCaptureAnnouncedOnceUnderItsOwnId(props: {
++    event: string
++    module: string
++  }): Promise<void>
++  expectAnswerLinkCarriesCaptureId(props: {
++    event: string
++    module: string
++    patient: string
++  }): Promise<void>
+   expectCapturesOfSlot(props: {
+     event: string
+     module: string
+@@ -694,6 +720,22 @@ export const createPatientCalendarDsl: DslFactory<
+         patient: context.alias(props.patient),
+         program: context.alias(props.program),
+       }),
++    expectCaptureAnnouncedUnderItsOwnId: (props) =>
++      driver.expectCaptureAnnouncedUnderItsOwnId({
++        ...props,
++        event: context.alias(props.event),
++      }),
++    expectCaptureAnnouncedOnceUnderItsOwnId: (props) =>
++      driver.expectCaptureAnnouncedOnceUnderItsOwnId({
++        ...props,
++        event: context.alias(props.event),
++      }),
++    expectAnswerLinkCarriesCaptureId: (props) =>
++      driver.expectAnswerLinkCarriesCaptureId({
++        ...props,
++        event: context.alias(props.event),
++        patient: context.alias(props.patient),
++      }),
+     expectCapturesOfSlot: (props) =>
+       driver.expectCapturesOfSlot({
+         ...props,
+diff --git a/libs/api/care-pathway/entrypoint/tests/acceptance/give-capture-own-identity.spec.ts b/libs/api/care-pathway/entrypoint/tests/acceptance/give-capture-own-identity.spec.ts
+new file mode 100644
+index 000000000..93a6c9ad8
+--- /dev/null
++++ b/libs/api/care-pathway/entrypoint/tests/acceptance/give-capture-own-identity.spec.ts
+@@ -0,0 +1,20 @@
++import { giveCaptureOwnIdentitySuite } from './cases/give-capture-own-identity.cases.js'
++import {
++  activeChannel,
++  createPatientCalendarDriver,
++} from './drivers/driver-factory.js'
++import { createPatientCalendarDsl } from './dsl/patient-calendar.dsl.js'
++import { createDslContext } from './support/dsl-context.js'
++
++describe(giveCaptureOwnIdentitySuite.feature, () => {
++  for (const scenario of giveCaptureOwnIdentitySuite.scenarios) {
++    test(scenario.name, async () => {
++      await scenario.run(
++        createPatientCalendarDsl(
++          createPatientCalendarDriver(activeChannel()),
++          createDslContext(),
++        ),
++      )
++    })
++  }
++})
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-capture.repository.spec.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-capture.repository.spec.ts
+new file mode 100644
+index 000000000..f1cc1a146
+--- /dev/null
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-capture.repository.spec.ts
+@@ -0,0 +1,69 @@
++import {
++  Capture,
++  PinnedModuleVersion,
++} from '@moonshot/api-care-pathway-domain'
++import {
++  IanaTimezone,
++  Instant,
++  PlainDate,
++  toZonedDateTime,
++} from '@moonshot/dates'
++
++import { InMemoryCaptureRepository } from './in-memory-capture.repository.js'
++
++const UTC = IanaTimezone.from('UTC')
++const key = {
++  controlId: 'c',
++  moduleId: 'QLQ-C30',
++  patientEventId: 'cure 1',
++  rank: 0,
++  scenarioId: 's',
++}
++
++function capture(id: string): Capture {
++  return Capture.request(
++    {
++      closesOn: toZonedDateTime(Instant.from('2026-11-14T23:59:59Z'), UTC),
++      dueDay: PlainDate.from('2026-11-12'),
++      id,
++      key,
++      module: PinnedModuleVersion.create({
++        moduleId: 'QLQ-C30',
++        moduleType: 'questionnaire',
++        sensors: [],
++      }),
++      patientId: 'alice',
++      timezone: UTC,
++    },
++    Instant.from('2026-11-12T00:00:00Z'),
++  )
++}
++
++describe('InMemoryCaptureRepository', () => {
++  it('finds a capture by its request key, whatever its id', async () => {
++    const repository = new InMemoryCaptureRepository()
++    await repository.save(capture('own-id'))
++
++    const found = await repository.getByKey(key)
++
++    expect(found.unwrap().captureId()).toBe('own-id')
++  })
++
++  it('does not find a capture for another key', async () => {
++    const repository = new InMemoryCaptureRepository()
++    await repository.save(capture('own-id'))
++
++    const found = await repository.getByKey({ ...key, rank: 1 })
++
++    expect(found.isErr()).toBe(true)
++  })
++
++  it('refuses a second capture for the same key under another id', async () => {
++    const repository = new InMemoryCaptureRepository()
++    await repository.save(capture('first'))
++
++    const saved = await repository.save(capture('second'))
++
++    expect(saved.isErr()).toBe(true)
++  })
++})
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-capture.repository.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-capture.repository.ts
+index 7bfeb552d..55aa6fcc3 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-capture.repository.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-capture.repository.ts
+@@ -2,6 +2,8 @@ import {
+   Capture,
+   CaptureAlreadyRequestedError,
+   CaptureNotFoundError,
++  CaptureRequestKey,
++  type CaptureRequestKeySnapshot,
+   type CaptureRepository,
+   type CaptureSnapshot,
+   CaptureVersionConflictError,
+@@ -17,6 +19,18 @@ export class InMemoryCaptureRepository implements CaptureRepository {
+     return Result.ok(Capture.fromSnapshot(snapshot))
+   }
+ 
++  async getByKey(
++    key: CaptureRequestKeySnapshot,
++  ): Promise<Result<Capture, CaptureNotFoundError>> {
++    const wanted = CaptureRequestKey.create(key).serialize()
++    for (const snapshot of this.captures.values()) {
++      if (CaptureRequestKey.fromSnapshot(snapshot.key).serialize() === wanted) {
++        return Result.ok(Capture.fromSnapshot(snapshot))
++      }
++    }
++    return Result.err(new CaptureNotFoundError(wanted))
++  }
++
+   // Mirrors the Prisma adapter on both branches, so a lost race and a stale
+   // write fail identically on the in-process channel.
+   async save(
+@@ -26,7 +40,8 @@ export class InMemoryCaptureRepository implements CaptureRepository {
+   > {
+     const snapshot = capture.toSnapshot()
+     if (capture.currentVersion() === 0) {
+-      if (this.captures.has(snapshot.id)) {
++      const taken = await this.getByKey(snapshot.key)
++      if (this.captures.has(snapshot.id) || taken.isOk()) {
+         return Result.err(new CaptureAlreadyRequestedError(snapshot.id))
+       }
+       this.captures.set(snapshot.id, {
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-transaction-runner.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-transaction-runner.ts
+index d53d6b974..0f3c742bf 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-transaction-runner.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-transaction-runner.ts
+@@ -1,6 +1,7 @@
+ import {
+   type Capture,
+   type CaptureRepository,
++  type CaptureRequestKeySnapshot,
+   type CaptureRequestAdjustmentRepository,
+   type CaptureRequestAdjustmentSnapshot,
+   type CaptureSnapshot,
+@@ -71,6 +72,10 @@ class UndoableCaptureRepository implements CaptureRepository {
+     return this.inner.getById(id)
+   }
+ 
++  getByKey(key: CaptureRequestKeySnapshot) {
++    return this.inner.getByKey(key)
++  }
++
+   async save(capture: Capture) {
+     recordBeforeWrite({
+       store: this.captures,
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-capture.repository.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-capture.repository.ts
+index 66c25066d..f924b515b 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-capture.repository.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-capture.repository.ts
+@@ -4,6 +4,8 @@ import {
+   Capture,
+   CaptureAlreadyRequestedError,
+   CaptureNotFoundError,
++  CaptureRequestKey,
++  type CaptureRequestKeySnapshot,
+   type CaptureRepository,
+   type CaptureSnapshot,
+   type CaptureStatus,
+@@ -22,6 +24,7 @@ import {
+ import { Result } from '@moonshot/utils'
+ 
+ import {
++  captureRequestKeyPredicate,
+   toCaptureRequestKey,
+   toCaptureRequestKeyColumns,
+ } from './capture-request-key.readers.js'
+@@ -168,6 +171,20 @@ export class PrismaCaptureRepository implements CaptureRepository {
+     return Result.ok(Capture.fromSnapshot(toSnapshot(row)))
+   }
+ 
++  async getByKey(
++    key: CaptureRequestKeySnapshot,
++  ): Promise<Result<Capture, CaptureNotFoundError>> {
++    const row = await this.prisma.capture.findFirst({
++      where: captureRequestKeyPredicate(key),
++    })
++    if (!row) {
++      return Result.err(
++        new CaptureNotFoundError(CaptureRequestKey.fromSnapshot(key).serialize()),
++      )
++    }
++    return Result.ok(Capture.fromSnapshot(toSnapshot(row)))
++  }
++
+   // A never-persisted capture is a fresh insert on its natural-key id, and a
+   // conflict there is data, not an exception: `skipDuplicates` lets the
+   // database refuse the row without aborting the surrounding transaction,

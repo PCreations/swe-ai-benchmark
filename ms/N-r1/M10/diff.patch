@@ -1,0 +1,103 @@
+diff --git a/libs/api/care-pathway/application/src/lib/send-module-capture.usecase.ts b/libs/api/care-pathway/application/src/lib/send-module-capture.usecase.ts
+index 6b88c2331..687c87e67 100644
+--- a/libs/api/care-pathway/application/src/lib/send-module-capture.usecase.ts
++++ b/libs/api/care-pathway/application/src/lib/send-module-capture.usecase.ts
+@@ -5,7 +5,6 @@ import {
+ } from '@moonshot/api-care-pathway-domain'
+ import { Result } from '@moonshot/utils'
+ 
+-import { type LabResultRequestSenderPort } from './ports/outbound/lab-result-request-sender.port.js'
+ import { type QuestionnaireSenderPort } from './ports/outbound/questionnaire-sender.port.js'
+ 
+ export type SendModuleCaptureCommand = {
+@@ -13,11 +12,11 @@ export type SendModuleCaptureCommand = {
+   patientId: string
+ }
+ 
+-// Tells the patient about a capture. Reacts to CaptureRequested and never
++// Notifies the patient of a questionnaire capture. Reacts to CaptureRequested and never
+ // changes the capture: it reads it in its own transaction and sends the whole
+ // module once (never per sensor), outside any transaction. The capture is
+ // available to the patient whether or not this ever succeeds, so a failed
+-// send only fails this reaction (the delivery retries it); it blocks neither
++// send only fails this reaction (the delivery retries it, the sender's failure reaching the handler); it blocks neither
+ // the patient's content nor the capture's expiry. The module sent is the one
+ // the capture pinned when it was requested, so a program reactivated in
+ // between never changes what it delivers. Redelivery is safe because the
+@@ -27,20 +26,13 @@ export type SendModuleCaptureCommand = {
+ export class SendModuleCaptureUsecase {
+   private readonly tx: TransactionRunner
+   private readonly questionnaireSender: QuestionnaireSenderPort
+-  private readonly labResultRequestSender: LabResultRequestSenderPort
+ 
+-  // A single named deps object, not positional args: the questionnaire and
+-  // lab-result senders are structurally identical ports, so a positional list
+-  // would let a caller swap them silently and route lab requests through the
+-  // questionnaire channel with no type error.
+   constructor(deps: {
+-    labResultRequestSender: LabResultRequestSenderPort
+     questionnaireSender: QuestionnaireSenderPort
+     tx: TransactionRunner
+   }) {
+     this.tx = deps.tx
+     this.questionnaireSender = deps.questionnaireSender
+-    this.labResultRequestSender = deps.labResultRequestSender
+   }
+ 
+   async execute(
+@@ -76,11 +68,8 @@ export class SendModuleCaptureUsecase {
+     const moduleType = capture.moduleType()
+     switch (moduleType) {
+       case 'lab-result-request':
+-        await this.labResultRequestSender.send({
+-          captureId: command.captureId,
+-          module: capture.toSnapshot().module,
+-          patientId: command.patientId,
+-        })
++        // A lab result is requested through the lab, never announced to the
++        // patient.
+         break
+       case 'questionnaire':
+         await this.questionnaireSender.send({
+diff --git a/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/send-module-capture.event-handler.ts b/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/send-module-capture.event-handler.ts
+index 95ee4e5e1..d3ec65031 100644
+--- a/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/send-module-capture.event-handler.ts
++++ b/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/send-module-capture.event-handler.ts
+@@ -31,7 +31,16 @@ export class SendModuleCaptureEventHandler implements EventHandler {
+       }
+     }
+ 
+-    const sent = await this.sendModuleCapture.execute(payload.data)
++    let sent: Awaited<ReturnType<SendModuleCaptureUsecase['execute']>>
++    try {
++      sent = await this.sendModuleCapture.execute(payload.data)
++    } catch (error) {
++      // A failed notification fails the reaction so the delivery retries it.
++      return {
++        reason: error instanceof Error ? error.message : String(error),
++        status: 'failed',
++      }
++    }
+     if (sent.isErr()) {
+       return {
+         reason: sent.error.message,
+diff --git a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts
+index 2adafb68d..41252d982 100644
+--- a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts
++++ b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts
+@@ -78,7 +78,6 @@ export function createCarePathwayModule(
+ ): CarePathwayModule {
+   const {
+     clock,
+-    labResultRequestSender,
+     captureRequestRepository,
+     pathwayMonitoringReader,
+     patientAgendaQuery,
+@@ -200,7 +199,6 @@ export function createCarePathwayModule(
+     ),
+     planPatientEvent: new PlanPatientEventUsecase(transactionRunner, clock),
+     sendModuleCapture: new SendModuleCaptureUsecase({
+-      labResultRequestSender,
+       questionnaireSender,
+       tx: transactionRunner,
+     }),

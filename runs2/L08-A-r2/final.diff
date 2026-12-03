@@ -1,0 +1,667 @@
+diff --git a/CHANGES.rst b/CHANGES.rst
+index e30417b..0552662 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -26,6 +26,9 @@ Improvements
+ - Add a setting to limit the information room booking users can see for bookings not
+   linked to them or their rooms (:pr:`6704`)
+ - Add shortcuts to the past and closest events in a category (:pr:`6710`)
++- Add a setting (:data:`LOCAL_USERNAMES`) to disable usernames for local accounts so users
++  log in with their email address only; new passwords may no longer contain the user's
++  email address
+ - Improve the appearance of the date pickers (:issue:`6719`, :pr:`6720`, thanks :user:`foxbunny`)
+ - Add a new setting (:data:`ALLOW_ADMIN_USER_DELETION`) to let administrators permanently
+   delete Indico users from the user management UI (:pr:`6652`, thanks :user:`SegiNyn`)
+diff --git a/docs/source/config/settings.rst b/docs/source/config/settings.rst
+index ff9469d..f50b1d2 100644
+--- a/docs/source/config/settings.rst
++++ b/docs/source/config/settings.rst
+@@ -55,6 +55,17 @@ Authentication
+ 
+     Default: ``True``
+ 
++.. data:: LOCAL_USERNAMES
++
++    This setting controls whether local accounts have a username. If disabled,
++    users are never asked for a username and can only log in using one of their
++    email addresses and their password.
++
++    This setting is only taken into account if :data:`LOCAL_IDENTITIES`
++    are enabled.
++
++    Default: ``True``
++
+ .. data:: LOCAL_MODERATION
+ 
+     This setting controls whether a new registration needs to be approved
+diff --git a/indico/cli/user.py b/indico/cli/user.py
+index 4c06f71..a6f8d58 100644
+--- a/indico/cli/user.py
++++ b/indico/cli/user.py
+@@ -12,10 +12,12 @@ from terminaltables import AsciiTable
+ 
+ from indico.cli.core import cli_group
+ from indico.core import signals
++from indico.core.config import config
+ from indico.core.db import db
+ from indico.core.oauth.models.personal_tokens import PersonalToken
+ from indico.core.oauth.scopes import SCOPES
+ from indico.modules.auth import Identity
++from indico.modules.auth.util import generate_local_identifier
+ from indico.modules.users import User
+ from indico.modules.users.operations import create_user
+ from indico.modules.users.util import anonymize_user, search_users
+@@ -129,15 +131,18 @@ def create(grant_admin):
+     last_name = click.prompt('Last name').strip()
+     affiliation = click.prompt('Affiliation', '').strip()
+     print()
+-    while True:
+-        username = click.prompt('Enter username').lower().strip()
+-        if validate_email(username, check_dns=False):
+-            click.secho('The username cannot be an email address.', fg='red')
+-            continue
+-        if not Identity.query.filter_by(provider='indico', identifier=username).has_rows():
+-            break
+-        click.secho('Username already exists', fg='red')
+-    password = prompt_pass()
++    if config.LOCAL_USERNAMES:
++        while True:
++            username = click.prompt('Enter username').lower().strip()
++            if validate_email(username, check_dns=False):
++                click.secho('The username cannot be an email address.', fg='red')
++                continue
++            if not Identity.query.filter_by(provider='indico', identifier=username).has_rows():
++                break
++            click.secho('Username already exists', fg='red')
++    else:
++        username = generate_local_identifier()
++    password = prompt_pass(emails=[email])
+     if password is None:
+         return
+ 
+diff --git a/indico/core/config.py b/indico/core/config.py
+index a5db66f..0c5217a 100644
+--- a/indico/core/config.py
++++ b/indico/core/config.py
+@@ -62,6 +62,7 @@ DEFAULTS = {
+     'LOCAL_IDENTITIES': True,
+     'LOCAL_MODERATION': False,
+     'LOCAL_REGISTRATION': True,
++    'LOCAL_USERNAMES': True,
+     'LOCAL_GROUPS': True,
+     'LOGGING_CONFIG_FILE': 'logging.yaml',
+     'LOGIN_LOGO_URL': None,
+diff --git a/indico/modules/auth/client/js/signup.jsx b/indico/modules/auth/client/js/signup.jsx
+index ec59ea6..35d1a07 100644
+--- a/indico/modules/auth/client/js/signup.jsx
++++ b/indico/modules/auth/client/js/signup.jsx
+@@ -45,6 +45,7 @@ function Signup({
+   initialValues,
+   hasPredefinedAffiliations,
+   showAccountForm,
++  localUsernames,
+   syncedValues,
+   emails,
+   affiliationMeta,
+@@ -246,7 +247,9 @@ function Signup({
+           </Fieldset>
+           {showAccountForm && (
+             <Fieldset legend={Translate.string('Login details')}>
+-              <FinalInput name="username" label={Translate.string('Username')} required />
++              {localUsernames && (
++                <FinalInput name="username" label={Translate.string('Username')} required />
++              )}
+               <Form.Group widths="equal">
+                 <FinalInput
+                   name="password"
+@@ -263,6 +266,17 @@ function Signup({
+                   required
+                 />
+               </Form.Group>
++              <Field
++                name="password"
++                subscription={{submitError: true, dirtySinceLastSubmit: true, submitting: true}}
++                render={({meta: {submitError, dirtySinceLastSubmit, submitting}}) =>
++                  submitError && !dirtySinceLastSubmit && !submitting ? (
++                    <Message negative className="password-error" role="alert">
++                      {submitError}
++                    </Message>
++                  ) : null
++                }
++              />
+               {renderPluginComponents('signup-form-after-password')}
+             </Fieldset>
+           )}
+@@ -345,6 +359,7 @@ Signup.propTypes = {
+   initialValues: PropTypes.object.isRequired,
+   hasPredefinedAffiliations: PropTypes.bool.isRequired,
+   showAccountForm: PropTypes.bool.isRequired,
++  localUsernames: PropTypes.bool,
+   syncedValues: PropTypes.object.isRequired,
+   emails: PropTypes.arrayOf(PropTypes.string).isRequired,
+   affiliationMeta: PropTypes.object,
+@@ -355,6 +370,7 @@ Signup.propTypes = {
+ };
+ 
+ Signup.defaultProps = {
++  localUsernames: true,
+   tos: '',
+   tosUrl: '',
+   privacyPolicy: '',
+diff --git a/indico/modules/auth/controllers.py b/indico/modules/auth/controllers.py
+index 6b3e174..b21fad6 100644
+--- a/indico/modules/auth/controllers.py
++++ b/indico/modules/auth/controllers.py
+@@ -27,7 +27,7 @@ from indico.modules.auth import Identity, logger, login_user
+ from indico.modules.auth.forms import (AddLocalIdentityForm, EditLocalIdentityForm, RegistrationEmailForm,
+                                        ResetPasswordEmailForm, ResetPasswordForm, SelectEmailForm)
+ from indico.modules.auth.models.registration_requests import RegistrationRequest
+-from indico.modules.auth.util import (impersonate_user, load_identity_info, register_user, undo_impersonate_user,
++from indico.modules.auth.util import (generate_local_identifier, impersonate_user, load_identity_info, register_user, undo_impersonate_user,
+                                       url_for_logout)
+ from indico.modules.auth.views import WPAuth, WPAuthUser, WPSignup
+ from indico.modules.legal import legal_settings
+@@ -370,17 +370,19 @@ class RHAccounts(RHUserBase):
+             defaults = FormDefaults(username=self.user.local_identity.identifier)
+             local_account_form = EditLocalIdentityForm(identity=self.user.local_identity, obj=defaults)
+         else:
+-            local_account_form = AddLocalIdentityForm()
++            local_account_form = AddLocalIdentityForm(user=self.user)
+         return local_account_form
+ 
+     def _handle_add_local_account(self, form):
+-        identity = Identity(provider='indico', identifier=form.data['username'], password=form.data['password'])
++        identifier = form.data['username'] if config.LOCAL_USERNAMES else generate_local_identifier()
++        identity = Identity(provider='indico', identifier=identifier, password=form.data['password'])
+         self.user.identities.add(identity)
+         logger.info('User %s added a local account (%s)', self.user, identity.identifier)
+         flash(_('Local account added successfully'), 'success')
+ 
+     def _handle_edit_local_account(self, form):
+-        self.user.local_identity.identifier = form.data['username']
++        if config.LOCAL_USERNAMES:
++            self.user.local_identity.identifier = form.data['username']
+         if form.data['new_password']:
+             self.user.local_identity.password = form.data['new_password']
+             session.pop('insecure_password_error', None)
+@@ -702,29 +704,34 @@ class LocalRegistrationHandler(RegistrationHandler):
+             **base_signup_config,
+             'initialValues': initial_values,
+             'showAccountForm': True,
++            'localUsernames': config.LOCAL_USERNAMES,
+             'syncedValues': {},
+             'emails': [email],
+             'hasPendingUser': bool(pending_data),
+         }
+ 
+     def create_schema(self):
++        rh_handler = self
++
+         class LocalSignupSchema(super().create_schema()):
+             first_name = fields.String(required=True, validate=not_empty)
+             last_name = fields.String(required=True, validate=not_empty)
+-            username = LowercaseString(required=True, validate=not_empty)
+             password = fields.String(required=True, validate=not_empty)
++            if config.LOCAL_USERNAMES:
++                username = LowercaseString(required=True, validate=not_empty)
+ 
+-            @validates('username')
+-            def validate_username(self, username, **kwargs):
+-                if Identity.query.filter_by(provider='indico', identifier=username).has_rows():
+-                    raise ValidationError(_('This username is already in use.'))
+-                if validate_email(username, check_dns=False):
+-                    raise ValidationError(_('Your username cannot be an email address.'))
++                @validates('username')
++                def validate_username(self, username, **kwargs):
++                    if Identity.query.filter_by(provider='indico', identifier=username).has_rows():
++                        raise ValidationError(_('This username is already in use.'))
++                    if validate_email(username, check_dns=False):
++                        raise ValidationError(_('Your username cannot be an email address.'))
+ 
+             @validates_schema(skip_on_field_errors=False)
+             def validate_password(self, data, **kwargs):
+-                if error := validate_secure_password('set-user-password', data['password'],
+-                                                     username=data.get('username', '')):
++                emails = set(rh_handler.get_all_emails(data))
++                if error := validate_secure_password('set-user-password', data.get('password', ''),
++                                                     username=data.get('username', ''), emails=emails):
+                     raise ValidationError(error, 'password')
+ 
+         return LocalSignupSchema
+@@ -748,7 +755,8 @@ class LocalRegistrationHandler(RegistrationHandler):
+ 
+     def get_identity_data(self, data):
+         del session['register_verified_email']
+-        return {'provider': 'indico', 'identifier': data['username'],
++        identifier = data['username'] if config.LOCAL_USERNAMES else generate_local_identifier()
++        return {'provider': 'indico', 'identifier': identifier,
+                 'password_hash': Identity.password.backend.create_hash(data['password'])}
+ 
+     def redirect_success(self):
+@@ -792,7 +800,8 @@ class RHResetPassword(RH):
+             ], key=itemgetter('last_login_dt'), reverse=True)
+             if identity := user.local_identity:
+                 _send_confirmation(form.email.data, 'reset-password', '.resetpass', 'auth/emails/reset_password.txt',
+-                                   {'user': user, 'username': identity.identifier, 'alternatives': alternatives},
++                                   {'user': user, 'username': identity.identifier if config.LOCAL_USERNAMES else None,
++                                    'alternatives': alternatives},
+                                    data={'id': identity.id, 'hash': crc32(identity.password_hash)})
+             else:
+                 _send_confirmation(form.email.data, 'create-local-identity', '.create_local_identity',
+@@ -805,7 +814,7 @@ class RHResetPassword(RH):
+                                       email_sent=session.pop('resetpass_email_sent', False))
+ 
+     def _reset_password(self, identity):
+-        form = ResetPasswordForm()
++        form = ResetPasswordForm(user=identity.user)
+         if form.validate_on_submit():
+             identity.password = form.password.data
+             flash(_('Your password has been changed successfully.'), 'success')
+@@ -813,7 +822,8 @@ class RHResetPassword(RH):
+             logger.info('Password reset confirmed for user %s', identity.user)
+             # We usually come here from a multipass login page so we should have a target url
+             return multipass.redirect_success()
+-        form.username.data = identity.identifier
++        if config.LOCAL_USERNAMES:
++            form.username.data = identity.identifier
+         return WPAuth.render_template('reset_password.html', form=form, identity=identity, email_sent=False,
+                                       widget_attrs={'username': {'disabled': True}})
+ 
+@@ -837,9 +847,10 @@ class RHCreateLocalIdentity(RH):
+         return self._create_local_identity(user)
+ 
+     def _create_local_identity(self, user):
+-        form = AddLocalIdentityForm()
++        form = AddLocalIdentityForm(user=user)
+         if form.validate_on_submit():
+-            identity = Identity(provider='indico', identifier=form.username.data, password=form.password.data)
++            identifier = form.username.data if config.LOCAL_USERNAMES else generate_local_identifier()
++            identity = Identity(provider='indico', identifier=identifier, password=form.password.data)
+             user.identities.add(identity)
+             flash(_('Local account added successfully'), 'success')
+             login_user(identity.user, identity)
+diff --git a/indico/modules/auth/forms.py b/indico/modules/auth/forms.py
+index df3a15f..946c459 100644
+--- a/indico/modules/auth/forms.py
++++ b/indico/modules/auth/forms.py
+@@ -47,6 +47,16 @@ def _check_not_blacklisted(form, field):
+             raise ValidationError(error_msg)
+ 
+ 
++def _form_emails(form):
++    """Get the email addresses a password must not contain (for forms with a user)."""
++    emails = set()
++    if (user := getattr(form, 'user', None)) is not None:
++        emails |= set(user.all_emails)
++    if (email_field := getattr(form, 'email', None)) is not None and email_field.data:
++        emails.add(email_field.data)
++    return emails
++
++
+ def _check_not_email_address(form, field):
+     if validate_email(field.data, check_dns=False):
+         raise ValidationError(_('Your username cannot be an email address.'))
+@@ -56,30 +66,46 @@ class LocalLoginForm(IndicoForm):
+     identifier = StringField(_('Username'), [DataRequired()], filters=[_tolower])
+     password = PasswordField(_('Password'), [DataRequired()])
+ 
++    def __init__(self, *args, **kwargs):
++        super().__init__(*args, **kwargs)
++        if not config.LOCAL_USERNAMES:
++            self.identifier.label.text = _('Email address')
++
+ 
+ class AddLocalIdentityForm(IndicoForm):
+     username = StringField(_('Username'), [DataRequired(), _check_existing_username, _check_not_email_address],
+                            filters=[_tolower])
+     password = PasswordField(_('Password'), [DataRequired(), SecurePassword('set-user-password',
+-                                                                            username_field='username')],
++                                                                            username_field='username',
++                                                                            emails=_form_emails)],
+                              render_kw={'autocomplete': 'new-password'})
+     confirm_password = PasswordField(_('Confirm password'), [DataRequired(), ConfirmPassword('password')],
+                                      render_kw={'autocomplete': 'new-password'})
+ 
++    def __init__(self, *args, **kwargs):
++        self.user = kwargs.pop('user', None)
++        super().__init__(*args, **kwargs)
++        if not config.LOCAL_USERNAMES:
++            del self.username
++
+ 
+ class EditLocalIdentityForm(IndicoForm):
+     username = StringField(_('Username'), [DataRequired()], filters=[_tolower])
+     password = PasswordField(_('Current password'), [DataRequired()],
+                              render_kw={'autocomplete': 'current-password'})
+     new_password = PasswordField(_('New password'), [Optional(), SecurePassword('set-user-password',
+-                                                                                username_field='username')],
++                                                                                username_field='username',
++                                                                                emails=_form_emails)],
+                                  render_kw={'autocomplete': 'new-password'})
+     confirm_new_password = PasswordField(_('Confirm password'), [ConfirmPassword('new_password')],
+                                          render_kw={'autocomplete': 'new-password'})
+ 
+     def __init__(self, *args, **kwargs):
+         self.identity = kwargs.pop('identity', None)
++        self.user = self.identity.user if self.identity else None
+         super().__init__(*args, **kwargs)
++        if not config.LOCAL_USERNAMES:
++            del self.username
+         if session.user.is_admin and session.user != self.identity.user:
+             del self.password
+ 
+@@ -123,11 +149,17 @@ class LocalRegistrationForm(IndicoForm):
+     email = EmailField(_('Email address'), [Email(), _check_existing_email])
+     username = StringField(_('Username'), [DataRequired(), _check_existing_username], filters=[_tolower])
+     password = PasswordField(_('Password'), [DataRequired(), SecurePassword('set-user-password',
+-                                                                            username_field='username')],
++                                                                            username_field='username',
++                                                                            emails=_form_emails)],
+                              render_kw={'autocomplete': 'new-password'})
+     confirm_password = PasswordField(_('Confirm password'), [DataRequired(), ConfirmPassword('password')],
+                                      render_kw={'autocomplete': 'new-password'})
+ 
++    def __init__(self, *args, **kwargs):
++        super().__init__(*args, **kwargs)
++        if not config.LOCAL_USERNAMES:
++            del self.username
++
+     @property
+     def data(self):
+         data = super().data
+@@ -159,7 +191,14 @@ class ResetPasswordEmailForm(IndicoForm):
+ class ResetPasswordForm(IndicoForm):
+     username = StringField(_('Username'))
+     password = PasswordField(_('New password'), [DataRequired(), SecurePassword('set-user-password',
+-                                                                                username_field='username')],
++                                                                                username_field='username',
++                                                                                emails=_form_emails)],
+                              render_kw={'autocomplete': 'new-password'})
+     confirm_password = PasswordField(_('Confirm password'), [DataRequired(), ConfirmPassword('password')],
+                                      render_kw={'autocomplete': 'new-password'})
++
++    def __init__(self, *args, **kwargs):
++        self.user = kwargs.pop('user', None)
++        super().__init__(*args, **kwargs)
++        if not config.LOCAL_USERNAMES:
++            del self.username
+diff --git a/indico/modules/auth/providers.py b/indico/modules/auth/providers.py
+index 06f3767..969d876 100644
+--- a/indico/modules/auth/providers.py
++++ b/indico/modules/auth/providers.py
+@@ -9,6 +9,7 @@ from flask import flash, session
+ from flask_multipass import AuthInfo, AuthProvider, InvalidCredentials, NoSuchUser
+ from flask_multipass.providers.sqlalchemy import SQLAlchemyIdentityProviderBase
+ 
++from indico.core.config import config
+ from indico.core.db import db
+ from indico.modules.auth import Identity, logger
+ from indico.modules.auth.forms import LocalLoginForm
+@@ -26,7 +27,8 @@ class IndicoAuthProvider(AuthProvider):
+         # No, the passwords are not stored in plaintext. Magic is happening here!
+         if identity.password != password:
+             return False
+-        if error := validate_secure_password('login', password, username=identity.identifier, fast=True):
++        username = identity.identifier if config.LOCAL_USERNAMES else ''
++        if error := validate_secure_password('login', password, username=username, fast=True):
+             logger.warning('Account %s logged in with an insecure password: %s', identity.identifier, error)
+             session['insecure_password_error'] = error
+         return True
+@@ -41,8 +43,8 @@ class IndicoAuthProvider(AuthProvider):
+             .join(User)
+             .join(UserEmail)
+             .filter(Identity.provider == self.name,
+-                    db.or_(Identity.identifier == data['identifier'],
+-                           UserEmail.email == data['identifier']),
++                    (db.or_(Identity.identifier == data['identifier'], UserEmail.email == data['identifier'])
++                     if config.LOCAL_USERNAMES else UserEmail.email == data['identifier']),
+                     ~User.is_pending,
+                     ~UserEmail.is_user_deleted)
+             .order_by(Identity.id)
+diff --git a/indico/modules/auth/templates/create_local_identity.html b/indico/modules/auth/templates/create_local_identity.html
+index cc0c502..7d6458c 100644
+--- a/indico/modules/auth/templates/create_local_identity.html
++++ b/indico/modules/auth/templates/create_local_identity.html
+@@ -12,9 +12,15 @@
+     {% include 'flashed_messages.html' %}
+ 
+     {% call message_box('info') %}
+-        {% trans email=user.email, name=user.full_name %}
+-            You're setting username and password for your Indico account <strong>{{ name }}</strong> ({{ email }}).
+-        {% endtrans %}
++        {% if indico_config.LOCAL_USERNAMES %}
++            {% trans email=user.email, name=user.full_name %}
++                You're setting username and password for your Indico account <strong>{{ name }}</strong> ({{ email }}).
++            {% endtrans %}
++        {% else %}
++            {% trans email=user.email, name=user.full_name %}
++                You're setting a password for your Indico account <strong>{{ name }}</strong> ({{ email }}).
++            {% endtrans %}
++        {% endif %}
+     {% endcall %}
+ 
+     {{ simple_form(form, back_button=false) }}
+diff --git a/indico/modules/auth/templates/emails/create_local_identity.txt b/indico/modules/auth/templates/emails/create_local_identity.txt
+index eb37388..0b94fde 100644
+--- a/indico/modules/auth/templates/emails/create_local_identity.txt
++++ b/indico/modules/auth/templates/emails/create_local_identity.txt
+@@ -1,12 +1,19 @@
+ {% extends 'auth/emails/reset_password.txt' %}
+ 
+ {% block subject -%}
+-    {% trans %}Create local account{% endtrans %}
++    {% trans %}Set your password{% endtrans %}
+ {%- endblock %}
+ 
+ {% block local_identity_details -%}
+-    {%- trans %}
+-        Currently there is no username/password set, but you can use the link below (within an hour)
+-        to set one:
+-    {% endtrans -%}
++    {%- if indico_config.LOCAL_USERNAMES -%}
++        {%- trans %}
++            Currently there is no username/password set, but you can use the link below (within an hour)
++            to set one:
++        {% endtrans -%}
++    {%- else -%}
++        {%- trans %}
++            Currently there is no password set, but you can use the link below (within an hour)
++            to set one:
++        {% endtrans -%}
++    {%- endif -%}
+ {%- endblock %}
+diff --git a/indico/modules/auth/templates/emails/reset_password.txt b/indico/modules/auth/templates/emails/reset_password.txt
+index c0c3f53..bbc56e3 100644
+--- a/indico/modules/auth/templates/emails/reset_password.txt
++++ b/indico/modules/auth/templates/emails/reset_password.txt
+@@ -16,9 +16,11 @@
+             {% endtrans %}
+ 
+             {% block local_identity_details -%}
+-                {%- trans %}
+-                    Your username is: {{ username }}
+-                {% endtrans %}
++                {%- if username -%}
++                    {%- trans %}
++                        Your username is: {{ username }}
++                    {% endtrans %}
++                {% endif -%}
+                 {% trans %}
+                     You can use the link below (within an hour) to set a new password:
+                 {% endtrans -%}
+diff --git a/indico/modules/auth/util.py b/indico/modules/auth/util.py
+index 5a178fc..20cb34e 100644
+--- a/indico/modules/auth/util.py
++++ b/indico/modules/auth/util.py
+@@ -6,6 +6,7 @@
+ # LICENSE file for more details.
+ 
+ from datetime import datetime
++from uuid import uuid4
+ 
+ from flask import redirect, request, session
+ from werkzeug.datastructures import MultiDict
+@@ -120,6 +121,15 @@ def should_skip_redirect_on_insecure_password(endpoint):
+     )
+ 
+ 
++def generate_local_identifier():
++    """Generate a unique identifier for a local identity without username."""
++    from indico.modules.auth.models.identities import Identity
++    while True:
++        identifier = uuid4().hex
++        if not Identity.query.filter_by(provider='indico', identifier=identifier).has_rows():
++            return identifier
++
++
+ def url_for_login(next_url=None):
+     if next_url == '/':
+         next_url = None
+diff --git a/indico/modules/bootstrap/controllers.py b/indico/modules/bootstrap/controllers.py
+index 52e16bd..78ecbbb 100644
+--- a/indico/modules/bootstrap/controllers.py
++++ b/indico/modules/bootstrap/controllers.py
+@@ -16,6 +16,7 @@ from indico.core.config import config
+ from indico.core.db import db
+ from indico.core.db.sqlalchemy.util.queries import get_postgres_version
+ from indico.modules.auth import Identity, login_user
++from indico.modules.auth.util import generate_local_identifier
+ from indico.modules.bootstrap.forms import BootstrapForm
+ from indico.modules.cephalopod.util import register_instance
+ from indico.modules.core.settings import core_settings
+@@ -56,7 +57,9 @@ class RHBootstrap(RH):
+         user.email = setup_form.email.data
+         user.is_admin = True
+ 
+-        identity = Identity(provider='indico', identifier=setup_form.username.data, password=setup_form.password.data)
++        identity = Identity(provider='indico', identifier=(setup_form.username.data if config.LOCAL_USERNAMES
++                                              else generate_local_identifier()),
++                            password=setup_form.password.data)
+         user.identities.add(identity)
+ 
+         db.session.add(user)
+diff --git a/indico/modules/users/controllers.py b/indico/modules/users/controllers.py
+index 4b7b0bc..4130dcf 100644
+--- a/indico/modules/users/controllers.py
++++ b/indico/modules/users/controllers.py
+@@ -34,7 +34,7 @@ from indico.core.notifications import make_email, send_email
+ from indico.modules.admin import RHAdminBase
+ from indico.modules.auth import Identity
+ from indico.modules.auth.models.registration_requests import RegistrationRequest
+-from indico.modules.auth.util import register_user
++from indico.modules.auth.util import generate_local_identifier, register_user
+ from indico.modules.categories import Category
+ from indico.modules.core.settings import social_settings
+ from indico.modules.events import Event
+@@ -759,7 +759,8 @@ class RHUsersAdminCreate(RHAdminBase):
+         if form.validate_on_submit():
+             data = form.data
+             if data.pop('create_identity', False):
+-                identity = Identity(provider='indico', identifier=data.pop('username'), password=data.pop('password'))
++                identity = Identity(provider='indico', identifier=data.pop('username', None) or generate_local_identifier(),
++                                    password=data.pop('password'))
+             else:
+                 identity = None
+                 data.pop('username', None)
+diff --git a/indico/modules/users/forms.py b/indico/modules/users/forms.py
+index eb7529a..c4cd6e2 100644
+--- a/indico/modules/users/forms.py
++++ b/indico/modules/users/forms.py
+@@ -163,7 +163,6 @@ class AdminAccountRegistrationForm(LocalRegistrationForm):
+                 inject_validators(self, field, [HiddenUnless('create_identity')], early=True)
+         super().__init__(*args, **kwargs)
+         if not config.LOCAL_IDENTITIES:
+-            del self.username
+             del self.password
+             del self.confirm_password
+             del self.create_identity
+diff --git a/indico/util/console.py b/indico/util/console.py
+index 067fdeb..cd48f7a 100644
+--- a/indico/util/console.py
++++ b/indico/util/console.py
+@@ -33,7 +33,7 @@ def prompt_email(prompt='Email', default=None, confirm=False):
+     return click.prompt(prompt, default=default, confirmation_prompt=confirm, value_proc=_proc_email)
+ 
+ 
+-def prompt_pass(prompt='Password', min_length=8, confirm=True):
++def prompt_pass(prompt='Password', min_length=8, confirm=True, emails=()):
+     while True:
+         password = click.prompt(prompt, hide_input=True, confirmation_prompt=confirm).strip()
+         # Empty, just prompt again
+@@ -43,6 +43,9 @@ def prompt_pass(prompt='Password', min_length=8, confirm=True):
+         if min_length and len(password) < min_length:
+             click.echo(f'Password is too short (must be at least {min_length} chars)')
+             continue
++        if any(e and e.lower() in password.lower() for e in emails):
++            click.echo('Password may not contain your email address')
++            continue
+         return password
+ 
+ 
+diff --git a/indico/util/passwords.py b/indico/util/passwords.py
+index 8232d27..fce4691 100644
+--- a/indico/util/passwords.py
++++ b/indico/util/passwords.py
+@@ -150,19 +150,21 @@ def check_password_pwned(password, *, fast=False):
+     return sha[5:] in hashes
+ 
+ 
+-def validate_secure_password(context, password, *, username='', fast=False):
++def validate_secure_password(context, password, *, username='', emails=(), fast=False):
+     """Check if a password is considered secure.
+ 
+     A password is considered secure if it:
+ 
+     - is at least 8 characters long
+     - does not contain the username unless the username is <5 chars and the password is >16 chars long
++    - does not contain any of the user's email addresses
+     - does not contain the strings 'indico' (or common variations)
+     - is not in the pwned password list
+ 
+     :param context: A string indicating the context where the password is used
+     :param password: The plaintext password
+     :param username: The corresponding username (may be empty if not applicable)
++    :param emails: The email addresses of the user; the password may not contain any of them
+     :param fast: Whether the check should finish quickly, even if that may
+                  indicate not being able to check the password against the list
+                  of pwned passwords. This should be used during interactive requests
+@@ -189,6 +191,9 @@ def validate_secure_password(context, password, *, username='', fast=False):
+     if re.search(r'[i1|]nd[1i|]c[o0]', password.lower()):
+         return _('Passwords may not contain the word "indico" or variations.')
+ 
++    if any(email and email.lower() in password.lower() for email in emails):
++        return _('Passwords may not contain your email address.')
++
+     if len(username) >= 5 and len(password) <= 16 and username.lower() in password.lower():
+         return _('Passwords may not contain your username.')
+ 
+diff --git a/indico/web/forms/validators.py b/indico/web/forms/validators.py
+index c0a353e..62cfa65 100644
+--- a/indico/web/forms/validators.py
++++ b/indico/web/forms/validators.py
+@@ -399,16 +399,22 @@ class SecurePassword:
+     # not need to hard-code it.
+     MIN_LENGTH = 8
+ 
+-    def __init__(self, context='wtforms-field', username_field=None):
++    def __init__(self, context='wtforms-field', username_field=None, emails=None):
++        """
++        :param emails: A callable receiving the form and returning the email
++                       addresses that may not be part of the password
++        """
+         self.context = context
+         self.username_field = username_field
++        self.emails = emails
+ 
+     def __call__(self, form, field):
+         username = ''
+-        if self.username_field:
++        if self.username_field and self.username_field in form:
+             username = form[self.username_field].data or ''
++        emails = self.emails(form) if self.emails else ()
+         password = field.data or ''
+-        if error := validate_secure_password(self.context, password, username=username):
++        if error := validate_secure_password(self.context, password, username=username, emails=emails):
+             raise ValidationError(error)
+ 
+ 

@@ -1,0 +1,813 @@
+diff --git a/apps/api/src/infrastructure/care-pathway/organisation-patient-reach.adapter.ts b/apps/api/src/infrastructure/care-pathway/organisation-patient-reach.adapter.ts
+index 246f4ac0c..c9f04dcc4 100644
+--- a/apps/api/src/infrastructure/care-pathway/organisation-patient-reach.adapter.ts
++++ b/apps/api/src/infrastructure/care-pathway/organisation-patient-reach.adapter.ts
+@@ -11,7 +11,7 @@ import type {
+ 
+ type PatientReferralSurface = Pick<
+   PatientEnrollmentModule,
+-  'isPatientReferredByAnyOf'
++  'getPatientAccountStatus' | 'isPatientReferredByAnyOf'
+ >
+ 
+ // Composed here because the reach spans two contexts the care pathway does not
+@@ -32,6 +32,12 @@ export class OrganisationPatientReach implements PatientReachPort {
+     this.resolveAuthorizedOrganizationIds = resolveAuthorizedOrganizationIds
+   }
+ 
++  async isAgendaReadOnly(patientId: string): Promise<boolean> {
++    const status =
++      await this.patientEnrollment.getPatientAccountStatus.query({ patientId })
++    return status === 'SUSPENDED' || status === 'ARCHIVED'
++  }
++
+   async ensureVisible(props: {
+     patientId: string
+     practitionerProfileId: string
+diff --git a/libs/api/care-pathway/application/src/index.ts b/libs/api/care-pathway/application/src/index.ts
+index 561890c7e..a8a329d48 100644
+--- a/libs/api/care-pathway/application/src/index.ts
++++ b/libs/api/care-pathway/application/src/index.ts
+@@ -8,7 +8,6 @@ export {
+   type ActivateTrialProgramError,
+   ActivateTrialProgramUsecase,
+ } from './lib/activate-trial-program.usecase.js'
+-export { type ProgramTemplateActivationPort } from './lib/ports/outbound/program-template-activation.port.js'
+ export {
+   type AddPatientEventCommand,
+   AddPatientEventUsecase,
+@@ -17,14 +16,19 @@ export {
+   type ApplyPresetCommand,
+   ApplyPresetUsecase,
+ } from './lib/apply-preset.usecase.js'
+-export {
+-  type CancelMonitoringCaptureRequestCommand,
+-  CancelMonitoringCaptureRequestUsecase,
+-} from './lib/cancel-monitoring-capture-request.usecase.js'
+ export {
+   type ArchivePatientEventByPractitionerCommand,
+   ArchivePatientEventByPractitionerUsecase,
+ } from './lib/archive-patient-event-by-practitioner.usecase.js'
++export {
++  type CancelCaptureCommand,
++  type CancelCaptureResult,
++  CancelCaptureUsecase,
++} from './lib/cancel-capture.usecase.js'
++export {
++  type CancelMonitoringCaptureRequestCommand,
++  CancelMonitoringCaptureRequestUsecase,
++} from './lib/cancel-monitoring-capture-request.usecase.js'
+ export {
+   type CancelPatientEventByPractitionerCommand,
+   CancelPatientEventByPractitionerUsecase,
+@@ -59,26 +63,22 @@ export {
+   type EnrollPatientCommand,
+   EnrollPatientUsecase,
+ } from './lib/enroll-patient.usecase.js'
++export { ensureAgendaWritable } from './lib/ensure-agenda-writable.js'
+ export { CaptureRequestNotYetProjectedError } from './lib/errors/capture-request-not-yet-projected.error.js'
+ export {
+   InvalidPatientEventsPeriodError,
+   type InvalidPatientEventsPeriodReason,
+ } from './lib/errors/invalid-patient-events-period.error.js'
++export { NoProgramAvailableError } from './lib/errors/no-program-available.error.js'
+ export {
+   NOT_A_TRIAL_MEMBER,
+   NotATrialMemberError,
+ } from './lib/errors/not-a-trial-member.error.js'
+-export { type TrialMembershipPort } from './lib/ports/outbound/trial-membership.port.js'
++export { PatientAgendaReadOnlyError } from './lib/errors/patient-agenda-read-only.error.js'
++export { PatientNotFoundError } from './lib/errors/patient-not-found.error.js'
+ export { ProgramAlreadyActiveError } from './lib/errors/program-already-active.error.js'
+-export { NoProgramAvailableError } from './lib/errors/no-program-available.error.js'
+ export { ProgramNotOfferedError } from './lib/errors/program-not-offered.error.js'
+-export { PatientNotFoundError } from './lib/errors/patient-not-found.error.js'
+ export { WorkingCalendarNotFoundError } from './lib/errors/working-calendar-not-found.error.js'
+-export {
+-  type CancelCaptureCommand,
+-  type CancelCaptureResult,
+-  CancelCaptureUsecase,
+-} from './lib/cancel-capture.usecase.js'
+ export {
+   type ExpireCaptureCommand,
+   type ExpireCaptureResult,
+@@ -89,17 +89,6 @@ export {
+   type GetOfferedProgramsQueryProps,
+   type OfferedProgramView,
+ } from './lib/get-offered-programs.query.js'
+-export {
+-  GetProgramPreviewQuery,
+-  type GetProgramPreviewQueryProps,
+-  type ProgramPreviewView,
+-} from './lib/get-program-preview.query.js'
+-export {
+-  type ProgramTemplateAnchorView,
+-  type ProgramTemplatePreviewPort,
+-  type ProgramTemplatePreviewView,
+-  type ProgramTemplateScenarioPreviewView,
+-} from './lib/ports/outbound/program-template-preview.port.js'
+ export {
+   GetPatientAgendaQuery,
+   type GetPatientAgendaQueryProps,
+@@ -113,6 +102,11 @@ export {
+   GetPatientProgramsQuery,
+   type GetPatientProgramsQueryProps,
+ } from './lib/get-patient-programs.query.js'
++export {
++  GetProgramPreviewQuery,
++  type GetProgramPreviewQueryProps,
++  type ProgramPreviewView,
++} from './lib/get-program-preview.query.js'
+ export { ListMonitoredPatientIdsQuery } from './lib/list-monitored-patient-ids.query.js'
+ export {
+   MonitoringProcessManager,
+@@ -177,7 +171,15 @@ export {
+ } from './lib/ports/outbound/patient-programs.query-port.js'
+ export { type PatientReachPort } from './lib/ports/outbound/patient-reach.port.js'
+ export { type PatientTimezonePort } from './lib/ports/outbound/patient-timezone.port.js'
++export { type ProgramTemplateActivationPort } from './lib/ports/outbound/program-template-activation.port.js'
++export {
++  type ProgramTemplateAnchorView,
++  type ProgramTemplatePreviewPort,
++  type ProgramTemplatePreviewView,
++  type ProgramTemplateScenarioPreviewView,
++} from './lib/ports/outbound/program-template-preview.port.js'
+ export { type QuestionnaireSenderPort } from './lib/ports/outbound/questionnaire-sender.port.js'
++export { type TrialMembershipPort } from './lib/ports/outbound/trial-membership.port.js'
+ export { type WorkingCalendarPort } from './lib/ports/outbound/working-calendar.port.js'
+ export { PractitionerPatientEventAccess } from './lib/practitioner-patient-event-access.js'
+ export {
+diff --git a/libs/api/care-pathway/application/src/lib/add-patient-event.usecase.ts b/libs/api/care-pathway/application/src/lib/add-patient-event.usecase.ts
+index 3a08d94d5..6d30cfd6a 100644
+--- a/libs/api/care-pathway/application/src/lib/add-patient-event.usecase.ts
++++ b/libs/api/care-pathway/application/src/lib/add-patient-event.usecase.ts
+@@ -10,6 +10,8 @@ import {
+ import { type Clock, type PlainDate, type PlainTime } from '@moonshot/dates'
+ import { Result } from '@moonshot/utils'
+ 
++import { ensureAgendaWritable } from './ensure-agenda-writable.js'
++import { type PatientAgendaReadOnlyError } from './errors/patient-agenda-read-only.error.js'
+ import { type PatientNotFoundError } from './errors/patient-not-found.error.js'
+ import { type PatientReachPort } from './ports/outbound/patient-reach.port.js'
+ 
+@@ -51,6 +53,7 @@ export class AddPatientEventUsecase {
+       void,
+       | InvalidEventSubTypeError
+       | InvalidPatientEventTimeRangeError
++      | PatientAgendaReadOnlyError
+       | PatientEventVersionConflictError
+       | PatientEventWithoutPathwayError
+       | PatientNotFoundError
+@@ -61,6 +64,11 @@ export class AddPatientEventUsecase {
+       practitionerProfileId: command.practitionerProfileId,
+     })
+     if (visible.isErr()) return Result.err(visible.error)
++    const writable = await ensureAgendaWritable(
++      this.patientReach,
++      command.patientId,
++    )
++    if (writable.isErr()) return Result.err(writable.error)
+ 
+     return this.tx.run(async ({ outbox, pathways, patientEvents }) => {
+       const pathway = await pathways.getByPatientId(command.patientId)
+diff --git a/libs/api/care-pathway/application/src/lib/archive-patient-event-by-practitioner.usecase.ts b/libs/api/care-pathway/application/src/lib/archive-patient-event-by-practitioner.usecase.ts
+index f32a55897..d5f18d68c 100644
+--- a/libs/api/care-pathway/application/src/lib/archive-patient-event-by-practitioner.usecase.ts
++++ b/libs/api/care-pathway/application/src/lib/archive-patient-event-by-practitioner.usecase.ts
+@@ -7,6 +7,7 @@ import {
+ import { type Clock, toZonedDateTime } from '@moonshot/dates'
+ import { Result } from '@moonshot/utils'
+ 
++import { type PatientAgendaReadOnlyError } from './errors/patient-agenda-read-only.error.js'
+ import { type PatientReachPort } from './ports/outbound/patient-reach.port.js'
+ import { PractitionerPatientEventAccess } from './practitioner-patient-event-access.js'
+ 
+@@ -44,6 +45,7 @@ export class ArchivePatientEventByPractitionerUsecase {
+   ): Promise<
+     Result<
+       void,
++      | PatientAgendaReadOnlyError
+       | PatientEventNotFoundError
+       | PatientEventVersionConflictError
+       | PatientEventWithoutPathwayError
+diff --git a/libs/api/care-pathway/application/src/lib/cancel-patient-event-by-practitioner.usecase.ts b/libs/api/care-pathway/application/src/lib/cancel-patient-event-by-practitioner.usecase.ts
+index 43e3ad20b..93bd92dea 100644
+--- a/libs/api/care-pathway/application/src/lib/cancel-patient-event-by-practitioner.usecase.ts
++++ b/libs/api/care-pathway/application/src/lib/cancel-patient-event-by-practitioner.usecase.ts
+@@ -12,6 +12,7 @@ import {
+ import { type Clock, toZonedDateTime } from '@moonshot/dates'
+ import { Result } from '@moonshot/utils'
+ 
++import { type PatientAgendaReadOnlyError } from './errors/patient-agenda-read-only.error.js'
+ import { type PatientReachPort } from './ports/outbound/patient-reach.port.js'
+ import { PractitionerPatientEventAccess } from './practitioner-patient-event-access.js'
+ 
+@@ -48,6 +49,7 @@ export class CancelPatientEventByPractitionerUsecase {
+       void,
+       | CancellationReasonTextOutsideOtherError
+       | OtherCancellationReasonWithoutTextError
++      | PatientAgendaReadOnlyError
+       | PatientEventAlreadyCanceledError
+       | PatientEventNotFoundError
+       | PatientEventVersionConflictError
+diff --git a/libs/api/care-pathway/application/src/lib/cancel-patient-event.usecase.ts b/libs/api/care-pathway/application/src/lib/cancel-patient-event.usecase.ts
+index cee8a8ee3..5ea37188b 100644
+--- a/libs/api/care-pathway/application/src/lib/cancel-patient-event.usecase.ts
++++ b/libs/api/care-pathway/application/src/lib/cancel-patient-event.usecase.ts
+@@ -8,6 +8,10 @@ import {
+ import { type Clock, toZonedDateTime } from '@moonshot/dates'
+ import { Result } from '@moonshot/utils'
+ 
++import { ensureAgendaWritable } from './ensure-agenda-writable.js'
++import { type PatientAgendaReadOnlyError } from './errors/patient-agenda-read-only.error.js'
++import { type PatientReachPort } from './ports/outbound/patient-reach.port.js'
++
+ export type CancelPatientEventCommand = {
+   id: string
+ }
+@@ -16,6 +20,7 @@ export class CancelPatientEventUsecase {
+   constructor(
+     private readonly tx: TransactionRunner,
+     private readonly clock: Clock,
++    private readonly patientReach: PatientReachPort,
+   ) {}
+ 
+   async execute(
+@@ -23,6 +28,7 @@ export class CancelPatientEventUsecase {
+   ): Promise<
+     Result<
+       void,
++      | PatientAgendaReadOnlyError
+       | PatientEventAlreadyCanceledError
+       | PatientEventNotFoundError
+       | PatientEventVersionConflictError
+@@ -34,6 +40,8 @@ export class CancelPatientEventUsecase {
+       if (loaded.isErr()) return Result.err(loaded.error)
+ 
+       const { patientId } = loaded.value.toSnapshot()
++      const writable = await ensureAgendaWritable(this.patientReach, patientId)
++      if (writable.isErr()) return Result.err(writable.error)
+       const pathway = await pathways.getByPatientId(patientId)
+       if (pathway.isErr()) {
+         return Result.err(
+diff --git a/libs/api/care-pathway/application/src/lib/correct-patient-event.usecase.ts b/libs/api/care-pathway/application/src/lib/correct-patient-event.usecase.ts
+index 725d10f73..80233637f 100644
+--- a/libs/api/care-pathway/application/src/lib/correct-patient-event.usecase.ts
++++ b/libs/api/care-pathway/application/src/lib/correct-patient-event.usecase.ts
+@@ -13,6 +13,7 @@ import {
+ } from '@moonshot/dates'
+ import { Result } from '@moonshot/utils'
+ 
++import { type PatientAgendaReadOnlyError } from './errors/patient-agenda-read-only.error.js'
+ import { type PractitionerPatientEventAccess } from './practitioner-patient-event-access.js'
+ 
+ export type CorrectPatientEventCommand = {
+@@ -53,6 +54,7 @@ export class CorrectPatientEventUsecase {
+     Result<
+       void,
+       | InvalidPatientEventTimeRangeError
++      | PatientAgendaReadOnlyError
+       | PatientEventNotFoundError
+       | PatientEventVersionConflictError
+       | PatientEventWithoutPathwayError
+diff --git a/libs/api/care-pathway/application/src/lib/ensure-agenda-writable.ts b/libs/api/care-pathway/application/src/lib/ensure-agenda-writable.ts
+new file mode 100644
+index 000000000..75698e217
+--- /dev/null
++++ b/libs/api/care-pathway/application/src/lib/ensure-agenda-writable.ts
+@@ -0,0 +1,13 @@
++import { Result } from '@moonshot/utils'
++
++import { PatientAgendaReadOnlyError } from './errors/patient-agenda-read-only.error.js'
++import { type PatientReachPort } from './ports/outbound/patient-reach.port.js'
++
++export async function ensureAgendaWritable(
++  patientReach: PatientReachPort,
++  patientId: string,
++): Promise<Result<void, PatientAgendaReadOnlyError>> {
++  return (await patientReach.isAgendaReadOnly(patientId))
++    ? Result.err(new PatientAgendaReadOnlyError(patientId))
++    : Result.ok(undefined)
++}
+diff --git a/libs/api/care-pathway/application/src/lib/errors/patient-agenda-read-only.error.ts b/libs/api/care-pathway/application/src/lib/errors/patient-agenda-read-only.error.ts
+new file mode 100644
+index 000000000..e7a948e07
+--- /dev/null
++++ b/libs/api/care-pathway/application/src/lib/errors/patient-agenda-read-only.error.ts
+@@ -0,0 +1,10 @@
++import { DomainError } from '@moonshot/utils'
++
++// The agenda of a suspended or archived patient is shown, never written.
++export class PatientAgendaReadOnlyError extends DomainError {
++  readonly _tag = 'PatientAgendaReadOnlyError'
++
++  constructor(readonly patientId: string) {
++    super(`The agenda of patient "${patientId}" is read-only`)
++  }
++}
+diff --git a/libs/api/care-pathway/application/src/lib/ports/outbound/patient-reach.port.ts b/libs/api/care-pathway/application/src/lib/ports/outbound/patient-reach.port.ts
+index 41d55a9d3..c5aa7b0c6 100644
+--- a/libs/api/care-pathway/application/src/lib/ports/outbound/patient-reach.port.ts
++++ b/libs/api/care-pathway/application/src/lib/ports/outbound/patient-reach.port.ts
+@@ -9,4 +9,8 @@ export interface PatientReachPort {
+     patientId: string
+     practitionerProfileId: string
+   }): Promise<Result<void, PatientNotFoundError>>
++
++  // A suspended or archived patient's agenda is read-only: every write on it
++  // is refused, while the reads stay open.
++  isAgendaReadOnly(patientId: string): Promise<boolean>
+ }
+diff --git a/libs/api/care-pathway/application/src/lib/practitioner-patient-event-access.ts b/libs/api/care-pathway/application/src/lib/practitioner-patient-event-access.ts
+index a4599629a..773d0d3fb 100644
+--- a/libs/api/care-pathway/application/src/lib/practitioner-patient-event-access.ts
++++ b/libs/api/care-pathway/application/src/lib/practitioner-patient-event-access.ts
+@@ -6,6 +6,8 @@ import {
+ } from '@moonshot/api-care-pathway-domain'
+ import { Result } from '@moonshot/utils'
+ 
++import { ensureAgendaWritable } from './ensure-agenda-writable.js'
++import { type PatientAgendaReadOnlyError } from './errors/patient-agenda-read-only.error.js'
+ import { type PatientReachPort } from './ports/outbound/patient-reach.port.js'
+ 
+ // What every practitioner write on a patient event checks before it acts: the
+@@ -23,7 +25,9 @@ export class PractitionerPatientEventAccess {
+   }): Promise<
+     Result<
+       PatientEvent,
+-      PatientEventNotFoundError | PatientEventVersionConflictError
++      | PatientAgendaReadOnlyError
++      | PatientEventNotFoundError
++      | PatientEventVersionConflictError
+     >
+   > {
+     const loaded = await props.patientEvents.getById(props.patientEventId)
+@@ -43,6 +47,12 @@ export class PractitionerPatientEventAccess {
+       return Result.err(new PatientEventNotFoundError(props.patientEventId))
+     }
+ 
++    const writable = await ensureAgendaWritable(
++      this.patientReach,
++      loaded.value.toSnapshot().patientId,
++    )
++    if (writable.isErr()) return Result.err(writable.error)
++
+     if (loaded.value.currentVersion() !== props.expectedVersion) {
+       return Result.err(
+         new PatientEventVersionConflictError(props.patientEventId),
+diff --git a/libs/api/care-pathway/application/src/lib/reschedule-patient-event.usecase.ts b/libs/api/care-pathway/application/src/lib/reschedule-patient-event.usecase.ts
+index 96c8a5773..8deaf96a1 100644
+--- a/libs/api/care-pathway/application/src/lib/reschedule-patient-event.usecase.ts
++++ b/libs/api/care-pathway/application/src/lib/reschedule-patient-event.usecase.ts
+@@ -8,6 +8,10 @@ import {
+ import { type Clock, type PlainDate } from '@moonshot/dates'
+ import { Result } from '@moonshot/utils'
+ 
++import { ensureAgendaWritable } from './ensure-agenda-writable.js'
++import { type PatientAgendaReadOnlyError } from './errors/patient-agenda-read-only.error.js'
++import { type PatientReachPort } from './ports/outbound/patient-reach.port.js'
++
+ export type ReschedulePatientEventCommand = {
+   id: string
+   plannedDay: PlainDate
+@@ -25,6 +29,7 @@ export class ReschedulePatientEventUsecase {
+   constructor(
+     private readonly tx: TransactionRunner,
+     private readonly clock: Clock,
++    private readonly patientReach: PatientReachPort,
+   ) {}
+ 
+   async execute(
+@@ -32,6 +37,7 @@ export class ReschedulePatientEventUsecase {
+   ): Promise<
+     Result<
+       void,
++      | PatientAgendaReadOnlyError
+       | PatientEventDatePassedError
+       | PatientEventNotFoundError
+       | PatientEventVersionConflictError
+@@ -43,6 +49,8 @@ export class ReschedulePatientEventUsecase {
+       if (loaded.isErr()) return Result.err(loaded.error)
+ 
+       const { patientId } = loaded.value.toSnapshot()
++      const writable = await ensureAgendaWritable(this.patientReach, patientId)
++      if (writable.isErr()) return Result.err(writable.error)
+       const pathway = await pathways.getByPatientId(patientId)
+       if (pathway.isErr()) {
+         return Result.err(
+diff --git a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts
+index 2df1c3b3a..44a8758ee 100644
+--- a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts
++++ b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts
+@@ -4,6 +4,7 @@ import {
+   AddPatientEventUsecase,
+   ApplyPresetUsecase,
+   ArchivePatientEventByPractitionerUsecase,
++  CancelCaptureUsecase,
+   CancelMonitoringCaptureRequestUsecase,
+   CancelPatientEventByPractitionerUsecase,
+   CancelPatientEventUsecase,
+@@ -11,7 +12,6 @@ import {
+   CorrectPatientEventUsecase,
+   DispatchDueCapturesUsecase,
+   EnrollPatientUsecase,
+-  CancelCaptureUsecase,
+   ExpireCaptureUsecase,
+   GetOfferedProgramsQuery,
+   GetPatientAgendaQuery,
+@@ -138,7 +138,11 @@ export function createCarePathwayModule(
+         patientReach: adapters.patientReach,
+         tx: transactionRunner,
+       }),
+-    cancelPatientEvent: new CancelPatientEventUsecase(transactionRunner, clock),
++    cancelPatientEvent: new CancelPatientEventUsecase(
++      transactionRunner,
++      clock,
++      adapters.patientReach,
++    ),
+     cancelPatientEventByPractitioner:
+       new CancelPatientEventByPractitionerUsecase({
+         clock,
+@@ -197,6 +201,7 @@ export function createCarePathwayModule(
+     reschedulePatientEvent: new ReschedulePatientEventUsecase(
+       transactionRunner,
+       clock,
++      adapters.patientReach,
+     ),
+     resolveProgramActivationPreview: new ResolveProgramActivationPreviewQuery(
+       adapters.workingCalendars,
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/agenda-read-only.spec.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/agenda-read-only.spec.ts
+new file mode 100644
+index 000000000..354dbab1c
+--- /dev/null
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/agenda-read-only.spec.ts
+@@ -0,0 +1,223 @@
++import { describe, expect, it } from 'vitest'
++
++import {
++  AddPatientEventUsecase,
++  ArchivePatientEventByPractitionerUsecase,
++  CancelPatientEventByPractitionerUsecase,
++  CancelPatientEventUsecase,
++  CorrectPatientEventUsecase,
++  PractitionerPatientEventAccess,
++  ReschedulePatientEventUsecase,
++} from '@moonshot/api-care-pathway-application'
++import {
++  type PathwaySnapshot,
++  type PatientEventSnapshot,
++} from '@moonshot/api-care-pathway-domain'
++import { Instant, PlainDate, PlainTime } from '@moonshot/dates'
++
++import { MutableClock } from '../mutable-clock.js'
++import { InMemoryPatientReach } from './in-memory-patient-reach.adapter.js'
++import { InMemoryTransactionRunner } from './in-memory-transaction-runner.js'
++
++function setup() {
++  const pathways = new Map<string, PathwaySnapshot>()
++  const patientEvents = new Map<string, PatientEventSnapshot>()
++  const reach = new InMemoryPatientReach()
++  const clock = new MutableClock()
++  clock.set(Instant.from('2026-10-01T08:00:00Z'))
++  const tx = new InMemoryTransactionRunner({ pathways, patientEvents })
++  pathways.set('alice', {
++    id: 'pathway-alice',
++    patientId: 'alice',
++    startedProgram: null,
++    timezone: 'UTC',
++    version: 1,
++  })
++  reach.refer({ organisation: 'lyon', patientId: 'alice' })
++  const lyon = reach.practitionerOf(['lyon'])
++  const paris = reach.practitionerOf(['paris'])
++  const access = new PractitionerPatientEventAccess(reach)
++  return {
++    add: new AddPatientEventUsecase({ clock, patientReach: reach, tx }),
++    adminCancel: new CancelPatientEventUsecase(tx, clock, reach),
++    archive: new ArchivePatientEventByPractitionerUsecase({
++      clock,
++      patientReach: reach,
++      tx,
++    }),
++    cancel: new CancelPatientEventByPractitionerUsecase({
++      clock,
++      patientReach: reach,
++      tx,
++    }),
++    correct: new CorrectPatientEventUsecase({ access, clock, tx }),
++    lyon,
++    paris,
++    patientEvents,
++    reach,
++    reschedule: new ReschedulePatientEventUsecase(tx, clock, reach),
++  }
++}
++
++async function withCure() {
++  const s = setup()
++  const added = await s.add.execute({
++    day: PlainDate.from('2026-10-14'),
++    id: 'cure',
++    patientId: 'alice',
++    practitionerProfileId: s.lyon,
++    type: 'cure',
++  })
++  expect(added.isOk()).toBe(true)
++  return s
++}
++
++describe('the agenda of a suspended or archived patient', () => {
++  it('refuses an addition and creates no event', async () => {
++    const s = setup()
++    s.reach.makeAgendaReadOnly('alice')
++    const result = await s.add.execute({
++      day: PlainDate.from('2026-10-14'),
++      id: 'cure',
++      patientId: 'alice',
++      practitionerProfileId: s.lyon,
++      type: 'cure',
++    })
++    expect(result.unwrapErr()._tag).toBe('PatientAgendaReadOnlyError')
++    expect(s.patientEvents.size).toBe(0)
++  })
++
++  it('answers an addition outside the reach as not found', async () => {
++    const s = setup()
++    s.reach.makeAgendaReadOnly('alice')
++    const result = await s.add.execute({
++      day: PlainDate.from('2026-10-14'),
++      id: 'cure',
++      patientId: 'alice',
++      practitionerProfileId: s.paris,
++      type: 'cure',
++    })
++    expect(result.unwrapErr()._tag).toBe('PatientNotFoundError')
++  })
++
++  it('refuses every write on an event and leaves it unchanged', async () => {
++    const s = await withCure()
++    const before = structuredClone(s.patientEvents.get('cure'))
++    s.reach.makeAgendaReadOnly('alice')
++    const results = [
++      await s.archive.execute({
++        expectedVersion: 1,
++        patientEventId: 'cure',
++        practitionerProfileId: s.lyon,
++      }),
++      await s.cancel.execute({
++        expectedVersion: 1,
++        patientEventId: 'cure',
++        practitionerProfileId: s.lyon,
++      }),
++      await s.correct.execute({
++        expectedVersion: 1,
++        id: 'cure',
++        plannedDay: PlainDate.from('2026-10-20'),
++        practitionerProfileId: s.lyon,
++      }),
++      await s.adminCancel.execute({ id: 'cure' }),
++      await s.reschedule.execute({
++        id: 'cure',
++        plannedDay: PlainDate.from('2026-10-20'),
++      }),
++    ]
++    for (const result of results) {
++      expect(result.unwrapErr()._tag).toBe('PatientAgendaReadOnlyError')
++    }
++    expect(s.patientEvents.get('cure')).toEqual(before)
++  })
++
++  it('answers a write on an event outside the reach as not found', async () => {
++    const s = await withCure()
++    s.reach.makeAgendaReadOnly('alice')
++    const result = await s.cancel.execute({
++      expectedVersion: 1,
++      patientEventId: 'cure',
++      practitionerProfileId: s.paris,
++    })
++    expect(result.unwrapErr()._tag).toBe('PatientEventNotFoundError')
++  })
++
++  it('keeps an active patient writable', async () => {
++    const s = await withCure()
++    const result = await s.cancel.execute({
++      expectedVersion: 1,
++      patientEventId: 'cure',
++      practitionerProfileId: s.lyon,
++    })
++    expect(result.isOk()).toBe(true)
++  })
++
++  it('refuses an archive at a version the event no longer stands at', async () => {
++    const s = await withCure()
++    await s.cancel.execute({
++      expectedVersion: 1,
++      patientEventId: 'cure',
++      practitionerProfileId: s.lyon,
++    })
++    const result = await s.archive.execute({
++      expectedVersion: 1,
++      patientEventId: 'cure',
++      practitionerProfileId: s.lyon,
++    })
++    expect(result.unwrapErr()._tag).toBe('PatientEventVersionConflictError')
++    expect(s.patientEvents.get('cure')?.version).toBe(2)
++  })
++
++  it('refuses an addition ending with no start, creating no event', async () => {
++    const s = setup()
++    const result = await s.add.execute({
++      day: PlainDate.from('2026-10-14'),
++      endTime: PlainTime.from('12:00'),
++      id: 'cure',
++      patientId: 'alice',
++      practitionerProfileId: s.lyon,
++      type: 'cure',
++    })
++    expect(result.unwrapErr()._tag).toBe('InvalidPatientEventTimeRangeError')
++    expect(s.patientEvents.size).toBe(0)
++  })
++
++  it('corrects a canceled event past its day onto a later day', async () => {
++    const s = setup()
++    await s.add.execute({
++      day: PlainDate.from('2026-10-10'),
++      id: 'cure',
++      patientId: 'alice',
++      practitionerProfileId: s.lyon,
++      type: 'cure',
++    })
++    await s.cancel.execute({
++      expectedVersion: 1,
++      patientEventId: 'cure',
++      practitionerProfileId: s.lyon,
++    })
++    const corrected = await s.correct.execute({
++      expectedVersion: 2,
++      id: 'cure',
++      plannedDay: PlainDate.from('2026-10-20'),
++      practitionerProfileId: s.lyon,
++    })
++    expect(corrected.isOk()).toBe(true)
++    const stored = s.patientEvents.get('cure')
++    expect(stored?.version).toBe(3)
++    expect(stored?.plannedDay.equals(PlainDate.from('2026-10-20'))).toBe(true)
++    expect(stored?.canceledAt).toBeDefined()
++  })
++
++  it('refuses canceling an event nobody planned as not found', async () => {
++    const s = setup()
++    const result = await s.cancel.execute({
++      expectedVersion: 1,
++      patientEventId: 'ghost',
++      practitionerProfileId: s.lyon,
++    })
++    expect(result.unwrapErr()._tag).toBe('PatientEventNotFoundError')
++  })
++})
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-patient-reach.adapter.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-patient-reach.adapter.ts
+index ecd970b2a..6a4007666 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-patient-reach.adapter.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-patient-reach.adapter.ts
+@@ -10,6 +10,7 @@ import { Result } from '@moonshot/utils'
+ export class InMemoryPatientReach implements PatientReachPort {
+   private readonly asked: string[] = []
+   private readonly organisationsByPractitioner = new Map<string, string[]>()
++  private readonly readOnlyPatients = new Set<string>()
+   private readonly referringOrganisations = new Map<string, string>()
+ 
+   askedPatientIds(): string[] {
+@@ -32,6 +33,15 @@ export class InMemoryPatientReach implements PatientReachPort {
+     )
+   }
+ 
++  isAgendaReadOnly(patientId: string): Promise<boolean> {
++    return Promise.resolve(this.readOnlyPatients.has(patientId))
++  }
++
++  // A suspended or archived patient: their agenda is read, never written.
++  makeAgendaReadOnly(patientId: string): void {
++    this.readOnlyPatients.add(patientId)
++  }
++
+   practitionerOf(organisations: string[]): string {
+     const profileId = `practitioner-of-${organisations.join('+')}`
+     this.organisationsByPractitioner.set(profileId, organisations)
+diff --git a/libs/api/patient-enrollment/application/src/index.ts b/libs/api/patient-enrollment/application/src/index.ts
+index 41ebcd185..5b2a34253 100644
+--- a/libs/api/patient-enrollment/application/src/index.ts
++++ b/libs/api/patient-enrollment/application/src/index.ts
+@@ -56,6 +56,7 @@ export {
+   FindPatientClinicalTrialQuery,
+   type FindPatientClinicalTrialQueryProps,
+ } from './lib/find-patient-clinical-trial.query.js'
++export { GetPatientAccountStatusQuery } from './lib/get-patient-account-status.query.js'
+ export {
+   GetPatientPhoneNumberQuery,
+   type GetPatientPhoneNumberQueryProps,
+diff --git a/libs/api/patient-enrollment/application/src/lib/get-patient-account-status.query.ts b/libs/api/patient-enrollment/application/src/lib/get-patient-account-status.query.ts
+new file mode 100644
+index 000000000..7eb0ff3eb
+--- /dev/null
++++ b/libs/api/patient-enrollment/application/src/lib/get-patient-account-status.query.ts
+@@ -0,0 +1,10 @@
++import { type PatientQueryPort } from './ports/outbound/patient.query-port.js'
++
++// The account status of a patient, or null when no such patient is held.
++export class GetPatientAccountStatusQuery {
++  constructor(private readonly patients: PatientQueryPort) {}
++
++  async query(props: { patientId: string }): Promise<null | string> {
++    return this.patients.findAccountStatus(props.patientId)
++  }
++}
+diff --git a/libs/api/patient-enrollment/application/src/lib/ports/outbound/patient.query-port.ts b/libs/api/patient-enrollment/application/src/lib/ports/outbound/patient.query-port.ts
+index 2d9dd10ad..ddb4a48bc 100644
+--- a/libs/api/patient-enrollment/application/src/lib/ports/outbound/patient.query-port.ts
++++ b/libs/api/patient-enrollment/application/src/lib/ports/outbound/patient.query-port.ts
+@@ -116,6 +116,7 @@ export interface PatientQueryPort {
+   countDistinctByReferringStructures(
+     structureIds: readonly string[],
+   ): Promise<number>
++  findAccountStatus(patientId: string): Promise<null | string>
+   // Every patient carrying the number, whatever their status. A partial unique
+   // index holds one patient per number, so this answers with one row or none,
+   // and the set is what covers the window between the uniqueness pre-check the
+diff --git a/libs/api/patient-enrollment/entrypoint/src/lib/patient-enrollment.module.ts b/libs/api/patient-enrollment/entrypoint/src/lib/patient-enrollment.module.ts
+index 27a8dc46a..21d02903e 100644
+--- a/libs/api/patient-enrollment/entrypoint/src/lib/patient-enrollment.module.ts
++++ b/libs/api/patient-enrollment/entrypoint/src/lib/patient-enrollment.module.ts
+@@ -10,6 +10,7 @@ import {
+   EnrollPatientUsecase,
+   FillPrincipalDiagnosisUsecase,
+   FindPatientClinicalTrialQuery,
++  GetPatientAccountStatusQuery,
+   GetPatientPhoneNumberQuery,
+   GetPatientQuery,
+   GetPatientReferringOrganizationQuery,
+@@ -40,6 +41,7 @@ export type PatientEnrollmentModule = {
+   readonly fillPrincipalDiagnosis: FillPrincipalDiagnosisUsecase
+   readonly findPatientClinicalTrial: FindPatientClinicalTrialQuery
+   readonly getPatient: GetPatientQuery
++  readonly getPatientAccountStatus: GetPatientAccountStatusQuery
+   readonly getPatientPhoneNumber: GetPatientPhoneNumberQuery
+   readonly getPatientReferringOrganization: GetPatientReferringOrganizationQuery
+   readonly getPrincipalDiagnosis: GetPrincipalDiagnosisQuery
+@@ -139,6 +141,7 @@ export function createPatientEnrollmentModule(
+       referringOrganizations: referringOrganizationPort,
+     }),
+     getPatientPhoneNumber: new GetPatientPhoneNumberQuery(patientQueryPort),
++    getPatientAccountStatus: new GetPatientAccountStatusQuery(patientQueryPort),
+     getPatientReferringOrganization: new GetPatientReferringOrganizationQuery(
+       patientQueryPort,
+     ),
+diff --git a/libs/api/patient-enrollment/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-patient.query-adapter.ts b/libs/api/patient-enrollment/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-patient.query-adapter.ts
+index 2557bd7ef..4e4026c26 100644
+--- a/libs/api/patient-enrollment/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-patient.query-adapter.ts
++++ b/libs/api/patient-enrollment/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-patient.query-adapter.ts
+@@ -104,6 +104,10 @@ export class InMemoryPatientQueryAdapter implements PatientQueryPort {
+     )
+   }
+ 
++  async findAccountStatus(patientId: string): Promise<null | string> {
++    return this.patients.get(patientId)?.snapshot.accountStatus ?? null
++  }
++
+   async findReferringOrganizationId(patientId: string): Promise<null | string> {
+     return (
+       this.patients.get(patientId)?.snapshot.referringOrganizationId ?? null
+diff --git a/libs/api/patient-enrollment/infrastructure/src/lib/adapters/outbound/prisma/prisma-patient.query-adapter.ts b/libs/api/patient-enrollment/infrastructure/src/lib/adapters/outbound/prisma/prisma-patient.query-adapter.ts
+index 37419a61a..4bc9bca51 100644
+--- a/libs/api/patient-enrollment/infrastructure/src/lib/adapters/outbound/prisma/prisma-patient.query-adapter.ts
++++ b/libs/api/patient-enrollment/infrastructure/src/lib/adapters/outbound/prisma/prisma-patient.query-adapter.ts
+@@ -210,6 +210,14 @@ export class PrismaPatientQueryAdapter implements PatientQueryPort {
+     return row?.clinicalTrialId ?? null
+   }
+ 
++  async findAccountStatus(patientId: string): Promise<null | string> {
++    const row = await this.prisma.patient.findFirst({
++      select: { accountStatus: true },
++      where: { id: { equals: patientId } },
++    })
++    return row?.accountStatus ?? null
++  }
++
+   async findReferringOrganizationId(patientId: string): Promise<null | string> {
+     const row = await this.prisma.patient.findFirst({
+       select: { referringOrganizationId: true },
+diff --git a/libs/api/shared-kernel/trpc-kernel/src/lib/error-mapping.ts b/libs/api/shared-kernel/trpc-kernel/src/lib/error-mapping.ts
+index d53fe067a..d474d71b6 100644
+--- a/libs/api/shared-kernel/trpc-kernel/src/lib/error-mapping.ts
++++ b/libs/api/shared-kernel/trpc-kernel/src/lib/error-mapping.ts
+@@ -580,6 +580,11 @@ export function toTrpcError(error: DomainError): TRPCError {
+       return new TRPCError({ code: 'CONFLICT', message: 'PROGRAM_ALREADY_ACTIVE' })
+     case 'ProgramNotOfferedError':
+       return new TRPCError({ code: 'BAD_REQUEST', message: error.message })
++    case 'PatientAgendaReadOnlyError':
++      return new TRPCError({
++        code: 'FORBIDDEN',
++        message: 'PATIENT_AGENDA_READ_ONLY',
++      })
+     case 'PatientNotFoundError':
+       return new TRPCError({ code: 'NOT_FOUND', message: error.message })
+     case 'PatientOrganizationScopeForbiddenError':

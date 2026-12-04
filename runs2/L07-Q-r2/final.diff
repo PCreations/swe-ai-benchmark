@@ -1,0 +1,538 @@
+diff --git a/CHANGES.rst b/CHANGES.rst
+index 06596ef..d5ecc04 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -28,6 +28,8 @@ Improvements
+   thanks :user:`Moliholy, omegak, unconventionaldotdev`)
+ - Log user-specific ACL changes to user log (:pr:`6841`, thanks :user:`tomako`)
+ - Include language settings when cloning an event (:issue:`6871`, :pr:`6929`)
++- Allow restricting event reminders sent to participants to specific registration forms
++  and/or registration tags
+ - Log user merges to user log (:issue:`6882`, :pr:`6920`)
+ - Allow re-sending emails from their log entries (:issue:`6805`, :pr:`6909`,
+   thanks :user:`duartegalvao, unconventionaldotdev`)
+diff --git a/indico/migrations/versions/20250701_1200_7c1e5d3a9b42_add_reminder_participant_filters.py b/indico/migrations/versions/20250701_1200_7c1e5d3a9b42_add_reminder_participant_filters.py
+new file mode 100644
+index 0000000..70a2d3e
+--- /dev/null
++++ b/indico/migrations/versions/20250701_1200_7c1e5d3a9b42_add_reminder_participant_filters.py
+@@ -0,0 +1,46 @@
++"""Add reminder participant filters
++
++Revision ID: 7c1e5d3a9b42
++Revises: a5b6d7237997
++Create Date: 2025-07-01 12:00:00.000000
++"""
++
++import sqlalchemy as sa
++from alembic import op
++
++
++# revision identifiers, used by Alembic.
++revision = '7c1e5d3a9b42'
++down_revision = 'a5b6d7237997'
++branch_labels = None
++depends_on = None
++
++
++def upgrade():
++    op.add_column('reminders', sa.Column('all_tags', sa.Boolean(), nullable=False, server_default='false'),
++                  schema='events')
++    op.alter_column('reminders', 'all_tags', server_default=None, schema='events')
++    op.create_table(
++        'reminder_forms',
++        sa.Column('reminder_id', sa.Integer(), nullable=False, index=True),
++        sa.Column('registration_form_id', sa.Integer(), nullable=False, index=True),
++        sa.ForeignKeyConstraint(['reminder_id'], ['events.reminders.id']),
++        sa.ForeignKeyConstraint(['registration_form_id'], ['event_registration.forms.id']),
++        sa.PrimaryKeyConstraint('reminder_id', 'registration_form_id'),
++        schema='events'
++    )
++    op.create_table(
++        'reminder_tags',
++        sa.Column('reminder_id', sa.Integer(), nullable=False, index=True),
++        sa.Column('registration_tag_id', sa.Integer(), nullable=False, index=True),
++        sa.ForeignKeyConstraint(['reminder_id'], ['events.reminders.id']),
++        sa.ForeignKeyConstraint(['registration_tag_id'], ['event_registration.tags.id']),
++        sa.PrimaryKeyConstraint('reminder_id', 'registration_tag_id'),
++        schema='events'
++    )
++
++
++def downgrade():
++    op.drop_table('reminder_tags', schema='events')
++    op.drop_table('reminder_forms', schema='events')
++    op.drop_column('reminders', 'all_tags', schema='events')
+diff --git a/indico/modules/events/reminders/__init__.py b/indico/modules/events/reminders/__init__.py
+index 4062b1f..0f1fc87 100644
+--- a/indico/modules/events/reminders/__init__.py
++++ b/indico/modules/events/reminders/__init__.py
+@@ -59,6 +59,7 @@ class ReminderCloner(EventCloner):
+     name = 'reminders'
+     friendly_name = _('Reminders')
+     is_default = True
++    uses = {'registration_forms', 'registration_tags'}
+ 
+     @property
+     def is_available(self):
+@@ -74,6 +75,8 @@ class ReminderCloner(EventCloner):
+     def run(self, new_event, cloners, shared_data, event_exists=False):
+         attrs = get_attrs_to_clone(db.m.EventReminder, add={'creator_id'},
+                                    skip={'created_dt', 'scheduled_dt', 'is_sent'})
++        form_map = shared_data['registration_forms']['form_map'] if 'registration_forms' in shared_data else {}
++        tag_map = shared_data['registration_tags']['tag_map'] if 'registration_tags' in shared_data else {}
+         for old_reminder in self._find_reminders(self.old_event):
+             scheduled_dt = new_event.start_dt - old_reminder.event_start_delta
+             # Skip anything that's would have been sent on a past date.
+@@ -85,5 +88,9 @@ class ReminderCloner(EventCloner):
+             reminder = db.m.EventReminder(**{attr: getattr(old_reminder, attr) for attr in attrs})
+             reminder.scheduled_dt = scheduled_dt
+             new_event.reminders.append(reminder)
++            # forms/tags are only kept if they have been cloned too; this must happen after the
++            # reminder is attached to the event, since assigning them can trigger an autoflush
++            reminder.forms = {form_map[f] for f in old_reminder.forms if f in form_map}
++            reminder.tags = {tag_map[t] for t in old_reminder.tags if t in tag_map}
+             db.session.flush()
+             logger.info('Added reminder during event cloning: %s', reminder)
+diff --git a/indico/modules/events/reminders/forms.py b/indico/modules/events/reminders/forms.py
+index 99b3e34..cdc824c 100644
+--- a/indico/modules/events/reminders/forms.py
++++ b/indico/modules/events/reminders/forms.py
+@@ -8,16 +8,19 @@
+ from wtforms.fields import BooleanField, SelectField, TextAreaField
+ from wtforms.validators import DataRequired, ValidationError
+ 
++from indico.core.db import db
+ from indico.modules.events.models.events import EventType
++from indico.modules.events.registration.models.forms import RegistrationForm
+ from indico.util.date_time import now_utc
+ from indico.util.i18n import _
+ from indico.web.forms.base import IndicoForm, generated_data
+ from indico.web.forms.fields import EmailListField, IndicoDateTimeField, IndicoRadioField, TimeDeltaField
++from indico.web.forms.fields.sqlalchemy import IndicoQuerySelectMultipleCheckboxField, IndicoQuerySelectMultipleTagField
+ from indico.web.forms.validators import DateTimeRange, HiddenUnless
+ 
+ 
+ class ReminderForm(IndicoForm):
+-    recipient_fields = ['recipients', 'send_to_participants', 'send_to_speakers']
++    recipient_fields = ['recipients', 'send_to_participants', 'forms', 'tags', 'all_tags', 'send_to_speakers']
+     schedule_fields = ['schedule_type', 'absolute_dt', 'relative_delta']
+     schedule_recipient_fields = recipient_fields + schedule_fields
+ 
+@@ -35,6 +38,18 @@ class ReminderForm(IndicoForm):
+     send_to_participants = BooleanField(_('Participants'),
+                                         description=_('Send the reminder to all participants/registrants '
+                                                       'of the event.'))
++    forms = IndicoQuerySelectMultipleCheckboxField(_('Filter by forms'), [HiddenUnless('send_to_participants')],
++                                                   collection_class=set, get_label='title',
++                                                   description=_('Only send the reminder to participants of these '
++                                                                 'registration forms. If none is selected, '
++                                                                 'participants of all forms are included.'))
++    tags = IndicoQuerySelectMultipleTagField(_('Filter by tags'), [HiddenUnless('send_to_participants')],
++                                             description=_('Only send the reminder to participants having these '
++                                                           'registration tags. If none is selected, participants '
++                                                           'are not filtered by tag.'))
++    all_tags = BooleanField(_('All tags must be present'), [HiddenUnless('send_to_participants')],
++                            description=_('Only send the reminder to participants having all of the selected tags '
++                                          'instead of at least one of them.'))
+     send_to_speakers = BooleanField(_('Speakers'),
+                                     description=_('Send the reminder to all speakers/chairpersons of the event.'))
+     # Misc
+@@ -57,6 +72,27 @@ class ReminderForm(IndicoForm):
+         self.reply_to_address.choices = list(allowed_senders.items())
+         if self.event.type_ == EventType.lecture:
+             del self.include_summary
++        self.forms.query = (RegistrationForm.query.with_parent(self.event)
++                            .filter_by(is_deleted=False)
++                            .order_by(db.func.lower(RegistrationForm.title)))
++        if sum(not f.is_deleted for f in self.event.registration_forms) < 2:
++            del self.forms
++        if not self.event.registration_tags:
++            del self.tags
++            del self.all_tags
++
++    def _validate_choices(self, field):
++        # unknown ids (e.g. from another event) would be silently dropped by the field, which would
++        # widen the reminder to all participants instead of failing
++        valid_ids = {str(pk) for pk, *__ in field.iter_choices()}
++        if any(value not in valid_ids for value in field.raw_data or ()):
++            raise ValidationError(_('Not a valid choice.'))
++
++    def validate_forms(self, field):
++        self._validate_choices(field)
++
++    def validate_tags(self, field):
++        self._validate_choices(field)
+ 
+     def validate_recipients(self, field):
+         if not field.data and not self.send_to_participants.data and not self.send_to_speakers.data:
+diff --git a/indico/modules/events/reminders/models/reminders.py b/indico/modules/events/reminders/models/reminders.py
+index 406e13a..d02897a 100644
+--- a/indico/modules/events/reminders/models/reminders.py
++++ b/indico/modules/events/reminders/models/reminders.py
+@@ -26,6 +26,47 @@ from indico.util.signals import values_from_signal
+ from indico.util.string import format_repr
+ 
+ 
++reminder_forms_table = db.Table(
++    'reminder_forms',
++    db.metadata,
++    db.Column(
++        'reminder_id',
++        db.Integer,
++        db.ForeignKey('events.reminders.id'),
++        primary_key=True,
++        index=True
++    ),
++    db.Column(
++        'registration_form_id',
++        db.Integer,
++        db.ForeignKey('event_registration.forms.id'),
++        primary_key=True,
++        index=True
++    ),
++    schema='events'
++)
++
++reminder_tags_table = db.Table(
++    'reminder_tags',
++    db.metadata,
++    db.Column(
++        'reminder_id',
++        db.Integer,
++        db.ForeignKey('events.reminders.id'),
++        primary_key=True,
++        index=True
++    ),
++    db.Column(
++        'registration_tag_id',
++        db.Integer,
++        db.ForeignKey('event_registration.tags.id'),
++        primary_key=True,
++        index=True
++    ),
++    schema='events'
++)
++
++
+ class EventReminder(db.Model):
+     """Email reminders for events."""
+ 
+@@ -124,6 +165,13 @@ class EventReminder(db.Model):
+         default=''
+     )
+ 
++    #: If participants must have all the selected tags (instead of at least one)
++    all_tags = db.Column(
++        db.Boolean,
++        nullable=False,
++        default=False
++    )
++
+     #: The user who created the reminder
+     creator = db.relationship(
+         'User',
+@@ -143,6 +191,31 @@ class EventReminder(db.Model):
+         )
+     )
+ 
++    #: The registration forms the participants are restricted to (empty: no restriction)
++    forms = db.relationship(
++        'RegistrationForm',
++        secondary=reminder_forms_table,
++        collection_class=set,
++        lazy=True,
++        backref=db.backref(
++            'reminders',
++            lazy=True,
++            collection_class=set
++        )
++    )
++    #: The registration tags the participants are restricted to (empty: no restriction)
++    tags = db.relationship(
++        'RegistrationTag',
++        secondary=reminder_tags_table,
++        collection_class=set,
++        lazy=True,
++        backref=db.backref(
++            'reminders',
++            lazy=True,
++            collection_class=set
++        )
++    )
++
+     @property
+     def locator(self):
+         return dict(self.event.locator, reminder_id=self.id)
+@@ -156,7 +229,7 @@ class EventReminder(db.Model):
+         """
+         recipients = set(self.recipients)
+         if self.send_to_participants:
+-            recipients.update(reg.email for reg in Registration.get_all_for_event(self.event))
++            recipients.update(reg.email for reg in self._get_participants())
+ 
+         if self.send_to_speakers:
+             recipients.update(person_link.email for person_link in self.event.person_links)
+@@ -192,6 +265,19 @@ class EventReminder(db.Model):
+         recipients.discard('')  # just in case there was an empty email address somewhere
+         return recipients
+ 
++    def _get_participants(self):
++        """Get the active registrations the reminder is sent to, taking the form/tag filters into account."""
++        registrations = Registration.get_all_for_event(self.event)
++        if self.forms:
++            form_ids = {f.id for f in self.forms}
++            registrations = [reg for reg in registrations if reg.registration_form_id in form_ids]
++        if self.tags:
++            if self.all_tags:
++                registrations = [reg for reg in registrations if self.tags <= reg.tags]
++            else:
++                registrations = [reg for reg in registrations if self.tags & reg.tags]
++        return registrations
++
+     @hybrid_property
+     def is_relative(self):
+         """Return if the reminder is relative to the event time."""
+diff --git a/indico/modules/events/reminders/reminders_test.py b/indico/modules/events/reminders/reminders_test.py
+new file mode 100644
+index 0000000..17bf008
+--- /dev/null
++++ b/indico/modules/events/reminders/reminders_test.py
+@@ -0,0 +1,237 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++import re
++from datetime import timedelta
++
++import pytest
++from indico.modules.events.cloning import EventCloner
++from indico.modules.events.features.util import set_feature_enabled
++from indico.modules.events.registration.models.tags import RegistrationTag
++from indico.modules.events.reminders.models.reminders import EventReminder
++from indico.util.date_time import now_utc
++
++
++pytest_plugins = 'indico.modules.events.registration.testing.fixtures'
++
++
++@pytest.fixture(autouse=True)
++def _enable_registration(dummy_event):
++    set_feature_enabled(dummy_event, 'registration', True)
++
++
++@pytest.fixture
++def create_reminder(db, dummy_event, dummy_user):
++    def _create_reminder(**kwargs):
++        reminder = EventReminder(event=dummy_event, creator=dummy_user, scheduled_dt=now_utc() + timedelta(days=1),
++                                 reply_to_address='noreply@example.test', **kwargs)
++        db.session.add(reminder)
++        db.session.flush()
++        return reminder
++
++    return _create_reminder
++
++
++@pytest.fixture
++def people(db, dummy_event, create_user, create_regform, create_registration):
++    """Registrants of two forms with various tags.
++
++    ======  ======  ===========
++    email   form    tags
++    ======  ======  ===========
++    a       main    dinner
++    b       main    dinner, visa
++    c       main    (none)
++    d       other   visa
++    e       other   (none)
++    ======  ======  ===========
++    """
++    main = create_regform(dummy_event, title='Main')
++    other = create_regform(dummy_event, title='Other')
++    dinner = RegistrationTag(title='Dinner', color='b33f69', event=dummy_event)
++    visa = RegistrationTag(title='Visa', color='b33f69', event=dummy_event)
++    spec = {'a': (main, {dinner}), 'b': (main, {dinner, visa}), 'c': (main, set()),
++            'd': (other, {visa}), 'e': (other, set())}
++    for i, (name, (regform, tags)) in enumerate(spec.items(), start=100):
++        user = create_user(i, email=f'{name}@example.test')
++        reg = create_registration(user, regform)
++        reg.tags = tags
++        dummy_event.registrations.append(reg)
++    db.session.flush()
++    return {'main': main, 'other': other, 'dinner': dinner, 'visa': visa}
++
++
++def _emails(*names):
++    return {f'{n}@example.test' for n in names}
++
++
++def test_defaults(create_reminder):
++    reminder = create_reminder()
++    assert reminder.forms == set()
++    assert reminder.tags == set()
++    assert reminder.all_tags is False
++
++
++@pytest.mark.parametrize(('forms', 'tags', 'all_tags', 'expected'), (
++    ((), (), False, 'abcde'),
++    ((), (), True, 'abcde'),  # all_tags without any tag selected is no restriction
++    (('main',), (), False, 'abc'),
++    (('main', 'other'), (), False, 'abcde'),
++    ((), ('dinner',), False, 'ab'),
++    ((), ('dinner', 'visa'), False, 'abd'),
++    ((), ('dinner', 'visa'), True, 'b'),
++    (('other',), ('dinner', 'visa'), False, 'd'),
++    (('main',), ('dinner', 'visa'), True, 'b'),
++    (('other',), ('dinner', 'visa'), True, ''),
++    (('other',), ('dinner',), False, ''),
++))
++def test_participant_recipients(create_reminder, people, forms, tags, all_tags, expected):
++    reminder = create_reminder(send_to_participants=True, all_tags=all_tags,
++                               forms={people[f] for f in forms}, tags={people[t] for t in tags})
++    assert reminder.all_recipients == _emails(*expected)
++
++
++def test_inactive_and_deleted_registrants_are_skipped(db, create_reminder, people, dummy_event):
++    regs = {r.email: r for r in dummy_event.registrations}
++    regs['a@example.test'].is_deleted = True
++    people['other'].is_deleted = True
++    db.session.flush()
++    reminder = create_reminder(send_to_participants=True, tags={people['dinner'], people['visa']})
++    assert reminder.all_recipients == _emails('b')
++
++
++def test_filters_do_not_affect_explicit_recipients(create_reminder, people):
++    reminder = create_reminder(send_to_participants=True, recipients=['x@example.test'],
++                               forms={people['other']}, tags={people['dinner']})
++    assert reminder.all_recipients == _emails('x')
++
++
++def test_filters_ignored_without_participants(create_reminder, people):
++    reminder = create_reminder(send_to_participants=False, recipients=['x@example.test'],
++                               forms={people['other']}, tags={people['visa']})
++    assert reminder.all_recipients == _emails('x')
++
++
++def test_filters_do_not_affect_speakers(create_reminder, people, dummy_event, dummy_user):
++    from indico.modules.events.models.persons import EventPerson, EventPersonLink
++    person = EventPerson.create_from_user(dummy_user, dummy_event)
++    dummy_event.person_links.append(EventPersonLink(person=person))
++    reminder = create_reminder(send_to_participants=True, send_to_speakers=True,
++                               forms={people['other']}, tags={people['dinner']})
++    assert reminder.all_recipients == {dummy_user.email}
++
++
++@pytest.fixture
++def manager_client(no_csrf_check, test_client, dummy_user, dummy_event):
++    dummy_event.update_principal(dummy_user, full_access=True)
++    dummy_event.start_dt = now_utc() + timedelta(days=10)
++    dummy_event.end_dt = now_utc() + timedelta(days=11)
++    with test_client.session_transaction() as sess:
++        sess.set_session_user(dummy_user)
++    return test_client
++
++
++def _post(client, event, url=None, **kwargs):
++    html = client.get(f'/event/{event.id}/manage/reminders/add').json['html']
++    csrf_token = re.search(r'name="csrf_token" type="hidden" value="([^"]+)"', html).group(1)
++    data = {'schedule_type': 'relative', 'relative_delta': ['1', 'days'], 'recipients': '',
++            'send_to_participants': 'y', 'reply_to_address': '1337@example.test', 'attach_ical': 'y',
++            'csrf_token': csrf_token}
++    data.update(kwargs)
++    return client.post(url or f'/event/{event.id}/manage/reminders/add', data=data)
++
++
++def test_add_reminder_with_filters(db, dummy_event, people, manager_client):
++    resp = _post(manager_client, dummy_event, forms=[people['other'].id], tags=[people['visa'].id], all_tags='y')
++    assert resp.status_code == 200
++    assert resp.json.get('success'), re.findall(r'<li>([^<]*)<', resp.json['html'])
++    reminder = dummy_event.reminders.one()
++    assert reminder.forms == {people['other']}
++    assert reminder.tags == {people['visa']}
++    assert reminder.all_tags is True
++    assert reminder.all_recipients == _emails('d')
++
++
++def test_edit_reminder_filters_roundtrip(db, dummy_event, people, create_reminder, manager_client):
++    reminder = create_reminder(send_to_participants=True, forms={people['main']}, tags={people['dinner']})
++    url = f'/event/{dummy_event.id}/manage/reminders/{reminder.id}/'
++    html = manager_client.get(url).json['html']
++    assert re.search(rf'<input checked [^>]*name="forms"[^>]*value="{people["main"].id}"', html)
++    assert not re.search(rf'<input checked [^>]*name="forms"[^>]*value="{people["other"].id}"', html)
++    assert f'<option value="{people["dinner"].id}" selected>' in html
++    assert f'<option value="{people["visa"].id}" >' in html
++    resp = _post(manager_client, dummy_event, url, forms=[people['other'].id], tags=[])
++    assert resp.json.get('success')
++    assert reminder.forms == {people['other']}
++    assert reminder.tags == set()
++    assert reminder.all_tags is False
++
++
++def test_add_reminder_rejects_form_of_other_event(db, dummy_event, people, create_event, create_regform,
++                                                  manager_client):
++    foreign = create_regform(create_event(), title='Foreign')
++    resp = _post(manager_client, dummy_event, forms=[foreign.id])
++    assert not resp.json.get('success')
++    assert dummy_event.reminders.count() == 0
++
++
++def test_add_reminder_rejects_filters_without_participants(db, dummy_event, people, manager_client):
++    resp = _post(manager_client, dummy_event, send_to_participants='', recipients='x@example.test',
++                 forms=[people['main'].id])
++    assert not resp.json.get('success')
++    assert dummy_event.reminders.count() == 0
++
++
++def test_clone_keeps_filters(create_reminder, people, dummy_event, create_event):
++    reminder = create_reminder(send_to_participants=True, all_tags=True, event_start_delta=timedelta(days=1),
++                               forms={people['other']}, tags={people['dinner'], people['visa']})
++    new_event = create_event(start_dt=now_utc() + timedelta(days=10), end_dt=now_utc() + timedelta(days=11))
++    EventCloner.run_cloners(dummy_event, new_event, {'reminders', 'registration_forms'})
++    clone = new_event.reminders.one()
++    assert clone is not reminder
++    assert clone.all_tags is True
++    assert {f.event for f in clone.forms} == {new_event}
++    assert {f.title for f in clone.forms} == {'Other'}
++    assert {t.event for t in clone.tags} == {new_event}
++    assert {t.title for t in clone.tags} == {'Dinner', 'Visa'}
++    assert reminder.forms == {people['other']}
++
++
++def test_clone_without_regforms_drops_filters(create_reminder, people, dummy_event, create_event):
++    create_reminder(send_to_participants=True, event_start_delta=timedelta(days=1), forms={people['other']})
++    new_event = create_event(start_dt=now_utc() + timedelta(days=10), end_dt=now_utc() + timedelta(days=11))
++    EventCloner.run_cloners(dummy_event, new_event, {'reminders'})
++    clone = new_event.reminders.one()
++    assert clone.forms == set()
++    assert clone.tags == set()
++
++
++def test_filter_fields_only_offered_when_relevant(dummy_event, dummy_regform, manager_client):
++    # one form, no tags: neither filter is offered
++    html = manager_client.get(f'/event/{dummy_event.id}/manage/reminders/add').json['html']
++    for name in ('forms', 'tags', 'all_tags'):
++        assert f'name="{name}"' not in html
++    assert 'name="send_to_participants"' in html
++
++
++def test_filter_fields_offered_with_several_forms_and_tags(dummy_event, people, manager_client):
++    html = manager_client.get(f'/event/{dummy_event.id}/manage/reminders/add').json['html']
++    for name in ('forms', 'tags', 'all_tags'):
++        assert f'name="{name}"' in html
++
++
++def test_clone_keeps_filters_with_tags_cloner_and_flush(create_reminder, people, dummy_event, create_event, db):
++    # Regression: the cloned reminder must not be flushed before it is attached to the new event
++    create_reminder(send_to_participants=True, all_tags=True, event_start_delta=timedelta(days=1),
++                    forms={people['other']}, tags={people['dinner'], people['visa']})
++    new_event = create_event(start_dt=now_utc() + timedelta(days=10), end_dt=now_utc() + timedelta(days=11))
++    EventCloner.run_cloners(dummy_event, new_event, {'reminders', 'registration_forms'})
++    db.session.flush()
++    db.session.expire_all()
++    clone = new_event.reminders.one()
++    assert {f.title for f in clone.forms} == {'Other'}
++    assert {t.title for t in clone.tags} == {'Dinner', 'Visa'}

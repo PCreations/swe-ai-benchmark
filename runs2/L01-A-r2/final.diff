@@ -1,0 +1,780 @@
+diff --git a/CHANGES.rst b/CHANGES.rst
+index 6745692..7d50721 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -21,6 +21,8 @@ Improvements
+ ^^^^^^^^^^^^
+ 
+ - Invalidate password reset links once the password has been changed (:pr:`5878`)
++- Add protection modes and access control lists (users, groups, roles, registration forms) to
++  custom conference menu entries, replacing the fixed visibility setting
+ 
+ Bugfixes
+ ^^^^^^^^
+diff --git a/indico/migrations/versions/20230801_1200_7c1f3a9d2b64_add_menu_entry_acls.py b/indico/migrations/versions/20230801_1200_7c1f3a9d2b64_add_menu_entry_acls.py
+new file mode 100644
+index 0000000..4f10108
+--- /dev/null
++++ b/indico/migrations/versions/20230801_1200_7c1f3a9d2b64_add_menu_entry_acls.py
+@@ -0,0 +1,116 @@
++"""Add ACLs to menu entries
++
++Revision ID: 7c1f3a9d2b64
++Revises: aba7935f9226
++Create Date: 2023-08-01 12:00:00.000000
++"""
++
++from enum import Enum
++
++import sqlalchemy as sa
++from alembic import op
++
++from indico.core.db.sqlalchemy import PyIntEnum
++
++
++# revision identifiers, used by Alembic.
++revision = '7c1f3a9d2b64'
++down_revision = 'aba7935f9226'
++branch_labels = None
++depends_on = None
++
++
++class _ProtectionMode(int, Enum):
++    public = 0
++    inheriting = 1
++    protected = 2
++
++
++class _MenuEntryAccess(int, Enum):
++    everyone = 1
++    registered_participants = 2
++    speakers = 3
++
++
++def upgrade():
++    op.add_column('menu_entries',
++                  sa.Column('protection_mode', PyIntEnum(_ProtectionMode, exclude_values={_ProtectionMode.public}),
++                            nullable=False, server_default='1'),
++                  schema='events')
++    op.alter_column('menu_entries', 'protection_mode', server_default=None, schema='events')
++    op.add_column('menu_entries',
++                  sa.Column('speakers_can_access', sa.Boolean(), nullable=False, server_default='false'),
++                  schema='events')
++    op.alter_column('menu_entries', 'speakers_can_access', server_default=None, schema='events')
++
++    op.execute('''
++        CREATE TABLE events.menu_entry_principals (
++            id SERIAL NOT NULL,
++            menu_entry_id INTEGER NOT NULL,
++            type SMALLINT NOT NULL,
++            user_id INTEGER,
++            local_group_id INTEGER,
++            mp_group_provider VARCHAR,
++            mp_group_name VARCHAR,
++            event_role_id INTEGER,
++            category_role_id INTEGER,
++            registration_form_id INTEGER,
++            CONSTRAINT pk_menu_entry_principals PRIMARY KEY (id),
++            CONSTRAINT ck_menu_entry_principals_valid_user CHECK (type != 1 OR (category_role_id IS NULL AND event_role_id IS NULL AND local_group_id IS NULL AND mp_group_name IS NULL AND mp_group_provider IS NULL AND registration_form_id IS NULL AND user_id IS NOT NULL)),
++            CONSTRAINT ck_menu_entry_principals_valid_local_group CHECK (type != 2 OR (category_role_id IS NULL AND event_role_id IS NULL AND mp_group_name IS NULL AND mp_group_provider IS NULL AND registration_form_id IS NULL AND user_id IS NULL AND local_group_id IS NOT NULL)),
++            CONSTRAINT ck_menu_entry_principals_valid_multipass_group CHECK (type != 3 OR (category_role_id IS NULL AND event_role_id IS NULL AND local_group_id IS NULL AND registration_form_id IS NULL AND user_id IS NULL AND mp_group_name IS NOT NULL AND mp_group_provider IS NOT NULL)),
++            CONSTRAINT ck_menu_entry_principals_valid_event_role CHECK (type != 6 OR (category_role_id IS NULL AND local_group_id IS NULL AND mp_group_name IS NULL AND mp_group_provider IS NULL AND registration_form_id IS NULL AND user_id IS NULL AND event_role_id IS NOT NULL)),
++            CONSTRAINT ck_menu_entry_principals_valid_category_role CHECK (type != 7 OR (event_role_id IS NULL AND local_group_id IS NULL AND mp_group_name IS NULL AND mp_group_provider IS NULL AND registration_form_id IS NULL AND user_id IS NULL AND category_role_id IS NOT NULL)),
++            CONSTRAINT ck_menu_entry_principals_valid_registration_form CHECK (type != 8 OR (category_role_id IS NULL AND event_role_id IS NULL AND local_group_id IS NULL AND mp_group_name IS NULL AND mp_group_provider IS NULL AND user_id IS NULL AND registration_form_id IS NOT NULL)),
++            CONSTRAINT fk_menu_entry_principals_menu_entry_id_menu_entries FOREIGN KEY(menu_entry_id) REFERENCES events.menu_entries (id),
++            CONSTRAINT ck_menu_entry_principals_valid_enum_type CHECK (type IN (1, 2, 3, 6, 7, 8)),
++            CONSTRAINT fk_menu_entry_principals_user_id_users FOREIGN KEY(user_id) REFERENCES users.users (id),
++            CONSTRAINT fk_menu_entry_principals_local_group_id_groups FOREIGN KEY(local_group_id) REFERENCES users.groups (id),
++            CONSTRAINT fk_menu_entry_principals_event_role_id_roles FOREIGN KEY(event_role_id) REFERENCES events.roles (id),
++            CONSTRAINT fk_menu_entry_principals_category_role_id_roles FOREIGN KEY(category_role_id) REFERENCES categories.roles (id),
++            CONSTRAINT fk_menu_entry_principals_registration_form_id_forms FOREIGN KEY(registration_form_id) REFERENCES event_registration.forms (id)
++        );
++        CREATE INDEX ix_menu_entry_principals_category_role_id ON events.menu_entry_principals (category_role_id);
++        CREATE INDEX ix_menu_entry_principals_event_role_id ON events.menu_entry_principals (event_role_id);
++        CREATE INDEX ix_menu_entry_principals_local_group_id ON events.menu_entry_principals (local_group_id);
++        CREATE INDEX ix_menu_entry_principals_mp_group_provider_mp_group_name ON events.menu_entry_principals (mp_group_provider, mp_group_name);
++        CREATE INDEX ix_menu_entry_principals_registration_form_id ON events.menu_entry_principals (registration_form_id);
++        CREATE INDEX ix_menu_entry_principals_user_id ON events.menu_entry_principals (user_id);
++        CREATE UNIQUE INDEX ix_uq_menu_entry_principals_local_group ON events.menu_entry_principals (local_group_id, menu_entry_id) WHERE type = 2;
++        CREATE UNIQUE INDEX ix_uq_menu_entry_principals_mp_group ON events.menu_entry_principals (mp_group_provider, mp_group_name, menu_entry_id) WHERE type = 3;
++        CREATE UNIQUE INDEX ix_uq_menu_entry_principals_user ON events.menu_entry_principals (user_id, menu_entry_id) WHERE type = 1;
++    ''')
++
++    # registered participants -> protected, with all registration forms of the event in the ACL
++    op.execute(f'''
++        INSERT INTO events.menu_entry_principals (menu_entry_id, type, registration_form_id)
++        SELECT m.id, 8, f.id
++        FROM events.menu_entries m
++        JOIN event_registration.forms f ON (f.event_id = m.event_id AND NOT f.is_deleted)
++        WHERE m.access = {_MenuEntryAccess.registered_participants.value};
++        UPDATE events.menu_entries
++        SET protection_mode = {_ProtectionMode.protected.value}
++        WHERE access IN ({_MenuEntryAccess.registered_participants.value}, {_MenuEntryAccess.speakers.value});
++        UPDATE events.menu_entries
++        SET speakers_can_access = true
++        WHERE access = {_MenuEntryAccess.speakers.value};
++    ''')
++    op.drop_column('menu_entries', 'access', schema='events')
++
++
++def downgrade():
++    op.add_column('menu_entries',
++                  sa.Column('access', PyIntEnum(_MenuEntryAccess), server_default='1', nullable=False),
++                  schema='events')
++    op.alter_column('menu_entries', 'access', server_default=None, schema='events')
++    op.execute(f'''
++        UPDATE events.menu_entries
++        SET access = {_MenuEntryAccess.speakers.value}
++        WHERE protection_mode = {_ProtectionMode.protected.value} AND speakers_can_access;
++        UPDATE events.menu_entries
++        SET access = {_MenuEntryAccess.registered_participants.value}
++        WHERE protection_mode = {_ProtectionMode.protected.value} AND NOT speakers_can_access;
++    ''')
++    op.drop_table('menu_entry_principals', schema='events')
++    op.drop_column('menu_entries', 'speakers_can_access', schema='events')
++    op.drop_column('menu_entries', 'protection_mode', schema='events')
+diff --git a/indico/modules/categories/models/roles.py b/indico/modules/categories/models/roles.py
+index b87348f..3689619 100644
+--- a/indico/modules/categories/models/roles.py
++++ b/indico/modules/categories/models/roles.py
+@@ -67,6 +67,7 @@ class CategoryRole(db.Model):
+     # - in_contribution_acls (ContributionPrincipal.category_role)
+     # - in_event_acls (EventPrincipal.category_role)
+     # - in_event_settings_acls (EventSettingPrincipal.category_role)
++    # - in_menu_entry_acls (MenuEntryPrincipal.category_role)
+     # - in_session_acls (SessionPrincipal.category_role)
+     # - in_track_acls (TrackPrincipal.category_role)
+ 
+diff --git a/indico/modules/events/controllers/display.py b/indico/modules/events/controllers/display.py
+index 8dc4fe3..a675bfb 100644
+--- a/indico/modules/events/controllers/display.py
++++ b/indico/modules/events/controllers/display.py
+@@ -58,7 +58,8 @@ class RHDisplayEvent(RHDisplayEventBase):
+         if self.event.type_ == EventType.conference:
+             if self.theme_override:
+                 return redirect(url_for('timetable.timetable', self.event, view=self.theme_id))
+-            elif self.event.default_page and not self.force_overview:
++            elif (self.event.default_page and not self.force_overview and
++                    self.event.default_page.menu_entry.can_access(session.user)):
+                 return self._display_conference_page()
+             else:
+                 return self._display_conference()
+diff --git a/indico/modules/events/export.yaml b/indico/modules/events/export.yaml
+index 2658d20..d7b9698 100644
+--- a/indico/modules/events/export.yaml
++++ b/indico/modules/events/export.yaml
+@@ -391,6 +391,14 @@ export:
+   # conference menu
+   MenuEntry:
+     skipif: ROW.type.name == 'plugin_link'
++    fks:
++      - MenuEntryPrincipal.menu_entry_id
++
++  MenuEntryPrincipal:
++    skipif: ROW.type.name not in ('user', 'event_role', 'registration_form')
++    fks_out:
++      - registration_form_id
++      - event_role_id
+ 
+   EventPage: {}
+ 
+@@ -477,6 +485,7 @@ import:
+     ContributionPrincipal.user_id: skip
+     AttachmentPrincipal.user_id: skip
+     AttachmentFolderPrincipal.user_id: skip
++    MenuEntryPrincipal.user_id: skip
+     AbstractComment.user_id: skip
+     AbstractReview.user_id: skip
+     PaperCompetence.user_id: skip
+diff --git a/indico/modules/events/layout/__init__.py b/indico/modules/events/layout/__init__.py
+index 0b93474..bd6df9f 100644
+--- a/indico/modules/events/layout/__init__.py
++++ b/indico/modules/events/layout/__init__.py
+@@ -123,3 +123,9 @@ class ImagesFeature(EventFeature):
+     @classmethod
+     def is_default_for_event(cls, event):
+         return event.type_ == EventType.conference
++
++
++@signals.users.merged.connect
++def _merge_users(target, source, **kwargs):
++    from indico.modules.events.layout.models.principals import MenuEntryPrincipal
++    MenuEntryPrincipal.merge_users(target, source, 'menu_entry')
+diff --git a/indico/modules/events/layout/clone.py b/indico/modules/events/layout/clone.py
+index 625f0b5..6bd9ce3 100644
+--- a/indico/modules/events/layout/clone.py
++++ b/indico/modules/events/layout/clone.py
+@@ -6,10 +6,12 @@
+ # LICENSE file for more details.
+ 
+ from indico.core.db import db
++from indico.core.db.sqlalchemy.principals import clone_principals
+ from indico.modules.events.cloning import EventCloner, get_attrs_to_clone
+ from indico.modules.events.features.util import is_feature_enabled
+ from indico.modules.events.layout import layout_settings
+ from indico.modules.events.layout.models.menu import EventPage, MenuEntry
++from indico.modules.events.layout.models.principals import MenuEntryPrincipal
+ from indico.modules.events.models.events import EventType
+ from indico.util.i18n import _
+ 
+@@ -47,6 +49,7 @@ class LayoutCloner(EventCloner):
+     name = 'layout'
+     friendly_name = _('Layout settings and menu customization')
+     new_event_only = True
++    uses = {'event_roles', 'registration_forms'}
+ 
+     @property
+     def is_visible(self):
+@@ -57,6 +60,12 @@ class LayoutCloner(EventCloner):
+             for col in ('logo_metadata', 'logo', 'stylesheet_metadata', 'stylesheet'):
+                 setattr(new_event, col, getattr(self.old_event, col))
+ 
++        self._event_role_map = self._regform_map = None
++        if 'event_roles' in cloners:
++            self._event_role_map = shared_data['event_roles']['event_role_map']
++        if 'registration_forms' in cloners:
++            self._regform_map = shared_data['registration_forms']['form_map']
++
+         layout_settings.set_multi(new_event, layout_settings.get_all(self.old_event, no_defaults=True))
+         if layout_settings.get(self.old_event, 'use_custom_menu'):
+             for menu_entry in MenuEntry.get_for_event(self.old_event):
+@@ -66,6 +75,8 @@ class LayoutCloner(EventCloner):
+     def _copy_menu_entry(self, menu_entry, new_event, parent=None, include_children=True):
+         base_columns = get_attrs_to_clone(MenuEntry)
+         new_menu_entry = MenuEntry(**{col: getattr(menu_entry, col) for col in base_columns})
++        new_menu_entry.acl_entries = clone_principals(MenuEntryPrincipal, menu_entry.acl_entries,
++                                                      self._event_role_map, self._regform_map)
+         if menu_entry.is_page:
+             with db.session.no_autoflush:  # menu_entry.page is lazy-loaded
+                 page = EventPage(event=new_event, html=menu_entry.page.html)
+diff --git a/indico/modules/events/layout/controllers/menu.py b/indico/modules/events/layout/controllers/menu.py
+index 9e02f86..86a534f 100644
+--- a/indico/modules/events/layout/controllers/menu.py
++++ b/indico/modules/events/layout/controllers/menu.py
+@@ -37,6 +37,15 @@ def _render_menu_entries(event, connect_menu=False):
+     return tpl.menu_entries(menu_entries_for_event(event), connect_menu=connect_menu)
+ 
+ 
++def _update_entry_acl(entry, new_acl):
++    new_acl = set(new_acl or ())
++    old_acl = set(entry.acl)
++    for principal in old_acl - new_acl:
++        entry.update_principal(principal, read_access=False)
++    for principal in new_acl - old_acl:
++        entry.update_principal(principal, read_access=True)
++
++
+ class RHMenuBase(RHManageEventBase):
+     def _check_access(self):
+         RHManageEventBase._check_access(self)
+@@ -103,9 +112,15 @@ class RHMenuEntryEdit(RHMenuEntryEditBase):
+             defaults = FormDefaults(self.entry, skip_attrs={'title'},
+                                     title=self.entry.title or self.entry.default_data.title,
+                                     custom_title=self.entry.title is not None)
+-        form = form_cls(entry=self.entry, obj=defaults, **form_kwargs)
++        if not self.entry.is_custom:
++            form_kwargs['entry'] = self.entry
++        else:
++            form_kwargs['event'] = self.event
++        form = form_cls(obj=defaults, **form_kwargs)
+         if form.validate_on_submit():
+-            form.populate_obj(self.entry, skip={'html', 'custom_title'})
++            form.populate_obj(self.entry, skip={'html', 'custom_title', 'acl'})
++            if self.entry.is_custom:
++                _update_entry_acl(self.entry, form.acl.data)
+             if self.entry.is_page:
+                 self.entry.page.html = form.html.data
+             return jsonify_data(entry=_render_menu_entry(self.entry))
+@@ -195,10 +210,11 @@ class RHMenuAddEntry(RHMenuBase):
+         else:
+             raise BadRequest
+ 
+-        form = form_cls(obj=defaults, **form_kwargs)
++        form = form_cls(obj=defaults, event=self.event, **form_kwargs)
+         if form.validate_on_submit():
+             entry = MenuEntry(event=self.event, type=MenuEntryType[entry_type])
+-            form.populate_obj(entry, skip={'html'})
++            form.populate_obj(entry, skip={'html', 'acl'})
++            _update_entry_acl(entry, form.acl.data)
+ 
+             if entry.is_page:
+                 page = EventPage(html=form.html.data)
+diff --git a/indico/modules/events/layout/forms.py b/indico/modules/events/layout/forms.py
+index b92c611..26981bc 100644
+--- a/indico/modules/events/layout/forms.py
++++ b/indico/modules/events/layout/forms.py
+@@ -10,13 +10,13 @@ from wtforms.fields.simple import StringField
+ from wtforms.validators import DataRequired, Optional, ValidationError
+ 
+ from indico.core.config import config
++from indico.core.db.sqlalchemy.protection import ProtectionMode
+ from indico.modules.events.layout import theme_settings
+-from indico.modules.events.layout.models.menu import MenuEntryAccess
+ from indico.modules.events.layout.util import get_css_file_data, get_logo_data, get_plugin_conference_themes
+ from indico.modules.users import NameFormat
+ from indico.util.i18n import _, orig_string
+ from indico.web.forms.base import IndicoForm
+-from indico.web.forms.fields import EditableFileField, FileField, IndicoEnumSelectField
++from indico.web.forms.fields import EditableFileField, FileField, IndicoEnumSelectField, PrincipalListField
+ from indico.web.forms.fields.enums import IndicoEnumRadioField
+ from indico.web.forms.validators import HiddenUnless, UsedIf
+ from indico.web.forms.widgets import CKEditorWidget, ColorPickerWidget, SwitchWidget
+@@ -163,8 +163,27 @@ class MenuUserEntryFormBase(IndicoForm):
+     title = StringField(_('Title'), [DataRequired()])
+     is_enabled = BooleanField(_('Show'), widget=SwitchWidget())
+     new_tab = BooleanField(_('Open in a new tab'), widget=SwitchWidget())
+-    access = IndicoEnumRadioField(_('Visibility'), enum=MenuEntryAccess,
+-                                  description=_('Specify who can see this menu item.'))
++    protection_mode = IndicoEnumRadioField(_('Protection mode'), [DataRequired()], enum=ProtectionMode,
++                                           skip={ProtectionMode.public},
++                                           description=_('Inheriting entries can be accessed by everyone who can '
++                                                         'access their parent (the parent menu entry or the event). '
++                                                         'Protected entries can only be accessed by the people in '
++                                                         'the access control list.'))
++    acl = PrincipalListField(_('Access control list'), [HiddenUnless('protection_mode', ProtectionMode.protected)],
++                             allow_groups=True, allow_event_roles=True, allow_category_roles=True,
++                             allow_registration_forms=True, event=lambda form: form.event,
++                             description=_('The users, groups, roles and registration forms that can access this '
++                                           'menu entry'))
++    speakers_can_access = BooleanField(_('Grant speakers access'),
++                                       [HiddenUnless('protection_mode', ProtectionMode.protected)],
++                                       widget=SwitchWidget(),
++                                       description=_('Also allow the speakers of the event to access this menu entry'))
++
++    def __init__(self, *args, **kwargs):
++        self.event = kwargs.pop('event')
++        super().__init__(*args, **kwargs)
++        if self.event.is_unlisted:
++            self.acl.allow_category_roles = False
+ 
+ 
+ class MenuLinkForm(MenuUserEntryFormBase):
+diff --git a/indico/modules/events/layout/forms_test.py b/indico/modules/events/layout/forms_test.py
+new file mode 100644
+index 0000000..41fd921
+--- /dev/null
++++ b/indico/modules/events/layout/forms_test.py
+@@ -0,0 +1,43 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2023 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++import json
++
++from werkzeug.datastructures import MultiDict
++
++from indico.core.db.sqlalchemy.protection import ProtectionMode
++from indico.modules.events.layout.forms import MenuLinkForm
++
++
++def test_menu_link_form_protected(app, dummy_event, dummy_user):
++    with app.test_request_context(method='POST'):
++        form = MenuLinkForm(formdata=MultiDict({'title': 'x', 'link_url': 'https://example.com',
++                                                'protection_mode': 'protected', 'speakers_can_access': 'y',
++                                                'acl': json.dumps([dummy_user.identifier])}),
++                            event=dummy_event, csrf_enabled=False)
++        assert form.validate(), form.errors
++        assert form.protection_mode.data == ProtectionMode.protected
++        assert form.acl.data == {dummy_user}
++        assert form.speakers_can_access.data
++
++
++def test_menu_link_form_inheriting(app, dummy_event):
++    with app.test_request_context(method='POST'):
++        form = MenuLinkForm(formdata=MultiDict({'title': 'x', 'link_url': 'https://example.com',
++                                                'protection_mode': 'inheriting'}),
++                            event=dummy_event, csrf_enabled=False)
++        assert form.validate(), form.errors
++        assert not form.acl.data
++        assert not form.speakers_can_access.data
++
++
++def test_menu_link_form_no_public(app, dummy_event):
++    with app.test_request_context(method='POST'):
++        form = MenuLinkForm(formdata=MultiDict({'title': 'x', 'link_url': 'https://example.com',
++                                                'protection_mode': 'public'}),
++                            event=dummy_event, csrf_enabled=False)
++        assert not form.validate()
+diff --git a/indico/modules/events/layout/models/menu.py b/indico/modules/events/layout/models/menu.py
+index 3ddd5e9..dea8859 100644
+--- a/indico/modules/events/layout/models/menu.py
++++ b/indico/modules/events/layout/models/menu.py
+@@ -6,14 +6,18 @@
+ # LICENSE file for more details.
+ 
+ from flask import g, session
++from sqlalchemy.ext.associationproxy import association_proxy
+ from sqlalchemy.orm import joinedload
+ from werkzeug.utils import cached_property
+ 
+ from indico.core.db import db
+ from indico.core.db.sqlalchemy import PyIntEnum
++from indico.core.db.sqlalchemy.protection import ProtectionMixin, ProtectionMode
++from indico.modules.events.layout.models.principals import MenuEntryPrincipal
+ from indico.util.enum import RichIntEnum
+ from indico.util.i18n import _
+ from indico.util.string import format_repr, slugify, text_to_repr
++from indico.util.user import iter_acl
+ from indico.web.flask.util import url_for
+ 
+ 
+@@ -36,13 +40,6 @@ class MenuEntryType(RichIntEnum):
+     page = 5
+ 
+ 
+-class MenuEntryAccess(RichIntEnum):
+-    __titles__ = [None, _('Everyone'), _('Registered participants'), _('Speakers')]
+-    everyone = 1
+-    registered_participants = 2
+-    speakers = 3
+-
+-
+ class MenuEntryMixin:
+     def __init__(self, **kwargs):
+         event = kwargs.pop('event', kwargs.get('event'))
+@@ -175,17 +172,6 @@ class MenuEntryMixin:
+             self.position,
+         )
+ 
+-    def can_access(self, user):
+-        if self.access == MenuEntryAccess.everyone:
+-            return True
+-        elif self.event_ref.can_manage(user):
+-            return True
+-        elif self.access == MenuEntryAccess.registered_participants:
+-            return self.event_ref.is_user_registered(user)
+-        elif self.access == MenuEntryAccess.speakers:
+-            return self.event_ref.is_user_speaker(user)
+-        assert False, 'should not happen'
+-
+ 
+ class TransientMenuEntry(MenuEntryMixin):
+     def __init__(self, event, is_enabled, name, position, children, new_tab=False):
+@@ -201,7 +187,6 @@ class TransientMenuEntry(MenuEntryMixin):
+         self.link_url = None
+         self.page_id = None
+         self.is_root = True
+-        self.access = MenuEntryAccess.everyone
+         for child in self.children:
+             child.is_root = False
+ 
+@@ -209,9 +194,14 @@ class TransientMenuEntry(MenuEntryMixin):
+     def id(self):
+         return self.name
+ 
++    def can_access(self, user, allow_admin=True):
++        return True
+ 
+-class MenuEntry(MenuEntryMixin, db.Model):
++
++class MenuEntry(MenuEntryMixin, ProtectionMixin, db.Model):
+     __tablename__ = 'menu_entries'
++    disallowed_protection_modes = frozenset({ProtectionMode.public})
++    inheriting_have_acl = False
+     __table_args__ = (
+         db.CheckConstraint(
+             '(type IN ({type.internal_link.value}, {type.plugin_link.value}) AND name IS NOT NULL) OR '
+@@ -292,11 +282,11 @@ class MenuEntry(MenuEntryMixin, db.Model):
+         nullable=False,
+         default=False
+     )
+-    #: Which group of people should the menu entry be viewable by
+-    access = db.Column(
+-        PyIntEnum(MenuEntryAccess),
++    #: Whether speakers of the event can access the entry (only used when protected)
++    speakers_can_access = db.Column(
++        db.Boolean,
+         nullable=False,
+-        default=MenuEntryAccess.everyone,
++        default=False
+     )
+     #: The target URL of a custom link
+     link_url = db.Column(
+@@ -344,6 +334,15 @@ class MenuEntry(MenuEntryMixin, db.Model):
+             uselist=False
+         ),
+     )
++    #: The ACL entries of the menu entry (used for ProtectionMode.protected)
++    acl_entries = db.relationship(
++        'MenuEntryPrincipal',
++        backref='menu_entry',
++        cascade='all, delete-orphan',
++        collection_class=set
++    )
++    #: The ACL of the menu entry
++    acl = association_proxy('acl_entries', 'principal', creator=lambda v: MenuEntryPrincipal(principal=v))
+     #: The children menu entries and parent backref
+     children = db.relationship(
+         'MenuEntry',
+@@ -361,6 +360,26 @@ class MenuEntry(MenuEntryMixin, db.Model):
+     def is_root(self):
+         return self.parent_id is None
+ 
++    @property
++    def protection_parent(self):
++        return self.parent or self.event_ref
++
++    @property
++    def is_custom(self):
++        return self.type in (MenuEntryType.user_link, MenuEntryType.page)
++
++    def can_access(self, user, allow_admin=True):
++        if not self.is_custom:
++            # builtin entries are not protected themselves
++            return True
++        if allow_admin and user and user.is_admin:
++            return True
++        if self.protection_mode == ProtectionMode.protected:
++            if any(user in entry.principal for entry in iter_acl(self.acl_entries)):
++                return True
++            return bool(self.speakers_can_access and user and self.event_ref.is_user_speaker(user))
++        return self.protection_parent.can_access(user, allow_admin=allow_admin)
++
+     @staticmethod
+     def get_for_event(event):
+         return (MenuEntry.query.with_parent(event)
+@@ -408,6 +427,9 @@ class MenuEntry(MenuEntryMixin, db.Model):
+         self.position = position + 1
+ 
+ 
++MenuEntry.register_protection_events()
++
++
+ class EventPage(db.Model):
+     __tablename__ = 'pages'
+     __table_args__ = {'schema': 'events'}
+diff --git a/indico/modules/events/layout/models/menu_test.py b/indico/modules/events/layout/models/menu_test.py
+index c637411..82b60dc 100644
+--- a/indico/modules/events/layout/models/menu_test.py
++++ b/indico/modules/events/layout/models/menu_test.py
+@@ -12,15 +12,25 @@ import pytest
+ from indico.modules.events.contributions.models.persons import ContributionPersonLink, SubContributionPersonLink
+ from indico.modules.events.contributions.models.subcontributions import SubContribution
+ from indico.modules.events.features.util import set_feature_enabled
+-from indico.modules.events.layout.models.menu import MenuEntry, MenuEntryAccess, MenuEntryType
++from indico.core.db.sqlalchemy.protection import ProtectionMode
++from indico.core.db import db
++from indico.modules.events.layout.models.menu import EventPage, MenuEntry, MenuEntryType
+ from indico.modules.events.models.persons import EventPerson
+ 
+ 
+ pytest_plugins = 'indico.modules.events.registration.testing.fixtures'
+ 
+ 
++def _make_entry(event, **kwargs):
++    entry = MenuEntry(event=event, type=MenuEntryType.page, title='Test', **kwargs)
++    entry.page = EventPage(event=event, html='x')
++    db.session.add(entry)
++    db.session.flush()
++    return entry
++
++
+ def test_access_everyone(dummy_contribution, dummy_user, dummy_event):
+-    menu_entry = MenuEntry(event=dummy_event, type=MenuEntryType.page, access=MenuEntryAccess.everyone)
++    menu_entry = _make_entry(dummy_event, protection_mode=ProtectionMode.inheriting)
+     person = EventPerson.create_from_user(dummy_user, dummy_event)
+     assert menu_entry.can_access(dummy_user)
+     contrib_person_link = ContributionPersonLink(person=person)
+@@ -30,8 +40,9 @@ def test_access_everyone(dummy_contribution, dummy_user, dummy_event):
+     assert menu_entry.can_access(dummy_user)
+ 
+ 
+-def test_access_participants_not_registered(dummy_contribution, dummy_user, dummy_event):
+-    menu_entry = MenuEntry(event=dummy_event, type=MenuEntryType.page, access=MenuEntryAccess.registered_participants)
++def test_access_participants_not_registered(dummy_contribution, dummy_user, dummy_event, dummy_regform):
++    menu_entry = _make_entry(dummy_event, protection_mode=ProtectionMode.protected)
++    menu_entry.update_principal(dummy_regform, read_access=True)
+     person = EventPerson.create_from_user(dummy_user, dummy_event)
+     assert not menu_entry.can_access(dummy_user)
+     contrib_person_link = ContributionPersonLink(person=person)
+@@ -42,9 +53,10 @@ def test_access_participants_not_registered(dummy_contribution, dummy_user, dumm
+ 
+ 
+ @pytest.mark.usefixtures('dummy_reg')
+-def test_access_participants_registered(dummy_contribution, dummy_user, dummy_event):
++def test_access_participants_registered(dummy_contribution, dummy_user, dummy_event, dummy_regform):
+     set_feature_enabled(dummy_event, 'registration', True)
+-    menu_entry = MenuEntry(event=dummy_event, type=MenuEntryType.page, access=MenuEntryAccess.registered_participants)
++    menu_entry = _make_entry(dummy_event, protection_mode=ProtectionMode.protected)
++    menu_entry.update_principal(dummy_regform, read_access=True)
+     person = EventPerson.create_from_user(dummy_user, dummy_event)
+     assert menu_entry.can_access(dummy_user)
+     contrib_person_link = ContributionPersonLink(person=person)
+@@ -57,7 +69,7 @@ def test_access_participants_registered(dummy_contribution, dummy_user, dummy_ev
+ @pytest.mark.usefixtures('dummy_reg')
+ def test_access_speakers_contrib(dummy_contribution, dummy_user, dummy_event):
+     set_feature_enabled(dummy_event, 'registration', True)
+-    menu_entry = MenuEntry(event=dummy_event, type=MenuEntryType.page, access=MenuEntryAccess.speakers)
++    menu_entry = _make_entry(dummy_event, protection_mode=ProtectionMode.protected, speakers_can_access=True)
+     person = EventPerson.create_from_user(dummy_user, dummy_event)
+     assert not menu_entry.can_access(dummy_user)
+     contrib_person_link = ContributionPersonLink(person=person)
+@@ -72,7 +84,7 @@ def test_access_speakers_contrib(dummy_contribution, dummy_user, dummy_event):
+ @pytest.mark.usefixtures('dummy_reg')
+ def test_access_speakers_subcontrib(dummy_contribution, dummy_user, dummy_event):
+     set_feature_enabled(dummy_event, 'registration', True)
+-    menu_entry = MenuEntry(event=dummy_event, type=MenuEntryType.page, access=MenuEntryAccess.speakers)
++    menu_entry = _make_entry(dummy_event, protection_mode=ProtectionMode.protected, speakers_can_access=True)
+     person = EventPerson.create_from_user(dummy_user, dummy_event)
+     assert not menu_entry.can_access(dummy_user)
+     subcontrib = SubContribution(contribution=dummy_contribution, title='sc', duration=timedelta(minutes=10))
+@@ -84,3 +96,31 @@ def test_access_speakers_subcontrib(dummy_contribution, dummy_user, dummy_event)
+     dummy_contribution.is_deleted = False
+     subcontrib.is_deleted = True
+     assert not menu_entry.can_access(dummy_user)
++
++
++def test_protected_event_inheriting(dummy_user, dummy_event):
++    menu_entry = _make_entry(dummy_event, protection_mode=ProtectionMode.inheriting)
++    assert menu_entry.can_access(dummy_user)
++    dummy_event.protection_mode = ProtectionMode.protected
++    assert not menu_entry.can_access(dummy_user)
++    dummy_event.update_principal(dummy_user, read_access=True)
++    assert menu_entry.can_access(dummy_user)
++
++
++def test_protected_acl(dummy_user, dummy_event, create_user):
++    other = create_user(2)
++    menu_entry = _make_entry(dummy_event, protection_mode=ProtectionMode.protected)
++    dummy_event.update_principal(dummy_user, read_access=True)
++    assert not menu_entry.can_access(dummy_user)
++    menu_entry.update_principal(dummy_user, read_access=True)
++    assert menu_entry.can_access(dummy_user)
++    assert not menu_entry.can_access(other)
++    assert not menu_entry.can_access(None)
++
++
++def test_nested_inherits_parent(dummy_user, dummy_event):
++    parent = _make_entry(dummy_event, protection_mode=ProtectionMode.protected)
++    child = _make_entry(dummy_event, protection_mode=ProtectionMode.inheriting, parent=parent)
++    assert not child.can_access(dummy_user)
++    parent.update_principal(dummy_user, read_access=True)
++    assert child.can_access(dummy_user)
+diff --git a/indico/modules/events/layout/models/principals.py b/indico/modules/events/layout/models/principals.py
+new file mode 100644
+index 0000000..a6d1632
+--- /dev/null
++++ b/indico/modules/events/layout/models/principals.py
+@@ -0,0 +1,44 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2023 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++from sqlalchemy.ext.declarative import declared_attr
++
++from indico.core.db import db
++from indico.core.db.sqlalchemy.principals import PrincipalMixin
++from indico.core.db.sqlalchemy.util.models import auto_table_args
++from indico.util.string import format_repr
++
++
++class MenuEntryPrincipal(PrincipalMixin, db.Model):
++    __tablename__ = 'menu_entry_principals'
++    principal_backref_name = 'in_menu_entry_acls'
++    unique_columns = ('menu_entry_id',)
++    allow_event_roles = True
++    allow_category_roles = True
++    allow_registration_forms = True
++
++    @declared_attr
++    def __table_args__(cls):
++        return auto_table_args(cls, schema='events')
++
++    #: The ID of the acl entry
++    id = db.Column(
++        db.Integer,
++        primary_key=True
++    )
++    #: The ID of the associated menu entry
++    menu_entry_id = db.Column(
++        db.Integer,
++        db.ForeignKey('events.menu_entries.id'),
++        nullable=False
++    )
++
++    # relationship backrefs:
++    # - menu_entry (MenuEntry.acl_entries)
++
++    def __repr__(self):
++        return format_repr(self, 'id', 'menu_entry_id', 'principal')
+diff --git a/indico/modules/events/layout/templates/_menu.html b/indico/modules/events/layout/templates/_menu.html
+index e7f4642..4fefe1c 100644
+--- a/indico/modules/events/layout/templates/_menu.html
++++ b/indico/modules/events/layout/templates/_menu.html
+@@ -13,6 +13,9 @@
+                 {% if config.DEBUG %}<span class="position">{{ entry.position + 1}}</span>{% endif %}
+                 {{ entry.localized_title }}
+             </span>
++            {% if entry.type.name in ('user_link', 'page') and entry.is_self_protected %}
++                <span class="icon-shield protection-indicator" title="{% trans %}Protected{% endtrans %}"></span>
++            {% endif %}
+             <span class="actions hide-if-locked">
+                 {% if entry.type.name == 'page' %}
+                     <a class="{% if not entry.page.is_default %}not-{% endif %}default" href="#"
+diff --git a/indico/modules/events/models/roles.py b/indico/modules/events/models/roles.py
+index c96bfad..d86f4cb 100644
+--- a/indico/modules/events/models/roles.py
++++ b/indico/modules/events/models/roles.py
+@@ -66,6 +66,7 @@ class EventRole(db.Model):
+     # - in_contribution_acls (ContributionPrincipal.event_role)
+     # - in_event_acls (EventPrincipal.event_role)
+     # - in_event_settings_acls (EventSettingPrincipal.event_role)
++    # - in_menu_entry_acls (MenuEntryPrincipal.event_role)
+     # - in_session_acls (SessionPrincipal.event_role)
+     # - in_track_acls (TrackPrincipal.event_role)
+ 
+diff --git a/indico/modules/events/registration/controllers/management/regforms.py b/indico/modules/events/registration/controllers/management/regforms.py
+index 9d04ed7..4351d77 100644
+--- a/indico/modules/events/registration/controllers/management/regforms.py
++++ b/indico/modules/events/registration/controllers/management/regforms.py
+@@ -239,7 +239,7 @@ class RHRegistrationFormDelete(RHManageRegFormBase):
+ 
+     def _process(self):
+         rels = ('in_attachment_acls', 'in_attachment_folder_acls', 'in_contribution_acls', 'in_event_acls',
+-                'in_session_acls')
++                'in_menu_entry_acls', 'in_session_acls')
+         for rel in rels:
+             getattr(self.regform, rel).delete()
+         self.regform.is_deleted = True
+diff --git a/indico/modules/events/registration/models/forms.py b/indico/modules/events/registration/models/forms.py
+index 0a59364..8dd3f5b 100644
+--- a/indico/modules/events/registration/models/forms.py
++++ b/indico/modules/events/registration/models/forms.py
+@@ -325,6 +325,7 @@ class RegistrationForm(db.Model):
+     # - in_attachment_folder_acls (AttachmentFolderPrincipal.registration_form)
+     # - in_contribution_acls (ContributionPrincipal.registration_form)
+     # - in_event_acls (EventPrincipal.registration_form)
++    # - in_menu_entry_acls (MenuEntryPrincipal.registration_form)
+     # - in_session_acls (SessionPrincipal.registration_form)
+ 
+     def __contains__(self, user):
+diff --git a/indico/modules/groups/models/groups.py b/indico/modules/groups/models/groups.py
+index 9879c34..e83ddc6 100644
+--- a/indico/modules/groups/models/groups.py
++++ b/indico/modules/groups/models/groups.py
+@@ -47,6 +47,7 @@ class LocalGroup(db.Model):
+     # - in_contribution_acls (ContributionPrincipal.local_group)
+     # - in_event_acls (EventPrincipal.local_group)
+     # - in_event_settings_acls (EventSettingPrincipal.local_group)
++    # - in_menu_entry_acls (MenuEntryPrincipal.local_group)
+     # - in_room_acls (RoomPrincipal.local_group)
+     # - in_session_acls (SessionPrincipal.local_group)
+     # - in_settings_acls (SettingPrincipal.local_group)
+diff --git a/indico/modules/users/models/users.py b/indico/modules/users/models/users.py
+index b860f40..f7d9d0f 100644
+--- a/indico/modules/users/models/users.py
++++ b/indico/modules/users/models/users.py
+@@ -451,6 +451,7 @@ class User(PersonMixin, db.Model):
+     # - in_contribution_acls (ContributionPrincipal.user)
+     # - in_event_acls (EventPrincipal.user)
+     # - in_event_settings_acls (EventSettingPrincipal.user)
++    # - in_menu_entry_acls (MenuEntryPrincipal.user)
+     # - in_room_acls (RoomPrincipal.user)
+     # - in_session_acls (SessionPrincipal.user)
+     # - in_settings_acls (SettingPrincipal.user)

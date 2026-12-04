@@ -1,0 +1,978 @@
+diff --git a/apps/api/src/main.ts b/apps/api/src/main.ts
+index f4196fc..48760c9 100644
+--- a/apps/api/src/main.ts
++++ b/apps/api/src/main.ts
+@@ -936,6 +936,10 @@ const carePathwayConsumerRuntime = new KafkaEventDeliveryRuntime({
+   brokers: env.KAFKA_BROKERS,
+   clientId: 'moonshot-api-care-pathway-consumers',
+   consumers: createCarePathwayConsumers({
++    cancelCaptures: {
++      topic: CARE_PATHWAY_EVENTS_TOPIC,
++      useCase: carePathwayModule.cancelCaptures,
++    },
+     captureRequestProjection: {
+       projector: carePathwayModule.captureRequestProjector,
+       topic: CARE_PATHWAY_EVENTS_TOPIC,
+diff --git a/libs/api/care-pathway/application/src/index.ts b/libs/api/care-pathway/application/src/index.ts
+index 7077389..01c0797 100644
+--- a/libs/api/care-pathway/application/src/index.ts
++++ b/libs/api/care-pathway/application/src/index.ts
+@@ -46,6 +46,7 @@ export {
+ export {
+   type CaptureClosingMovedProjection,
+   type CaptureExpiredProjection,
++  type CaptureCanceledProjection,
+   type CaptureMissedProjection,
+   type CaptureReceivedProjection,
+   type CaptureRequestCanceledProjection,
+@@ -72,6 +73,10 @@ export {
+ export { PatientNotFoundError } from './lib/errors/patient-not-found.error.js'
+ export { ProgramNotOfferedError } from './lib/errors/program-not-offered.error.js'
+ export { WorkingCalendarNotFoundError } from './lib/errors/working-calendar-not-found.error.js'
++export {
++  type CancelCapturesCommand,
++  CancelCapturesUsecase,
++} from './lib/cancel-captures.usecase.js'
+ export {
+   type ExpireCaptureCommand,
+   type ExpireCaptureResult,
+diff --git a/libs/api/care-pathway/application/src/lib/cancel-captures.usecase.ts b/libs/api/care-pathway/application/src/lib/cancel-captures.usecase.ts
+new file mode 100644
+index 0000000..ee7bf18
+--- /dev/null
++++ b/libs/api/care-pathway/application/src/lib/cancel-captures.usecase.ts
+@@ -0,0 +1,86 @@
++import {
++  CaptureRequestKey,
++  type CaptureRequestKeyProps,
++  CaptureVersionConflictError,
++  type TransactionRunner,
++} from '@moonshot/api-care-pathway-domain'
++import { type Clock } from '@moonshot/dates'
++import { Result } from '@moonshot/utils'
++
++import { type OpenCapturesPort } from './ports/outbound/open-captures.port.js'
++
++const ATTEMPTS = 3
++
++export type CancelCapturesCommand = {
++  // Cancels the available captures of this patient event, except those whose
++  // key is listed in `keep` (the slots a reactivated program still asks for).
++  keep?: readonly CaptureRequestKeyProps[]
++  patientEventId: string
++  patientId: string
++  // Restricts the cancellation to this one slot.
++  slot?: CaptureRequestKeyProps
++}
++
++// Cancels the available captures whose slot is no longer owed: its cure was
++// canceled, the slot was canceled on its own, or a reactivated program no
++// longer asks for it. A capture that reached an outcome keeps it, and one
++// that does not exist yet is left to the request projection. Idempotent: a
++// redelivery finds the captures already canceled. Each capture is its own
++// transaction, retried on a version conflict.
++export class CancelCapturesUsecase {
++  constructor(
++    private readonly deps: {
++      clock: Clock
++      openCaptures: OpenCapturesPort
++      tx: TransactionRunner
++    },
++  ) {}
++
++  async execute(
++    command: CancelCapturesCommand,
++  ): Promise<Result<void, CaptureVersionConflictError>> {
++    const kept = new Set(
++      (command.keep ?? []).map((key) => CaptureRequestKey.create(key).serialize()),
++    )
++    const only =
++      command.slot === undefined
++        ? undefined
++        : CaptureRequestKey.create(command.slot).serialize()
++    let conflict: Result<void, CaptureVersionConflictError> =
++      Result.ok(undefined)
++    for (const key of await this.deps.openCaptures.listOpenForPatient(
++      command.patientId,
++    )) {
++      if (key.patientEventId !== command.patientEventId) continue
++      const id = CaptureRequestKey.create(key).serialize()
++      if (kept.has(id) || (only !== undefined && only !== id)) continue
++      const canceled = await this.cancelOne(id)
++      if (canceled.isErr()) conflict = canceled
++    }
++    return conflict
++  }
++
++  private async cancelOne(
++    id: string,
++  ): Promise<Result<void, CaptureVersionConflictError>> {
++    let last: Result<void, CaptureVersionConflictError> = Result.ok(undefined)
++    for (let attempt = 1; attempt <= ATTEMPTS; attempt += 1) {
++      last = await this.deps.tx.run(async ({ captures, outbox }) => {
++        const loaded = await captures.getById(id)
++        if (loaded.isErr()) return Result.ok(undefined)
++        const capture = loaded.value
++        if (!capture.cancel(this.deps.clock.now())) return Result.ok(undefined)
++        const saved = await captures.save(capture)
++        if (saved.isErr()) {
++          return saved.error instanceof CaptureVersionConflictError
++            ? Result.err(saved.error)
++            : Result.ok(undefined)
++        }
++        await outbox.append(capture.pullDomainEvents())
++        return Result.ok(undefined)
++      })
++      if (last.isOk()) return last
++    }
++    return last
++  }
++}
+diff --git a/libs/api/care-pathway/application/src/lib/capture-request.projector.ts b/libs/api/care-pathway/application/src/lib/capture-request.projector.ts
+index 8e1e175..735c8ac 100644
+--- a/libs/api/care-pathway/application/src/lib/capture-request.projector.ts
++++ b/libs/api/care-pathway/application/src/lib/capture-request.projector.ts
+@@ -59,6 +59,10 @@ export type CaptureExpiredProjection = {
+   captureRequestKey: CaptureRequestKeyProps
+ }
+ 
++export type CaptureCanceledProjection = {
++  captureRequestKey: CaptureRequestKeyProps
++}
++
+ export type CaptureMissedProjection = {
+   captureRequestKey: CaptureRequestKeyProps
+ }
+@@ -174,6 +178,15 @@ export class CaptureRequestProjector {
+     return Result.ok(undefined)
+   }
+ 
++  // On CaptureCanceled: withdraws the capture request its capture was created
++  // for, whatever it was dispatched as. Same guard and retry as the slot
++  // cancellation: a settled row is a no-op, a row not projected yet retries.
++  async onCaptureCanceled(
++    command: CaptureCanceledProjection,
++  ): Promise<Result<void, CaptureRequestNotYetProjectedError>> {
++    return this.onCaptureRequestCanceled(command)
++  }
++
+   // On CaptureMissed: settles the targeted capture request as closed (shown
+   // as `expired`, nothing provided). The writer's guard — `pending` or a
+   // tombstone, never a settled row — absorbs a redelivery. A row not
+diff --git a/libs/api/care-pathway/application/src/lib/monitoring.process-manager.ts b/libs/api/care-pathway/application/src/lib/monitoring.process-manager.ts
+index e3f7c64..86e419b 100644
+--- a/libs/api/care-pathway/application/src/lib/monitoring.process-manager.ts
++++ b/libs/api/care-pathway/application/src/lib/monitoring.process-manager.ts
+@@ -10,6 +10,7 @@ import {
+ import { type Instant, type PlainDate } from '@moonshot/dates'
+ import { Result } from '@moonshot/utils'
+ 
++import { type CancelCapturesUsecase } from './cancel-captures.usecase.js'
+ import { type CaptureRequestProjector } from './capture-request.projector.js'
+ import { type DispatchDueCapturesUsecase } from './dispatch-due-captures.usecase.js'
+ import { type WorkingCalendarNotFoundError } from './errors/working-calendar-not-found.error.js'
+@@ -54,6 +55,7 @@ export type OnExpiryTickCommand = {
+ // whose aggregate guard is what keeps every trigger idempotent under
+ // redelivery and overlapping triggers alike.
+ export class MonitoringProcessManager {
++  private readonly cancelCaptures: CancelCapturesUsecase
+   private readonly captureRequests: CaptureRequestReaderPort
+   private readonly dispatchDue: DispatchDueCapturesUsecase
+   private readonly expirableCaptures: ExpirableCapturesPort
+@@ -67,6 +69,7 @@ export class MonitoringProcessManager {
+   private readonly recalculateCaptureClosing: RecalculateCaptureClosingUsecase
+ 
+   constructor(dependencies: {
++    cancelCaptures: CancelCapturesUsecase
+     captureRequests: CaptureRequestReaderPort
+     dispatchDue: DispatchDueCapturesUsecase
+     expirableCaptures: ExpirableCapturesPort
+@@ -79,6 +82,7 @@ export class MonitoringProcessManager {
+     projector: CaptureRequestProjector
+     recalculateCaptureClosing: RecalculateCaptureClosingUsecase
+   }) {
++    this.cancelCaptures = dependencies.cancelCaptures
+     this.captureRequests = dependencies.captureRequests
+     this.dispatchDue = dependencies.dispatchDue
+     this.expirableCaptures = dependencies.expirableCaptures
+@@ -121,6 +125,15 @@ export class MonitoringProcessManager {
+     })
+     if (projected.isErr()) return Result.err(projected.error)
+ 
++    // A reactivated program may no longer ask for a slot whose capture is
++    // already available: only the slots the live version names stay owed.
++    const withdrawn = await this.cancelCaptures.execute({
++      keep: projected.value.map((row) => row.key),
++      patientEventId: command.patientEventId,
++      patientId: command.patientId,
++    })
++    if (withdrawn.isErr()) return Result.err(withdrawn.error)
++
+     // Two independent transactions on purpose, not one: the capture request
+     // projection above must converge whether or not a capture request
+     // succeeds, and each capture below is its own single-aggregate
+diff --git a/libs/api/care-pathway/application/src/lib/ports/outbound/capture-request-writer.port.ts b/libs/api/care-pathway/application/src/lib/ports/outbound/capture-request-writer.port.ts
+index 999aa96..798e1b6 100644
+--- a/libs/api/care-pathway/application/src/lib/ports/outbound/capture-request-writer.port.ts
++++ b/libs/api/care-pathway/application/src/lib/ports/outbound/capture-request-writer.port.ts
+@@ -32,7 +32,9 @@ export type CaptureRequestFlipOutcome = 'applied' | 'no-op' | 'not-found'
+ // to re-read and re-shape a whole read-model row.
+ export interface CaptureRequestWriterPort {
+   // Withdraws the single targeted capture request — the projector's reaction to an
+-  // CaptureRequestAdjustment cancel fact for that key.
++  // CaptureRequestAdjustment cancel fact for that key, or to its capture being
++  // canceled. A `sent` row is withdrawn as well; a received, expired or
++  // already canceled one keeps its status.
+   cancelByKey(
+     key: CaptureRequestKeySnapshot,
+   ): Promise<CaptureRequestFlipOutcome>
+diff --git a/libs/api/care-pathway/application/src/lib/record-capture-answer.usecase.ts b/libs/api/care-pathway/application/src/lib/record-capture-answer.usecase.ts
+index e7abaf6..6a41528 100644
+--- a/libs/api/care-pathway/application/src/lib/record-capture-answer.usecase.ts
++++ b/libs/api/care-pathway/application/src/lib/record-capture-answer.usecase.ts
+@@ -2,6 +2,7 @@ import {
+   type CaptureAlreadyExpiredError,
+   type CaptureAlreadyReceivedError,
+   type CaptureAlreadyRequestedError,
++  type CaptureCanceledError,
+   type CaptureMissedError,
+   type CaptureNotFoundError,
+   CaptureRequestKey,
+@@ -37,6 +38,7 @@ export class RecordCaptureAnswerUsecase {
+       | CaptureAlreadyExpiredError
+       | CaptureAlreadyReceivedError
+       | CaptureAlreadyRequestedError
++      | CaptureCanceledError
+       | CaptureMissedError
+       | CaptureNotFoundError
+       | CaptureVersionConflictError
+diff --git a/libs/api/care-pathway/application/src/lib/send-module-capture.usecase.ts b/libs/api/care-pathway/application/src/lib/send-module-capture.usecase.ts
+index 763498f..53bbb78 100644
+--- a/libs/api/care-pathway/application/src/lib/send-module-capture.usecase.ts
++++ b/libs/api/care-pathway/application/src/lib/send-module-capture.usecase.ts
+@@ -48,6 +48,9 @@ export class SendModuleCaptureUsecase {
+     if (loaded.isErr()) return Result.err(loaded.error)
+ 
+     const capture = loaded.value
++    // A capture whose slot is no longer owed is never sent, nor sent again by
++    // a redelivered reaction.
++    if (capture.toSnapshot().status === 'canceled') return Result.ok(undefined)
+     const moduleType = capture.moduleType()
+     const { module } = capture.toSnapshot()
+     switch (moduleType) {
+diff --git a/libs/api/care-pathway/domain/src/lib/entities/capture.entity.ts b/libs/api/care-pathway/domain/src/lib/entities/capture.entity.ts
+index 3091df8..bb071ce 100644
+--- a/libs/api/care-pathway/domain/src/lib/entities/capture.entity.ts
++++ b/libs/api/care-pathway/domain/src/lib/entities/capture.entity.ts
+@@ -9,8 +9,10 @@ import {
+ import { type DomainEvent, Result } from '@moonshot/utils'
+ 
+ import { CaptureAlreadyExpiredError } from '../errors/capture-already-expired.error.js'
++import { CaptureCanceledError } from '../errors/capture-canceled.error.js'
+ import { CaptureAlreadyReceivedError } from '../errors/capture-already-received.error.js'
+ import { CaptureMissedError } from '../errors/capture-missed.error.js'
++import { CaptureCanceled } from '../events/capture-canceled.event.js'
+ import { CaptureClosingMoved } from '../events/capture-closing-moved.event.js'
+ import { CaptureExpired } from '../events/capture-expired.event.js'
+ import { CaptureMissed } from '../events/capture-missed.event.js'
+@@ -31,7 +33,12 @@ import {
+ 
+ const INITIAL_VERSION = 0
+ 
+-export type CaptureStatus = 'available' | 'expired' | 'missed' | 'received'
++export type CaptureStatus =
++  | 'available'
++  | 'canceled'
++  | 'expired'
++  | 'missed'
++  | 'received'
+ 
+ export type CaptureSnapshot = {
+   closesOn: ZonedDateTime
+@@ -217,8 +224,12 @@ export class Capture extends AggregateRoot {
+     void,
+     | CaptureAlreadyExpiredError
+     | CaptureAlreadyReceivedError
++    | CaptureCanceledError
+     | CaptureMissedError
+   > {
++    if (this.status === 'canceled') {
++      return Result.err(new CaptureCanceledError(this.id))
++    }
+     if (this.status === 'missed') {
+       return Result.err(new CaptureMissedError(this.id))
+     }
+@@ -274,6 +285,24 @@ export class Capture extends AggregateRoot {
+     return moved
+   }
+ 
++  // The capture's slot is no longer owed. Only an `available` capture is
++  // canceled: a received, expired or missed one keeps the outcome it reached,
++  // and a canceled one has nothing left to cancel. Answers whether it moved.
++  cancel(occurredAt: Instant): boolean {
++    if (this.status !== 'available') return false
++    this.status = 'canceled'
++    this.domainEvents.push(
++      new CaptureCanceled({
++        aggregateVersion: this.nextVersion(),
++        canceledAt: this.zonedInItsZone(occurredAt),
++        captureId: this.id,
++        captureRequestKey: this.key.toSnapshot(),
++        patientId: this.patientId,
++      }),
++    )
++    return true
++  }
++
+   ownPatientEventId(): string {
+     return this.key.toSnapshot().patientEventId
+   }
+diff --git a/libs/api/care-pathway/domain/src/lib/errors/capture-canceled.error.ts b/libs/api/care-pathway/domain/src/lib/errors/capture-canceled.error.ts
+new file mode 100644
+index 0000000..e808d48
+--- /dev/null
++++ b/libs/api/care-pathway/domain/src/lib/errors/capture-canceled.error.ts
+@@ -0,0 +1,11 @@
++import { DomainError } from '@moonshot/utils'
++
++// A content for a capture whose slot stopped being owed. A canceled capture
++// refuses any content and never changes again.
++export class CaptureCanceledError extends DomainError {
++  readonly _tag = 'CaptureCanceledError' as const
++
++  constructor(readonly captureId: string) {
++    super(`Capture "${captureId}" was canceled; any content is refused`)
++  }
++}
+diff --git a/libs/api/care-pathway/domain/src/lib/errors/index.ts b/libs/api/care-pathway/domain/src/lib/errors/index.ts
+index a6ebd57..81f15ab 100644
+--- a/libs/api/care-pathway/domain/src/lib/errors/index.ts
++++ b/libs/api/care-pathway/domain/src/lib/errors/index.ts
+@@ -1,3 +1,4 @@
++export { CaptureCanceledError } from './capture-canceled.error.js'
+ export { AnchorClosingLeavesNoAnswerablePeriodError } from './anchor-closing-leaves-no-answerable-period.error.js'
+ export { CancellationReasonTextOutsideOtherError } from './cancellation-reason-text-outside-other.error.js'
+ export { CaptureAlreadyExpiredError } from './capture-already-expired.error.js'
+diff --git a/libs/api/care-pathway/domain/src/lib/events/capture-canceled.event.ts b/libs/api/care-pathway/domain/src/lib/events/capture-canceled.event.ts
+new file mode 100644
+index 0000000..2a00eba
+--- /dev/null
++++ b/libs/api/care-pathway/domain/src/lib/events/capture-canceled.event.ts
+@@ -0,0 +1,32 @@
++import { type Instant, type ZonedDateTime } from '@moonshot/dates'
++import { DomainEvent } from '@moonshot/utils'
++
++import { type CaptureRequestKeyValue } from './capture-request-key-value.js'
++
++// An available capture whose slot stopped being owed — its cure was canceled,
++// the slot was canceled on its own, or a reactivated program no longer asks
++// for it. Carries the capture request's natural key so the read-model
++// projection can withdraw the request.
++export class CaptureCanceled extends DomainEvent<Instant> {
++  readonly name = 'capture-canceled'
++  readonly aggregateVersion: number
++  readonly canceledAt: ZonedDateTime
++  readonly captureId: string
++  readonly captureRequestKey: CaptureRequestKeyValue
++  readonly patientId: string
++
++  constructor(props: {
++    aggregateVersion: number
++    canceledAt: ZonedDateTime
++    captureId: string
++    captureRequestKey: CaptureRequestKeyValue
++    patientId: string
++  }) {
++    super(props.canceledAt.instant())
++    this.aggregateVersion = props.aggregateVersion
++    this.canceledAt = props.canceledAt
++    this.captureId = props.captureId
++    this.captureRequestKey = props.captureRequestKey
++    this.patientId = props.patientId
++  }
++}
+diff --git a/libs/api/care-pathway/domain/src/lib/events/index.ts b/libs/api/care-pathway/domain/src/lib/events/index.ts
+index 7d7d8d5..340f81e 100644
+--- a/libs/api/care-pathway/domain/src/lib/events/index.ts
++++ b/libs/api/care-pathway/domain/src/lib/events/index.ts
+@@ -1,3 +1,4 @@
++export { CaptureCanceled } from './capture-canceled.event.js'
+ export { CaptureClosingMoved } from './capture-closing-moved.event.js'
+ export { CaptureExpired } from './capture-expired.event.js'
+ export { CaptureMissed } from './capture-missed.event.js'
+diff --git a/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/cancel-captures.event-handler.ts b/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/cancel-captures.event-handler.ts
+new file mode 100644
+index 0000000..26c6858
+--- /dev/null
++++ b/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/cancel-captures.event-handler.ts
+@@ -0,0 +1,80 @@
++import { z } from 'zod'
++
++import { type CancelCapturesUsecase } from '@moonshot/api-care-pathway-application'
++import {
++  type EventEnvelope,
++  type EventHandler,
++  type EventHandlerResult,
++} from '@moonshot/api-event-delivery-contracts'
++
++import { captureRequestCanceledPayloadReader } from './capture-request-canceled-payload.readers.js'
++import {
++  CAPTURE_REQUEST_CANCELED_EVENT_NAME,
++  PATIENT_EVENT_CANCELED_EVENT_NAME,
++} from './care-pathway-event-names.js'
++import { patientEventCanceledPayloadReader } from './patient-event-canceled-payload.readers.js'
++
++const slotCanceledPayloadReader = captureRequestCanceledPayloadReader.extend({
++  patientId: z.string().min(1),
++})
++
++// Cancels the available captures whose slot stopped being owed: all of a
++// canceled cure's, or the one of a slot canceled on its own. The read model
++// of the capture requests is withdrawn by its own projection, off the
++// `capture-canceled` events this produces. Names it does not act on are
++// acknowledged, since the topic carries every care-pathway event.
++export class CancelCapturesEventHandler implements EventHandler {
++  constructor(private readonly cancelCaptures: CancelCapturesUsecase) {}
++
++  async handle(envelope: EventEnvelope): Promise<EventHandlerResult> {
++    switch (envelope.eventName) {
++      case PATIENT_EVENT_CANCELED_EVENT_NAME: {
++        const payload = patientEventCanceledPayloadReader.safeParse(
++          envelope.payload,
++        )
++        if (!payload.success) return malformed(envelope)
++        return outcomeOf(
++          await this.cancelCaptures.execute({
++            patientEventId: payload.data.patientEventId,
++            patientId: payload.data.patientId,
++          }),
++        )
++      }
++      case CAPTURE_REQUEST_CANCELED_EVENT_NAME: {
++        const payload = slotCanceledPayloadReader.safeParse(envelope.payload)
++        if (!payload.success) return malformed(envelope)
++        return outcomeOf(
++          await this.cancelCaptures.execute({
++            patientEventId: payload.data.patientEventId,
++            patientId: payload.data.patientId,
++            slot: {
++              controlId: payload.data.controlId,
++              moduleId: payload.data.moduleId,
++              patientEventId: payload.data.patientEventId,
++              rank: payload.data.rank,
++              scenarioId: payload.data.scenarioId,
++            },
++          }),
++        )
++      }
++      default:
++        return { status: 'handled' }
++    }
++  }
++}
++
++function malformed(envelope: EventEnvelope): EventHandlerResult {
++  return {
++    reason: `malformed ${envelope.eventName} payload for event ${envelope.eventId}`,
++    status: 'failed',
++  }
++}
++
++function outcomeOf(result: {
++  error?: { message: string }
++  isErr(): boolean
++}): EventHandlerResult {
++  return result.isErr()
++    ? { reason: result.error?.message ?? 'cancellation failed', status: 'failed' }
++    : { status: 'handled' }
++}
+diff --git a/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/capture-request-projection.event-handler.ts b/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/capture-request-projection.event-handler.ts
+index 1481f56..b451fcb 100644
+--- a/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/capture-request-projection.event-handler.ts
++++ b/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/capture-request-projection.event-handler.ts
+@@ -16,6 +16,7 @@ import { captureReceivedKeyPayloadReader } from './capture-received-key-payload.
+ import { captureRequestCanceledPayloadReader } from './capture-request-canceled-payload.readers.js'
+ import { captureRequestedKeyPayloadReader } from './capture-requested-key-payload.readers.js'
+ import {
++  CAPTURE_CANCELED_EVENT_NAME,
+   CAPTURE_CLOSING_MOVED_EVENT_NAME,
+   CAPTURE_EXPIRED_EVENT_NAME,
+   CAPTURE_MISSED_EVENT_NAME,
+@@ -43,6 +44,8 @@ export class CaptureRequestProjectionEventHandler implements EventHandler {
+ 
+   async handle(envelope: EventEnvelope): Promise<EventHandlerResult> {
+     switch (envelope.eventName) {
++      case CAPTURE_CANCELED_EVENT_NAME:
++        return this.onCaptureCanceled(envelope)
+       case CAPTURE_CLOSING_MOVED_EVENT_NAME:
+         return this.onCaptureClosingMoved(envelope)
+       case CAPTURE_EXPIRED_EVENT_NAME:
+@@ -62,6 +65,22 @@ export class CaptureRequestProjectionEventHandler implements EventHandler {
+     }
+   }
+ 
++  // The `capture-canceled` payload carries the same key as the slot's own
++  // cancellation, so it is read with the same reader.
++  private async onCaptureCanceled(
++    envelope: EventEnvelope,
++  ): Promise<EventHandlerResult> {
++    const payload = captureRequestCanceledPayloadReader.safeParse(
++      envelope.payload,
++    )
++    if (!payload.success) return malformed(envelope)
++    return outcomeOf(
++      await this.captureRequestProjector.onCaptureCanceled({
++        captureRequestKey: captureRequestKeyOf(payload.data),
++      }),
++    )
++  }
++
+   private async onCaptureClosingMoved(
+     envelope: EventEnvelope,
+   ): Promise<EventHandlerResult> {
+diff --git a/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/care-pathway-event-names.ts b/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/care-pathway-event-names.ts
+index aba564d..dca896f 100644
+--- a/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/care-pathway-event-names.ts
++++ b/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/care-pathway-event-names.ts
+@@ -1,6 +1,7 @@
+ // The wire names this context's handlers route on. Declared once: two copies
+ // mean the golden parity test guards one of them and a rename silently
+ // dead-letters whatever the other one filters.
++export const CAPTURE_CANCELED_EVENT_NAME = 'capture-canceled'
+ export const CAPTURE_CLOSING_MOVED_EVENT_NAME = 'capture-closing-moved'
+ export const CAPTURE_EXPIRED_EVENT_NAME = 'capture-expired'
+ export const CAPTURE_MISSED_EVENT_NAME = 'capture-missed'
+diff --git a/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/care-pathway.consumers.ts b/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/care-pathway.consumers.ts
+index 48381ac..a6aa858 100644
+--- a/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/care-pathway.consumers.ts
++++ b/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/care-pathway.consumers.ts
+@@ -1,15 +1,18 @@
+ import {
++  type CancelCapturesUsecase,
+   type CaptureRequestProjector,
+   type MonitoringProcessManager,
+   type SendModuleCaptureUsecase,
+ } from '@moonshot/api-care-pathway-application'
+ import { type ConsumerRegistration } from '@moonshot/api-event-delivery-contracts'
+ 
++import { CancelCapturesEventHandler } from './cancel-captures.event-handler.js'
+ import { CaptureRequestProjectionEventHandler } from './capture-request-projection.event-handler.js'
+ import { ProjectCaptureRequestsOnPatientEventPlannedEventHandler } from './project-capture-requests-on-patient-event-planned.event-handler.js'
+ import { SendModuleCaptureEventHandler } from './send-module-capture.event-handler.js'
+ 
+ const BOUNDED_CONTEXT = 'care-pathway'
++export const CANCEL_CAPTURES_SUBSCRIPTION = 'cancel-captures'
+ export const CAPTURE_REQUEST_PROJECTION_SUBSCRIPTION =
+   'capture-request-projection'
+ // One subscription for planning and rescheduling: they drive the same
+@@ -20,6 +23,7 @@ export const PROJECT_CAPTURE_REQUESTS_ON_PATIENT_EVENT_PLANNED_SUBSCRIPTION =
+ export const SEND_MODULE_CAPTURE_SUBSCRIPTION = 'send-module-capture'
+ 
+ export type CarePathwayConsumersOptions = {
++  cancelCaptures: { topic: string; useCase: CancelCapturesUsecase }
+   captureRequestProjection: {
+     projector: CaptureRequestProjector
+     topic: string
+@@ -40,6 +44,12 @@ export function createCarePathwayConsumers(
+   options: CarePathwayConsumersOptions,
+ ): readonly ConsumerRegistration[] {
+   return [
++    {
++      boundedContext: BOUNDED_CONTEXT,
++      handler: new CancelCapturesEventHandler(options.cancelCaptures.useCase),
++      subscription: CANCEL_CAPTURES_SUBSCRIPTION,
++      topic: options.cancelCaptures.topic,
++    },
+     {
+       boundedContext: BOUNDED_CONTEXT,
+       handler: new CaptureRequestProjectionEventHandler(
+diff --git a/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/index.ts b/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/index.ts
+index 0e3fe54..0c7491c 100644
+--- a/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/index.ts
++++ b/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/index.ts
+@@ -1,3 +1,4 @@
++export { CancelCapturesEventHandler } from './cancel-captures.event-handler.js'
+ export { captureClosingMovedPayloadReader } from './capture-closing-moved-payload.readers.js'
+ export { captureExpiredKeyPayloadReader } from './capture-expired-key-payload.readers.js'
+ export { captureReceivedKeyPayloadReader } from './capture-received-key-payload.readers.js'
+@@ -6,6 +7,7 @@ export { CaptureRequestProjectionEventHandler } from './capture-request-projecti
+ export { captureRequestedKeyPayloadReader } from './capture-requested-key-payload.readers.js'
+ export { captureRequestedPayloadReader } from './capture-requested-payload.readers.js'
+ export {
++  CAPTURE_CANCELED_EVENT_NAME,
+   CAPTURE_CLOSING_MOVED_EVENT_NAME,
+   CAPTURE_EXPIRED_EVENT_NAME,
+   CAPTURE_MISSED_EVENT_NAME,
+@@ -18,6 +20,7 @@ export {
+   PATIENT_EVENT_RESCHEDULED_EVENT_NAME,
+ } from './care-pathway-event-names.js'
+ export {
++  CANCEL_CAPTURES_SUBSCRIPTION,
+   CAPTURE_REQUEST_PROJECTION_SUBSCRIPTION,
+   type CarePathwayConsumersOptions,
+   createCarePathwayConsumers,
+diff --git a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts
+index 7095852..30e7e49 100644
+--- a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts
++++ b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts
+@@ -11,6 +11,7 @@ import {
+   CorrectPatientEventUsecase,
+   DispatchDueCapturesUsecase,
+   EnrollPatientUsecase,
++  CancelCapturesUsecase,
+   ExpireCaptureUsecase,
+   GetOfferedProgramsQuery,
+   GetPatientAgendaQuery,
+@@ -43,6 +44,7 @@ export type CarePathwayModule = {
+   readonly addPatientEvent: AddPatientEventUsecase
+   readonly applyPreset: ApplyPresetUsecase
+   readonly archivePatientEventByPractitioner: ArchivePatientEventByPractitionerUsecase
++  readonly cancelCaptures: CancelCapturesUsecase
+   readonly cancelMonitoringCaptureRequest: CancelMonitoringCaptureRequestUsecase
+   readonly cancelPatientEvent: CancelPatientEventUsecase
+   readonly cancelPatientEventByPractitioner: CancelPatientEventByPractitionerUsecase
+@@ -97,7 +99,13 @@ export function createCarePathwayModule(
+     transactionRunner,
+     workingCalendars: adapters.workingCalendars,
+   })
++  const cancelCaptures = new CancelCapturesUsecase({
++    clock,
++    openCaptures: adapters.openCaptures,
++    tx: transactionRunner,
++  })
+   const monitoringProcessManager = new MonitoringProcessManager({
++    cancelCaptures,
+     captureRequests: captureRequestRepository,
+     dispatchDue: dispatchDueCaptures,
+     expirableCaptures: adapters.expirableCaptures,
+@@ -110,6 +118,7 @@ export function createCarePathwayModule(
+     ),
+   })
+   return {
++    cancelCaptures,
+     activateProgram: new ActivateProgramUsecase(transactionRunner, clock),
+     activateTrialProgram: new ActivateTrialProgramUsecase({
+       clinicalTrialPrograms: adapters.clinicalTrialPrograms,
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/capture-canceled.spec.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/capture-canceled.spec.ts
+new file mode 100644
+index 0000000..1a8ccd2
+--- /dev/null
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/capture-canceled.spec.ts
+@@ -0,0 +1,171 @@
++import { describe, expect, it } from 'vitest'
++
++import {
++  CancelCapturesUsecase,
++  type CaptureRequestReadModel,
++  DispatchDueCapturesUsecase,
++  ExpireCaptureUsecase,
++  RecordCaptureAnswerUsecase,
++  SendModuleCaptureUsecase,
++} from '@moonshot/api-care-pathway-application'
++import { CaptureRequestKey, type CaptureSnapshot } from '@moonshot/api-care-pathway-domain'
++import {
++  IanaTimezone,
++  Instant,
++  PlainDate,
++  toZonedDateTime,
++} from '@moonshot/dates'
++
++import { MutableClock } from '../mutable-clock.js'
++import { InMemoryOpenCaptures } from './in-memory-open-captures.adapter.js'
++import { InMemoryTransactionRunner } from './in-memory-transaction-runner.js'
++
++const timezone = IanaTimezone.from('Europe/Paris')
++const at = (iso: string) => Instant.from(new Date(iso))
++const key = {
++  controlId: 'c1',
++  moduleId: 'qlq-c30',
++  patientEventId: 'cure-1',
++  rank: 0,
++  scenarioId: 's1',
++}
++const slot = {
++  closesOn: toZonedDateTime(at('2026-11-14T22:59:59Z'), timezone),
++  dueDay: PlainDate.from('2026-11-13'),
++  key,
++  module: {
++    moduleId: 'qlq-c30',
++    moduleType: 'questionnaire',
++    sensors: [{ sensorType: 'pro-ctcae-fatigue' }],
++  },
++  opensOn: toZonedDateTime(at('2026-11-11T23:00:00Z'), timezone),
++  patientId: 'alice',
++  plannedDay: PlainDate.from('2026-11-10'),
++  status: 'pending',
++  timezone: 'Europe/Paris',
++  window: {},
++} as unknown as CaptureRequestReadModel
++
++function setup(now: string) {
++  const captures = new Map<string, CaptureSnapshot>()
++  const outbox = new Map()
++  const tx = new InMemoryTransactionRunner({ captures, outbox })
++  const clock = new MutableClock(at(now))
++  const dispatch = new DispatchDueCapturesUsecase({ clock, tx })
++  const cancel = new CancelCapturesUsecase({
++    clock,
++    openCaptures: new InMemoryOpenCaptures(captures),
++    tx,
++  })
++  return { cancel, captures, dispatch, outbox, tx }
++}
++
++const statusOf = (captures: Map<string, CaptureSnapshot>) =>
++  [...captures.values()].map((capture) => capture.status)
++
++describe('canceled capture', () => {
++  it('is canceled when its cure is canceled', async () => {
++    const { cancel, captures, dispatch, outbox } = setup('2026-11-13T08:00:00Z')
++    await dispatch.execute([slot], at('2026-11-13T08:00:00Z'))
++    await cancel.execute({ patientEventId: 'cure-1', patientId: 'alice' })
++    expect(statusOf(captures)).toEqual(['canceled'])
++    expect([...outbox.values()].map((r) => r.eventName)).toContain(
++      'capture-canceled',
++    )
++  })
++
++  it('is canceled alone when its slot is canceled, sparing the other slot', async () => {
++    const { cancel, captures, dispatch } = setup('2026-11-13T08:00:00Z')
++    const other = { ...slot, key: { ...key, moduleId: 'eq-5d-5l' } }
++    await dispatch.execute([slot, other], at('2026-11-13T08:00:00Z'))
++    await cancel.execute({
++      patientEventId: 'cure-1',
++      patientId: 'alice',
++      slot: key,
++    })
++    expect(
++      [...captures.values()].map((c) => [c.key.moduleId, c.status]).sort(),
++    ).toEqual([
++      ['eq-5d-5l', 'available'],
++      ['qlq-c30', 'canceled'],
++    ])
++  })
++
++  it('is canceled when a reactivated program no longer asks for it', async () => {
++    const { cancel, captures, dispatch } = setup('2026-11-13T08:00:00Z')
++    await dispatch.execute([slot], at('2026-11-13T08:00:00Z'))
++    await cancel.execute({
++      keep: [],
++      patientEventId: 'cure-1',
++      patientId: 'alice',
++    })
++    expect(statusOf(captures)).toEqual(['canceled'])
++  })
++
++  it('stays when the reactivated program still asks for it', async () => {
++    const { cancel, captures, dispatch } = setup('2026-11-13T08:00:00Z')
++    await dispatch.execute([slot], at('2026-11-13T08:00:00Z'))
++    await cancel.execute({
++      keep: [key],
++      patientEventId: 'cure-1',
++      patientId: 'alice',
++    })
++    expect(statusOf(captures)).toEqual(['available'])
++  })
++
++  it('refuses content, and stays canceled', async () => {
++    const { cancel, captures, dispatch, tx } = setup('2026-11-13T08:00:00Z')
++    await dispatch.execute([slot], at('2026-11-13T08:00:00Z'))
++    await cancel.execute({ patientEventId: 'cure-1', patientId: 'alice' })
++    const answer = await new RecordCaptureAnswerUsecase(tx).execute({
++      captureRequestKey: key,
++      occurredAt: at('2026-11-13T09:00:00Z'),
++    })
++    expect(answer.isErr() && answer.error._tag).toBe('CaptureCanceledError')
++    expect(statusOf(captures)).toEqual(['canceled'])
++  })
++
++  it('is never sent, even by a redelivered send', async () => {
++    const { cancel, dispatch, tx } = setup('2026-11-13T08:00:00Z')
++    await dispatch.execute([slot], at('2026-11-13T08:00:00Z'))
++    await cancel.execute({ patientEventId: 'cure-1', patientId: 'alice' })
++    const sent: unknown[] = []
++    const sender = { send: (c: unknown) => (sent.push(c), Promise.resolve()) }
++    const send = new SendModuleCaptureUsecase({
++      labResultRequestSender: sender as never,
++      questionnaireSender: sender as never,
++      tx,
++    })
++    await send.execute({
++      captureId: CaptureRequestKey.create(key).serialize(),
++      patientId: 'alice',
++    })
++    expect(sent).toEqual([])
++  })
++
++  it('keeps the outcome a capture reached when its cure is canceled', async () => {
++    const { cancel, captures, dispatch, tx } = setup('2026-11-13T08:00:00Z')
++    const other = {
++      ...slot,
++      closesOn: toZonedDateTime(at('2026-11-07T22:59:59Z'), timezone),
++      key: { ...key, moduleId: 'eq-5d-5l' },
++      opensOn: toZonedDateTime(at('2026-11-04T23:00:00Z'), timezone),
++    }
++    await dispatch.execute([slot, other], at('2026-11-13T08:00:00Z'))
++    await new RecordCaptureAnswerUsecase(tx).execute({
++      captureRequestKey: key,
++      occurredAt: at('2026-11-13T09:00:00Z'),
++    })
++    await new ExpireCaptureUsecase(tx).execute({
++      captureRequestKey: other.key,
++      occurredAt: at('2026-11-13T09:00:00Z'),
++    })
++    await cancel.execute({ patientEventId: 'cure-1', patientId: 'alice' })
++    expect(
++      [...captures.values()].map((c) => [c.key.moduleId, c.status]).sort(),
++    ).toEqual([
++      ['eq-5d-5l', 'missed'],
++      ['qlq-c30', 'received'],
++    ])
++  })
++})
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-capture-request.repository.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-capture-request.repository.ts
+index e29d33c..165767a 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-capture-request.repository.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-capture-request.repository.ts
+@@ -81,7 +81,11 @@ export class InMemoryCaptureRequestRepository
+   ): Promise<CaptureRequestFlipOutcome> {
+     const storeKey = captureRequestStoreKey(key)
+     const existing = this.captureRequests.get(storeKey)
+-    if (existing?.status === 'pending' || existing?.status === 'superseded') {
++    if (
++      existing?.status === 'pending' ||
++      existing?.status === 'sent' ||
++      existing?.status === 'superseded'
++    ) {
+       this.captureRequests.set(storeKey, { ...existing, status: 'canceled' })
+       return 'applied'
+     }
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-capture-request.repository.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-capture-request.repository.ts
+index 32d494c..7d0e34c 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-capture-request.repository.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-capture-request.repository.ts
+@@ -269,7 +269,9 @@ export class PrismaCaptureRequestRepository
+         // A tombstone is settled by a cancel like a pending row is: the
+         // reopen is guarded to `superseded`, so leaving one here would let a
+         // later version resurrect a withdrawal someone decided.
+-        status: { in: ['pending', 'superseded'] },
++        // A `sent` row is withdrawn too: its capture was canceled, so the
++        // slot is no longer owed. A settled outcome is never touched.
++        status: { in: ['pending', 'sent', 'superseded'] },
+       },
+     })
+     if (result.count > 0) return 'applied'
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-capture.repository.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-capture.repository.ts
+index 05cf1a7..d7ef498 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-capture.repository.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-capture.repository.ts
+@@ -54,7 +54,7 @@ type CaptureRow = {
+ }
+ 
+ const KNOWN_CAPTURE_STATUSES: ReadonlySet<CaptureStatus> =
+-  new Set<CaptureStatus>(['available', 'expired', 'missed', 'received'])
++  new Set<CaptureStatus>(['available', 'canceled', 'expired', 'missed', 'received'])
+ 
+ function isCaptureStatus(value: string): value is CaptureStatus {
+   return KNOWN_CAPTURE_STATUSES.has(value as CaptureStatus)
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-open-captures.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-open-captures.ts
+index 19895c5..249f8b7 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-open-captures.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-open-captures.ts
+@@ -24,7 +24,7 @@ export class PrismaOpenCaptures implements OpenCapturesPort {
+       },
+       where: {
+         patientId: { equals: patientId },
+-        status: { notIn: ['received', 'expired', 'missed'] },
++        status: { notIn: ['received', 'expired', 'missed', 'canceled'] },
+       },
+     })
+     return rows.map((row) => toCaptureRequestKey(row))
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/events/care-pathway-event.serializer.ts b/libs/api/care-pathway/infrastructure/src/lib/events/care-pathway-event.serializer.ts
+index 1d0afee..5267544 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/events/care-pathway-event.serializer.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/events/care-pathway-event.serializer.ts
+@@ -1,4 +1,5 @@
+ import {
++  type CaptureCanceled,
+   type CaptureClosingMoved,
+   type CaptureExpired,
+   type CaptureMissed,
+@@ -24,6 +25,7 @@ import { type CaptureRequestedPayload } from './capture-requested.payload.js'
+ // `name` literal and lets the compiler enforce completeness: a new event
+ // added here that no `case` handles fails to type-check at the `never` default.
+ export type CarePathwayEvent =
++  | CaptureCanceled
+   | CaptureClosingMoved
+   | CaptureExpired
+   | CaptureMissed
+@@ -130,6 +132,20 @@ export type CaptureExpiredPayload = {
+   scenarioId: string
+ }
+ 
++export type CaptureCanceledPayload = {
++  aggregateVersion: number
++  canceledAt: ZonedDateTimeSnapshot
++  captureId: string
++  controlId: string
++  moduleId: string
++  name: 'capture-canceled'
++  occurredAt: string
++  patientEventId: string
++  patientId: string
++  rank: number
++  scenarioId: string
++}
++
+ export type CaptureMissedPayload = {
+   aggregateVersion: number
+   captureId: string
+@@ -173,6 +189,7 @@ export type CaptureRequestCanceledPayload = {
+ }
+ 
+ export type CarePathwayEventPayload =
++  | CaptureCanceledPayload
+   | CaptureClosingMovedPayload
+   | CaptureExpiredPayload
+   | CaptureMissedPayload
+@@ -188,6 +205,7 @@ export type CarePathwayEventPayload =
+ 
+ const CARE_PATHWAY_EVENT_NAMES: ReadonlySet<string> = new Set(
+   Object.keys({
++    'capture-canceled': true,
+     'capture-closing-moved': true,
+     'capture-expired': true,
+     'capture-missed': true,
+@@ -335,6 +353,20 @@ export function serializeCarePathwayEvent(
+         rank: event.captureRequestKey.rank,
+         scenarioId: event.captureRequestKey.scenarioId,
+       }
++    case 'capture-canceled':
++      return {
++        aggregateVersion: event.aggregateVersion,
++        canceledAt: event.canceledAt.serialize(),
++        captureId: event.captureId,
++        controlId: event.captureRequestKey.controlId,
++        moduleId: event.captureRequestKey.moduleId,
++        name: event.name,
++        occurredAt: event.occurredAt.serialize(),
++        patientEventId: event.captureRequestKey.patientEventId,
++        patientId: event.patientId,
++        rank: event.captureRequestKey.rank,
++        scenarioId: event.captureRequestKey.scenarioId,
++      }
+     case 'capture-missed':
+       return {
+         aggregateVersion: event.aggregateVersion,
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/events/care-pathway-outbox-record.mapper.ts b/libs/api/care-pathway/infrastructure/src/lib/events/care-pathway-outbox-record.mapper.ts
+index ef63f31..984b48a 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/events/care-pathway-outbox-record.mapper.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/events/care-pathway-outbox-record.mapper.ts
+@@ -62,6 +62,7 @@ function aggregateIdFor(payload: CarePathwayEventPayload): string {
+     case 'patient-event-rescheduled':
+     case 'patient-event-planned':
+       return payload.patientEventId
++    case 'capture-canceled':
+     case 'capture-closing-moved':
+     case 'capture-expired':
+     case 'capture-missed':

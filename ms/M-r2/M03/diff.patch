@@ -1,0 +1,229 @@
+diff --git a/libs/acceptance-test-suite/src/cases/list-monitored-patients.cases.ts b/libs/acceptance-test-suite/src/cases/list-monitored-patients.cases.ts
+new file mode 100644
+index 000000000..de7f59ecf
+--- /dev/null
++++ b/libs/acceptance-test-suite/src/cases/list-monitored-patients.cases.ts
+@@ -0,0 +1,66 @@
++import { IanaTimezone } from '@moonshot/dates'
++
++import { calendarDays, UTC } from '../dsl/care-pathway.dsl.js'
++
++import type { CarePathwayDsl } from '../dsl/care-pathway.dsl.js'
++import type { AcceptanceSuite } from '../spec/acceptance-suite.js'
++
++const PARIS = IanaTimezone.from('Europe/Paris')
++
++const ACTIVATION = {
++  anchor: { eventType: 'cure', kind: 'patient-event' },
++  module: 'M',
++  scenarioId: 'M-cure-check',
++  schedule: { kind: 'fixed', offsets: [calendarDays(-2)] },
++  sensor: 'pro-ctcae-question',
++  timezone: UTC,
++} as const satisfies Partial<
++  Parameters<CarePathwayDsl['programActivatedForPatient']>[0]
++>
++
++export const listMonitoredPatientsSuite: AcceptanceSuite<CarePathwayDsl> = {
++  feature: 'The Signals list shows the patients whose program has started',
++  scenarios: [
++    {
++      name: 'Patients following a started program are listed as monitored',
++      run: async (carePathway) => {
++        // given Alice and Bob each follow a started program
++        await carePathway.programActivatedForPatient({
++          ...ACTIVATION,
++          patient: 'Alice',
++          programVersion: 'v1',
++        })
++        await carePathway.programActivatedForPatient({
++          ...ACTIVATION,
++          patient: 'Bob',
++          programVersion: 'v1',
++        })
++        // when the Signals list asks for the monitored patients
++        await carePathway.signalsListsMonitoredPatients()
++        // then Alice and Bob are listed
++        await carePathway.expectMonitoredPatientsListed({
++          patients: ['Alice', 'Bob'],
++        })
++      },
++    },
++    {
++      name: 'A patient enrolled with no started program is left out of the monitored patients',
++      run: async (carePathway) => {
++        // given Alice follows a started program and Carol is enrolled with
++        // none
++        await carePathway.programActivatedForPatient({
++          ...ACTIVATION,
++          patient: 'Alice',
++          programVersion: 'v1',
++        })
++        await carePathway.patientEnrolled({ patient: 'Carol', timezone: PARIS })
++        // when the Signals list asks for the monitored patients
++        await carePathway.signalsListsMonitoredPatients()
++        // then only Alice is listed
++        await carePathway.expectMonitoredPatientsListed({
++          patients: ['Alice'],
++        })
++      },
++    },
++  ],
++}
+diff --git a/libs/acceptance-test-suite/src/dsl/care-pathway.dsl.ts b/libs/acceptance-test-suite/src/dsl/care-pathway.dsl.ts
+index 4f7b709ba..439fee6bc 100644
+--- a/libs/acceptance-test-suite/src/dsl/care-pathway.dsl.ts
++++ b/libs/acceptance-test-suite/src/dsl/care-pathway.dsl.ts
+@@ -723,6 +723,9 @@ export type CarePathwayDsl = {
+   // Asserts the preceding `attemptPlanPatientEvent` was refused because the
+   // patient was never enrolled, and that no event stands for them.
+   expectPatientEventPlanRefused(props: { patient: string }): Promise<void>
++  // The list put in scope by `signalsListsMonitoredPatients` named exactly
++  // `patients`, in any order.
++  expectMonitoredPatientsListed(props: { patients: string[] }): Promise<void>
+   // The read put in scope by `practitionerReadsPatientEvents` was answered as
+   // if the patient did not exist.
+   expectPatientEventsNotFound(props: { patient: string }): Promise<void>
+@@ -897,6 +900,10 @@ export type CarePathwayDsl = {
+     patient: string
+     to: PlainDate
+   }): Promise<void>
++  // The Signals list asks which patients are monitored: those whose pathway
++  // holds a started program. The answer is held for
++  // `expectMonitoredPatientsListed`.
++  signalsListsMonitoredPatients(): Promise<void>
+   // A practitioner belonging to `organisations` reads the programs the
+   // patient follows. The answer — the programs, or the refusal — is held for
+   // the `expect` verbs above.
+diff --git a/libs/acceptance-test-suite/src/index.ts b/libs/acceptance-test-suite/src/index.ts
+index 231fdcf2c..8bcf799c7 100644
+--- a/libs/acceptance-test-suite/src/index.ts
++++ b/libs/acceptance-test-suite/src/index.ts
+@@ -51,6 +51,7 @@ export { oncoIvChemoAgendaSuite } from './cases/onco-iv-chemo-agenda.cases.js';
+ export { oncoIvChemoDispatchSuite } from './cases/onco-iv-chemo-dispatch.cases.js';
+ export { readPatientAgendaSuite } from './cases/read-patient-agenda.cases.js';
+ export { readPatientEventsOverAPeriodSuite } from './cases/read-patient-events-over-a-period.cases.js';
++export { listMonitoredPatientsSuite } from './cases/list-monitored-patients.cases.js';
+ export { readPatientProgramsSuite } from './cases/read-patient-programs.cases.js';
+ export { resolutionAnswersWhatTheEngineWritesSuite } from './cases/resolution-answers-what-the-engine-writes.cases.js';
+ export { restartDispatchesDueCaptureOnceSuite } from './cases/restart-dispatches-due-capture-once.cases.js';
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-monitored-patients.query-adapter.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-monitored-patients.query-adapter.ts
+index 7bcb7bd7e..f1ccefcfd 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-monitored-patients.query-adapter.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-monitored-patients.query-adapter.ts
+@@ -1,14 +1,16 @@
+ import { type MonitoredPatientsQueryPort } from '@moonshot/api-care-pathway-application'
+ 
+-import type { Prisma } from '@prisma/client'
++import { Prisma } from '@prisma/client'
+ 
+ export class PrismaMonitoredPatientsQueryAdapter implements MonitoredPatientsQueryPort {
+   constructor(private readonly prisma: Prisma.TransactionClient) {}
+ 
+   async listMonitoredPatientIds(): Promise<string[]> {
++    // The pinned grammar is what makes a program started, as the write side
++    // reads it: a label left by a cleared activation monitors nobody.
+     const rows = await this.prisma.pathway.findMany({
+       select: { patientId: true },
+-      where: { activeProgramVersion: { not: null } },
++      where: { pinnedVersion: { not: Prisma.DbNull } },
+     })
+     return rows.map((row) => row.patientId)
+   }
+diff --git a/libs/api/care-pathway/tests/src/acceptance/drivers/in-process/care-pathway.in-process.driver.ts b/libs/api/care-pathway/tests/src/acceptance/drivers/in-process/care-pathway.in-process.driver.ts
+index 7788ccc1a..d359c3525 100644
+--- a/libs/api/care-pathway/tests/src/acceptance/drivers/in-process/care-pathway.in-process.driver.ts
++++ b/libs/api/care-pathway/tests/src/acceptance/drivers/in-process/care-pathway.in-process.driver.ts
+@@ -414,6 +414,7 @@ export class InProcessCarePathwayDriver
+   private readonly reach = new InMemoryPatientReach()
+   private patientEventsRead?: PatientEventsReadOutcome
+   private patientProgramsRead?: PatientProgramsReadOutcome
++  private monitoredPatientIds?: string[]
+   private programsOffered?: OfferedProgramsOutcome
+   private readonly trialPrograms = new ClinicalTrialProgramsStandIn()
+   private patientEventAddition?: PatientEventAdditionOutcome
+@@ -1764,6 +1765,27 @@ export class InProcessCarePathwayDriver
+     await this.drain()
+   }
+ 
++  async signalsListsMonitoredPatients(): Promise<void> {
++    this.monitoredPatientIds = await this.module.listMonitoredPatientIds.query()
++  }
++
++  async expectMonitoredPatientsListed({
++    patients,
++  }: {
++    patients: string[]
++  }): Promise<void> {
++    if (this.monitoredPatientIds === undefined) {
++      throw new Error(
++        'signalsListsMonitoredPatients must run before asserting on the list',
++      )
++    }
++    const expected = patients.map((patient) => this.patientIdFor(patient))
++    expect(
++      [...this.monitoredPatientIds].sort(),
++      `the monitored patients listed, expected ${expected.join(', ')}`,
++    ).toEqual([...expected].sort())
++  }
++
+   async practitionerReadsPatientPrograms({
+     organisations,
+     patient,
+diff --git a/libs/api/care-pathway/tests/src/acceptance/list-monitored-patients.spec.ts b/libs/api/care-pathway/tests/src/acceptance/list-monitored-patients.spec.ts
+new file mode 100644
+index 000000000..9e2440ba5
+--- /dev/null
++++ b/libs/api/care-pathway/tests/src/acceptance/list-monitored-patients.spec.ts
+@@ -0,0 +1,16 @@
++import { describe, test } from 'vitest'
++
++import { listMonitoredPatientsSuite } from '@moonshot/acceptance-test-suite'
++
++import {
++  activeChannel,
++  createCarePathwayDriver,
++} from './drivers/driver-factory.js'
++
++describe(listMonitoredPatientsSuite.feature, () => {
++  for (const scenario of listMonitoredPatientsSuite.scenarios) {
++    test(scenario.name, async () => {
++      await scenario.run(createCarePathwayDriver(activeChannel()))
++    })
++  }
++})
+diff --git a/libs/api/care-pathway/tests/src/lib/prisma-monitored-patients.query-adapter.spec.ts b/libs/api/care-pathway/tests/src/lib/prisma-monitored-patients.query-adapter.spec.ts
+new file mode 100644
+index 000000000..00c1d6866
+--- /dev/null
++++ b/libs/api/care-pathway/tests/src/lib/prisma-monitored-patients.query-adapter.spec.ts
+@@ -0,0 +1,29 @@
++import { Prisma } from '@prisma/client'
++import { describe, expect, it } from 'vitest'
++
++import { PrismaMonitoredPatientsQueryAdapter } from '@moonshot/api-care-pathway-infrastructure'
++
++// A pathway whose pinned version was cleared can still carry a program label:
++// the query must key on the pinned version, never on the label.
++describe('PrismaMonitoredPatientsQueryAdapter', () => {
++  it('selects the pathways holding a pinned program version, whatever their label', async () => {
++    let received: unknown
++    const prisma = {
++      pathway: {
++        findMany: async (args: unknown) => {
++          received = args
++          return [{ patientId: 'patient-alice' }]
++        },
++      },
++    } as unknown as Prisma.TransactionClient
++
++    const ids = await new PrismaMonitoredPatientsQueryAdapter(
++      prisma,
++    ).listMonitoredPatientIds()
++
++    expect(ids).toEqual(['patient-alice'])
++    expect(received).toMatchObject({
++      where: { pinnedVersion: { not: Prisma.DbNull } },
++    })
++  })
++})

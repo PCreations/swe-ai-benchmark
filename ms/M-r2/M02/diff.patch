@@ -1,0 +1,710 @@
+diff --git a/libs/api/care-pathway/application/src/lib/add-patient-event.usecase.spec.ts b/libs/api/care-pathway/application/src/lib/add-patient-event.usecase.spec.ts
+new file mode 100644
+index 0000000..7e673e8
+--- /dev/null
++++ b/libs/api/care-pathway/application/src/lib/add-patient-event.usecase.spec.ts
+@@ -0,0 +1,70 @@
++import { IanaTimezone, Instant, PlainDate } from '@moonshot/dates'
++import { Result } from '@moonshot/utils'
++import { describe, expect, test } from 'vitest'
++
++import { AddPatientEventUsecase } from './add-patient-event.usecase.js'
++
++import type {
++  Pathway,
++  PatientEventSnapshot,
++  TransactionRunner,
++} from '@moonshot/api-care-pathway-domain'
++import type { PatientEvent } from '@moonshot/api-care-pathway-domain'
++
++function setup() {
++  const saved: PatientEventSnapshot[] = []
++  const tx = {
++    run: (work: (ctx: never) => Promise<unknown>) =>
++      work({
++        outbox: { append: async () => undefined },
++        pathways: {
++          getByPatientId: async () =>
++            Result.ok({
++              timezone: () => IanaTimezone.from('Europe/Paris'),
++            } as Pathway),
++        },
++        patientEvents: {
++          save: async (event: PatientEvent) => {
++            saved.push(event.toSnapshot())
++            return Result.ok(undefined)
++          },
++        },
++      } as never),
++  } as unknown as TransactionRunner
++  const usecase = new AddPatientEventUsecase({
++    clock: { now: () => Instant.from('2026-10-14T08:00:00Z') },
++    patientReach: { ensureVisible: async () => Result.ok(undefined) } as never,
++    tx,
++  })
++  const add = (eventSubType?: string) =>
++    usecase.execute({
++      day: PlainDate.from('2026-10-14'),
++      ...(eventSubType === undefined ? {} : { eventSubType }),
++      id: 'event',
++      patientId: 'alice',
++      practitionerProfileId: 'dr',
++      type: 'cure',
++    })
++  return { add, saved }
++}
++
++describe('AddPatientEventUsecase sub-type', () => {
++  test('stores the stated sub-type trimmed', async () => {
++    const { add, saved } = setup()
++    expect((await add('  CAR-T infusion ')).isOk()).toBe(true)
++    expect(saved[0]?.eventSubType).toBe('CAR-T infusion')
++  })
++
++  test('stores none when none is stated', async () => {
++    const { add, saved } = setup()
++    await add()
++    expect(saved[0]?.eventSubType).toBeUndefined()
++  })
++
++  test('refuses a blank sub-type and stores nothing', async () => {
++    const { add, saved } = setup()
++    const result = await add('   ')
++    expect(result.isErr() && result.error._tag).toBe('InvalidEventSubTypeError')
++    expect(saved).toEqual([])
++  })
++})
+diff --git a/libs/api/care-pathway/application/src/lib/add-patient-event.usecase.ts b/libs/api/care-pathway/application/src/lib/add-patient-event.usecase.ts
+index 40a04dd..e638d6a 100644
+--- a/libs/api/care-pathway/application/src/lib/add-patient-event.usecase.ts
++++ b/libs/api/care-pathway/application/src/lib/add-patient-event.usecase.ts
+@@ -1,4 +1,5 @@
+ import {
++  type InvalidEventSubTypeError,
+   type InvalidPatientEventTimeRangeError,
+   PatientEvent,
+   type PatientEventType,
+@@ -9,6 +10,7 @@ import {
+ import { type Clock, type PlainDate, type PlainTime } from '@moonshot/dates'
+ import { Result } from '@moonshot/utils'
+ 
++import { eventSubTypeCandidateFrom } from './event-sub-type-candidate.js'
+ import { type PatientNotFoundError } from './errors/patient-not-found.error.js'
+ import { type PatientReachPort } from './ports/outbound/patient-reach.port.js'
+ 
+@@ -16,6 +18,7 @@ export type AddPatientEventCommand = {
+   day: PlainDate
+   description?: string
+   endTime?: PlainTime
++  eventSubType?: string
+   id: string
+   patientId: string
+   practitionerProfileId: string
+@@ -47,6 +50,7 @@ export class AddPatientEventUsecase {
+   ): Promise<
+     Result<
+       void,
++      | InvalidEventSubTypeError
+       | InvalidPatientEventTimeRangeError
+       | PatientEventVersionConflictError
+       | PatientEventWithoutPathwayError
+@@ -66,6 +70,7 @@ export class AddPatientEventUsecase {
+           day: command.day,
+           description: command.description,
+           endTime: command.endTime,
++          eventSubType: eventSubTypeCandidateFrom(command.eventSubType),
+           id: command.id,
+           patientId: command.patientId,
+           practitionerProfileId: command.practitionerProfileId,
+diff --git a/libs/api/care-pathway/application/src/lib/ports/outbound/patient-events.query-port.ts b/libs/api/care-pathway/application/src/lib/ports/outbound/patient-events.query-port.ts
+index 9aed7e2..55c71c3 100644
+--- a/libs/api/care-pathway/application/src/lib/ports/outbound/patient-events.query-port.ts
++++ b/libs/api/care-pathway/application/src/lib/ports/outbound/patient-events.query-port.ts
+@@ -19,6 +19,7 @@ export type PatientEventView = {
+   canceled: boolean
+   cancellationReason?: PatientEventCancellationReasonView
+   description?: string
++  eventSubType?: string
+   id: string
+   plannedDay: PlainDate
+   timeRange?: PatientEventTimeRangeView
+diff --git a/libs/api/care-pathway/domain/src/lib/entities/patient-event.add-by-hand.spec.ts b/libs/api/care-pathway/domain/src/lib/entities/patient-event.add-by-hand.spec.ts
+new file mode 100644
+index 0000000..47f13fd
+--- /dev/null
++++ b/libs/api/care-pathway/domain/src/lib/entities/patient-event.add-by-hand.spec.ts
+@@ -0,0 +1,60 @@
++import { IanaTimezone, Instant, PlainDate } from '@moonshot/dates'
++
++import { PatientEvent } from './patient-event.entity.js'
++
++const NOW = Instant.from('2026-10-14T08:00:00Z')
++
++function add(
++  eventSubType: { eventSubType: string; kind: 'stated' } | { kind: 'unstated' },
++  day = '2026-10-14',
++) {
++  return PatientEvent.addByHand(
++    {
++      day: PlainDate.from(day),
++      eventSubType,
++      id: 'event',
++      patientId: 'alice',
++      practitionerProfileId: 'dr-lyon',
++      timezone: IanaTimezone.from('Europe/Paris'),
++      type: 'cure',
++    },
++    NOW,
++  )
++}
++
++describe('PatientEvent.addByHand sub-type', () => {
++  test('keeps a stated sub-type and announces it', () => {
++    const added = add({
++      eventSubType: 'CAR-T infusion',
++      kind: 'stated',
++    }).unwrap()
++    expect(added.toSnapshot().eventSubType).toBe('CAR-T infusion')
++    expect(added.pullDomainEvents()[0]).toMatchObject({
++      eventSubType: { eventSubType: 'CAR-T infusion', kind: 'stated' },
++    })
++  })
++
++  test('keeps none when none is stated', () => {
++    const added = add({ kind: 'unstated' }).unwrap()
++    expect(added.toSnapshot().eventSubType).toBeUndefined()
++  })
++
++  test('refuses a blank sub-type', () => {
++    const added = add({ eventSubType: '   ', kind: 'stated' })
++    expect(added.isErr() && added.error._tag).toBe('InvalidEventSubTypeError')
++  })
++
++  test('refuses a sub-type too long', () => {
++    const added = add({ eventSubType: 'x'.repeat(256), kind: 'stated' })
++    expect(added.isErr() && added.error).toMatchObject({ reason: 'too-long' })
++  })
++
++  test('states a sub-type on a past day too, without announcing it', () => {
++    const added = add(
++      { eventSubType: 'CAR-T infusion', kind: 'stated' },
++      '2026-10-01',
++    ).unwrap()
++    expect(added.toSnapshot().eventSubType).toBe('CAR-T infusion')
++    expect(added.pullDomainEvents()).toEqual([])
++  })
++})
+diff --git a/libs/api/care-pathway/domain/src/lib/entities/patient-event.archive.spec.ts b/libs/api/care-pathway/domain/src/lib/entities/patient-event.archive.spec.ts
+index 5eafb2e..fa71c5e 100644
+--- a/libs/api/care-pathway/domain/src/lib/entities/patient-event.archive.spec.ts
++++ b/libs/api/care-pathway/domain/src/lib/entities/patient-event.archive.spec.ts
+@@ -57,6 +57,7 @@ describe('PatientEvent.archive', () => {
+     const added = PatientEvent.addByHand(
+       {
+         day: PlainDate.from('2026-09-01'),
++        eventSubType: { kind: 'unstated' },
+         id: 'past',
+         patientId: 'alice',
+         practitionerProfileId: 'dr-lyon',
+diff --git a/libs/api/care-pathway/domain/src/lib/entities/patient-event.entity.ts b/libs/api/care-pathway/domain/src/lib/entities/patient-event.entity.ts
+index 3e7c9c3..9f7a263 100644
+--- a/libs/api/care-pathway/domain/src/lib/entities/patient-event.entity.ts
++++ b/libs/api/care-pathway/domain/src/lib/entities/patient-event.entity.ts
+@@ -254,6 +254,7 @@ export class PatientEvent extends AggregateRoot {
+       day: PlainDate
+       description?: string
+       endTime?: PlainTime
++      eventSubType: EventSubTypeStatementInput
+       id: string
+       patientId: string
+       practitionerProfileId: string
+@@ -264,13 +265,17 @@ export class PatientEvent extends AggregateRoot {
+     occurredAt: Instant,
+   ): Result<
+     PatientEvent,
+-    InvalidPatientEventTimeRangeError | PatientEventWithoutPathwayError
++    | InvalidEventSubTypeError
++    | InvalidPatientEventTimeRangeError
++    | PatientEventWithoutPathwayError
+   > {
+     const timeRange = PatientEventTimeRange.stated({
+       end: props.endTime,
+       start: props.startTime,
+     })
+     if (timeRange.isErr()) return Result.err(timeRange.error)
++    const eventSubType = eventSubTypeStatementOf(props.eventSubType)
++    if (eventSubType.isErr()) return Result.err(eventSubType.error)
+     if (props.timezone === null) {
+       return Result.err(
+         new PatientEventWithoutPathwayError({
+@@ -285,7 +290,7 @@ export class PatientEvent extends AggregateRoot {
+       PatientEvent.planned({
+         anchorsMonitoring: !today.isAfter(MonitoringDay.of(props.day)),
+         description: descriptionOf(props.description),
+-        eventSubType: { kind: 'unstated' },
++        eventSubType: eventSubType.value,
+         id: props.id,
+         patientId: props.patientId,
+         plannedAt: addedAt,
+diff --git a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.router.ts b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.router.ts
+index f63a855..2a38b27 100644
+--- a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.router.ts
++++ b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.router.ts
+@@ -261,6 +261,7 @@ export function createCarePathwayRouter<TCtx extends BaseContext>({
+             day: PlainDate.from(input.day),
+             description: input.description,
+             endTime: optionalPlainTime(input.endTime),
++            eventSubType: input.eventSubType,
+             id: patientEventId,
+             patientId: input.patientId,
+             practitionerProfileId: ctx.profile.profile.id,
+diff --git a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.views.ts b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.views.ts
+index d1591bc..66b91c9 100644
+--- a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.views.ts
++++ b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.views.ts
+@@ -330,6 +330,7 @@ export type PatientEventContract = {
+   canceled: boolean
+   cancellationReason?: PatientEventCancellationReasonContract
+   description?: string
++  eventSubType?: string
+   id: string
+   plannedDay: string
+   timeRange?: PatientEventTimeRangeContract
+@@ -348,6 +349,9 @@ export function toPatientEventContract(
+     ...(event.description === undefined
+       ? {}
+       : { description: event.description }),
++    ...(event.eventSubType === undefined
++      ? {}
++      : { eventSubType: event.eventSubType }),
+     id: event.id,
+     plannedDay: event.plannedDay.serialize(),
+     ...(event.timeRange === undefined
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-patient-events.query-adapter.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-patient-events.query-adapter.ts
+index e6a9bb9..497197d 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-patient-events.query-adapter.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-patient-events.query-adapter.ts
+@@ -47,6 +47,9 @@ function toView(snapshot: PatientEventSnapshot): PatientEventView {
+     ...(snapshot.description === undefined
+       ? {}
+       : { description: snapshot.description }),
++    ...(snapshot.eventSubType === undefined
++      ? {}
++      : { eventSubType: snapshot.eventSubType }),
+     id: snapshot.id,
+     plannedDay: snapshot.plannedDay,
+     ...timeRangeViewOf(snapshot),
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-patient-events.query-adapter.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-patient-events.query-adapter.ts
+index d406c53..c93f186 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-patient-events.query-adapter.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-patient-events.query-adapter.ts
+@@ -40,6 +40,7 @@ function toView(row: PatientEventRow): PatientEventView {
+     canceled: row.canceledAt !== null,
+     ...(cancellationReason === undefined ? {} : { cancellationReason }),
+     ...(row.description === null ? {} : { description: row.description }),
++    ...(row.eventSubType === null ? {} : { eventSubType: row.eventSubType }),
+     id: row.id,
+     plannedDay: plainDateOfDateColumn(row.plannedDate),
+     ...timeRangeViewOf(timeRangeSnapshotOf(row)),
+@@ -69,6 +70,7 @@ export class PrismaPatientEventsQueryAdapter implements PatientEventsQueryPort {
+         cancellationReasonOtherText: true,
+         description: true,
+         endTime: true,
++        eventSubType: true,
+         id: true,
+         plannedDate: true,
+         startTime: true,
+diff --git a/libs/api/care-pathway/infrastructure/tests/acceptance/archive-patient-event.spec.ts b/libs/api/care-pathway/infrastructure/tests/acceptance/archive-patient-event.spec.ts
+index 2651c76..36e4e07 100644
+--- a/libs/api/care-pathway/infrastructure/tests/acceptance/archive-patient-event.spec.ts
++++ b/libs/api/care-pathway/infrastructure/tests/acceptance/archive-patient-event.spec.ts
+@@ -1,3 +1,4 @@
++import { addPatientEventSuite } from './cases/add-patient-event.cases.js'
+ import { archiveEventFollowUpSuite } from './cases/archive-event-follow-up.cases.js'
+ import { archivePatientEventSuite } from './cases/archive-patient-event.cases.js'
+ import {
+@@ -9,7 +10,11 @@ import { createDslContext } from './support/alias-registry.js'
+ 
+ // Every scenario is played in-process: the follow-up needs the monitoring's
+ // tick and its returned capture, which only the module's own boundary exposes.
+-for (const suite of [archivePatientEventSuite, archiveEventFollowUpSuite]) {
++for (const suite of [
++  addPatientEventSuite,
++  archivePatientEventSuite,
++  archiveEventFollowUpSuite,
++]) {
+   describe(suite.feature, () => {
+     for (const scenario of suite.scenarios) {
+       test(scenario.name, async () => {
+diff --git a/libs/api/care-pathway/infrastructure/tests/acceptance/cases/add-patient-event.cases.ts b/libs/api/care-pathway/infrastructure/tests/acceptance/cases/add-patient-event.cases.ts
+new file mode 100644
+index 0000000..5fd200d
+--- /dev/null
++++ b/libs/api/care-pathway/infrastructure/tests/acceptance/cases/add-patient-event.cases.ts
+@@ -0,0 +1,68 @@
++import type { MonitoringDsl } from '../dsl/monitoring.dsl.js'
++import type { AcceptanceSuite } from '../support/acceptance-suite.js'
++
++export const addPatientEventSuite = {
++  feature: 'A practitioner adds an event to a patient’s calendar',
++  scenarios: [
++    {
++      name: 'a cure added with a sub-type is read back with that sub-type, an event added without one with none',
++      run: async (monitoring) => {
++        // given
++        await monitoring.givenPatient({ name: 'Alice' })
++        // when
++        await monitoring.addEvent({
++          day: '2026-10-14',
++          eventSubType: 'CAR-T infusion',
++          name: 'infusion',
++          patient: 'Alice',
++        })
++        await monitoring.addEvent({
++          day: '2026-10-20',
++          name: 'other cure',
++          patient: 'Alice',
++        })
++        // then
++        await monitoring.expectEventSubTypesRead({
++          patient: 'Alice',
++          period: { from: '2026-10-01', to: '2026-10-31' },
++          subTypes: [
++            { event: 'infusion', eventSubType: 'CAR-T infusion' },
++            { event: 'other cure' },
++          ],
++        })
++      },
++    },
++    {
++      name: 'a cure added with a sub-type anchors the program narrowed to that sub-type',
++      run: async (monitoring) => {
++        // given
++        await monitoring.givenPatient({
++          name: 'Alice',
++          timezone: 'Europe/Paris',
++        })
++        await monitoring.givenPatientFollowsProgram({
++          answerableForDays: 3,
++          daysBeforeEveryCure: 0,
++          eventSubType: 'CAR-T infusion',
++          module: 'M',
++          patient: 'Alice',
++        })
++        await monitoring.givenNowIs({ at: '2026-10-14T10:00:00+02:00' })
++        // when
++        await monitoring.addEvent({
++          day: '2026-10-14',
++          eventSubType: 'CAR-T infusion',
++          name: 'infusion',
++          patient: 'Alice',
++        })
++        // then
++        await monitoring.expectCaptureRequest({
++          event: 'infusion',
++          module: 'M',
++          on: '2026-10-14',
++          state: 'sent',
++        })
++      },
++    },
++  ],
++} as const satisfies AcceptanceSuite<MonitoringDsl>
+diff --git a/libs/api/care-pathway/infrastructure/tests/acceptance/drivers/in-process/care-pathway.in-process.driver.ts b/libs/api/care-pathway/infrastructure/tests/acceptance/drivers/in-process/care-pathway.in-process.driver.ts
+index 85960db..123796d 100644
+--- a/libs/api/care-pathway/infrastructure/tests/acceptance/drivers/in-process/care-pathway.in-process.driver.ts
++++ b/libs/api/care-pathway/infrastructure/tests/acceptance/drivers/in-process/care-pathway.in-process.driver.ts
+@@ -121,6 +121,32 @@ export class CarePathwayInProcessDriver implements MonitoringDriver {
+     }).map((registration) => registration.handler)
+   }
+ 
++  async addEvent(props: {
++    by: string
++    day: string
++    eventSubType?: string
++    name: string
++    patient: string
++    type: 'cure'
++  }): Promise<void> {
++    const added = await this.module.addPatientEvent.execute({
++      day: PlainDate.from(props.day),
++      ...(props.eventSubType === undefined
++        ? {}
++        : { eventSubType: props.eventSubType }),
++      id: props.name,
++      patientId: props.patient,
++      practitionerProfileId: this.patientReach.practitionerOf([props.by]),
++      type: props.type,
++    })
++    if (added.isErr()) {
++      throw new Error(
++        `the event "${props.name}" could not be added: ${added.error.message}`,
++      )
++    }
++    await this.deliverOutbox()
++  }
++
+   async archiveEvent(props: {
+     atVersion?: number
+     by: string
+@@ -164,7 +190,7 @@ export class CarePathwayInProcessDriver implements MonitoringDriver {
+     event: string
+     module: string
+     on?: string
+-    state: 'pending' | 'received' | 'withdrawn'
++    state: 'pending' | 'received' | 'sent' | 'withdrawn'
+   }): Promise<void> {
+     const requests = [...this.captureRequests.values()].filter(
+       (request) =>
+@@ -212,6 +238,41 @@ export class CarePathwayInProcessDriver implements MonitoringDriver {
+     ).toEqual([...props.events].sort())
+   }
+ 
++  async expectEventSubTypesRead(props: {
++    by: string
++    patient: string
++    period: { from: string; to: string }
++    subTypes: { event: string; eventSubType?: string }[]
++  }): Promise<void> {
++    const read = await this.module.getPatientEvents.query({
++      patientId: props.patient,
++      period: {
++        end: PlainDate.from(props.period.to),
++        start: PlainDate.from(props.period.from),
++      },
++      practitionerProfileId: this.patientReach.practitionerOf([props.by]),
++    })
++    if (read.isErr()) {
++      throw new Error(
++        `reading the events of "${props.patient}" was refused: ${read.error.message}`,
++      )
++    }
++    const subTypeOf = (event: string): string | undefined =>
++      read.value.find((view) => view.id === event)?.eventSubType
++    expect(
++      props.subTypes.map(({ event }) => ({
++        event,
++        eventSubType: subTypeOf(event),
++      })),
++      `the sub-types read back for the events of "${props.patient}" are not the expected ones`,
++    ).toEqual(
++      props.subTypes.map(({ event, eventSubType }) => ({
++        event,
++        eventSubType,
++      })),
++    )
++  }
++
+   async expectEventStoredAsArchived(props: {
+     at: string
+     by: string
+@@ -344,7 +405,9 @@ export class CarePathwayInProcessDriver implements MonitoringDriver {
+   }
+ 
+   async givenPatientFollowsProgram(props: {
++    answerableForDays: number
+     daysBeforeEveryCure: number
++    eventSubType?: string
+     module: string
+     patient: string
+   }): Promise<void> {
+@@ -361,7 +424,13 @@ export class CarePathwayInProcessDriver implements MonitoringDriver {
+       programVersion: 'before-every-cure-v1',
+       scenarios: [
+         {
+-          anchor: { eventType: 'cure', kind: 'patient-event' },
++          anchor: {
++            eventType: 'cure',
++            ...(props.eventSubType === undefined
++              ? {}
++              : { eventSubType: props.eventSubType }),
++            kind: 'patient-event',
++          },
+           scenarioId: 'before-every-cure',
+           steps: [
+             {
+@@ -377,7 +446,17 @@ export class CarePathwayInProcessDriver implements MonitoringDriver {
+                     {
+                       moduleId: props.module,
+                       window: {
+-                        close: { kind: 'at-anchor' },
++                        close:
++                          props.answerableForDays === 0
++                            ? { kind: 'at-anchor' }
++                            : {
++                                kind: 'offset',
++                                offset: {
++                                  amount: props.answerableForDays,
++                                  basis: 'calendar',
++                                  unit: 'days',
++                                },
++                              },
+                         open: { amount: 0, basis: 'calendar', unit: 'days' },
+                       },
+                     },
+diff --git a/libs/api/care-pathway/infrastructure/tests/acceptance/dsl/monitoring.dsl.ts b/libs/api/care-pathway/infrastructure/tests/acceptance/dsl/monitoring.dsl.ts
+index 22475a2..a2ef32f 100644
+--- a/libs/api/care-pathway/infrastructure/tests/acceptance/dsl/monitoring.dsl.ts
++++ b/libs/api/care-pathway/infrastructure/tests/acceptance/dsl/monitoring.dsl.ts
+@@ -7,7 +7,7 @@ import {
+ 
+ import type { DslContext } from '../support/alias-registry.js'
+ 
+-export type CaptureRequestState = 'pending' | 'received' | 'withdrawn'
++export type CaptureRequestState = 'pending' | 'received' | 'sent' | 'withdrawn'
+ 
+ export type MonitoringDsl = PatientCalendarDsl & {
+   expectCaptureReceived(props: { event: string; module: string }): Promise<void>
+@@ -20,7 +20,9 @@ export type MonitoringDsl = PatientCalendarDsl & {
+   expectNothingDispatched(props: { patient: string }): Promise<void>
+   givenCaptureAnswered(props: { event: string; module: string }): Promise<void>
+   givenPatientFollowsProgram(props: {
++    answerableForDays?: number
+     daysBeforeEveryCure: number
++    eventSubType?: string
+     module: string
+     patient: string
+   }): Promise<void>
+@@ -39,7 +41,9 @@ export type MonitoringDriver = PatientCalendarDriver & {
+   expectNothingDispatched(props: { patient: string }): Promise<void>
+   givenCaptureAnswered(props: { event: string; module: string }): Promise<void>
+   givenPatientFollowsProgram(props: {
++    answerableForDays: number
+     daysBeforeEveryCure: number
++    eventSubType?: string
+     module: string
+     patient: string
+   }): Promise<void>
+@@ -67,9 +71,17 @@ export function createMonitoringDsl(
+       driver.expectNothingDispatched({ patient: context.alias(patient) }),
+     givenCaptureAnswered: ({ event, module }) =>
+       driver.givenCaptureAnswered({ event: context.alias(event), module }),
+-    givenPatientFollowsProgram: ({ daysBeforeEveryCure, module, patient }) =>
++    givenPatientFollowsProgram: ({
++      answerableForDays = 0,
++      daysBeforeEveryCure,
++      eventSubType,
++      module,
++      patient,
++    }) =>
+       driver.givenPatientFollowsProgram({
++        answerableForDays,
+         daysBeforeEveryCure,
++        ...(eventSubType === undefined ? {} : { eventSubType }),
+         module,
+         patient: context.alias(patient),
+       }),
+diff --git a/libs/api/care-pathway/infrastructure/tests/acceptance/dsl/patient-calendar.dsl.ts b/libs/api/care-pathway/infrastructure/tests/acceptance/dsl/patient-calendar.dsl.ts
+index 298e60f..42ced12 100644
+--- a/libs/api/care-pathway/infrastructure/tests/acceptance/dsl/patient-calendar.dsl.ts
++++ b/libs/api/care-pathway/infrastructure/tests/acceptance/dsl/patient-calendar.dsl.ts
+@@ -30,7 +30,28 @@ export type EventsReading = {
+   period: { from: string; to: string }
+ }
+ 
++export type StatedAddedEvent = {
++  by?: string
++  day: string
++  eventSubType?: string
++  name: string
++  patient: string
++  type?: 'cure'
++}
++export type FilledAddedEvent = Required<
++  Omit<StatedAddedEvent, 'eventSubType'>
++> &
++  Pick<StatedAddedEvent, 'eventSubType'>
++
++export type EventSubTypesReading = {
++  by?: string
++  patient: string
++  period: { from: string; to: string }
++  subTypes: { event: string; eventSubType?: string }[]
++}
++
+ export type PatientCalendarDsl = {
++  addEvent(props: StatedAddedEvent): Promise<void>
+   archiveEvent(props: {
+     atVersion?: number
+     by?: string
+@@ -38,6 +59,7 @@ export type PatientCalendarDsl = {
+   }): Promise<void>
+   expectArchiveRefusedAsNotFound(props: { event: string }): Promise<void>
+   expectEventsRead(props: EventsReading): Promise<void>
++  expectEventSubTypesRead(props: EventSubTypesReading): Promise<void>
+   expectEventStoredAsArchived(props: {
+     at: string
+     by?: string
+@@ -51,6 +73,7 @@ export type PatientCalendarDsl = {
+ }
+ 
+ export type PatientCalendarDriver = {
++  addEvent(props: FilledAddedEvent): Promise<void>
+   archiveEvent(props: {
+     atVersion?: number
+     by: string
+@@ -58,6 +81,7 @@ export type PatientCalendarDriver = {
+   }): Promise<void>
+   expectArchiveRefusedAsNotFound(props: { event: string }): Promise<void>
+   expectEventsRead(props: Required<EventsReading>): Promise<void>
++  expectEventSubTypesRead(props: Required<EventSubTypesReading>): Promise<void>
+   expectEventStoredAsArchived(props: {
+     at: string
+     by: string
+@@ -79,6 +103,22 @@ export function createPatientCalendarDsl(
+ ): PatientCalendarDsl {
+   const driver = reportInScenarioWords(channelDriver, context)
+   return {
++    addEvent: ({
++      by = DEFAULT_UNIT,
++      day,
++      eventSubType,
++      name,
++      patient,
++      type = 'cure',
++    }) =>
++      driver.addEvent({
++        by,
++        day,
++        ...(eventSubType === undefined ? {} : { eventSubType }),
++        name: context.alias(name),
++        patient: context.alias(patient),
++        type,
++      }),
+     archiveEvent: ({ atVersion, by = DEFAULT_UNIT, event }) =>
+       driver.archiveEvent({
+         ...(atVersion === undefined ? {} : { atVersion }),
+@@ -94,6 +134,21 @@ export function createPatientCalendarDsl(
+         patient: context.alias(patient),
+         period,
+       }),
++    expectEventSubTypesRead: ({
++      by = DEFAULT_UNIT,
++      patient,
++      period,
++      subTypes,
++    }) =>
++      driver.expectEventSubTypesRead({
++        by,
++        patient: context.alias(patient),
++        period,
++        subTypes: subTypes.map(({ event, eventSubType }) => ({
++          event: context.alias(event),
++          ...(eventSubType === undefined ? {} : { eventSubType }),
++        })),
++      }),
+     expectEventStoredAsArchived: ({ at, by = DEFAULT_UNIT, event, in: zone }) =>
+       driver.expectEventStoredAsArchived({
+         at,
+diff --git a/libs/shared/validators/src/lib/care-pathway.schema.ts b/libs/shared/validators/src/lib/care-pathway.schema.ts
+index a010f97..98a34b1 100644
+--- a/libs/shared/validators/src/lib/care-pathway.schema.ts
++++ b/libs/shared/validators/src/lib/care-pathway.schema.ts
+@@ -339,6 +339,7 @@ export const addPatientEventSchema = z.object({
+   day: plainDateSchema,
+   description: z.string().max(PATIENT_EVENT_DESCRIPTION_MAX_LENGTH).optional(),
+   endTime: timeOfDaySchema.optional(),
++  eventSubType: eventSubTypeSchema.optional(),
+   patientId: z.uuid(),
+   startTime: timeOfDaySchema.optional(),
+   type: z.enum(PATIENT_EVENT_TYPE_VALUES),

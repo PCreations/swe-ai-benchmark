@@ -1,0 +1,189 @@
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-monitored-patients.query-adapter.spec.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-monitored-patients.query-adapter.spec.ts
+new file mode 100644
+index 0000000..483c456
+--- /dev/null
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-monitored-patients.query-adapter.spec.ts
+@@ -0,0 +1,27 @@
++import { type PathwaySnapshot } from '@moonshot/api-care-pathway-domain'
++
++import { InMemoryMonitoredPatientsQueryAdapter } from './in-memory-monitored-patients.query-adapter.js'
++
++const pathway = (
++  patientId: string,
++  startedProgram: PathwaySnapshot['startedProgram'],
++): PathwaySnapshot => ({
++  id: `pathway-${patientId}`,
++  patientId,
++  startedProgram,
++  timezone: 'Europe/Paris',
++  version: 0,
++})
++
++describe('InMemoryMonitoredPatientsQueryAdapter', () => {
++  it('lists only the patients whose pathway started a program', async () => {
++    const started = { pinnedVersion: {} } as PathwaySnapshot['startedProgram']
++    const adapter = new InMemoryMonitoredPatientsQueryAdapter(
++      new Map([
++        ['a', pathway('a', started)],
++        ['b', pathway('b', null)],
++      ]),
++    )
++    expect(await adapter.listMonitoredPatientIds()).toEqual(['a'])
++  })
++})
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-monitored-patients.query-adapter.spec.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-monitored-patients.query-adapter.spec.ts
+new file mode 100644
+index 0000000..1acd66c
+--- /dev/null
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-monitored-patients.query-adapter.spec.ts
+@@ -0,0 +1,20 @@
++import { Prisma } from '@prisma/client'
++
++import { PrismaMonitoredPatientsQueryAdapter } from './prisma-monitored-patients.query-adapter.js'
++
++describe('PrismaMonitoredPatientsQueryAdapter', () => {
++  it('selects the pathways holding a pinned version, not those with a program label', async () => {
++    const findMany = vi.fn().mockResolvedValue([{ patientId: 'p1' }])
++    const adapter = new PrismaMonitoredPatientsQueryAdapter({
++      pathway: { findMany },
++    } as unknown as Prisma.TransactionClient)
++
++    const ids = await adapter.listMonitoredPatientIds()
++
++    expect(ids).toEqual(['p1'])
++    expect(findMany).toHaveBeenCalledWith({
++      select: { patientId: true },
++      where: { pinnedVersion: { not: Prisma.DbNull } },
++    })
++  })
++})
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-monitored-patients.query-adapter.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-monitored-patients.query-adapter.ts
+index 7bcb7bd..91662b3 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-monitored-patients.query-adapter.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-monitored-patients.query-adapter.ts
+@@ -1,14 +1,16 @@
+ import { type MonitoredPatientsQueryPort } from '@moonshot/api-care-pathway-application'
+ 
+-import type { Prisma } from '@prisma/client'
++import { Prisma } from '@prisma/client'
+ 
+ export class PrismaMonitoredPatientsQueryAdapter implements MonitoredPatientsQueryPort {
+   constructor(private readonly prisma: Prisma.TransactionClient) {}
+ 
++  // A patient is monitored when the pathway holds a pinned program version:
++  // the label column can outlive a cleared activation, so it is not read.
+   async listMonitoredPatientIds(): Promise<string[]> {
+     const rows = await this.prisma.pathway.findMany({
+       select: { patientId: true },
+-      where: { activeProgramVersion: { not: null } },
++      where: { pinnedVersion: { not: Prisma.DbNull } },
+     })
+     return rows.map((row) => row.patientId)
+   }
+diff --git a/libs/api/care-pathway/infrastructure/tests/acceptance/archive-patient-event.spec.ts b/libs/api/care-pathway/infrastructure/tests/acceptance/archive-patient-event.spec.ts
+index 36e4e07..2d02028 100644
+--- a/libs/api/care-pathway/infrastructure/tests/acceptance/archive-patient-event.spec.ts
++++ b/libs/api/care-pathway/infrastructure/tests/acceptance/archive-patient-event.spec.ts
+@@ -1,6 +1,7 @@
+ import { addPatientEventSuite } from './cases/add-patient-event.cases.js'
+ import { archiveEventFollowUpSuite } from './cases/archive-event-follow-up.cases.js'
+ import { archivePatientEventSuite } from './cases/archive-patient-event.cases.js'
++import { listMonitoredPatientsSuite } from './cases/list-monitored-patients.cases.js'
+ import {
+   activeChannel,
+   createCarePathwayDriver,
+@@ -14,6 +15,7 @@ for (const suite of [
+   addPatientEventSuite,
+   archivePatientEventSuite,
+   archiveEventFollowUpSuite,
++  listMonitoredPatientsSuite,
+ ]) {
+   describe(suite.feature, () => {
+     for (const scenario of suite.scenarios) {
+diff --git a/libs/api/care-pathway/infrastructure/tests/acceptance/cases/list-monitored-patients.cases.ts b/libs/api/care-pathway/infrastructure/tests/acceptance/cases/list-monitored-patients.cases.ts
+new file mode 100644
+index 0000000..dbf0757
+--- /dev/null
++++ b/libs/api/care-pathway/infrastructure/tests/acceptance/cases/list-monitored-patients.cases.ts
+@@ -0,0 +1,31 @@
++import type { MonitoringDsl } from '../dsl/monitoring.dsl.js'
++import type { AcceptanceSuite } from '../support/acceptance-suite.js'
++
++export const listMonitoredPatientsSuite = {
++  feature: 'The Signals list monitors the patients who started a program',
++  scenarios: [
++    {
++      name: 'a patient who started a program is listed as monitored',
++      run: async (monitoring) => {
++        // given
++        await monitoring.givenPatient({ name: 'Alice' })
++        await monitoring.givenPatientFollowsProgram({
++          daysBeforeEveryCure: 2,
++          module: 'M',
++          patient: 'Alice',
++        })
++        // when / then
++        await monitoring.expectMonitoredPatients({ patients: ['Alice'] })
++      },
++    },
++    {
++      name: 'a patient who never started a program is not listed as monitored',
++      run: async (monitoring) => {
++        // given
++        await monitoring.givenPatient({ name: 'Alice' })
++        // when / then
++        await monitoring.expectMonitoredPatients({ patients: [] })
++      },
++    },
++  ],
++} as const satisfies AcceptanceSuite<MonitoringDsl>
+diff --git a/libs/api/care-pathway/infrastructure/tests/acceptance/drivers/in-process/care-pathway.in-process.driver.ts b/libs/api/care-pathway/infrastructure/tests/acceptance/drivers/in-process/care-pathway.in-process.driver.ts
+index 123796d..a486818 100644
+--- a/libs/api/care-pathway/infrastructure/tests/acceptance/drivers/in-process/care-pathway.in-process.driver.ts
++++ b/libs/api/care-pathway/infrastructure/tests/acceptance/drivers/in-process/care-pathway.in-process.driver.ts
+@@ -298,6 +298,14 @@ export class CarePathwayInProcessDriver implements MonitoringDriver {
+     })
+   }
+ 
++  async expectMonitoredPatients(props: { patients: string[] }): Promise<void> {
++    const listed = await this.module.listMonitoredPatientIds.query()
++    expect(
++      [...listed].sort(),
++      `the Signals list did not monitor exactly ${JSON.stringify(props.patients)}`,
++    ).toEqual([...props.patients].sort())
++  }
++
+   async expectNothingDispatched(props: { patient: string }): Promise<void> {
+     expect(
+       {
+diff --git a/libs/api/care-pathway/infrastructure/tests/acceptance/dsl/monitoring.dsl.ts b/libs/api/care-pathway/infrastructure/tests/acceptance/dsl/monitoring.dsl.ts
+index a2ef32f..d540f3d 100644
+--- a/libs/api/care-pathway/infrastructure/tests/acceptance/dsl/monitoring.dsl.ts
++++ b/libs/api/care-pathway/infrastructure/tests/acceptance/dsl/monitoring.dsl.ts
+@@ -17,6 +17,7 @@ export type MonitoringDsl = PatientCalendarDsl & {
+     on?: string
+     state: CaptureRequestState
+   }): Promise<void>
++  expectMonitoredPatients(props: { patients: string[] }): Promise<void>
+   expectNothingDispatched(props: { patient: string }): Promise<void>
+   givenCaptureAnswered(props: { event: string; module: string }): Promise<void>
+   givenPatientFollowsProgram(props: {
+@@ -38,6 +39,7 @@ export type MonitoringDriver = PatientCalendarDriver & {
+     on?: string
+     state: CaptureRequestState
+   }): Promise<void>
++  expectMonitoredPatients(props: { patients: string[] }): Promise<void>
+   expectNothingDispatched(props: { patient: string }): Promise<void>
+   givenCaptureAnswered(props: { event: string; module: string }): Promise<void>
+   givenPatientFollowsProgram(props: {
+@@ -67,6 +69,10 @@ export function createMonitoringDsl(
+         ...(on === undefined ? {} : { on }),
+         state,
+       }),
++    expectMonitoredPatients: ({ patients }) =>
++      driver.expectMonitoredPatients({
++        patients: patients.map((patient) => context.alias(patient)),
++      }),
+     expectNothingDispatched: ({ patient }) =>
+       driver.expectNothingDispatched({ patient: context.alias(patient) }),
+     givenCaptureAnswered: ({ event, module }) =>

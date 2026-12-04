@@ -1,0 +1,552 @@
+diff --git a/CHANGES.rst b/CHANGES.rst
+index 874deec..b99b3d1 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -28,6 +28,8 @@ Internationalization
+ Improvements
+ ^^^^^^^^^^^^
+ 
++- Show embedded images in logged emails and allow logging emails that are not related to an
++  event (e.g. in the system log)
+ - Include keywords in contribution CSV/Excel exports (:pr:`7421`)
+ - Add new permission that grants only participant management (create, edit and
+   delete registrations) without access to the registration form configuration
+diff --git a/indico/core/notifications.py b/indico/core/notifications.py
+index cde28e9..554161a 100644
+--- a/indico/core/notifications.py
++++ b/indico/core/notifications.py
+@@ -43,15 +43,15 @@ def email_sender(fn):
+     return wrapper
+ 
+ 
+-def send_email(email, event=None, module=None, user=None, log_metadata=None, log_summary=None):
++def send_email(email, obj=None, module=None, user=None, log_metadata=None, log_summary=None):
+     """Send an email created by :func:`make_email`.
+ 
+     When called while inside a RH, the email will be queued and only
+     sent or passed on to celery once the database commit succeeded.
+ 
+     :param email: The email object returned by :func:`make_email`
+-    :param event: If specified, the email will be saved in that
+-                  event's log
++    :param obj: If specified, the email will be saved in the log of
++                matching object (an event, an affiliation, ...)
+     :param module: The module name to show in the email log
+     :param user: The user to show in the email log
+     :param log_metadata: A metadata dictionary to be saved in the event's log
+@@ -60,16 +60,30 @@ def send_email(email, event=None, module=None, user=None, log_metadata=None, log
+     fn = send_email_task.delay if config.SMTP_USE_CELERY else do_send_email
+     # we log the email immediately (as pending).  if we don't commit,
+     # the log message will simply be thrown away later
+-    log_entry = _log_email(email, event, module, user, log_metadata, log_summary)
++    log_entry = _log_email(email, obj, module, user, log_metadata, log_summary)
+     if 'email_queue' in g:
+         g.email_queue.append((fn, email, log_entry))
+     else:
+         fn(email, log_entry)
+ 
+ 
+-def _log_email(email, event, module, user, meta=None, summary=None):
+-    from indico.modules.logs import EventLogRealm, LogKind
+-    if not event:
++def _get_email_log_realm(obj):
++    from indico.modules.categories.models.categories import Category
++    from indico.modules.events.models.events import Event
++    from indico.modules.logs import AppLogRealm, CategoryLogRealm, EventLogRealm, UserLogRealm
++    from indico.modules.users.models.users import User
++    if isinstance(obj, Event) or getattr(obj, 'event', None) is not None:
++        return EventLogRealm.emails
++    elif isinstance(obj, Category):
++        return CategoryLogRealm.emails
++    elif isinstance(obj, User):
++        return UserLogRealm.emails
++    return AppLogRealm.emails
++
++
++def _log_email(email, obj, module, user, meta=None, summary=None):
++    from indico.modules.logs import LogKind
++    if not obj:
+         return None
+     log_data = {
+         'content_type': 'text/html' if email['html'] else 'text/plain',
+@@ -94,16 +108,18 @@ def _log_email(email, event, module, user, meta=None, summary=None):
+         unique_id = g.setdefault('stored_email_attachments_uuid', uuid4().hex)
+         storage = get_storage(config.EMAIL_LOG_STORAGE)
+         stored = []
+-        base_path = f'emails/{event.id}'
++        base_path = f'emails/{type(obj).__name__.lower()}/{obj.id}'
+ 
+         for att in attachments:
+             match att:
+                 case MIMEBase():
+                     filename = att.get_filename('unnamed')
++                    content_id = (att.get('Content-ID') or '').strip().removeprefix('<').removesuffix('>') or None
+                     content = att.get_payload(decode=True)
+                     ctype = (att.get_content_type() or mimetypes.guess_type(filename or '')[0]
+                              or 'application/octet-stream')
+                 case (filename, content, *rest):
++                    content_id = None
+                     if isinstance(content, str):
+                         content = content.encode('utf-8')
+                     if rest and rest[0]:
+@@ -129,10 +145,11 @@ def _log_email(email, event, module, user, meta=None, summary=None):
+                 'storage_file_id': file_id,
+                 'filename': filename,
+                 'content_type': ctype,
++                **({'content_id': content_id} if content_id else {}),
+             })
+         if stored:
+             log_data['stored_attachments'] = stored
+-    return event.log(EventLogRealm.emails, LogKind.other, module or 'Unknown', summary or log_data['subject'],
++    return obj.log(_get_email_log_realm(obj), LogKind.other, module or 'Unknown', summary or log_data['subject'],
+                      user, type_='email', data=log_data, meta=meta)
+ 
+ 
+diff --git a/indico/modules/events/papers/notifications.py b/indico/modules/events/papers/notifications.py
+index 7f9f8f4..b6d4b58 100644
+--- a/indico/modules/events/papers/notifications.py
++++ b/indico/modules/events/papers/notifications.py
+@@ -22,7 +22,7 @@ def notify_paper_revision_submission(revision):
+                 template = get_template_module('events/papers/emails/revision_submission_to_judge.html', event=event,
+                                                revision=revision, receiver=judge)
+                 email = make_email(to_list=judge.email, template=template, html=True)
+-            send_email(email, event=event, module='Papers', user=session.user)
++            send_email(email, obj=event, module='Papers', user=session.user)
+     reviewers = set()
+     if PaperReviewingRole.layout_reviewer in roles_to_notify:
+         if revision.paper.cfp.layout_reviewing_enabled:
+@@ -35,7 +35,7 @@ def notify_paper_revision_submission(revision):
+             template = get_template_module('events/papers/emails/revision_submission_to_reviewer.html', event=event,
+                                            revision=revision, receiver=reviewer)
+             email = make_email(to_list=reviewer.email, template=template, html=True)
+-        send_email(email, event=event, module='Papers', user=session.user)
++        send_email(email, obj=event, module='Papers', user=session.user)
+ 
+ 
+ def notify_paper_review_submission(review):
+@@ -48,7 +48,7 @@ def notify_paper_review_submission(review):
+                                            review=review, contribution=review.revision.paper.contribution,
+                                            receiver=judge)
+             email = make_email(to_list=judge.email, template=template, html=True)
+-        send_email(email, event=event, module='Papers', user=session.user)
++        send_email(email, obj=event, module='Papers', user=session.user)
+ 
+ 
+ def notify_paper_judgment(paper, reset=False):
+@@ -69,14 +69,14 @@ def notify_paper_judgment(paper, reset=False):
+             template = get_template_module(template_file, event=event, paper=paper, contribution=paper.contribution,
+                                            receiver=receiver)
+             email = make_email(to_list=receiver.email, template=template, html=True)
+-        send_email(email, event=event, module='Papers', user=session.user)
++        send_email(email, obj=event, module='Papers', user=session.user)
+ 
+ 
+ def _notify_changes_in_reviewing_team(user, template, event, role):
+     with user.force_user_locale():
+         template = get_template_module(template, event=event, receiver=user, role=role)
+         email = make_email(to_list=user.email, template=template, html=True)
+-    send_email(email, event=event, module='Papers', user=session.user)
++    send_email(email, obj=event, module='Papers', user=session.user)
+ 
+ 
+ def notify_added_to_reviewing_team(user, role, event):
+@@ -94,7 +94,7 @@ def notify_paper_assignment(user, role, contributions, event, assign):
+         template = get_template_module('events/papers/emails/paper_assignment.html', event=event,
+                                        contribs=contributions, receiver=user, assign=assign, role=role)
+         email = make_email(to_list=user.email, template=template, html=True)
+-    send_email(email, event=event, module='Papers', user=session.user)
++    send_email(email, obj=event, module='Papers', user=session.user)
+ 
+ 
+ def notify_comment(person, paper, comment, submitter):
+@@ -104,4 +104,4 @@ def notify_comment(person, paper, comment, submitter):
+         template = get_template_module('events/papers/emails/comment.html', event=event, receiver=receiver_name,
+                                        contribution=paper.contribution, comment=comment, submitter=submitter)
+         email = make_email(to_list=person.email, template=template, html=True)
+-    send_email(email, event=event, module='Papers', user=session.user)
++    send_email(email, obj=event, module='Papers', user=session.user)
+diff --git a/indico/modules/events/registration/notifications.py b/indico/modules/events/registration/notifications.py
+index 1d09ff0..bec627e 100644
+--- a/indico/modules/events/registration/notifications.py
++++ b/indico/modules/events/registration/notifications.py
+@@ -69,7 +69,7 @@ def _notify_registration(registration, template_name, *, to_managers=False, atta
+     signals.core.before_notification_send.send('notify-registration', email=mail, registration=registration,
+                                                template_name=template_name, to_managers=to_managers,
+                                                attach_rejection_reason=attach_rejection_reason)
+-    send_email(mail, event=registration.registration_form.event, module='Registration', user=user,
++    send_email(mail, obj=registration.registration_form.event, module='Registration', user=user,
+                log_metadata={'registration_id': registration.id})
+ 
+ 
+diff --git a/indico/modules/events/surveys/models/surveys.py b/indico/modules/events/surveys/models/surveys.py
+index bcc11aa..5b82565 100644
+--- a/indico/modules/events/surveys/models/surveys.py
++++ b/indico/modules/events/surveys/models/surveys.py
+@@ -304,7 +304,7 @@ class Survey(db.Model):
+         with self.event.force_event_locale():
+             template_module = get_template_module('events/surveys/emails/start_notification_email.txt', survey=self)
+             email = make_email(bcc_list=recipients, template=template_module)
+-        send_email(email, event=self.event, module='Surveys')
++        send_email(email, obj=self.event, module='Surveys')
+         logger.info('Sending start notification for survey %s', self)
+         self.start_notification_sent = True
+ 
+@@ -315,7 +315,7 @@ class Survey(db.Model):
+             template_module = get_template_module('events/surveys/emails/new_submission_email.txt',
+                                                   submission=submission)
+             email = make_email(bcc_list=self.new_submission_emails, template=template_module)
+-        send_email(email, event=self.event, module='Surveys')
++        send_email(email, obj=self.event, module='Surveys')
+         logger.info('Sending submission notification for survey %s', self)
+ 
+ 
+diff --git a/indico/modules/logs/blueprint.py b/indico/modules/logs/blueprint.py
+index 22126f9..c650857 100644
+--- a/indico/modules/logs/blueprint.py
++++ b/indico/modules/logs/blueprint.py
+@@ -7,8 +7,10 @@
+ 
+ from flask import request
+ 
+-from indico.modules.logs.controllers import (RHAppLogs, RHAppLogsJSON, RHCategoryLogs, RHCategoryLogsJSON, RHEventLogs,
+-                                             RHEventLogsJSON, RHResendEmail, RHUserLogs, RHUserLogsJSON)
++from indico.modules.logs.controllers import (RHAppEmailAttachment, RHAppLogs, RHAppLogsJSON, RHCategoryEmailAttachment,
++                                             RHCategoryLogs, RHCategoryLogsJSON, RHEventEmailAttachment, RHEventLogs,
++                                             RHEventLogsJSON, RHResendEmail, RHUserEmailAttachment, RHUserLogs,
++                                             RHUserLogsJSON)
+ from indico.web.flask.wrappers import IndicoBlueprint
+ 
+ 
+@@ -17,19 +19,27 @@ _bp = IndicoBlueprint('logs', __name__, template_folder='templates', virtual_tem
+ # App
+ _bp.add_url_rule('/admin/logs/', 'app', RHAppLogs)
+ _bp.add_url_rule('/admin/logs/api/logs', 'api_app_logs', RHAppLogsJSON)
++_bp.add_url_rule('/admin/logs/email-attachment/<int:log_entry_id>/<int:attachment_id>', 'app_email_attachment',
++                 RHAppEmailAttachment)
+ 
+ # Categories
+ _bp.add_url_rule('/category/<int:category_id>/manage/logs/', 'category', RHCategoryLogs)
+ _bp.add_url_rule('/category/<int:category_id>/manage/logs/api/logs', 'api_category_logs', RHCategoryLogsJSON)
++_bp.add_url_rule('/category/<int:category_id>/manage/logs/email-attachment/<int:log_entry_id>/<int:attachment_id>',
++                 'category_email_attachment', RHCategoryEmailAttachment)
+ 
+ # Events
+ _bp.add_url_rule('/event/<int:event_id>/manage/logs/', 'event', RHEventLogs)
+ _bp.add_url_rule('/event/<int:event_id>/manage/logs/api/logs', 'api_event_logs', RHEventLogsJSON)
++_bp.add_url_rule('/event/<int:event_id>/manage/logs/email-attachment/<int:log_entry_id>/<int:attachment_id>',
++                 'event_email_attachment', RHEventEmailAttachment)
+ 
+ # Users
+ with _bp.add_prefixed_rules('/user/<int:user_id>', '/user'):
+     _bp.add_url_rule('/logs/', 'user', RHUserLogs)
+     _bp.add_url_rule('/logs/api/logs', 'api_user_logs', RHUserLogsJSON)
++    _bp.add_url_rule('/logs/email-attachment/<int:log_entry_id>/<int:attachment_id>', 'user_email_attachment',
++                     RHUserEmailAttachment)
+ 
+ # Actions
+ _bp.add_url_rule('/event/<int:event_id>/manage/logs/api/resend-email/<int:log_entry_id>', 'resend_email',
+@@ -38,5 +48,5 @@ _bp.add_url_rule('/event/<int:event_id>/manage/logs/api/resend-email/<int:log_en
+ 
+ @_bp.url_defaults
+ def _add_user_id(endpoint, values):
+-    if endpoint in {'logs.user', 'logs.api_user_logs'} and 'user_id' not in values:
++    if endpoint in {'logs.user', 'logs.api_user_logs', 'logs.user_email_attachment'} and 'user_id' not in values:
+         values['user_id'] = request.view_args.get('user_id')
+diff --git a/indico/modules/logs/controllers.py b/indico/modules/logs/controllers.py
+index 029272a..0fa00d2 100644
+--- a/indico/modules/logs/controllers.py
++++ b/indico/modules/logs/controllers.py
+@@ -6,8 +6,12 @@
+ # LICENSE file for more details.
+ 
+ from babel.dates import get_timezone
+-from flask import flash, jsonify, request, session
+-from werkzeug.exceptions import BadRequest, Forbidden
++from io import BytesIO
++from email.mime.base import MIMEBase
++from email.encoders import encode_base64
++
++from flask import flash, jsonify, request, send_file, session
++from werkzeug.exceptions import BadRequest, Forbidden, NotFound
+ 
+ from indico.core.config import config
+ from indico.core.db import db
+@@ -20,7 +24,7 @@ from indico.modules.events.management.controllers import RHManageEventBase
+ from indico.modules.logs.forms import ResendEmailPrefaceForm
+ from indico.modules.logs.models.entries import (AppLogEntry, AppLogRealm, CategoryLogEntry, CategoryLogRealm,
+                                                 EventLogEntry, EventLogRealm, UserLogEntry, UserLogRealm)
+-from indico.modules.logs.util import serialize_log_entry
++from indico.modules.logs.util import get_email_body_with_images, serialize_log_entry
+ from indico.modules.logs.views import WPAppLogs, WPCategoryLogs, WPEventLogs, WPUserLogs
+ from indico.modules.users.controllers import RHUserBase
+ from indico.util.i18n import _
+@@ -224,11 +228,12 @@ class RHResendEmail(RHManageEventBase):
+         form = ResendEmailPrefaceForm(subject=original_subject, is_html_email=is_html_email)
+         if form.validate_on_submit():
+             email = self._build_email(form.data, is_html_email)
+-            send_email(email, event=self.event, module=self.entry.module, user=self.entry.user,
++            send_email(email, obj=self.event, module=self.entry.module, user=self.entry.user,
+                        log_metadata=self.entry.meta, log_summary=f'Resent email: {original_subject}')
+             flash(_('The email has been re-sent.'), 'success')
+             return jsonify_data()
+-        return jsonify_template('logs/resend_email_dialog.html', form=form, entry=self.entry)
++        return jsonify_template('logs/resend_email_dialog.html', form=form, entry=self.entry,
++                                body=get_email_body_with_images(self.entry))
+ 
+     def _build_email(self, form_data, is_html_email):
+         email_data = self.entry.data
+@@ -256,7 +261,16 @@ class RHResendEmail(RHManageEventBase):
+             storage = get_storage(att['storage_backend'])
+             with storage.open(att['storage_file_id']) as fd:
+                 content = fd.read()
+-            attachments.append((att['filename'], content, att['content_type']))
++            if att.get('content_id'):
++                maintype, _slash, subtype = att['content_type'].partition('/')
++                part = MIMEBase(maintype, subtype or 'octet-stream')
++                part.set_payload(content)
++                encode_base64(part)
++                part.add_header('Content-ID', f'<{att["content_id"]}>')
++                part.add_header('Content-Disposition', 'inline', filename=att['filename'] or 'attachment')
++                attachments.append(part)
++            else:
++                attachments.append((att['filename'], content, att['content_type']))
+ 
+         return make_email(
+             to_list=email_data['to'],
+@@ -270,3 +284,74 @@ class RHResendEmail(RHManageEventBase):
+             alternatives=alternatives,
+             attachments=attachments,
+         )
++
++
++class EmailAttachmentMixin:
++    """Serve an image stored with a logged email.
++
++    Classes using this mixin must also be a request handler providing the
++    access check and must set ``model`` and ``log_object``.
++    """
++
++    model = None
++
++    @property
++    def log_object(self):
++        raise NotImplementedError
++
++    def _load_attachment(self):
++        query = self.model.query
++        if self.log_object is not None:
++            query = query.with_parent(self.log_object)
++        self.entry = query.filter_by(id=request.view_args['log_entry_id']).first_or_404()
++        stored = (self.entry.data or {}).get('stored_attachments') or []
++        attachment_id = request.view_args['attachment_id']
++        if self.entry.type != 'email' or not 0 <= attachment_id < len(stored):
++            raise NotFound
++        self.attachment = stored[attachment_id]
++        if not (self.attachment.get('content_type') or '').startswith('image/'):
++            raise NotFound
++
++    def _process(self):
++        # done here rather than in `_process_args` so access is checked (403) before existence (404)
++        self._load_attachment()
++        storage = get_storage(self.attachment['storage_backend'])
++        try:
++            with storage.open(self.attachment['storage_file_id']) as fd:
++                content = BytesIO(fd.read())
++        except Exception:
++            raise NotFound
++        return send_file(content, mimetype=self.attachment['content_type'], inline=True,
++                         download_name=self.attachment.get('filename') or 'image')
++
++
++class RHEventEmailAttachment(EmailAttachmentMixin, RHManageEventBase):
++    model = EventLogEntry
++
++    @property
++    def log_object(self):
++        return self.event
++
++
++class RHCategoryEmailAttachment(EmailAttachmentMixin, RHManageCategoryBase):
++    model = CategoryLogEntry
++
++    @property
++    def log_object(self):
++        return self.category
++
++
++class RHAppEmailAttachment(EmailAttachmentMixin, RHAdminBase):
++    model = AppLogEntry
++
++    @property
++    def log_object(self):
++        return None
++
++
++class RHUserEmailAttachment(EmailAttachmentMixin, RHUserLogsBase):
++    model = UserLogEntry
++
++    @property
++    def log_object(self):
++        return self.user
+diff --git a/indico/modules/logs/controllers_test.py b/indico/modules/logs/controllers_test.py
+index 539e9da..e0ae83f 100644
+--- a/indico/modules/logs/controllers_test.py
++++ b/indico/modules/logs/controllers_test.py
+@@ -23,3 +23,32 @@ def test_user_logs_unauthenticated(test_client, dummy_user, create_user, authent
+     # no access to another user
+     resp = test_client.get(f'/user/{other_user.id}/logs/api/logs', json={})
+     assert resp.status_code == 403
++
++
++def test_email_log_embedded_image(db, dummy_event, dummy_user):
++    from indico.modules.logs.models.entries import EventLogEntry
++    from indico.modules.logs.util import get_email_body_with_images
++    from indico.web.flask.util import url_for
++    entry = EventLogEntry(event=dummy_event, realm=5, kind=1, module='x', type='email', summary='s', meta={},
++                          data={'content_type': 'text/html', 'body': '<img src="cid:abc">',
++                                'stored_attachments': [{'content_id': 'abc', 'content_type': 'image/png'}]})
++    db.session.add(entry)
++    db.session.flush()
++    body = get_email_body_with_images(entry)
++    assert 'cid:' not in body
++    assert url_for('logs.event_email_attachment', dummy_event, log_entry_id=entry.id, attachment_id=0) in body
++
++
++@pytest.mark.parametrize('url', (
++    '/admin/logs/email-attachment/1/0',
++    '/event/{event}/manage/logs/email-attachment/1/0',
++    '/category/{category}/manage/logs/email-attachment/1/0',
++    '/user/logs/email-attachment/1/0',
++    '/user/{user}/logs/email-attachment/1/0',
++))
++def test_email_attachment_access_denied_before_not_found(test_client, dummy_event, dummy_user, create_user, url):
++    other = create_user(123)
++    with test_client.session_transaction() as sess:
++        sess.set_session_user(other)
++    url = url.format(event=dummy_event.id, category=dummy_event.category.id, user=dummy_user.id)
++    assert test_client.get(url).status_code == 403
+diff --git a/indico/modules/logs/models/entries.py b/indico/modules/logs/models/entries.py
+index 54c86cb..d60e857 100644
+--- a/indico/modules/logs/models/entries.py
++++ b/indico/modules/logs/models/entries.py
+@@ -40,9 +40,10 @@ class EventLogRealm(RichIntEnum):
+ 
+ 
+ class CategoryLogRealm(RichIntEnum):
+-    __titles__ = (None, _('Category'), _('Events'))
++    __titles__ = (None, _('Category'), _('Events'), _('Emails'))
+     category = 1
+     events = 2
++    emails = 3
+ 
+ 
+ class UserLogRealm(RichIntEnum):
+@@ -51,17 +52,20 @@ class UserLogRealm(RichIntEnum):
+         _('User'),
+         _('Management'),
+         # i18n: Access Control List
+-        _('ACL')
++        _('ACL'),
++        _('Emails')
+     )
+     user = 1
+     management = 2
+     acl = 3
++    emails = 4
+ 
+ 
+ class AppLogRealm(RichIntEnum):
+-    __titles__ = (None, _('System'), _('Admin'))
++    __titles__ = (None, _('System'), _('Admin'), _('Emails'))
+     system = 1
+     admin = 2
++    emails = 3
+ 
+ 
+ class LogKind(IndicoIntEnum):
+diff --git a/indico/modules/logs/renderers.py b/indico/modules/logs/renderers.py
+index 672394e..9f90a70 100644
+--- a/indico/modules/logs/renderers.py
++++ b/indico/modules/logs/renderers.py
+@@ -7,7 +7,7 @@
+ 
+ from flask import render_template
+ 
+-from indico.modules.logs.util import render_changes
++from indico.modules.logs.util import get_email_body_with_images, render_changes
+ 
+ 
+ class EventLogRendererBase:
+@@ -59,3 +59,9 @@ class SimpleRenderer(EventLogRendererBase):
+ class EmailRenderer(EventLogRendererBase):
+     name = 'email'
+     template_name = 'logs/entry_email.html'
++
++    @classmethod
++    def get_data(cls, entry):
++        data = dict(entry.data)
++        data['body'] = get_email_body_with_images(entry)
++        return data
+diff --git a/indico/modules/logs/templates/resend_email_dialog.html b/indico/modules/logs/templates/resend_email_dialog.html
+index 5caa76a..be44d56 100644
+--- a/indico/modules/logs/templates/resend_email_dialog.html
++++ b/indico/modules/logs/templates/resend_email_dialog.html
+@@ -23,7 +23,7 @@
+ {% call form_row_static(_('Original message')) %}
+     {% if entry.data.content_type == 'text/html' %}
+         <div class="html email-body-preview">
+-            {{ entry.data.body | safe }}
++            {{ body | safe }}
+         </div>
+     {% else %}
+         <pre class="mono">{{ entry.data.body }}</pre>
+diff --git a/indico/modules/logs/util.py b/indico/modules/logs/util.py
+index ce22ac3..7987cd2 100644
+--- a/indico/modules/logs/util.py
++++ b/indico/modules/logs/util.py
+@@ -187,3 +187,31 @@ def serialize_log_entry(entry, tzinfo):
+         },
+         'detailsLink': entry.object_details
+     }
++
++
++def _get_email_attachment_url(entry, attachment_id):
++    from indico.web.flask.util import url_for
++    from indico.modules.logs.models.entries import AppLogEntry, CategoryLogEntry, EventLogEntry, UserLogEntry
++    kwargs = {'log_entry_id': entry.id, 'attachment_id': attachment_id}
++    if isinstance(entry, EventLogEntry):
++        return url_for('logs.event_email_attachment', entry.event, **kwargs)
++    elif isinstance(entry, CategoryLogEntry):
++        return url_for('logs.category_email_attachment', entry.category, **kwargs)
++    elif isinstance(entry, UserLogEntry):
++        return url_for('logs.user_email_attachment', entry.target_user, **kwargs)
++    elif isinstance(entry, AppLogEntry):
++        return url_for('logs.app_email_attachment', **kwargs)
++
++
++def get_email_body_with_images(entry):
++    """Get the body of a logged email with ``cid:`` links pointing to stored images."""
++    body = entry.data['body']
++    if entry.data.get('content_type') != 'text/html':
++        return body
++    for index, att in enumerate(entry.data.get('stored_attachments') or []):
++        cid = att.get('content_id')
++        if not cid or not (att.get('content_type') or '').startswith('image/'):
++            continue
++        if url := _get_email_attachment_url(entry, index):
++            body = body.replace(f'cid:{cid}', url)
++    return body
+diff --git a/indico/modules/users/models/affiliations.py b/indico/modules/users/models/affiliations.py
+index d1b77a1..9c6ff7f 100644
+--- a/indico/modules/users/models/affiliations.py
++++ b/indico/modules/users/models/affiliations.py
+@@ -112,7 +112,8 @@ class Affiliation(db.Model):
+ 
+     def log(self, *args, **kwargs):
+         """Log with prefilled metadata for the affiliation."""
+-        return AppLogEntry.log(*args, meta={'affiliation_id': self.id}, **kwargs)
++        meta = {**(kwargs.pop('meta', None) or {}), 'affiliation_id': self.id}
++        return AppLogEntry.log(*args, meta=meta, **kwargs)
+ 
+ 
+ define_unaccented_lowercase_index(Affiliation.searchable_names, Affiliation.__table__,

@@ -1,0 +1,416 @@
+diff --git a/apps/api/src/main.ts b/apps/api/src/main.ts
+index 5561923b4..3eb0ba2b2 100644
+--- a/apps/api/src/main.ts
++++ b/apps/api/src/main.ts
+@@ -22,7 +22,6 @@ import {
+ import {
+   MutableClock as CarePathwayMutableClock,
+   EmailQuestionnaireSender,
+-  FakeLabResultRequestSender,
+   MonitoringTickRuntime,
+   PrismaCaptureRequestRepository,
+   PrismaCarePathwayOutboxSource,
+@@ -894,9 +893,6 @@ const carePathwayModule = createCarePathwayModule({
+     }),
+     subject: 'A questionnaire is ready for you',
+   }),
+-  // Simulator binding: accepts the dispatch without a real lab order so the lab
+-  // capture request reaches sent and its reception is simulated from the UI.
+-  labResultRequestSender: new FakeLabResultRequestSender(),
+   monitoredPatientsQuery: new PrismaMonitoredPatientsQueryAdapter(prisma),
+   pathwayMonitoringReader: new PrismaPathwayMonitoringReader(prisma),
+   patientTimezones: new ReferringOrganizationPatientTimezoneAdapter({
+diff --git a/libs/api/care-pathway/application/src/index.ts b/libs/api/care-pathway/application/src/index.ts
+index f4df001de..5c55897e1 100644
+--- a/libs/api/care-pathway/application/src/index.ts
++++ b/libs/api/care-pathway/application/src/index.ts
+@@ -143,7 +143,6 @@ export {
+   type ExpirableCapturesPage,
+   type ExpirableCapturesPort,
+ } from './lib/ports/outbound/expirable-captures.port.js'
+-export { type LabResultRequestSenderPort } from './lib/ports/outbound/lab-result-request-sender.port.js'
+ export { type MonitoredPatientsQueryPort } from './lib/ports/outbound/monitored-patients.query-port.js'
+ export { type OpenCapturesPort } from './lib/ports/outbound/open-captures.port.js'
+ export {
+diff --git a/libs/api/care-pathway/application/src/lib/ports/outbound/lab-result-request-sender.port.ts b/libs/api/care-pathway/application/src/lib/ports/outbound/lab-result-request-sender.port.ts
+deleted file mode 100644
+index 12d52ddb7..000000000
+--- a/libs/api/care-pathway/application/src/lib/ports/outbound/lab-result-request-sender.port.ts
++++ /dev/null
+@@ -1,16 +0,0 @@
+-import { type PinnedModuleSnapshot } from '@moonshot/api-care-pathway-domain'
+-
+-// Hands a lab-result-request capture to whoever dispatches it (the lab-order
+-// channel in production). Sibling of the questionnaire sender: a module is
+-// routed here by its type, never sent through the questionnaire path. Same
+-// fire-and-record contract — no expected failure modeled, the module travels
+-// with the send (the one the capture pinned), and `captureId` is the
+-// idempotency key an adapter MUST honour by delivering at most once per key,
+-// however many times `send` is called with it.
+-export type LabResultRequestSenderPort = {
+-  send(props: {
+-    captureId: string
+-    module: PinnedModuleSnapshot
+-    patientId: string
+-  }): Promise<void>
+-}
+diff --git a/libs/api/care-pathway/application/src/lib/send-module-capture.usecase.ts b/libs/api/care-pathway/application/src/lib/send-module-capture.usecase.ts
+index 6b88c2331..3c2e5dd32 100644
+--- a/libs/api/care-pathway/application/src/lib/send-module-capture.usecase.ts
++++ b/libs/api/care-pathway/application/src/lib/send-module-capture.usecase.ts
+@@ -5,7 +5,6 @@ import {
+ } from '@moonshot/api-care-pathway-domain'
+ import { Result } from '@moonshot/utils'
+ 
+-import { type LabResultRequestSenderPort } from './ports/outbound/lab-result-request-sender.port.js'
+ import { type QuestionnaireSenderPort } from './ports/outbound/questionnaire-sender.port.js'
+ 
+ export type SendModuleCaptureCommand = {
+@@ -13,34 +12,26 @@ export type SendModuleCaptureCommand = {
+   patientId: string
+ }
+ 
+-// Tells the patient about a capture. Reacts to CaptureRequested and never
+-// changes the capture: it reads it in its own transaction and sends the whole
+-// module once (never per sensor), outside any transaction. The capture is
+-// available to the patient whether or not this ever succeeds, so a failed
+-// send only fails this reaction (the delivery retries it); it blocks neither
+-// the patient's content nor the capture's expiry. The module sent is the one
+-// the capture pinned when it was requested, so a program reactivated in
+-// between never changes what it delivers. Redelivery is safe because the
++// Notifies the patient of a questionnaire capture. Reacts to CaptureRequested
++// (the capture becoming available) and never changes the capture: it reads it
++// in its own transaction and notifies outside any transaction. A failed send
++// only fails this reaction (the delivery retries it); the capture stays
++// available and its expiry is unaffected. Redelivery is safe because the
+ // sender is called with `captureId` as its idempotency key and the port
+ // contracts delivery at most once per key. A capture no longer available
+-// (fulfilled or expired by the time the reaction runs) is not announced.
++// (fulfilled, expired, canceled or missed by the time the reaction runs) is
++// not announced, and a lab-result capture is never announced: the patient has
++// nothing to answer for it.
+ export class SendModuleCaptureUsecase {
+   private readonly tx: TransactionRunner
+   private readonly questionnaireSender: QuestionnaireSenderPort
+-  private readonly labResultRequestSender: LabResultRequestSenderPort
+ 
+-  // A single named deps object, not positional args: the questionnaire and
+-  // lab-result senders are structurally identical ports, so a positional list
+-  // would let a caller swap them silently and route lab requests through the
+-  // questionnaire channel with no type error.
+   constructor(deps: {
+-    labResultRequestSender: LabResultRequestSenderPort
+     questionnaireSender: QuestionnaireSenderPort
+     tx: TransactionRunner
+   }) {
+     this.tx = deps.tx
+     this.questionnaireSender = deps.questionnaireSender
+-    this.labResultRequestSender = deps.labResultRequestSender
+   }
+ 
+   async execute(
+@@ -54,7 +45,13 @@ export class SendModuleCaptureUsecase {
+     const capture = loaded.value
+     if (!capture.isAvailable()) return Result.ok(undefined)
+ 
+-    await this.sendModuleOnce(capture, command)
++    if (capture.moduleType() !== 'questionnaire') return Result.ok(undefined)
++
++    await this.questionnaireSender.send({
++      captureId: command.captureId,
++      module: capture.toSnapshot().module,
++      patientId: command.patientId,
++    })
+     return Result.ok(undefined)
+   }
+ 
+@@ -65,32 +62,4 @@ export class SendModuleCaptureUsecase {
+   ): Promise<Result<Capture, CaptureNotFoundError>> {
+     return this.tx.run(async ({ captures }) => captures.getById(captureId))
+   }
+-
+-  // Sends the capture's own pinned module whole (never per sensor), routed by
+-  // its type. The send is a non-transactional side effect performed outside
+-  // any transaction.
+-  private async sendModuleOnce(
+-    capture: Capture,
+-    command: SendModuleCaptureCommand,
+-  ): Promise<void> {
+-    const moduleType = capture.moduleType()
+-    switch (moduleType) {
+-      case 'lab-result-request':
+-        await this.labResultRequestSender.send({
+-          captureId: command.captureId,
+-          module: capture.toSnapshot().module,
+-          patientId: command.patientId,
+-        })
+-        break
+-      case 'questionnaire':
+-        await this.questionnaireSender.send({
+-          captureId: command.captureId,
+-          module: capture.toSnapshot().module,
+-          patientId: command.patientId,
+-        })
+-        break
+-      default:
+-        moduleType satisfies never
+-    }
+-  }
+ }
+diff --git a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.adapters.ts b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.adapters.ts
+index 9b809e551..c818252fc 100644
+--- a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.adapters.ts
++++ b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.adapters.ts
+@@ -5,7 +5,6 @@ import type {
+   CaptureRequestWriterPort,
+   ClinicalTrialProgramsPort,
+   ExpirableCapturesPort,
+-  LabResultRequestSenderPort,
+   MonitoredPatientsQueryPort,
+   OpenCapturesPort,
+   PathwayMonitoringReaderPort,
+@@ -45,7 +44,6 @@ export type CarePathwayAdapters = {
+   // Source of the current instant for domain events' occurredAt.
+   readonly clock: Clock
+   readonly expirableCaptures: ExpirableCapturesPort
+-  readonly labResultRequestSender: LabResultRequestSenderPort
+   readonly monitoredPatientsQuery: MonitoredPatientsQueryPort
+   readonly openCaptures: OpenCapturesPort
+   // A read on the pathway, outside every consistency boundary: whether a
+diff --git a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts
+index 2adafb68d..41252d982 100644
+--- a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts
++++ b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts
+@@ -78,7 +78,6 @@ export function createCarePathwayModule(
+ ): CarePathwayModule {
+   const {
+     clock,
+-    labResultRequestSender,
+     captureRequestRepository,
+     pathwayMonitoringReader,
+     patientAgendaQuery,
+@@ -200,7 +199,6 @@ export function createCarePathwayModule(
+     ),
+     planPatientEvent: new PlanPatientEventUsecase(transactionRunner, clock),
+     sendModuleCapture: new SendModuleCaptureUsecase({
+-      labResultRequestSender,
+       questionnaireSender,
+       tx: transactionRunner,
+     }),
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/index.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/index.ts
+index d44ba6174..c31f30670 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/index.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/index.ts
+@@ -1,6 +1,5 @@
+ export * from './outbound/email/index.js'
+ export * from './outbound/in-memory/index.js'
+-export * from './outbound/lab-result-request/index.js'
+ export { MutableClock } from './outbound/mutable-clock.js'
+ export * from './outbound/prisma/index.js'
+ export * from './outbound/working-calendar/index.js'
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-lab-result-request-sender.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-lab-result-request-sender.ts
+deleted file mode 100644
+index f22a0de87..000000000
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-lab-result-request-sender.ts
++++ /dev/null
+@@ -1,35 +0,0 @@
+-import { type LabResultRequestSenderPort } from '@moonshot/api-care-pathway-application'
+-import { type PinnedModuleSnapshot } from '@moonshot/api-care-pathway-domain'
+-
+-export type SentLabResultRequest = {
+-  captureId: string
+-  moduleId: string
+-  patientId: string
+-}
+-
+-// Test/Phase-A stand-in for the lab-order-backed sender: records what it was
+-// asked to send instead of dispatching anything. Honors the port's
+-// idempotency-by-`captureId` contract: a second `send` for a `captureId`
+-// already recorded is a no-op.
+-export class InMemoryLabResultRequestSender implements LabResultRequestSenderPort {
+-  private readonly sentRequests: SentLabResultRequest[] = []
+-  private readonly sentCaptureIds = new Set<string>()
+-
+-  async send(props: {
+-    captureId: string
+-    module: PinnedModuleSnapshot
+-    patientId: string
+-  }): Promise<void> {
+-    if (this.sentCaptureIds.has(props.captureId)) return
+-    this.sentCaptureIds.add(props.captureId)
+-    this.sentRequests.push({
+-      captureId: props.captureId,
+-      moduleId: props.module.moduleId,
+-      patientId: props.patientId,
+-    })
+-  }
+-
+-  get sent(): readonly SentLabResultRequest[] {
+-    return this.sentRequests
+-  }
+-}
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/index.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/index.ts
+index ceb5ed7f8..ecb9fcc61 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/index.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/index.ts
+@@ -9,10 +9,6 @@ export { InMemoryProgramTemplateActivations } from './in-memory-program-template
+ export { InMemoryProgramTemplatePreviews } from './in-memory-program-template-preview.adapter.js'
+ export { InMemoryClinicalTrialPrograms } from './in-memory-clinical-trial-programs.adapter.js'
+ export { InMemoryExpirableCaptures } from './in-memory-expirable-captures.adapter.js'
+-export {
+-  InMemoryLabResultRequestSender,
+-  type SentLabResultRequest,
+-} from './in-memory-lab-result-request-sender.js'
+ export { InMemoryMonitoredPatientsQueryAdapter } from './in-memory-monitored-patients.query-adapter.js'
+ export { InMemoryOpenCaptures } from './in-memory-open-captures.adapter.js'
+ export { InMemoryPathwayMonitoringReader } from './in-memory-pathway-monitoring.reader.js'
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/send-module-capture.spec.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/send-module-capture.spec.ts
+new file mode 100644
+index 000000000..e6dcf97c7
+--- /dev/null
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/send-module-capture.spec.ts
+@@ -0,0 +1,102 @@
++import { SendModuleCaptureUsecase } from '@moonshot/api-care-pathway-application'
++import {
++  Capture,
++  type CaptureSnapshot,
++  PinnedModuleVersion,
++} from '@moonshot/api-care-pathway-domain'
++import {
++  IanaTimezone,
++  Instant,
++  PlainDate,
++  toZonedDateTime,
++} from '@moonshot/dates'
++import { describe, expect, it } from 'vitest'
++
++import { InMemoryQuestionnaireSender } from './in-memory-questionnaire-sender.js'
++import { InMemoryTransactionRunner } from './in-memory-transaction-runner.js'
++
++const tz = IanaTimezone.from('Europe/Paris')
++const at = (iso: string) => Instant.from(new Date(iso))
++
++function born(moduleType: 'lab-result-request' | 'questionnaire') {
++  return Capture.request(
++    {
++      closesOn: toZonedDateTime(at('2026-11-14T22:59:59Z'), tz),
++      dueDay: PlainDate.from('2026-11-13'),
++      key: {
++        controlId: 'c1',
++        moduleId: 'm1',
++        patientEventId: 'cure-1',
++        rank: 0,
++        scenarioId: 's1',
++      },
++      module: PinnedModuleVersion.create({
++        moduleId: 'm1',
++        moduleType,
++        sensors: [],
++      }),
++      patientId: 'patient-a',
++      timezone: tz,
++    },
++    at('2026-11-12T08:00:00Z'),
++  )
++}
++
++function setup(capture: Capture) {
++  const captures = new Map<string, CaptureSnapshot>()
++  const snapshot = capture.toSnapshot()
++  captures.set(snapshot.id, { ...snapshot, version: snapshot.version + 1 })
++  const sender = new InMemoryQuestionnaireSender()
++  let failures = 0
++  const flaky = {
++    send: async (p: Parameters<typeof sender.send>[0]) => {
++      if (failures > 0) {
++        failures--
++        throw new Error('mail down')
++      }
++      return sender.send(p)
++    },
++  }
++  const useCase = new SendModuleCaptureUsecase({
++    questionnaireSender: flaky,
++    tx: new InMemoryTransactionRunner({ captures }),
++  })
++  const command = { captureId: snapshot.id, patientId: 'patient-a' }
++  return { captures, command, failNext: () => failures++, sender, useCase }
++}
++
++describe('Notifying the patient of an available capture', () => {
++  it('notifies once, even when delivered again', async () => {
++    const { command, sender, useCase } = setup(born('questionnaire'))
++    await useCase.execute(command)
++    await useCase.execute(command)
++    expect(sender.sent).toHaveLength(1)
++  })
++
++  it('does not notify a capture that is no longer available', async () => {
++    const { captures, command, sender, useCase } = setup(born('questionnaire'))
++    const id = command.captureId
++    captures.set(id, { ...captures.get(id)!, status: 'canceled' })
++    await useCase.execute(command)
++    expect(sender.sent).toHaveLength(0)
++  })
++
++  it('retries a failed notification and leaves the capture untouched', async () => {
++    const { captures, command, failNext, sender, useCase } = setup(
++      born('questionnaire'),
++    )
++    const before = structuredClone(captures.get(command.captureId))
++    failNext()
++    await expect(useCase.execute(command)).rejects.toThrow('mail down')
++    expect(captures.get(command.captureId)).toEqual(before)
++    await useCase.execute(command)
++    expect(sender.sent).toHaveLength(1)
++    expect(captures.get(command.captureId)?.status).toBe('available')
++  })
++
++  it('sends nothing for a lab-result capture', async () => {
++    const { command, sender, useCase } = setup(born('lab-result-request'))
++    await useCase.execute(command)
++    expect(sender.sent).toHaveLength(0)
++  })
++})
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/lab-result-request/fake-lab-result-request-sender.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/lab-result-request/fake-lab-result-request-sender.ts
+deleted file mode 100644
+index 759a5db81..000000000
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/lab-result-request/fake-lab-result-request-sender.ts
++++ /dev/null
+@@ -1,11 +0,0 @@
+-import { type LabResultRequestSenderPort } from '@moonshot/api-care-pathway-application'
+-
+-// Engine-simulator lab-result-request channel: accepts the dispatch and does
+-// nothing, so the capture request reaches sent and its reception is then
+-// simulated from the operator UI — where the production binding
+-// (`UnsupportedLabResultRequestSender`) throws, having no real lab-order channel.
+-export class FakeLabResultRequestSender implements LabResultRequestSenderPort {
+-  send(): Promise<void> {
+-    return Promise.resolve()
+-  }
+-}
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/lab-result-request/index.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/lab-result-request/index.ts
+deleted file mode 100644
+index a6abbc245..000000000
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/lab-result-request/index.ts
++++ /dev/null
+@@ -1,2 +0,0 @@
+-export { FakeLabResultRequestSender } from './fake-lab-result-request-sender.js'
+-export { UnsupportedLabResultRequestSender } from './unsupported-lab-result-request-sender.js'
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/lab-result-request/unsupported-lab-result-request-sender.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/lab-result-request/unsupported-lab-result-request-sender.ts
+deleted file mode 100644
+index 3adf33108..000000000
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/lab-result-request/unsupported-lab-result-request-sender.ts
++++ /dev/null
+@@ -1,11 +0,0 @@
+-import { type LabResultRequestSenderPort } from '@moonshot/api-care-pathway-application'
+-
+-// No production lab-result-request channel exists yet, so this binding fails
+-// loud rather than silently dropping a request the day a programme derives one.
+-export class UnsupportedLabResultRequestSender implements LabResultRequestSenderPort {
+-  async send(): Promise<void> {
+-    throw new Error(
+-      'No production lab-result-request dispatch channel is configured',
+-    )
+-  }
+-}

@@ -1,0 +1,766 @@
+diff --git a/apps/api/src/infrastructure/care-pathway/program-template-grammar.adapter.ts b/apps/api/src/infrastructure/care-pathway/program-template-grammar.adapter.ts
+new file mode 100644
+index 0000000..513f12b
+--- /dev/null
++++ b/apps/api/src/infrastructure/care-pathway/program-template-grammar.adapter.ts
+@@ -0,0 +1,75 @@
++import type {
++  ProgramTemplateGrammarPort,
++  ProgramTemplateGrammarView,
++} from '@moonshot/api-care-pathway-application'
++import type { ActivationStepView } from '@moonshot/api-clinical-intention-application'
++import type { ClinicalIntentionModule } from '@moonshot/api-clinical-intention-entrypoint'
++
++type ProgramTemplateCatalogSurface = Pick<
++  ClinicalIntentionModule,
++  'getProgramTemplateActivation' | 'getProgramTemplateDefinition'
++>
++
++type Grammar = ProgramTemplateGrammarView['grammar']
++type Scenario = Grammar['scenarios'][number]
++type Step = Scenario['steps'][number]
++
++// The only kind of patient event the engine knows; a template naming another
++// cannot run, and is answered as unavailable rather than pinned.
++const KNOWN_EVENT_TYPE = 'cure'
++
++function toStep(step: ActivationStepView): null | Step {
++  if (step.kind !== 'periodic') return step
++  const { until } = step.recurrence
++  if (until === undefined) {
++    const { until: _absent, ...recurrence } = step.recurrence
++    return { ...step, recurrence }
++  }
++  if (until.eventType !== KNOWN_EVENT_TYPE) return null
++  return {
++    ...step,
++    recurrence: {
++      ...step.recurrence,
++      until: { ...until, eventType: KNOWN_EVENT_TYPE },
++    },
++  }
++}
++
++export class ProgramTemplateGrammarAdapter implements ProgramTemplateGrammarPort {
++  constructor(private readonly module: ProgramTemplateCatalogSurface) {}
++
++  async grammarOf(
++    programTemplateId: string,
++  ): Promise<null | ProgramTemplateGrammarView> {
++    const definition =
++      await this.module.getProgramTemplateDefinition.query(programTemplateId)
++    if (definition.isErr()) return null
++    const activation =
++      await this.module.getProgramTemplateActivation.query(programTemplateId)
++    if (activation.isErr()) return null
++
++    const scenarios: Scenario[] = []
++    for (const scenario of activation.value.scenarios) {
++      const steps: Step[] = []
++      for (const step of scenario.steps) {
++        const narrowed = toStep(step)
++        if (narrowed === null) return null
++        steps.push(narrowed)
++      }
++      const { anchor } = scenario
++      if (anchor.kind !== 'patient-event') {
++        scenarios.push({ anchor, scenarioId: scenario.scenarioId, steps })
++      } else if (anchor.eventType === KNOWN_EVENT_TYPE) {
++        scenarios.push({
++          anchor: { ...anchor, eventType: KNOWN_EVENT_TYPE },
++          scenarioId: scenario.scenarioId,
++          steps,
++        })
++      } else return null
++    }
++    return {
++      grammar: { modules: activation.value.modules, scenarios },
++      name: definition.value.name,
++    }
++  }
++}
+diff --git a/apps/api/src/main.ts b/apps/api/src/main.ts
+index 3f88156..3f3fd33 100644
+--- a/apps/api/src/main.ts
++++ b/apps/api/src/main.ts
+@@ -238,6 +238,7 @@ import { type BackgroundTasks, ROLE_SURFACES, startApi } from './boot.js'
+ import { env } from './config/env.js'
+ import { KeycloakPatientAccountAdapter } from './infrastructure/account/patient-account.adapter.js'
+ import { AuthPractitionerAccountAdapter } from './infrastructure/account/practitioner-account.adapter.js'
++import { ProgramTemplateGrammarAdapter } from './infrastructure/care-pathway/program-template-grammar.adapter.js'
+ import { ProgramTemplatePreviewAdapter } from './infrastructure/care-pathway/program-template-preview.adapter.js'
+ import { ClinicalTrialProgramsAdapter } from './infrastructure/care-pathway/clinical-trial-programs.adapter.js'
+ import { OrganisationPatientReach } from './infrastructure/care-pathway/organisation-patient-reach.adapter.js'
+@@ -863,6 +864,9 @@ const carePathwayModule = createCarePathwayModule({
+   clock: carePathwayClock,
+   captureRequestRepository: new PrismaCaptureRequestRepository(prisma),
+   clinicalTrialPrograms: new ClinicalTrialProgramsAdapter(clinicalTrialModule),
++  programTemplateGrammars: new ProgramTemplateGrammarAdapter(
++    clinicalIntentionModule,
++  ),
+   programTemplatePreviews: new ProgramTemplatePreviewAdapter(
+     clinicalIntentionModule,
+   ),
+diff --git a/libs/api/care-pathway/GLOSSARY.md b/libs/api/care-pathway/GLOSSARY.md
+index 3d8a2fb..8fc2506 100644
+--- a/libs/api/care-pathway/GLOSSARY.md
++++ b/libs/api/care-pathway/GLOSSARY.md
+@@ -74,12 +74,13 @@ write path runs — the same `Scenario.projectFrom` — so what it answers is wh
+ do, and a program can be read and argued about before a patient is enrolled on it. What it adds
+ is the nesting a reader needs, the warnings the dates alone cannot carry, and a cap.
+ 
+-| Term                   | Code symbol                           | Definition                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+-| ---------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+-| Resolution             | `PinnedProgramVersion.resolveAgainst` | A whole pinned version derived against a whole situation — every anchor instance, not one event — folded into the nesting the grammar states: anchor instance → control point → capture requests.                                                                                                                                                                                                                                                       |
+-| Situation              | `ProgramActivationSituation`          | What a resolution is run against: the day the program would be activated on, how far the answer is drawn, and the patient events already posed, each with its own id and whether it was called off.                                                                                                                                                                                                                                                     |
+-| Resolved activation id | `RESOLVED_ACTIVATION_ORIGIN_ID`       | The origin id the activation instance is named after when no pathway exists to lend its own. A constant, so two resolutions of one program against one situation name the same capture requests — a value minted per call would make every resolution disagree with the last on identity alone.                                                                                                                                                         |
+-| Horizon                | `ResolvedProgram['horizon']`          | How far past the activation the answer is drawn: `{ days, from, to }`, `from` the activation day and `to` the day the horizon lands on, both civil days. Answered and not only accepted — the caller draws the axis it was given, which may be the default rather than the one it stated. Bounded at the transport by `PREVIEW_HORIZON_MIN_DAYS` / `PREVIEW_HORIZON_MAX_DAYS`.                                                                          |
+-| Resolution warning     | `ResolutionWarning`                   | What a resolution could not settle with dates, structured as a `kind` plus identifiers and never as a sentence — the reader renders the wording. Three of them: a series awaiting the event that bounds it, a step whose end is unreachable and so blocks the ones after it, and dates falling before the activation, which is an error rather than a warning because those requests would never go out.                                                |
+-| Derived-request cap    | `MAX_RESOLVED_CAPTURE_REQUESTS`       | A resource backstop, not a rule of the grammar: a resolution deriving more than 2000 capture requests is refused by name (`TooManyDerivedCaptureRequestsError`). The largest program the grammar legitimately states at the longest horizon — a daily series over 366 days asking for five modules — derives 1835, so what lies beyond is a drafting mistake a debounced query produced on one keystroke.                                               |
+-| Program preview        | `ProgramPreviewView`                  | The scenarios of a program offered for a patient, the patient event each anchors on (`null` when its template declares no anchor yet) and the modules it expects, as the template catalog states them. Read through `getProgramPreview`; a program the patient's clinical trial does not conduct, or whose template the catalog no longer lists, is refused as not offered (`ProgramNotOfferedError`), a patient out of reach is answered as not found. |
++| Term                     | Code symbol                           | Definition                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
++| ------------------------ | ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
++| Resolution               | `PinnedProgramVersion.resolveAgainst` | A whole pinned version derived against a whole situation — every anchor instance, not one event — folded into the nesting the grammar states: anchor instance → control point → capture requests.                                                                                                                                                                                                                                                               |
++| Situation                | `ProgramActivationSituation`          | What a resolution is run against: the day the program would be activated on, how far the answer is drawn, and the patient events already posed, each with its own id and whether it was called off.                                                                                                                                                                                                                                                             |
++| Resolved activation id   | `RESOLVED_ACTIVATION_ORIGIN_ID`       | The origin id the activation instance is named after when no pathway exists to lend its own. A constant, so two resolutions of one program against one situation name the same capture requests — a value minted per call would make every resolution disagree with the last on identity alone.                                                                                                                                                                 |
++| Horizon                  | `ResolvedProgram['horizon']`          | How far past the activation the answer is drawn: `{ days, from, to }`, `from` the activation day and `to` the day the horizon lands on, both civil days. Answered and not only accepted — the caller draws the axis it was given, which may be the default rather than the one it stated. Bounded at the transport by `PREVIEW_HORIZON_MIN_DAYS` / `PREVIEW_HORIZON_MAX_DAYS`.                                                                                  |
++| Resolution warning       | `ResolutionWarning`                   | What a resolution could not settle with dates, structured as a `kind` plus identifiers and never as a sentence — the reader renders the wording. Three of them: a series awaiting the event that bounds it, a step whose end is unreachable and so blocks the ones after it, and dates falling before the activation, which is an error rather than a warning because those requests would never go out.                                                        |
++| Derived-request cap      | `MAX_RESOLVED_CAPTURE_REQUESTS`       | A resource backstop, not a rule of the grammar: a resolution deriving more than 2000 capture requests is refused by name (`TooManyDerivedCaptureRequestsError`). The largest program the grammar legitimately states at the longest horizon — a daily series over 366 days asking for five modules — derives 1835, so what lies beyond is a drafting mistake a debounced query produced on one keystroke.                                                       |
++| Program preview          | `ProgramPreviewView`                  | The scenarios of a program offered for a patient, the patient event each anchors on (`null` when its template declares no anchor yet) and the modules it expects, as the template catalog states them. Read through `getProgramPreview`; a program the patient's clinical trial does not conduct, or whose template the catalog no longer lists, is refused as not offered (`ProgramNotOfferedError`), a patient out of reach is answered as not found.         |
++| Trial program activation | `ActivateTrialProgramUsecase`         | A practitioner starts at once a program the patient's clinical trial conducts: the template's grammar is copied onto the pathway as it stands (a later edit of the template never reaches it), and the started program is labelled with the template's name and records the template, the practitioner and the day in the pathway's zone. A patient with no pathway gets one in the zone of the referring organisation; an existing pathway keeps its own zone. |
+diff --git a/libs/api/care-pathway/application/src/index.ts b/libs/api/care-pathway/application/src/index.ts
+index 28b7a12..84df334 100644
+--- a/libs/api/care-pathway/application/src/index.ts
++++ b/libs/api/care-pathway/application/src/index.ts
+@@ -3,6 +3,15 @@ export {
+   ActivateProgramUsecase,
+   type InlineProgram,
+ } from './lib/activate-program.usecase.js'
++export {
++  type ActivateTrialProgramCommand,
++  type ActivateTrialProgramError,
++  ActivateTrialProgramUsecase,
++} from './lib/activate-trial-program.usecase.js'
++export {
++  type ProgramTemplateGrammarPort,
++  type ProgramTemplateGrammarView,
++} from './lib/ports/outbound/program-template-grammar.port.js'
+ export {
+   type AddPatientEventCommand,
+   AddPatientEventUsecase,
+diff --git a/libs/api/care-pathway/application/src/lib/activate-trial-program.usecase.ts b/libs/api/care-pathway/application/src/lib/activate-trial-program.usecase.ts
+new file mode 100644
+index 0000000..cc6d756
+--- /dev/null
++++ b/libs/api/care-pathway/application/src/lib/activate-trial-program.usecase.ts
+@@ -0,0 +1,180 @@
++import {
++  type AnchorClosingLeavesNoAnswerablePeriodError,
++  type DuplicateControlPointIdError,
++  type DuplicateControlPointModuleError,
++  type EmptyControlPointError,
++  type EmptyScenarioStepError,
++  type EndlessNonFinalScenarioStepError,
++  type InvalidEventSubTypeError,
++  type InvalidMonitoringWindowError,
++  type InvalidOpeningTimeError,
++  type InvalidProgramVersionError,
++  type InvalidRecurrenceError,
++  type MonitoringWindowTooShortError,
++  Pathway,
++  type PathwayVersionConflictError,
++  type PatientAlreadyEnrolledError,
++  PinnedProgramVersion,
++  ProgramVersion,
++  type TransactionRunner,
++  type UnknownScenarioModuleError,
++  type UnpinnableTimezoneError,
++  type UnsupportedScenarioAnchorError,
++  type WorkingCalendarRequiredForBusinessOffsetError,
++} from '@moonshot/api-care-pathway-domain'
++import { type Clock, type InvalidShiftError } from '@moonshot/dates'
++import { Result } from '@moonshot/utils'
++
++import { PatientNotFoundError } from './errors/patient-not-found.error.js'
++import { ProgramNotOfferedError } from './errors/program-not-offered.error.js'
++import { type ClinicalTrialProgramsPort } from './ports/outbound/clinical-trial-programs.port.js'
++import { type PatientClinicalTrialPort } from './ports/outbound/patient-clinical-trial.port.js'
++import { type PatientReachPort } from './ports/outbound/patient-reach.port.js'
++import { type PatientTimezonePort } from './ports/outbound/patient-timezone.port.js'
++import { type ProgramTemplateGrammarPort } from './ports/outbound/program-template-grammar.port.js'
++
++export type ActivateTrialProgramCommand = {
++  // Minted by the caller, used only when the patient has no pathway yet.
++  pathwayId: string
++  patientId: string
++  practitionerProfileId: string
++  programTemplateId: string
++}
++
++export type ActivateTrialProgramError =
++  | AnchorClosingLeavesNoAnswerablePeriodError
++  | DuplicateControlPointIdError
++  | DuplicateControlPointModuleError
++  | EmptyControlPointError
++  | EmptyScenarioStepError
++  | EndlessNonFinalScenarioStepError
++  | InvalidEventSubTypeError
++  | InvalidMonitoringWindowError
++  | InvalidOpeningTimeError
++  | InvalidProgramVersionError
++  | InvalidRecurrenceError
++  | InvalidShiftError
++  | MonitoringWindowTooShortError
++  | PathwayVersionConflictError
++  | PatientAlreadyEnrolledError
++  | PatientNotFoundError
++  | ProgramNotOfferedError
++  | UnknownScenarioModuleError
++  | UnpinnableTimezoneError
++  | UnsupportedScenarioAnchorError
++  | WorkingCalendarRequiredForBusinessOffsetError
++
++/**
++ * A practitioner starts, at once, one of the programs of the patient's
++ * clinical trial. The template's grammar is copied onto the pathway as it is
++ * now, so a later edit of the template never reaches a running program. A
++ * patient with no pathway gets one, in the zone of their referring
++ * organisation; an existing pathway keeps the zone it was opened in.
++ */
++export class ActivateTrialProgramUsecase {
++  private readonly clinicalTrialPrograms: ClinicalTrialProgramsPort
++  private readonly clock: Clock
++  private readonly grammars: ProgramTemplateGrammarPort
++  private readonly patientClinicalTrials: PatientClinicalTrialPort
++  private readonly patientReach: PatientReachPort
++  private readonly patientTimezones: PatientTimezonePort
++  private readonly tx: TransactionRunner
++
++  constructor(deps: {
++    clinicalTrialPrograms: ClinicalTrialProgramsPort
++    clock: Clock
++    grammars: ProgramTemplateGrammarPort
++    patientClinicalTrials: PatientClinicalTrialPort
++    patientReach: PatientReachPort
++    patientTimezones: PatientTimezonePort
++    tx: TransactionRunner
++  }) {
++    this.clinicalTrialPrograms = deps.clinicalTrialPrograms
++    this.clock = deps.clock
++    this.grammars = deps.grammars
++    this.patientClinicalTrials = deps.patientClinicalTrials
++    this.patientReach = deps.patientReach
++    this.patientTimezones = deps.patientTimezones
++    this.tx = deps.tx
++  }
++
++  async execute(
++    command: ActivateTrialProgramCommand,
++  ): Promise<Result<void, ActivateTrialProgramError>> {
++    const visible = await this.patientReach.ensureVisible({
++      patientId: command.patientId,
++      practitionerProfileId: command.practitionerProfileId,
++    })
++    if (visible.isErr()) return Result.err(visible.error)
++
++    const notOffered = (): Result<never, ProgramNotOfferedError> =>
++      Result.err(
++        new ProgramNotOfferedError(
++          command.patientId,
++          command.programTemplateId,
++        ),
++      )
++
++    const clinicalTrialId = await this.patientClinicalTrials.clinicalTrialOf(
++      command.patientId,
++    )
++    if (clinicalTrialId === null) return notOffered()
++    const programs =
++      await this.clinicalTrialPrograms.programsOf(clinicalTrialId)
++    const conducted = programs.some(
++      (program) =>
++        program.programTemplateId === command.programTemplateId &&
++        program.name !== null,
++    )
++    if (!conducted) return notOffered()
++
++    const template = await this.grammars.grammarOf(command.programTemplateId)
++    if (template === null) return notOffered()
++
++    const timezone = await this.patientTimezones.timezoneOf(command.patientId)
++    if (timezone === null) {
++      return Result.err(new PatientNotFoundError(command.patientId))
++    }
++
++    return this.tx.run(async ({ outbox, pathways }) => {
++      const pinnedVersion = PinnedProgramVersion.fromActivation(
++        template.grammar,
++      )
++      if (pinnedVersion.isErr()) return Result.err(pinnedVersion.error)
++
++      const label = ProgramVersion.create(template.name)
++      if (label.isErr()) return Result.err(label.error)
++
++      const existing = await pathways.getByPatientId(command.patientId)
++      const opened = existing.isOk()
++        ? existing
++        : Pathway.enroll(
++            {
++              id: command.pathwayId,
++              patientId: command.patientId,
++              timezone,
++            },
++            this.clock.now(),
++          )
++      if (opened.isErr()) return Result.err(opened.error)
++
++      const activated = opened.value.activateProgram(
++        {
++          activatedBy: {
++            kind: 'practitioner',
++            profileId: command.practitionerProfileId,
++          },
++          activeProgramVersion: label.value,
++          pinnedVersion: pinnedVersion.value,
++          programTemplateId: command.programTemplateId,
++        },
++        this.clock.now(),
++      )
++      const saved = await pathways.save(activated)
++      if (saved.isErr()) return Result.err(saved.error)
++
++      await outbox.append(activated.pullDomainEvents())
++      return Result.ok(undefined)
++    })
++  }
++}
+diff --git a/libs/api/care-pathway/application/src/lib/ports/outbound/program-template-grammar.port.ts b/libs/api/care-pathway/application/src/lib/ports/outbound/program-template-grammar.port.ts
+new file mode 100644
+index 0000000..8404667
+--- /dev/null
++++ b/libs/api/care-pathway/application/src/lib/ports/outbound/program-template-grammar.port.ts
+@@ -0,0 +1,17 @@
++import { type ActivationProps } from '@moonshot/api-care-pathway-domain'
++
++// A Program Template served as the grammar an activation pins: the same
++// shape `ActivateProgramUsecase` takes, plus the name the catalog gives the
++// template, which labels the started program.
++export type ProgramTemplateGrammarView = {
++  grammar: ActivationProps
++  name: string
++}
++
++// The template catalog, read as a grammar to copy onto a pathway. `null` when
++// the catalog no longer lists the template, or it cannot be run as it stands.
++export interface ProgramTemplateGrammarPort {
++  grammarOf(
++    programTemplateId: string,
++  ): Promise<null | ProgramTemplateGrammarView>
++}
+diff --git a/libs/api/care-pathway/domain/src/lib/entities/pathway.entity.ts b/libs/api/care-pathway/domain/src/lib/entities/pathway.entity.ts
+index fb455ec..b8c7fb2 100644
+--- a/libs/api/care-pathway/domain/src/lib/entities/pathway.entity.ts
++++ b/libs/api/care-pathway/domain/src/lib/entities/pathway.entity.ts
+@@ -112,10 +112,12 @@ export class Pathway extends AggregateRoot {
+       activatedBy,
+       activeProgramVersion,
+       pinnedVersion,
++      programTemplateId = null,
+     }: {
+       activatedBy: ProgramActivator
+       activeProgramVersion: ProgramVersion
+       pinnedVersion: PinnedProgramVersion
++      programTemplateId?: null | string
+     },
+     occurredAt: Instant,
+   ): Pathway {
+@@ -137,7 +139,7 @@ export class Pathway extends AggregateRoot {
+         activatedBy,
+         label: activeProgramVersion,
+         pinnedVersion,
+-        programTemplateId: null,
++        programTemplateId,
+       }),
+       timezone: this.zone,
+       version: this.currentVersion(),
+diff --git a/libs/api/care-pathway/domain/src/lib/value-objects/started-program.ts b/libs/api/care-pathway/domain/src/lib/value-objects/started-program.ts
+index dd51615..c5a6f3b 100644
+--- a/libs/api/care-pathway/domain/src/lib/value-objects/started-program.ts
++++ b/libs/api/care-pathway/domain/src/lib/value-objects/started-program.ts
+@@ -6,7 +6,10 @@ import {
+ } from './pinned-program-version.js'
+ import { ProgramVersion } from './program-version.js'
+ 
+-export type ProgramActivator = { kind: 'admin'; profileId: string }
++export type ProgramActivator = {
++  kind: 'admin' | 'practitioner'
++  profileId: string
++}
+ 
+ // `activatedBy` is null only for a program activated before activators were
+ // recorded.
+diff --git a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.adapters.ts b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.adapters.ts
+index 24b48cf..35632a1 100644
+--- a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.adapters.ts
++++ b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.adapters.ts
+@@ -15,6 +15,7 @@ import type {
+   PatientProgramsQueryPort,
+   PatientReachPort,
+   PatientTimezonePort,
++  ProgramTemplateGrammarPort,
+   ProgramTemplatePreviewPort,
+   QuestionnaireSenderPort,
+   WorkingCalendarPort,
+@@ -41,6 +42,8 @@ export type CarePathwayAdapters = {
+   // Template: the clinical trial owns the association, the template catalog
+   // the names, so the host answers it.
+   readonly clinicalTrialPrograms: ClinicalTrialProgramsPort
++  // The template catalog read as the grammar an activation copies.
++  readonly programTemplateGrammars: ProgramTemplateGrammarPort
+   // The template catalog read as the scenarios a program offers.
+   readonly programTemplatePreviews: ProgramTemplatePreviewPort
+   // Source of the current instant for domain events' occurredAt.
+diff --git a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts
+index d7d644d..38cd370 100644
+--- a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts
++++ b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts
+@@ -1,5 +1,6 @@
+ import {
+   ActivateProgramUsecase,
++  ActivateTrialProgramUsecase,
+   AddPatientEventUsecase,
+   ApplyPresetUsecase,
+   ArchivePatientEventByPractitionerUsecase,
+@@ -39,6 +40,7 @@ import type { CarePathwayAdapters } from './care-pathway.adapters.js'
+  */
+ export type CarePathwayModule = {
+   readonly activateProgram: ActivateProgramUsecase
++  readonly activateTrialProgram: ActivateTrialProgramUsecase
+   readonly addPatientEvent: AddPatientEventUsecase
+   readonly applyPreset: ApplyPresetUsecase
+   readonly archivePatientEventByPractitioner: ArchivePatientEventByPractitionerUsecase
+@@ -111,6 +113,15 @@ export function createCarePathwayModule(
+   })
+   return {
+     activateProgram: new ActivateProgramUsecase(transactionRunner, clock),
++    activateTrialProgram: new ActivateTrialProgramUsecase({
++      clinicalTrialPrograms: adapters.clinicalTrialPrograms,
++      clock,
++      grammars: adapters.programTemplateGrammars,
++      patientClinicalTrials: adapters.patientClinicalTrials,
++      patientReach: adapters.patientReach,
++      patientTimezones: adapters.patientTimezones,
++      tx: transactionRunner,
++    }),
+     addPatientEvent: new AddPatientEventUsecase({
+       clock,
+       patientReach: adapters.patientReach,
+diff --git a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.router.ts b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.router.ts
+index 29c3ba1..719ea3e 100644
+--- a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.router.ts
++++ b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.router.ts
+@@ -10,6 +10,7 @@ import {
+ } from '@moonshot/dates'
+ import {
+   activateProgramSchema,
++  activateTrialProgramSchema,
+   addPatientEventSchema,
+   advanceTimeSchema,
+   applyPresetSchema,
+@@ -137,6 +138,19 @@ export function createCarePathwayRouter<TCtx extends BaseContext>({
+           return { patientId: input.patientId }
+         }),
+ 
++      activateTrialProgram: t.practitionerProcedure
++        .input(activateTrialProgramSchema)
++        .mutation(async ({ ctx, input }) => {
++          const result = await module.activateTrialProgram.execute({
++            pathwayId: randomUUID(),
++            patientId: input.patientId,
++            practitionerProfileId: ctx.profile.profile.id,
++            programTemplateId: input.programTemplateId,
++          })
++          if (result.isErr()) throw t.toTrpcError(result.unwrapErr())
++          return { patientId: input.patientId }
++        }),
++
+       // Simulator entry point: enrols the patient and activates the onco-iv-chemo
+       // preset in one operation, tolerating a re-apply — the `ApplyPresetUsecase`
+       // owns that idempotency rule. This adapter only supplies the demo preset
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/activate-trial-program.spec.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/activate-trial-program.spec.ts
+new file mode 100644
+index 0000000..f2d376d
+--- /dev/null
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/activate-trial-program.spec.ts
+@@ -0,0 +1,177 @@
++import { describe, expect, it } from 'vitest'
++
++import {
++  ActivateTrialProgramUsecase,
++  type ProgramTemplateGrammarView,
++} from '@moonshot/api-care-pathway-application'
++import {
++  Pathway,
++  type PathwaySnapshot,
++} from '@moonshot/api-care-pathway-domain'
++import { IanaTimezone, Instant } from '@moonshot/dates'
++
++import { MutableClock } from '../mutable-clock.js'
++import { InMemoryClinicalTrialPrograms } from './in-memory-clinical-trial-programs.adapter.js'
++import { InMemoryPatientClinicalTrials } from './in-memory-patient-clinical-trials.adapter.js'
++import { InMemoryPatientProgramsQueryAdapter } from './in-memory-patient-programs.query-adapter.js'
++import { InMemoryPatientReach } from './in-memory-patient-reach.adapter.js'
++import { InMemoryPatientTimezones } from './in-memory-patient-timezones.adapter.js'
++import { InMemoryProgramTemplateGrammars } from './in-memory-program-template-grammar.adapter.js'
++import { InMemoryTransactionRunner } from './in-memory-transaction-runner.js'
++
++function template(everyWeeks: number): ProgramTemplateGrammarView {
++  return {
++    grammar: {
++      modules: [
++        { moduleId: 'EORTC', moduleType: 'questionnaire', sensors: [] },
++      ],
++      scenarios: [
++        {
++          anchor: { eventType: 'cure', kind: 'patient-event' },
++          scenarioId: 'Around cure',
++          steps: [
++            {
++              control: {
++                controlId: 'weekly',
++                requests: [
++                  {
++                    moduleId: 'EORTC',
++                    window: {
++                      close: { kind: 'at-anchor' },
++                      open: { amount: 0, basis: 'calendar', unit: 'days' },
++                    },
++                  },
++                ],
++              },
++              kind: 'periodic',
++              recurrence: {
++                every: { unit: 'weeks', value: everyWeeks },
++                lasts: { unit: 'weeks', value: 4 },
++              },
++            },
++          ],
++        },
++      ],
++    },
++    name: 'Follow-up',
++  }
++}
++
++function setup(now: string) {
++  const pathways = new Map<string, PathwaySnapshot>()
++  const reach = new InMemoryPatientReach()
++  for (const id of ['diane', 'hugo']) {
++    reach.refer({ organisation: 'lyon', patientId: id })
++  }
++  const trials = new InMemoryPatientClinicalTrials()
++  trials.takePart({ clinicalTrialId: 'b2', patientId: 'diane' })
++  trials.takePart({ clinicalTrialId: 'b2', patientId: 'hugo' })
++  const programs = new InMemoryClinicalTrialPrograms()
++  programs.conduct({
++    clinicalTrialId: 'b2',
++    programs: [{ name: 'Follow-up', programTemplateId: 'follow-up' }],
++  })
++  const grammars = new InMemoryProgramTemplateGrammars()
++  grammars.catalogue({ programTemplateId: 'follow-up', template: template(1) })
++  const zones = new InMemoryPatientTimezones()
++  zones.referIn('diane', IanaTimezone.from('America/Los_Angeles'))
++  zones.referIn('hugo', IanaTimezone.from('America/New_York'))
++  const usecase = new ActivateTrialProgramUsecase({
++    clinicalTrialPrograms: programs,
++    clock: new MutableClock(Instant.from(new Date(now))),
++    grammars,
++    patientClinicalTrials: trials,
++    patientReach: reach,
++    patientTimezones: zones,
++    tx: new InMemoryTransactionRunner({ pathways }),
++  })
++  return {
++    grammars,
++    lyon: reach.practitionerOf(['lyon']),
++    paris: reach.practitionerOf(['paris']),
++    pathways,
++    usecase,
++    views: new InMemoryPatientProgramsQueryAdapter(pathways),
++  }
++}
++
++const command = (patientId: string, practitionerProfileId: string) => ({
++  pathwayId: `path-${patientId}`,
++  patientId,
++  practitionerProfileId,
++  programTemplateId: 'follow-up',
++})
++
++describe('ActivateTrialProgramUsecase', () => {
++  it('opens a pathway in the referring zone and activates from the local day', async () => {
++    const { lyon, pathways, usecase, views } = setup('2026-03-04T06:00:00Z')
++    expect((await usecase.execute(command('diane', lyon))).isOk()).toBe(true)
++    expect(pathways.get('diane')?.timezone).toBe('America/Los_Angeles')
++    const [program] = await views.findFollowedBy({ patientId: 'diane' })
++    expect(program?.activatedOn.serialize()).toBe('2026-03-03')
++    expect(program?.name).toBe('Follow-up')
++  })
++
++  it('keeps the zone of an existing pathway', async () => {
++    const { lyon, pathways, usecase, views } = setup('2026-03-04T00:30:00Z')
++    pathways.set('hugo', {
++      ...Pathway.enroll(
++        {
++          id: 'p-hugo',
++          patientId: 'hugo',
++          timezone: IanaTimezone.from('Europe/Paris'),
++        },
++        Instant.from(new Date('2026-01-01T00:00:00Z')),
++      )
++        .unwrap()
++        .toSnapshot(),
++      version: 1,
++    })
++    // 00:30 UTC is 01:30 on the 4th in Paris, still the 3rd in New York.
++    expect((await usecase.execute(command('hugo', lyon))).isOk()).toBe(true)
++    const [program] = await views.findFollowedBy({ patientId: 'hugo' })
++    expect(program?.activatedOn.serialize()).toBe('2026-03-04')
++    expect(pathways.get('hugo')?.timezone).toBe('Europe/Paris')
++  })
++
++  it('records the template, its name and the practitioner', async () => {
++    const { lyon, pathways, usecase } = setup('2026-03-03T12:00:00Z')
++    await usecase.execute(command('diane', lyon))
++    const started = pathways.get('diane')?.startedProgram
++    expect(started?.programTemplateId).toBe('follow-up')
++    expect(started?.label).toBe('Follow-up')
++    expect(started?.activatedBy).toEqual({
++      kind: 'practitioner',
++      profileId: lyon,
++    })
++  })
++
++  it('keeps what the template planned when it was activated', async () => {
++    const { grammars, lyon, pathways, usecase } = setup('2026-03-03T12:00:00Z')
++    await usecase.execute(command('diane', lyon))
++    grammars.catalogue({
++      programTemplateId: 'follow-up',
++      template: template(2),
++    })
++    await usecase.execute(command('hugo', lyon))
++    const every = (patientId: string) =>
++      JSON.stringify(pathways.get(patientId)?.startedProgram?.pinnedVersion)
++    expect(every('diane')).toContain('"value":1')
++    expect(every('hugo')).toContain('"value":2')
++  })
++
++  it('refuses a patient out of reach and a program not offered', async () => {
++    const { paris, lyon, usecase } = setup('2026-03-03T12:00:00Z')
++    expect(
++      (await usecase.execute(command('diane', paris))).unwrapErr()._tag,
++    ).toBe('PatientNotFoundError')
++    expect(
++      (
++        await usecase.execute({
++          ...command('diane', lyon),
++          programTemplateId: 'other',
++        })
++      ).unwrapErr()._tag,
++    ).toBe('ProgramNotOfferedError')
++  })
++})
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-program-template-grammar.adapter.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-program-template-grammar.adapter.ts
+new file mode 100644
+index 0000000..533ea7f
+--- /dev/null
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-program-template-grammar.adapter.ts
+@@ -0,0 +1,22 @@
++import {
++  type ProgramTemplateGrammarPort,
++  type ProgramTemplateGrammarView,
++} from '@moonshot/api-care-pathway-application'
++
++export class InMemoryProgramTemplateGrammars implements ProgramTemplateGrammarPort {
++  private readonly catalogued = new Map<string, ProgramTemplateGrammarView>()
++
++  // Replaces what the catalog holds for the template, as an edit would.
++  catalogue(props: {
++    programTemplateId: string
++    template: ProgramTemplateGrammarView
++  }): void {
++    this.catalogued.set(props.programTemplateId, props.template)
++  }
++
++  grammarOf(
++    programTemplateId: string,
++  ): Promise<null | ProgramTemplateGrammarView> {
++    return Promise.resolve(this.catalogued.get(programTemplateId) ?? null)
++  }
++}
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/index.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/index.ts
+index a0d31b9..d2b80ea 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/index.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/index.ts
+@@ -5,6 +5,7 @@ export {
+   InMemoryCarePathwayOutboxWriter,
+   type StoredCarePathwayOutboxRecord,
+ } from './in-memory-care-pathway-outbox.writer.js'
++export { InMemoryProgramTemplateGrammars } from './in-memory-program-template-grammar.adapter.js'
+ export { InMemoryProgramTemplatePreviews } from './in-memory-program-template-preview.adapter.js'
+ export { InMemoryClinicalTrialPrograms } from './in-memory-clinical-trial-programs.adapter.js'
+ export { InMemoryExpirableCaptures } from './in-memory-expirable-captures.adapter.js'
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-pathway.repository.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-pathway.repository.ts
+index 171c271..032659b 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-pathway.repository.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-pathway.repository.ts
+@@ -46,7 +46,10 @@ type StartedProgramColumns = Pick<
+   | 'programTemplateId'
+ >
+ 
+-const ADMIN_ACTIVATOR_KIND = 'admin'
++const ACTIVATOR_KINDS: readonly ProgramActivator['kind'][] = [
++  'admin',
++  'practitioner',
++]
+ 
+ function toGrammarJson(
+   pinnedVersion: PinnedProgramVersionSnapshot,
+@@ -60,13 +63,12 @@ function toActivator(row: PathwayRow, what: string): null | ProgramActivator {
+   if (row.activatedByKind === null && row.activatedByProfileId === null) {
+     return null
+   }
+-  if (
+-    row.activatedByKind !== ADMIN_ACTIVATOR_KIND ||
+-    row.activatedByProfileId === null
+-  ) {
++  if (row.activatedByKind === null || row.activatedByProfileId === null) {
+     throw new Error(`malformed activator for ${what}`)
+   }
+-  return { kind: row.activatedByKind, profileId: row.activatedByProfileId }
++  const kind = ACTIVATOR_KINDS.find((known) => known === row.activatedByKind)
++  if (kind === undefined) throw new Error(`malformed activator for ${what}`)
++  return { kind, profileId: row.activatedByProfileId }
+ }
+ 
+ // The pinned grammar is what makes a program started: without it the other
+diff --git a/libs/shared/validators/src/lib/care-pathway.schema.ts b/libs/shared/validators/src/lib/care-pathway.schema.ts
+index a8f1afd..225038d 100644
+--- a/libs/shared/validators/src/lib/care-pathway.schema.ts
++++ b/libs/shared/validators/src/lib/care-pathway.schema.ts
+@@ -171,6 +171,15 @@ export const activateProgramSchema = z.object({
+   workingCalendarId: z.string().min(1).optional(),
+ })
+ 
++export const activateTrialProgramSchema = z.object({
++  patientId: z.uuid(),
++  programTemplateId: z.uuid(),
++})
++
++export type ActivateTrialProgramInput = z.infer<
++  typeof activateTrialProgramSchema
++>
++
+ export type ActivateProgramInput = z.infer<typeof activateProgramSchema>
+ 
+ /**

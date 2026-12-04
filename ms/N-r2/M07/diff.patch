@@ -1,0 +1,168 @@
+diff --git a/libs/api/care-pathway/application/src/lib/monitoring.process-manager.ts b/libs/api/care-pathway/application/src/lib/monitoring.process-manager.ts
+index 4d8a42f..e3f7c64 100644
+--- a/libs/api/care-pathway/application/src/lib/monitoring.process-manager.ts
++++ b/libs/api/care-pathway/application/src/lib/monitoring.process-manager.ts
+@@ -149,6 +149,7 @@ export class MonitoringProcessManager {
+         const recalculated = await this.recalculate({
+           captureRequestKey,
+           occurredAt: command.occurredAt,
++          patientEventId: command.patientEventId,
+           patientId: command.patientId,
+         })
+         if (recalculated.isOk()) continue
+diff --git a/libs/api/care-pathway/application/src/lib/recalculate-capture-closing.usecase.ts b/libs/api/care-pathway/application/src/lib/recalculate-capture-closing.usecase.ts
+index f7a5886..fb09921 100644
+--- a/libs/api/care-pathway/application/src/lib/recalculate-capture-closing.usecase.ts
++++ b/libs/api/care-pathway/application/src/lib/recalculate-capture-closing.usecase.ts
+@@ -22,6 +22,9 @@ import { type WorkingCalendarPort } from './ports/outbound/working-calendar.port
+ export type RecalculateCaptureClosingCommand = {
+   captureRequestKey: CaptureRequestKeyProps
+   occurredAt: Instant
++  // The patient event whose planning or rescheduling triggers this
++  // re-derivation, when one does: its own captures follow its new closings.
++  patientEventId?: string
+   patientId: string
+ }
+ 
+@@ -94,6 +97,11 @@ export class RecalculateCaptureClosingUsecase {
+             ),
+           },
+           command.occurredAt,
++          {
++            ownEventMoved:
++              command.patientEventId !== undefined &&
++              command.patientEventId === capture.ownPatientEventId(),
++          },
+         )
+         if (!moved) return Result.ok({ moved: false })
+ 
+diff --git a/libs/api/care-pathway/domain/src/lib/entities/capture-reschedule.spec.ts b/libs/api/care-pathway/domain/src/lib/entities/capture-reschedule.spec.ts
+new file mode 100644
+index 0000000..7440b98
+--- /dev/null
++++ b/libs/api/care-pathway/domain/src/lib/entities/capture-reschedule.spec.ts
+@@ -0,0 +1,81 @@
++import { describe, expect, it } from 'vitest'
++
++import {
++  IanaTimezone,
++  Instant,
++  PlainDate,
++  toZonedDateTime,
++} from '@moonshot/dates'
++
++import { MonitoringWindow } from '../value-objects/monitoring-window.js'
++import { Capture, type CaptureSnapshot } from './capture.entity.js'
++
++const timezone = IanaTimezone.from('Europe/Paris')
++const at = (iso: string) => Instant.from(new Date(iso))
++const closing = (iso: string) => toZonedDateTime(at(iso), timezone)
++
++function availableCapture(): Capture {
++  const snapshot = {
++    closesOn: closing('2026-11-18T22:59:59Z'),
++    dueDay: PlainDate.from('2026-11-21'),
++    expiredAt: null,
++    id: 'cure-2',
++    key: {
++      controlId: 'c1',
++      moduleId: 'eq-5d-5l',
++      patientEventId: 'cure-2',
++      rank: 0,
++      scenarioId: 's1',
++    },
++    module: { moduleId: 'eq-5d-5l', moduleType: 'questionnaire', sensors: [] },
++    patientId: 'alice',
++    receivedAt: null,
++    requestedAt: closing('2026-11-14T08:00:00Z'),
++    status: 'available',
++    timezone: 'Europe/Paris',
++    version: 0,
++  } as unknown as CaptureSnapshot
++  return Capture.fromSnapshot(snapshot)
++}
++
++// An offset closing keeps the held one for another event, which is what the
++// capture's own rescheduled event must override.
++const offsetWindow = {
++  close: { kind: 'offset', offset: { basis: 'calendar', days: 3 } },
++  open: { basis: 'calendar', days: 0 },
++} as unknown as Parameters<typeof MonitoringWindow.fromSnapshot>[0]
++
++describe('capture following its rescheduled event', () => {
++  const window = MonitoringWindow.fromSnapshot(offsetWindow)
++
++  it('postpones its expiry when its event is rescheduled later', () => {
++    const capture = availableCapture()
++    const moved = capture.followDerivedClosing(
++      { closesOn: closing('2026-11-22T22:59:59Z'), window },
++      at('2026-11-17T08:00:00Z'),
++      { ownEventMoved: true },
++    )
++    expect(moved).toBe(true)
++    expect(capture.expire(at('2026-11-19T00:00:00Z'))).toBe(false)
++    expect(capture.expire(at('2026-11-23T00:00:00Z'))).toBe(true)
++  })
++
++  it('expires at once when its event is rescheduled to a closed window', () => {
++    const capture = availableCapture()
++    capture.followDerivedClosing(
++      { closesOn: closing('2026-11-16T22:59:59Z'), window },
++      at('2026-11-17T08:00:00Z'),
++      { ownEventMoved: true },
++    )
++    expect(capture.toSnapshot().status).toBe('expired')
++  })
++
++  it('keeps its closing for another event', () => {
++    const capture = availableCapture()
++    const moved = capture.followDerivedClosing(
++      { closesOn: closing('2026-11-22T22:59:59Z'), window },
++      at('2026-11-17T08:00:00Z'),
++    )
++    expect(moved).toBe(false)
++  })
++})
+diff --git a/libs/api/care-pathway/domain/src/lib/entities/capture.entity.ts b/libs/api/care-pathway/domain/src/lib/entities/capture.entity.ts
+index 52af1f4..1727000 100644
+--- a/libs/api/care-pathway/domain/src/lib/entities/capture.entity.ts
++++ b/libs/api/care-pathway/domain/src/lib/entities/capture.entity.ts
+@@ -205,18 +205,32 @@ export class Capture extends AggregateRoot {
+ 
+   // Follows the closing its request is derived with once every posed event is
+   // in view. Only an at-next closing follows another event; any other keeps
+-  // the one the capture holds. Settled or unchanged, nothing moves.
++  // the one the capture holds — unless the capture's own patient event is the
++  // one that was just planned or rescheduled, in which case the derived
++  // closing always wins, so a rescheduled cure carries its captures along.
++  // Settled or unchanged, nothing moves. A closing moved to an instant that
++  // has already passed expires the capture on the spot rather than leaving it
++  // to the next sweep.
+   followDerivedClosing(
+     derived: { closesOn: ZonedDateTime; window: MonitoringWindow },
+     occurredAt: Instant,
++    options: { ownEventMoved?: boolean } = {},
+   ): boolean {
+-    return this.moveClosing(
+-      derived.window.closingOnceAnotherEventIsProjected({
+-        derived: derived.closesOn,
+-        held: this.closesOn,
+-      }),
++    const moved = this.moveClosing(
++      options.ownEventMoved === true
++        ? derived.closesOn
++        : derived.window.closingOnceAnotherEventIsProjected({
++            derived: derived.closesOn,
++            held: this.closesOn,
++          }),
+       occurredAt,
+     )
++    if (moved) this.expire(occurredAt)
++    return moved
++  }
++
++  ownPatientEventId(): string {
++    return this.key.toSnapshot().patientEventId
+   }
+ 
+   // Moves the last day the capture may be answered, while its window still

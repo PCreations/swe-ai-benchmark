@@ -1,0 +1,452 @@
+diff --git a/libs/api/care-pathway/application/src/lib/recalculate-capture-closing.usecase.ts b/libs/api/care-pathway/application/src/lib/recalculate-capture-closing.usecase.ts
+index f7a5886..4db7ec0 100644
+--- a/libs/api/care-pathway/application/src/lib/recalculate-capture-closing.usecase.ts
++++ b/libs/api/care-pathway/application/src/lib/recalculate-capture-closing.usecase.ts
+@@ -6,7 +6,6 @@ import {
+   type CaptureVersionConflictError,
+   type HorizonRequiredForPeriodicStepError,
+   type ModuleNotPinnedError,
+-  MonitoringWindow,
+   type PathwayNotFoundError,
+   PosedPatientEvents,
+   type TransactionRunner,
+@@ -87,12 +86,7 @@ export class RecalculateCaptureClosingUsecase {
+ 
+         const capture = loaded.value
+         const moved = capture.followDerivedClosing(
+-          {
+-            closesOn: derived.value.projection.closesOn,
+-            window: MonitoringWindow.fromSnapshot(
+-              derived.value.projection.window,
+-            ),
+-          },
++          { closesOn: derived.value.projection.closesOn },
+           command.occurredAt,
+         )
+         if (!moved) return Result.ok({ moved: false })
+diff --git a/libs/api/care-pathway/domain/src/lib/entities/capture.availability.spec.ts b/libs/api/care-pathway/domain/src/lib/entities/capture.availability.spec.ts
+index 7c9e967..f71e35d 100644
+--- a/libs/api/care-pathway/domain/src/lib/entities/capture.availability.spec.ts
++++ b/libs/api/care-pathway/domain/src/lib/entities/capture.availability.spec.ts
+@@ -76,3 +76,50 @@ describe('Capture availability', () => {
+     expect(capture.expire(Instant.from('2026-11-16T08:00:00Z'))).toBe(false)
+   })
+ })
++
++describe('Capture following its derived closing', () => {
++  const NOW = Instant.from('2026-11-17T09:00:00Z')
++  const at = (iso: string) => toZonedDateTime(Instant.from(iso), ZONE)
++
++  test('a later closing postpones the expiry', () => {
++    const capture = requested()
++    expect(
++      capture.followDerivedClosing(
++        { closesOn: at('2026-11-22T22:00:00Z') },
++        NOW,
++      ),
++    ).toBe(true)
++    expect(capture.expire(Instant.from('2026-11-19T00:00:00Z'))).toBe(false)
++    expect(capture.expire(Instant.from('2026-11-23T00:00:00Z'))).toBe(true)
++  })
++
++  test('a closing already passed expires the capture at once', () => {
++    const capture = requested()
++    capture.followDerivedClosing({ closesOn: at('2026-11-16T22:00:00Z') }, NOW)
++    expect(capture.toSnapshot().status).toBe('expired')
++    expect(capture.toSnapshot().expiredAt?.instant().toString()).toBe(
++      NOW.toString(),
++    )
++  })
++
++  test('an unchanged closing moves nothing', () => {
++    expect(
++      requested().followDerivedClosing(
++        { closesOn: toZonedDateTime(CLOSING, ZONE) },
++        NOW,
++      ),
++    ).toBe(false)
++  })
++
++  test('a received capture keeps its closing', () => {
++    const capture = requested()
++    capture.markReceived(OPENED)
++    expect(
++      capture.followDerivedClosing(
++        { closesOn: at('2026-11-16T22:00:00Z') },
++        NOW,
++      ),
++    ).toBe(false)
++    expect(capture.toSnapshot().status).toBe('received')
++  })
++})
+diff --git a/libs/api/care-pathway/domain/src/lib/entities/capture.entity.ts b/libs/api/care-pathway/domain/src/lib/entities/capture.entity.ts
+index e34cbb3..1bc2285 100644
+--- a/libs/api/care-pathway/domain/src/lib/entities/capture.entity.ts
++++ b/libs/api/care-pathway/domain/src/lib/entities/capture.entity.ts
+@@ -20,7 +20,6 @@ import {
+   type CaptureRequestKeySnapshot,
+ } from '../value-objects/capture-request-key.js'
+ import { MonitoringDay } from '../value-objects/monitoring-day.js'
+-import { type MonitoringWindow } from '../value-objects/monitoring-window.js'
+ import {
+   type ModuleType,
+   type PinnedModuleSnapshot,
+@@ -209,20 +208,17 @@ export class Capture extends AggregateRoot {
+     return Result.ok(undefined)
+   }
+ 
+-  // Follows the closing its request is derived with once every posed event is
+-  // in view. Only an at-next closing follows another event; any other keeps
+-  // the one the capture holds. Settled or unchanged, nothing moves.
++  // Follows the closing its request is derived with from the events now
++  // posed, the capture's own event rescheduled included. A later closing
++  // postpones its expiry; a closing that has already passed expires it right
++  // away, at the instant the derivation happened. Settled or unchanged,
++  // nothing moves.
+   followDerivedClosing(
+-    derived: { closesOn: ZonedDateTime; window: MonitoringWindow },
++    derived: { closesOn: ZonedDateTime },
+     occurredAt: Instant,
+   ): boolean {
+-    return this.moveClosing(
+-      derived.window.closingOnceAnotherEventIsProjected({
+-        derived: derived.closesOn,
+-        held: this.closesOn,
+-      }),
+-      occurredAt,
+-    )
++    const moved = this.moveClosing(derived.closesOn, occurredAt)
++    return moved && this.expire(occurredAt) ? true : moved
+   }
+ 
+   // Moves the last day the capture may be answered, while its window still
+diff --git a/libs/api/care-pathway/infrastructure/tests/acceptance/archive-patient-event.spec.ts b/libs/api/care-pathway/infrastructure/tests/acceptance/archive-patient-event.spec.ts
+index d4566f3..c54ede4 100644
+--- a/libs/api/care-pathway/infrastructure/tests/acceptance/archive-patient-event.spec.ts
++++ b/libs/api/care-pathway/infrastructure/tests/acceptance/archive-patient-event.spec.ts
+@@ -1,6 +1,7 @@
+ import { activateTrialProgramSuite } from './cases/activate-trial-program.cases.js'
+ import { addPatientEventSuite } from './cases/add-patient-event.cases.js'
+ import { captureAvailabilitySuite } from './cases/capture-availability.cases.js'
++import { captureExpirySuite } from './cases/capture-expiry.cases.js'
+ import { archiveEventFollowUpSuite } from './cases/archive-event-follow-up.cases.js'
+ import { archivePatientEventSuite } from './cases/archive-patient-event.cases.js'
+ import { listMonitoredPatientsSuite } from './cases/list-monitored-patients.cases.js'
+@@ -21,6 +22,7 @@ for (const suite of [
+   archivePatientEventSuite,
+   archiveEventFollowUpSuite,
+   captureAvailabilitySuite,
++  captureExpirySuite,
+   listMonitoredPatientsSuite,
+   previewOfferedProgramSuite,
+ ]) {
+diff --git a/libs/api/care-pathway/infrastructure/tests/acceptance/cases/capture-availability.cases.ts b/libs/api/care-pathway/infrastructure/tests/acceptance/cases/capture-availability.cases.ts
+index 6e314b1..c04a9be 100644
+--- a/libs/api/care-pathway/infrastructure/tests/acceptance/cases/capture-availability.cases.ts
++++ b/libs/api/care-pathway/infrastructure/tests/acceptance/cases/capture-availability.cases.ts
+@@ -165,6 +165,7 @@ export const captureAvailabilitySuite = {
+         await monitoring.provideContent({ event: 'Cure 1', module: 'QLQ-C30' })
+         // then
+         await monitoring.expectContentRefused({
++          because: 'fulfilled',
+           event: 'Cure 1',
+           module: 'QLQ-C30',
+         })
+diff --git a/libs/api/care-pathway/infrastructure/tests/acceptance/cases/capture-expiry.cases.ts b/libs/api/care-pathway/infrastructure/tests/acceptance/cases/capture-expiry.cases.ts
+new file mode 100644
+index 0000000..f34ac44
+--- /dev/null
++++ b/libs/api/care-pathway/infrastructure/tests/acceptance/cases/capture-expiry.cases.ts
+@@ -0,0 +1,158 @@
++import type { MonitoringDsl } from '../dsl/monitoring.dsl.js'
++import type { AcceptanceSuite } from '../support/acceptance-suite.js'
++
++export const captureExpirySuite = {
++  feature:
++    'An available capture expires when its window closes, following its cure when it is rescheduled',
++  scenarios: [
++    {
++      name: 'an available capture with no content expires after its closing',
++      run: async (monitoring) => {
++        // given
++        await monitoring.givenPatient({ name: 'Patient A' })
++        await monitoring.givenNotificationsCannotBeDelivered()
++        await monitoring.givenPatientFollowsProgram({
++          answerableForDays: 2,
++          daysAfterEveryCure: 2,
++          module: 'QLQ-C30',
++          patient: 'Patient A',
++        })
++        await monitoring.givenEvent({
++          day: '2026-11-10',
++          name: 'Cure 1',
++          patient: 'Patient A',
++        })
++        await monitoring.monitoringTickArrivesAt({ at: '2026-11-12T00:00:00Z' })
++        // when
++        await monitoring.monitoringTickArrivesAt({ at: '2026-11-15T00:00:00Z' })
++        // then
++        await monitoring.expectCaptureExpired({
++          event: 'Cure 1',
++          module: 'QLQ-C30',
++        })
++      },
++    },
++    {
++      name: 'a cure rescheduled later postpones the expiry of its available capture',
++      run: async (monitoring) => {
++        // given
++        await monitoring.givenPatient({ name: 'Patient A' })
++        await monitoring.givenPatientFollowsProgram({
++          answerableForDays: 2,
++          daysBeforeEveryCure: 5,
++          module: 'EQ-5D-5L',
++          patient: 'Patient A',
++        })
++        await monitoring.givenNowIs({ at: '2026-11-17T09:00:00Z' })
++        await monitoring.givenEvent({
++          day: '2026-11-21',
++          name: 'Cure 2',
++          patient: 'Patient A',
++        })
++        // when
++        await monitoring.rescheduleEvent({ day: '2026-11-25', event: 'Cure 2' })
++        // then
++        await monitoring.monitoringTickArrivesAt({ at: '2026-11-19T00:00:00Z' })
++        await monitoring.expectCapturesAvailable({
++          count: 1,
++          event: 'Cure 2',
++          module: 'EQ-5D-5L',
++        })
++        await monitoring.monitoringTickArrivesAt({ at: '2026-11-23T00:00:00Z' })
++        await monitoring.expectCaptureExpired({
++          event: 'Cure 2',
++          module: 'EQ-5D-5L',
++        })
++      },
++    },
++    {
++      name: 'a cure rescheduled earlier expires its available capture at once',
++      run: async (monitoring) => {
++        // given
++        await monitoring.givenPatient({ name: 'Patient A' })
++        await monitoring.givenPatientFollowsProgram({
++          answerableForDays: 2,
++          daysBeforeEveryCure: 5,
++          module: 'EQ-5D-5L',
++          patient: 'Patient A',
++        })
++        await monitoring.givenNowIs({ at: '2026-11-17T09:00:00Z' })
++        await monitoring.givenEvent({
++          day: '2026-11-21',
++          name: 'Cure 2',
++          patient: 'Patient A',
++        })
++        // when
++        await monitoring.rescheduleEvent({ day: '2026-11-19', event: 'Cure 2' })
++        // then
++        await monitoring.expectCaptureExpired({
++          event: 'Cure 2',
++          module: 'EQ-5D-5L',
++        })
++      },
++    },
++    {
++      name: 'content provided after expiry is refused',
++      run: async (monitoring) => {
++        // given
++        await monitoring.givenPatient({ name: 'Patient A' })
++        await monitoring.givenPatientFollowsProgram({
++          answerableForDays: 2,
++          daysAfterEveryCure: 2,
++          module: 'QLQ-C30',
++          patient: 'Patient A',
++        })
++        await monitoring.givenEvent({
++          day: '2026-11-10',
++          name: 'Cure 1',
++          patient: 'Patient A',
++        })
++        await monitoring.monitoringTickArrivesAt({ at: '2026-11-12T00:00:00Z' })
++        await monitoring.monitoringTickArrivesAt({ at: '2026-11-15T00:00:00Z' })
++        // when
++        await monitoring.provideContent({ event: 'Cure 1', module: 'QLQ-C30' })
++        // then
++        await monitoring.expectContentRefused({
++          because: 'expired',
++          event: 'Cure 1',
++          module: 'QLQ-C30',
++        })
++        await monitoring.expectCaptureExpired({
++          event: 'Cure 1',
++          module: 'QLQ-C30',
++        })
++      },
++    },
++    {
++      name: 'a fulfilled capture does not expire',
++      run: async (monitoring) => {
++        // given
++        await monitoring.givenPatient({ name: 'Patient A' })
++        await monitoring.givenPatientFollowsProgram({
++          answerableForDays: 2,
++          daysAfterEveryCure: 2,
++          module: 'QLQ-C30',
++          patient: 'Patient A',
++        })
++        await monitoring.givenEvent({
++          day: '2026-11-10',
++          name: 'Cure 1',
++          patient: 'Patient A',
++        })
++        await monitoring.monitoringTickArrivesAt({ at: '2026-11-12T00:00:00Z' })
++        await monitoring.givenNowIs({ at: '2026-11-13T09:00:00Z' })
++        await monitoring.givenCaptureAnswered({
++          event: 'Cure 1',
++          module: 'QLQ-C30',
++        })
++        // when
++        await monitoring.monitoringTickArrivesAt({ at: '2026-11-15T00:00:00Z' })
++        // then
++        await monitoring.expectCaptureFulfilled({
++          event: 'Cure 1',
++          module: 'QLQ-C30',
++        })
++      },
++    },
++  ],
++} as const satisfies AcceptanceSuite<MonitoringDsl>
+diff --git a/libs/api/care-pathway/infrastructure/tests/acceptance/drivers/in-process/care-pathway.in-process.driver.ts b/libs/api/care-pathway/infrastructure/tests/acceptance/drivers/in-process/care-pathway.in-process.driver.ts
+index 99b2e6b..cf5d3f3 100644
+--- a/libs/api/care-pathway/infrastructure/tests/acceptance/drivers/in-process/care-pathway.in-process.driver.ts
++++ b/libs/api/care-pathway/infrastructure/tests/acceptance/drivers/in-process/care-pathway.in-process.driver.ts
+@@ -43,7 +43,10 @@ import {
+ import { MutableClock } from '../../../../src/lib/adapters/outbound/mutable-clock.js'
+ import { SeededWorkingCalendarAdapter } from '../../../../src/lib/adapters/outbound/working-calendar/seeded-working-calendar.adapter.js'
+ 
+-import type { MonitoringDriver } from '../../dsl/monitoring.dsl.js'
++import type {
++  ContentRefusal,
++  MonitoringDriver,
++} from '../../dsl/monitoring.dsl.js'
+ import type { ProgramActivationDriver } from '../../dsl/program-activation.dsl.js'
+ import type {
+   FilledProgramPlanning,
+@@ -262,6 +265,16 @@ export class CarePathwayInProcessDriver
+     ).toBe('PatientEventNotFoundError')
+   }
+ 
++  async expectCaptureExpired(props: {
++    event: string
++    module: string
++  }): Promise<void> {
++    expect(
++      this.capturesOf(props),
++      `the capture of module "${props.module}" for the event "${props.event}" is not expired`,
++    ).toEqual(['expired'])
++  }
++
+   async expectCaptureFulfilled(props: {
+     event: string
+     module: string
+@@ -290,13 +303,18 @@ export class CarePathwayInProcessDriver
+   }
+ 
+   async expectContentRefused(props: {
++    because: ContentRefusal
+     event: string
+     module: string
+   }): Promise<void> {
+     expect(
+       this.refusals.get(`content of ${props.event} ${props.module}`),
+       `the content provided again for the capture of module "${props.module}" for the event "${props.event}" was not refused`,
+-    ).toBe('CaptureAlreadyFulfilledError')
++    ).toBe(
++      props.because === 'expired'
++        ? 'CaptureAlreadyExpiredError'
++        : 'CaptureAlreadyFulfilledError',
++    )
+   }
+ 
+   async expectCaptureRequest(props: {
+@@ -827,6 +845,7 @@ export class CarePathwayInProcessDriver
+     const at = Instant.from(props.at)
+     this.clock.set(at)
+     await this.module.monitoringProcessManager.onDueTick({ at })
++    await this.module.monitoringProcessManager.onExpiryTick({ now: at })
+     await this.deliverOutbox()
+   }
+ 
+diff --git a/libs/api/care-pathway/infrastructure/tests/acceptance/dsl/monitoring.dsl.ts b/libs/api/care-pathway/infrastructure/tests/acceptance/dsl/monitoring.dsl.ts
+index 4c0e996..755ce4d 100644
+--- a/libs/api/care-pathway/infrastructure/tests/acceptance/dsl/monitoring.dsl.ts
++++ b/libs/api/care-pathway/infrastructure/tests/acceptance/dsl/monitoring.dsl.ts
+@@ -9,7 +9,10 @@ import type { DslContext } from '../support/alias-registry.js'
+ 
+ export type CaptureRequestState = 'pending' | 'received' | 'sent' | 'withdrawn'
+ 
++export type ContentRefusal = 'expired' | 'fulfilled'
++
+ export type MonitoringDsl = PatientCalendarDsl & {
++  expectCaptureExpired(props: { event: string; module: string }): Promise<void>
+   expectCaptureFulfilled(props: {
+     event: string
+     module: string
+@@ -25,7 +28,11 @@ export type MonitoringDsl = PatientCalendarDsl & {
+     on?: string
+     state: CaptureRequestState
+   }): Promise<void>
+-  expectContentRefused(props: { event: string; module: string }): Promise<void>
++  expectContentRefused(props: {
++    because: ContentRefusal
++    event: string
++    module: string
++  }): Promise<void>
+   expectMonitoredPatients(props: { patients: string[] }): Promise<void>
+   expectNothingDispatched(props: { patient: string }): Promise<void>
+   givenCaptureAnswered(props: { event: string; module: string }): Promise<void>
+@@ -45,6 +52,7 @@ export type MonitoringDsl = PatientCalendarDsl & {
+ }
+ 
+ export type MonitoringDriver = PatientCalendarDriver & {
++  expectCaptureExpired(props: { event: string; module: string }): Promise<void>
+   expectCaptureFulfilled(props: {
+     event: string
+     module: string
+@@ -60,7 +68,11 @@ export type MonitoringDriver = PatientCalendarDriver & {
+     on?: string
+     state: CaptureRequestState
+   }): Promise<void>
+-  expectContentRefused(props: { event: string; module: string }): Promise<void>
++  expectContentRefused(props: {
++    because: ContentRefusal
++    event: string
++    module: string
++  }): Promise<void>
+   expectMonitoredPatients(props: { patients: string[] }): Promise<void>
+   expectNothingDispatched(props: { patient: string }): Promise<void>
+   givenCaptureAnswered(props: { event: string; module: string }): Promise<void>
+@@ -85,6 +97,8 @@ export function createMonitoringDsl(
+   const driver = reportInScenarioWords(channelDriver, context)
+   return {
+     ...createPatientCalendarDsl(channelDriver, context),
++    expectCaptureExpired: ({ event, module }) =>
++      driver.expectCaptureExpired({ event: context.alias(event), module }),
+     expectCaptureFulfilled: ({ event, module }) =>
+       driver.expectCaptureFulfilled({ event: context.alias(event), module }),
+     expectCapturesAvailable: ({ count, event, module }) =>
+@@ -93,8 +107,12 @@ export function createMonitoringDsl(
+         event: context.alias(event),
+         module,
+       }),
+-    expectContentRefused: ({ event, module }) =>
+-      driver.expectContentRefused({ event: context.alias(event), module }),
++    expectContentRefused: ({ because, event, module }) =>
++      driver.expectContentRefused({
++        because,
++        event: context.alias(event),
++        module,
++      }),
+     expectCaptureRequest: ({ event, module, on, state }) =>
+       driver.expectCaptureRequest({
+         event: context.alias(event),

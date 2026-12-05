@@ -1,0 +1,1773 @@
+diff --git a/CHANGES.rst b/CHANGES.rst
+index 0231ba0..10e7c12 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -24,6 +24,8 @@ Improvements
+   (:pr:`6860`)
+ - Use :data:`STATIC_SITE_STORAGE` for the temporary file from a material package
+   (:pr:`6898`)
++- Allow making registration form fields and static texts conditional, so they are only
++  shown (and, if required, only enforced) when another field of the form has a given value
+ 
+ Bugfixes
+ ^^^^^^^^
+diff --git a/indico/migrations/versions/20250402_1015_8b2f5a1c9d47_add_regform_item_conditions.py b/indico/migrations/versions/20250402_1015_8b2f5a1c9d47_add_regform_item_conditions.py
+new file mode 100644
+index 0000000..c26c495
+--- /dev/null
++++ b/indico/migrations/versions/20250402_1015_8b2f5a1c9d47_add_regform_item_conditions.py
+@@ -0,0 +1,37 @@
++"""Add conditional regform items
++
++Revision ID: 8b2f5a1c9d47
++Revises: 4615aff776e0
++Create Date: 2025-04-02 10:15:31.402917
++"""
++
++import sqlalchemy as sa
++from alembic import op
++from sqlalchemy.dialects import postgresql
++
++
++# revision identifiers, used by Alembic.
++revision = '8b2f5a1c9d47'
++down_revision = '4615aff776e0'
++branch_labels = None
++depends_on = None
++
++
++def upgrade():
++    op.add_column('form_items', sa.Column('show_if_id', sa.Integer(), nullable=True), schema='event_registration')
++    op.add_column('form_items', sa.Column('show_if_values', postgresql.JSONB(astext_type=sa.Text()), nullable=True),
++                  schema='event_registration')
++    op.create_index(None, 'form_items', ['show_if_id'], unique=False, schema='event_registration')
++    op.create_foreign_key(None, 'form_items', 'form_items', ['show_if_id'], ['id'],
++                          source_schema='event_registration', referent_schema='event_registration')
++    # 2 = field, 3 = text, 5 = personal data field
++    op.create_check_constraint('show_if_only_field_or_text', 'form_items',
++                               'show_if_id IS NULL OR type IN (2, 3, 5)', schema='event_registration')
++
++
++def downgrade():
++    op.drop_constraint('ck_form_items_show_if_only_field_or_text', 'form_items', schema='event_registration')
++    op.drop_constraint('fk_form_items_show_if_id_form_items', 'form_items', schema='event_registration')
++    op.drop_index('ix_form_items_show_if_id', table_name='form_items', schema='event_registration')
++    op.drop_column('form_items', 'show_if_values', schema='event_registration')
++    op.drop_column('form_items', 'show_if_id', schema='event_registration')
+diff --git a/indico/modules/events/export_test.py b/indico/modules/events/export_test.py
+index 4a04407..a5f716c 100644
+--- a/indico/modules/events/export_test.py
++++ b/indico/modules/events/export_test.py
+@@ -17,11 +17,15 @@ import yaml
+ from indico.modules.attachments.util import get_attached_items
+ from indico.modules.events.contributions import Contribution
+ from indico.modules.events.export import export_event, import_event
++from indico.modules.events.registration.models.forms import RegistrationForm
+ from indico.modules.events.sessions import Session
+ from indico.testing.util import assert_yaml_snapshot
+ from indico.util.date_time import as_utc
+ 
+ 
++pytest_plugins = 'indico.modules.events.registration.testing.fixtures'
++
++
+ class _MockUUID:
+     def __init__(self):
+         self.counter = 0
+@@ -158,3 +162,26 @@ def test_event_import(db, dummy_user):
+     assert attachment.title == 'dummy_attachment'
+     # Check that the actual file is accessible
+     assert attachment.file.open().read() == b'hello world'
++
++
++def test_event_export_import_keeps_registration_conditions(db, dummy_event, dummy_user, create_regform_field):
++    # the field is created before the one it depends on is saved, so the export has to
++    # deal with a reference to an item that comes later
++    dependent = create_regform_field('text', 'Details')
++    aid = create_regform_field('checkbox', 'Aid')
++    dependent.show_if_id = aid.id
++    dependent.show_if_values = [True]
++    db.session.flush()
++    assert dependent.id < aid.id
++
++    f = BytesIO()
++    export_event(dummy_event, f)
++    f.seek(0)
++    event = import_event(f, create_users=False)[0]
++
++    regform = RegistrationForm.query.with_parent(event).one()
++    fields = {x.title: x for x in regform.form_items if x.is_field}
++    assert fields['Details'].show_if_id == fields['Aid'].id
++    assert fields['Details'].show_if_id != aid.id
++    assert fields['Details'].show_if_values == [True]
++    assert fields['Aid'].show_if_id is None
+diff --git a/indico/modules/events/registration/client/js/form/FormItem.jsx b/indico/modules/events/registration/client/js/form/FormItem.jsx
+index 0c80626..5ef4d31 100644
+--- a/indico/modules/events/registration/client/js/form/FormItem.jsx
++++ b/indico/modules/events/registration/client/js/form/FormItem.jsx
+@@ -7,16 +7,19 @@
+ 
+ import PropTypes from 'prop-types';
+ import React from 'react';
++import {useFormState} from 'react-final-form';
+ import {useSelector} from 'react-redux';
+-import {Form, Icon, Popup} from 'semantic-ui-react';
++import {Form, Icon, Label, Popup} from 'semantic-ui-react';
+ 
+-import {PluralTranslate, Translate} from 'indico/react/i18n';
++import {Param, PluralTranslate, Translate} from 'indico/react/i18n';
+ import {Markdown, toClasses} from 'indico/react/util';
+ import {renderPluginComponents} from 'indico/utils/plugins';
+ 
+ import {getManagement, getUpdateMode, isPaidItemLocked} from '../form_submission/selectors';
+ 
++import {getHiddenItemIds} from './conditions';
+ import {getFieldRegistry} from './fields/registry';
++import {getItems} from './selectors';
+ 
+ import '../../styles/regform.module.scss';
+ 
+@@ -70,7 +73,90 @@ function renderAsFieldset(fieldOptions, meta) {
+   return meta.renderAsFieldset;
+ }
+ 
+-export default function FormItem({
++function getConditionValueLabels(condition, values) {
++  if (condition.inputType === 'checkbox') {
++    return values.map(v => (v ? Translate.string('checked') : Translate.string('unchecked')));
++  } else if (condition.inputType === 'bool') {
++    return values.map(v => (v ? Translate.string('yes') : Translate.string('no')));
++  }
++  const captions = Object.fromEntries((condition.choices || []).map(c => [c.id, c.caption]));
++  return values.map(v => captions[v] || v);
++}
++
++/** Show (during form setup) which items are conditional and which ones are used as conditions. */
++function ConditionInfo({id, showIfFieldId, showIfFieldValues}) {
++  const items = useSelector(getItems);
++  const condition = showIfFieldId ? items[showIfFieldId] : null;
++  const dependents = Object.values(items).filter(item => item.showIfFieldId === id);
++  if (!condition && !dependents.length) {
++    return null;
++  }
++  return (
++    <div style={{marginTop: 5}}>
++      {condition && (
++        <Label size="small" basic>
++          <Icon name="eye" />
++          <Translate>
++            Shown only if "<Param name="field" value={condition.title} />" is:{' '}
++            <Param
++              name="values"
++              value={getConditionValueLabels(condition, showIfFieldValues || []).join(', ')}
++            />
++          </Translate>
++        </Label>
++      )}
++      {dependents.length > 0 && (
++        <Label size="small" basic>
++          <Icon name="sitemap" />
++          <Translate>
++            Other items depend on this field:{' '}
++            <Param name="items" value={dependents.map(item => item.title).join(', ')} />
++          </Translate>
++        </Label>
++      )}
++    </div>
++  );
++}
++
++ConditionInfo.propTypes = {
++  id: PropTypes.number.isRequired,
++  showIfFieldId: PropTypes.number,
++  showIfFieldValues: PropTypes.array,
++};
++
++ConditionInfo.defaultProps = {
++  showIfFieldId: null,
++  showIfFieldValues: null,
++};
++
++/**
++ * Render a form item, unless it is conditional and its condition is not met.
++ *
++ * Only conditional items subscribe to the form values to avoid re-rendering
++ * every single item whenever the user types something.
++ */
++function ConditionalFormItem(props) {
++  const items = useSelector(getItems);
++  const {values} = useFormState({subscription: {values: true}});
++  if (getHiddenItemIds(items, values).has(props.id)) {
++    return null;
++  }
++  return <FormItemContent {...props} />;
++}
++
++ConditionalFormItem.propTypes = {
++  id: PropTypes.number.isRequired,
++};
++
++export default function FormItem(props) {
++  // when setting up the form, we show everything and are not inside a form with values
++  if (props.setupMode || props.showIfFieldId === null || props.showIfFieldId === undefined) {
++    return <FormItemContent {...props} />;
++  }
++  return <ConditionalFormItem {...props} />;
++}
++
++function FormItemContent({
+   id,
+   title,
+   description,
+@@ -83,6 +169,8 @@ export default function FormItem({
+   sortHandle,
+   setupMode,
+   setupActions,
++  showIfFieldId,
++  showIfFieldValues,
+   ...rest
+ }) {
+   // TODO move outside like with setupActions etc?
+@@ -196,6 +284,13 @@ export default function FormItem({
+         ) : (
+           `Unknown input type: ${inputType}`
+         )}
++        {setupMode && (
++          <ConditionInfo
++            id={id}
++            showIfFieldId={showIfFieldId}
++            showIfFieldValues={showIfFieldValues}
++          />
++        )}
+         {description && (
+           <div styleName="description">
+             <Markdown targetBlank>{description}</Markdown>
+@@ -235,6 +330,10 @@ FormItem.propTypes = {
+   htmlName: PropTypes.string,
+   /** The widget type of the field */
+   inputType: PropTypes.string.isRequired,
++  /** The ID of the field that decides whether this item is shown */
++  showIfFieldId: PropTypes.number,
++  /** The values of that field for which this item is shown */
++  showIfFieldValues: PropTypes.array,
+   /** The handle to sort the section during setup */
+   sortHandle: PropTypes.node,
+   /** Whether the field is being shown during form setup */
+@@ -250,6 +349,8 @@ FormItem.defaultProps = {
+   isRequired: false,
+   lockedReason: '',
+   retentionPeriod: null,
++  showIfFieldId: null,
++  showIfFieldValues: null,
+   htmlName: null,
+   sortHandle: null,
+   setupMode: false,
+diff --git a/indico/modules/events/registration/client/js/form/conditions.js b/indico/modules/events/registration/client/js/form/conditions.js
+new file mode 100644
+index 0000000..5e8e18d
+--- /dev/null
++++ b/indico/modules/events/registration/client/js/form/conditions.js
+@@ -0,0 +1,55 @@
++// This file is part of Indico.
++// Copyright (C) 2002 - 2025 CERN
++//
++// Indico is free software; you can redistribute it and/or
++// modify it under the terms of the MIT License; see the
++// LICENSE file for more details.
++
++/** The input types of the fields whose value can decide whether another item is shown. */
++export const CONDITION_INPUT_TYPES = ['checkbox', 'bool', 'single_choice', 'multi_choice', 'accommodation'];
++
++/**
++ * Check whether the value of a condition field is one of the values
++ * for which a conditional item is shown.
++ *
++ * This must be kept in sync with the logic in `indico.modules.events.registration.util`.
++ */
++export function conditionMatches(conditionItem, value, showIfValues) {
++  if (conditionItem.inputType === 'checkbox' || conditionItem.inputType === 'bool') {
++    return typeof value === 'boolean' && showIfValues.includes(value);
++  } else if (value === null || typeof value !== 'object') {
++    return false;
++  } else if (conditionItem.inputType === 'accommodation') {
++    return showIfValues.includes(value.choice);
++  }
++  return Object.entries(value).some(([choiceId, slots]) => slots && showIfValues.includes(choiceId));
++}
++
++/**
++ * Get the IDs of the items that are hidden for the given form values.
++ *
++ * @param items - An object mapping item IDs to the items
++ * @param values - The values of the form, keyed by the HTML name of the fields
++ */
++export function getHiddenItemIds(items, values) {
++  const hidden = {};
++  const isHidden = item => {
++    if (item.showIfFieldId === null || item.showIfFieldId === undefined) {
++      return false;
++    }
++    if (!(item.id in hidden)) {
++      hidden[item.id] = true; // protect against cycles
++      const condition = items[item.showIfFieldId];
++      hidden[item.id] =
++        !condition ||
++        isHidden(condition) ||
++        !conditionMatches(condition, values[condition.htmlName], item.showIfFieldValues || []);
++    }
++    return hidden[item.id];
++  };
++  return new Set(
++    Object.values(items)
++      .filter(isHidden)
++      .map(item => item.id)
++  );
++}
+diff --git a/indico/modules/events/registration/client/js/form_setup/ItemSettingsModal.jsx b/indico/modules/events/registration/client/js/form_setup/ItemSettingsModal.jsx
+index f509777..d5a4575 100644
+--- a/indico/modules/events/registration/client/js/form_setup/ItemSettingsModal.jsx
++++ b/indico/modules/events/registration/client/js/form_setup/ItemSettingsModal.jsx
+@@ -30,6 +30,7 @@ import {getStaticData, getItemById} from '../form/selectors';
+ 
+ import * as actions from './actions';
+ import ItemTypeDropdown from './ItemTypeDropdown';
++import ShowIfSettings from './ShowIfSettings';
+ import {getDataRetentionRange} from './selectors';
+ 
+ const EMPTY_DATA = {}; // avoid new object on every selector call since this triggers a warning
+@@ -153,6 +154,10 @@ export default function ItemSettingsModal({id, sectionId, defaultNewItemType, on
+           )}
+           {SettingsComponent && <SettingsComponent {...itemData} />}
+           {renderPluginComponents(`regform-${inputType}-field-settings`, {...itemData})}
++          {/* mandatory personal data fields (e.g. the email) are always shown */}
++          {!fieldIsRequired && (
++            <ShowIfSettings id={id} sectionId={editing ? itemData.sectionId : sectionId} />
++          )}
+           {!meta.noRetentionPeriod && !fieldIsRequired && (
+             <Fieldset legend={Translate.string('Privacy')} compact>
+               <FinalInput
+diff --git a/indico/modules/events/registration/client/js/form_setup/ShowIfSettings.jsx b/indico/modules/events/registration/client/js/form_setup/ShowIfSettings.jsx
+new file mode 100644
+index 0000000..57e579d
+--- /dev/null
++++ b/indico/modules/events/registration/client/js/form_setup/ShowIfSettings.jsx
+@@ -0,0 +1,129 @@
++// This file is part of Indico.
++// Copyright (C) 2002 - 2025 CERN
++//
++// Indico is free software; you can redistribute it and/or
++// modify it under the terms of the MIT License; see the
++// LICENSE file for more details.
++
++import PropTypes from 'prop-types';
++import React from 'react';
++import {useForm, useFormState} from 'react-final-form';
++import {useSelector} from 'react-redux';
++
++import {FinalDropdown} from 'indico/react/forms';
++import {Fieldset} from 'indico/react/forms/fields';
++import {Translate} from 'indico/react/i18n';
++
++import {CONDITION_INPUT_TYPES} from '../form/conditions';
++import {getFlatSections, getItems} from '../form/selectors';
++
++/** Check whether an item depends (directly or not) on the item with the given ID. */
++function dependsOn(items, item, id) {
++  const seen = new Set();
++  while (item && !seen.has(item.id)) {
++    if (item.id === id) {
++      return true;
++    }
++    seen.add(item.id);
++    item = items[item.showIfFieldId];
++  }
++  return false;
++}
++
++function getValueOptions(condition) {
++  if (condition.inputType === 'checkbox') {
++    return [
++      {key: 'true', value: true, text: Translate.string('Checked')},
++      {key: 'false', value: false, text: Translate.string('Unchecked')},
++    ];
++  } else if (condition.inputType === 'bool') {
++    return [
++      {key: 'true', value: true, text: Translate.string('Yes')},
++      {key: 'false', value: false, text: Translate.string('No')},
++    ];
++  }
++  return (condition.choices || [])
++    .filter(c => c.isEnabled !== false)
++    .map(c => ({key: c.id, value: c.id, text: c.caption}));
++}
++
++/**
++ * The "Show only if..." options of a field or static text: the field it depends on
++ * and the values of that field for which it is shown.
++ */
++export default function ShowIfSettings({id, sectionId}) {
++  const form = useForm();
++  const items = useSelector(getItems);
++  const sections = useSelector(getFlatSections);
++
++  if (sections[sectionId]?.isManagerOnly) {
++    // items in manager-only sections are always shown
++    return null;
++  }
++
++  const candidates = Object.values(items).filter(
++    item =>
++      item.id !== id &&
++      item.isEnabled &&
++      CONDITION_INPUT_TYPES.includes(item.inputType) &&
++      sections[item.sectionId]?.enabled &&
++      !sections[item.sectionId].isManagerOnly &&
++      (id === null || !dependsOn(items, item, id))
++  );
++  const fieldOptions = candidates.map(item => ({
++    key: item.id,
++    value: item.id,
++    text: item.title,
++  }));
++
++  return (
++    <Fieldset legend={Translate.string('Conditions')} compact>
++      <FinalDropdown
++        name="showIfFieldId"
++        label={Translate.string('Show only if...')}
++        placeholder={Translate.string('Always shown')}
++        options={fieldOptions}
++        nullIfEmpty
++        clearable
++        selection
++        onChange={() => form.change('showIfFieldValues', null)}
++        description={Translate.string(
++          'Only show this item when another field of the form has one of the selected values. ' +
++            'Hidden fields are never required and their data is not stored.'
++        )}
++      />
++      <ShowIfValues />
++    </Fieldset>
++  );
++}
++
++ShowIfSettings.propTypes = {
++  id: PropTypes.number,
++  sectionId: PropTypes.number.isRequired,
++};
++
++ShowIfSettings.defaultProps = {
++  id: null,
++};
++
++function ShowIfValues() {
++  const items = useSelector(getItems);
++  const {
++    values: {showIfFieldId: fieldId},
++  } = useFormState({subscription: {values: true}});
++  const condition = fieldId ? items[fieldId] : null;
++  if (!condition) {
++    return null;
++  }
++  return (
++    <FinalDropdown
++      name="showIfFieldValues"
++      label={Translate.string('Values')}
++      options={getValueOptions(condition)}
++      multiple
++      selection
++      required
++      validate={value => (!value || !value.length ? Translate.string('Select a value') : undefined)}
++    />
++  );
++}
+diff --git a/indico/modules/events/registration/client/js/form_submission/RegistrationFormSubmission.jsx b/indico/modules/events/registration/client/js/form_submission/RegistrationFormSubmission.jsx
+index c5d2238..f03a618 100644
+--- a/indico/modules/events/registration/client/js/form_submission/RegistrationFormSubmission.jsx
++++ b/indico/modules/events/registration/client/js/form_submission/RegistrationFormSubmission.jsx
+@@ -28,7 +28,8 @@ import {getPluginObjects, renderPluginComponents} from 'indico/utils/plugins';
+ import ConsentToPublishDropdown from '../components/ConsentToPublishDropdown';
+ import FormErrorList from '../form/FormErrorList';
+ import FormSection from '../form/FormSection';
+-import {getNestedSections, getStaticData} from '../form/selectors';
++import {getHiddenItemIds} from '../form/conditions';
++import {getItems, getNestedSections, getStaticData} from '../form/selectors';
+ 
+ import {
+   getUpdateMode,
+@@ -130,6 +131,7 @@ ConsentToPublish.propTypes = {
+ 
+ export default function RegistrationFormSubmission() {
+   const sections = useSelector(getNestedSections);
++  const items = useSelector(getItems);
+   const {
+     eventId,
+     submitUrl,
+@@ -150,6 +152,10 @@ export default function RegistrationFormSubmission() {
+     // There is no need to store whether the user accepted the privacy policy
+     // as it is not possible to submit the form without accepting it.
+     data = _.omit(data, 'agreed_to_privacy_policy');
++    // fields that are currently hidden by a condition must not be submitted (the server
++    // refuses values for them and drops any data previously stored for them)
++    const hiddenNames = [...getHiddenItemIds(items, data)].map(id => items[id].htmlName);
++    data = _.omit(data, hiddenNames.filter(Boolean));
+     let resp;
+     const formData = isUpdateMode ? getChangedValues(data, form, ['notify_user']) : data;
+     try {
+diff --git a/indico/modules/events/registration/clone.py b/indico/modules/events/registration/clone.py
+index 8a139c5..c09bb61 100644
+--- a/indico/modules/events/registration/clone.py
++++ b/indico/modules/events/registration/clone.py
+@@ -58,7 +58,9 @@ class RegistrationFormCloner(EventCloner):
+ 
+     def _clone_form_items(self, old_form, new_form, clone_all_revisions):
+         old_sections = RegistrationFormSection.query.filter(RegistrationFormSection.registration_form_id == old_form.id)
+-        items_attrs = get_attrs_to_clone(RegistrationFormSection, skip={'is_purged'})
++        # conditions are copied once all items exist, since they point to other items
++        items_attrs = get_attrs_to_clone(RegistrationFormSection, skip={'is_purged', 'show_if_id', 'show_if_values'})
++        item_map = {}
+         for old_section in old_sections:
+             new_section = RegistrationFormSection(**{attr: getattr(old_section, attr) for attr in items_attrs})
+             for old_item in old_section.children:
+@@ -73,8 +75,14 @@ class RegistrationFormCloner(EventCloner):
+                         new_item.current_data = field_data
+                         self._field_data_map[old_item.current_data] = field_data
+                 new_section.children.append(new_item)
++                item_map[old_item] = new_item
+             new_form.form_items.append(new_section)
+             db.session.flush()
++        for old_item, new_item in item_map.items():
++            if old_item.show_if_id is not None:
++                new_item.show_if = item_map[old_item.show_if]
++                new_item.show_if_values = old_item.show_if_values
++        db.session.flush()
+ 
+     def _clone_all_field_versions(self, old_item, new_item):
+         for old_version in old_item.data_versions:
+diff --git a/indico/modules/events/registration/clone_test.py b/indico/modules/events/registration/clone_test.py
+index 5787f7b..8e82853 100644
+--- a/indico/modules/events/registration/clone_test.py
++++ b/indico/modules/events/registration/clone_test.py
+@@ -29,3 +29,22 @@ def test_registration_clone(dummy_event, dummy_regform, create_event, dummy_user
+     assert copied_registration.event == copied_event
+     assert copied_registration.user == dummy_user
+     assert not copied_registration.checked_in
++
++
++def test_registration_form_clone_keeps_conditions(db, dummy_event, create_event, create_regform_field):
++    set_feature_enabled(dummy_event, 'registration', True)
++    aid = create_regform_field('checkbox', 'Aid')
++    details = create_regform_field('text', 'Details', show_if_field_id=aid.id, show_if_field_values=[True])
++
++    copied_event = create_event()
++    EventCloner.run_cloners(dummy_event, copied_event, {'registration_forms'})
++    new_fields = {f.title: f for f in copied_event.registration_forms[0].form_items if f.is_field}
++    new_details = new_fields['Details']
++    # the condition must point to the new field, not to the one of the original event
++    assert new_details.show_if_id == new_fields['Aid'].id
++    assert new_details.show_if_id != aid.id
++    assert new_details.show_if_values == [True]
++    assert new_fields['Aid'].show_if_id is None
++    assert new_fields['Aid'].show_if_values is None
++    # the original is untouched
++    assert details.show_if_id == aid.id
+diff --git a/indico/modules/events/registration/controllers/display_test.py b/indico/modules/events/registration/controllers/display_test.py
+index 754c063..c3f789e 100644
+--- a/indico/modules/events/registration/controllers/display_test.py
++++ b/indico/modules/events/registration/controllers/display_test.py
+@@ -18,6 +18,7 @@ from indico.modules.events.registration.models.invitations import RegistrationIn
+ from indico.modules.events.registration.models.items import RegistrationFormSection
+ from indico.modules.events.registration.models.registrations import RegistrationState
+ from indico.modules.events.registration.util import create_registration
++from indico.modules.events.features.util import set_feature_enabled
+ from indico.testing.util import extract_emails
+ from indico.util.date_time import now_utc
+ 
+@@ -161,3 +162,92 @@ def test_display_edit_override_required_rh(
+             subject=f'[Indico] Registration modified for {dummy_regform.event.title}',
+             to=dummy_user.email,
+         )
++
++
++@pytest.fixture
++def open_regform(dummy_event, dummy_regform, dummy_user, test_client, no_csrf_check, smtp):
++    with test_client.session_transaction() as sess:
++        sess.set_session_user(dummy_user)
++    set_feature_enabled(dummy_event, 'registration', True)
++    dummy_regform.start_dt = now_utc(False)
++    dummy_regform.modification_mode = ModificationMode.allowed_always
++    return dummy_regform
++
++
++@pytest.fixture
++def aid_fields(open_regform, create_regform_field):
++    """A checkbox, and a required text field that is only shown when the checkbox is checked."""
++    aid = create_regform_field('checkbox', 'Apply for financial aid')
++    details = create_regform_field('text', 'Details', is_required=True,
++                                   show_if_field_id=aid.id, show_if_field_values=[True])
++    return aid, details
++
++
++def _register(test_client, regform, **fields):
++    data = {'email': '1337@example.test', 'first_name': 'Guinea', 'last_name': 'Pig'} | fields
++    return test_client.post(f'/event/{regform.event_id}/registrations/{regform.id}/', json=data)
++
++
++def test_register_with_hidden_conditional_field(db, test_client, open_regform, aid_fields):
++    aid, details = aid_fields
++    resp = _register(test_client, open_regform, **{aid.html_field_name: False})
++    assert resp.status_code == 200
++    reg = open_regform.registrations[0]
++    assert reg.data_by_field[aid.id].data is False
++    assert details.id not in reg.data_by_field
++
++
++def test_register_with_shown_conditional_field(db, test_client, open_regform, aid_fields):
++    aid, details = aid_fields
++    resp = _register(test_client, open_regform, **{aid.html_field_name: True, details.html_field_name: 'Poor'})
++    assert resp.status_code == 200
++    assert open_regform.registrations[0].data_by_field[details.id].data == 'Poor'
++
++
++def test_register_missing_shown_required_conditional_field(db, test_client, open_regform, aid_fields):
++    aid, details = aid_fields
++    resp = _register(test_client, open_regform, **{aid.html_field_name: True})
++    assert resp.status_code == 422
++    assert resp.json['webargs_errors'][details.html_field_name] == ['Missing data for required field.']
++    assert not open_regform.registrations
++
++
++def test_register_value_for_hidden_conditional_field_is_refused(db, test_client, open_regform, aid_fields):
++    aid, details = aid_fields
++    resp = _register(test_client, open_regform, **{aid.html_field_name: False, details.html_field_name: 'Sneaky'})
++    assert resp.status_code == 422
++    assert details.html_field_name in resp.json['webargs_errors']
++    assert not open_regform.registrations
++
++
++def test_edit_registration_hiding_a_field_removes_its_data(db, test_client, open_regform, aid_fields):
++    aid, details = aid_fields
++    resp = _register(test_client, open_regform, **{aid.html_field_name: True, details.html_field_name: 'Poor'})
++    assert resp.status_code == 200
++    reg = open_regform.registrations[0]
++    assert details.id in reg.data_by_field
++    resp = test_client.post(f'/event/{open_regform.event_id}/registrations/{open_regform.id}/edit?token={reg.uuid}',
++                            json={aid.html_field_name: False})
++    assert resp.status_code == 200
++    db.session.expire(reg)
++    assert reg.data_by_field[aid.id].data is False
++    assert details.id not in reg.data_by_field
++
++
++def test_register_false_for_hidden_checkbox_is_refused(db, test_client, open_regform, aid_fields, create_regform_field):
++    aid, details = aid_fields
++    extra = create_regform_field('checkbox', 'Extra', show_if_field_id=aid.id, show_if_field_values=[True])
++    resp = _register(test_client, open_regform, **{aid.html_field_name: False, extra.html_field_name: False})
++    assert resp.status_code == 422
++    assert extra.html_field_name in resp.json['webargs_errors']
++    assert not open_regform.registrations
++
++
++def test_summary_only_shows_fields_with_data(db, test_client, open_regform, create_regform_field):
++    note = create_regform_field('text', 'Note')
++    empty = create_regform_field('text', 'Empty')
++    resp = _register(test_client, open_regform, **{note.html_field_name: 'Hello', empty.html_field_name: ''})
++    assert resp.status_code == 200
++    reg = open_regform.registrations[0]
++    assert reg.has_summary_data(note)
++    assert not reg.has_summary_data(empty)
+diff --git a/indico/modules/events/registration/controllers/management/fields.py b/indico/modules/events/registration/controllers/management/fields.py
+index f1e3011..283a4f6 100644
+--- a/indico/modules/events/registration/controllers/management/fields.py
++++ b/indico/modules/events/registration/controllers/management/fields.py
+@@ -8,7 +8,7 @@
+ from datetime import timedelta
+ 
+ from flask import jsonify, request, session
+-from marshmallow import EXCLUDE, ValidationError, fields, post_load, validates
++from marshmallow import EXCLUDE, ValidationError, fields, post_load, validates, validates_schema
+ from werkzeug.exceptions import BadRequest
+ 
+ from indico.core import signals
+@@ -19,7 +19,9 @@ from indico.modules.events.registration.controllers.management.sections import R
+ from indico.modules.events.registration.fields import get_field_types
+ from indico.modules.events.registration.models.form_fields import RegistrationFormField
+ from indico.modules.events.registration.models.items import RegistrationFormItemType, RegistrationFormText
+-from indico.modules.events.registration.util import get_flat_section_positions_setup_data, update_regform_item_positions
++from indico.modules.events.registration.util import (get_flat_section_positions_setup_data,
++                                                     update_regform_item_positions, validate_show_if_condition,
++                                                     validate_show_if_retention)
+ from indico.modules.events.settings import data_retention_settings
+ from indico.modules.logs.models.entries import EventLogRealm, LogKind
+ from indico.modules.logs.util import make_diff_log
+@@ -37,6 +39,8 @@ class GeneralFieldDataSchema(mm.Schema):
+     is_required = fields.Bool(load_default=False)
+     retention_period = fields.TimeDelta(load_default=None, precision=fields.TimeDelta.WEEKS)
+     input_type = fields.String(required=True, validate=not_empty)
++    show_if_id = fields.Integer(data_key='show_if_field_id', load_default=None, allow_none=True)
++    show_if_values = fields.List(fields.Raw(), data_key='show_if_field_values', load_default=None, allow_none=True)
+ 
+     @validates('input_type')
+     def _check_input_type(self, input_type, **kwargs):
+@@ -77,10 +81,20 @@ class GeneralFieldDataSchema(mm.Schema):
+                 raise ValidationError(_('The retention period cannot be longer than 10 years. Leave the field empty '
+                                         'for indefinite.'))
+ 
++    @validates_schema(skip_on_field_errors=True)
++    def _check_show_if(self, data, **kwargs):
++        field = self.context['field']
++        validate_show_if_condition(field, data['show_if_id'], data['show_if_values'])
++        if 'retention_period' in self.load_fields:
++            validate_show_if_retention(field, data['show_if_id'], data['retention_period'])
++
+     @post_load(pass_original=True)
+     def _split_unknown(self, data, original_data, **kwargs):
+         parsed = {k: v for k, v in data.items() if k in self.load_fields}
+-        unknown = {k: v for k, v in original_data.items() if k not in self.load_fields}
++        if parsed['show_if_id'] is None:
++            parsed['show_if_values'] = None
++        known_keys = {field.data_key or name for name, field in self.load_fields.items()}
++        unknown = {k: v for k, v in original_data.items() if k not in known_keys}
+         return parsed, unknown
+ 
+ 
+@@ -110,6 +124,13 @@ def _fill_form_field_with_data(field, field_data, is_static_text=False):
+     return changes
+ 
+ 
++def _check_not_used_as_condition(field, message):
++    """Refuse to change a field that decides whether other items are shown."""
++    dependents = [item.title for item in field.conditional_items if not item.is_deleted]
++    if dependents:
++        raise BadRequest(f'{message} ' + _('Dependent fields: {}').format(', '.join(dependents)))
++
++
+ class RHManageRegFormFieldBase(RHManageRegFormSectionBase):
+     """Base class for a specific field within a registration form."""
+ 
+@@ -133,6 +154,8 @@ class RHRegistrationFormToggleFieldState(RHManageRegFormFieldBase):
+         if (not enabled and self.field.type == RegistrationFormItemType.field_pd and
+                 self.field.personal_data_type.is_required):
+             raise BadRequest
++        if not enabled:
++            _check_not_used_as_condition(self.field, _('A field that other fields depend on cannot be disabled.'))
+         self.field.is_enabled = enabled
+         update_regform_item_positions(self.regform)
+         db.session.flush()
+@@ -156,6 +179,7 @@ class RHRegistrationFormModifyField(RHManageRegFormFieldBase):
+     def _process_DELETE(self):
+         if self.field.type == RegistrationFormItemType.field_pd:
+             raise BadRequest
++        _check_not_used_as_condition(self.field, _('A field that other fields depend on cannot be deleted.'))
+         signals.event.registration_form_field_deleted.send(self.field)
+         self.field.is_deleted = True
+         update_regform_item_positions(self.regform)
+@@ -180,6 +204,8 @@ class RHRegistrationFormModifyField(RHManageRegFormFieldBase):
+             'description': {'title': 'Description'},
+             'is_required': {'title': 'Required'},
+             'retention_period': {'title': 'Retention period'},
++            'show_if_id': {'title': 'Show only if (field ID)'},
++            'show_if_values': {'title': 'Show only if (values)'},
+         })
+         self.field.log(
+             EventLogRealm.management, LogKind.change, 'Registration',
+@@ -250,6 +276,8 @@ class RHRegistrationFormModifyText(RHRegistrationFormModifyField):
+         changes = make_diff_log(changes, {
+             'title': {'title': 'Title', 'type': 'string'},
+             'description': {'title': 'Description'},
++            'show_if_id': {'title': 'Show only if (field ID)'},
++            'show_if_values': {'title': 'Show only if (values)'},
+         })
+         self.field.log(
+             EventLogRealm.management, LogKind.change, 'Registration',
+diff --git a/indico/modules/events/registration/controllers/management/fields_test.py b/indico/modules/events/registration/controllers/management/fields_test.py
+new file mode 100644
+index 0000000..9fdf062
+--- /dev/null
++++ b/indico/modules/events/registration/controllers/management/fields_test.py
+@@ -0,0 +1,122 @@
++# This file is part of Indico.
++# Copyright (C) 2002 - 2025 CERN
++#
++# Indico is free software; you can redistribute it and/or
++# modify it under the terms of the MIT License; see the
++# LICENSE file for more details.
++
++import pytest
++
++from indico.modules.events.features.util import set_feature_enabled
++
++
++pytest_plugins = 'indico.modules.events.registration.testing.fixtures'
++
++
++@pytest.fixture(autouse=True)
++def _manager_session(dummy_event, dummy_user, test_client, no_csrf_check):
++    set_feature_enabled(dummy_event, 'registration', True)
++    dummy_event.update_principal(dummy_user, full_access=True)
++    with test_client.session_transaction() as sess:
++        sess.set_session_user(dummy_user)
++
++
++@pytest.fixture
++def base_url(dummy_event, dummy_regform):
++    return f'/event/{dummy_event.id}/manage/registration/{dummy_regform.id}/form/sections'
++
++
++def _choice_ids(field):
++    return [c['id'] for c in field.versioned_data['choices']]
++
++
++def test_add_conditional_field_and_text(test_client, base_url, dummy_section, create_regform_field):
++    role = create_regform_field('single_choice', 'Role', choices=['Speaker', 'Participant'])
++    speaker = _choice_ids(role)[0]
++    resp = test_client.post(f'{base_url}/{dummy_section.id}/fields', json={'fieldData': {
++        'inputType': 'text', 'title': 'Talk title', 'isRequired': True,
++        'showIfFieldId': role.id, 'showIfFieldValues': [speaker],
++    }})
++    assert resp.status_code == 200
++    assert resp.json['view_data']['showIfFieldId'] == role.id
++    assert resp.json['view_data']['showIfFieldValues'] == [speaker]
++    resp = test_client.post(f'{base_url}/{dummy_section.id}/text', json={'fieldData': {
++        'inputType': 'label', 'title': 'Speakers only', 'showIfFieldId': role.id, 'showIfFieldValues': [speaker],
++    }})
++    assert resp.status_code == 200
++    assert resp.json['view_data']['showIfFieldId'] == role.id
++
++
++def test_modify_condition(test_client, base_url, dummy_section, create_regform_field):
++    aid = create_regform_field('checkbox', 'Financial aid')
++    visa = create_regform_field('bool', 'Visa?')
++    details = create_regform_field('text', 'Details', show_if_field_id=aid.id, show_if_field_values=[True])
++    resp = test_client.patch(f'{base_url}/{dummy_section.id}/fields/{details.id}', json={'fieldData': {
++        'inputType': 'text', 'title': 'Details', 'showIfFieldId': visa.id, 'showIfFieldValues': [False],
++    }})
++    assert resp.status_code == 200
++    assert details.show_if_id == visa.id
++    assert details.show_if_values == [False]
++    # removing the condition
++    resp = test_client.patch(f'{base_url}/{dummy_section.id}/fields/{details.id}', json={'fieldData': {
++        'inputType': 'text', 'title': 'Details', 'showIfFieldId': None, 'showIfFieldValues': None,
++    }})
++    assert resp.status_code == 200
++    assert details.show_if_id is None
++    assert details.show_if_values is None
++    assert resp.json['view_data']['showIfFieldId'] is None
++
++
++def test_invalid_condition_is_refused(test_client, base_url, dummy_section, create_regform_field):
++    text = create_regform_field('text', 'Just text')
++    resp = test_client.post(f'{base_url}/{dummy_section.id}/fields', json={'fieldData': {
++        'inputType': 'text', 'title': 'Dependent', 'showIfFieldId': text.id, 'showIfFieldValues': ['foo'],
++    }})
++    assert resp.status_code == 422
++    assert 'show_if_field_id' in resp.json['webargs_errors']
++
++
++def test_retention_period_conflict_is_refused(test_client, base_url, dummy_section, create_regform_field):
++    checkbox = create_regform_field('checkbox', 'Aid', retention_period=4)
++    resp = test_client.post(f'{base_url}/{dummy_section.id}/fields', json={'fieldData': {
++        'inputType': 'text', 'title': 'Dependent', 'retentionPeriod': 8,
++        'showIfFieldId': checkbox.id, 'showIfFieldValues': [True],
++    }})
++    assert resp.status_code == 422
++
++
++def test_condition_field_can_be_deleted_and_disabled_when_unused(test_client, base_url, dummy_section,
++                                                                 create_regform_field):
++    field = create_regform_field('checkbox', 'Aid')
++    other = create_regform_field('checkbox', 'Other')
++    resp = test_client.post(f'{base_url}/{dummy_section.id}/fields/{field.id}/toggle?enable=false')
++    assert resp.status_code == 200
++    assert not field.is_enabled
++    resp = test_client.delete(f'{base_url}/{dummy_section.id}/fields/{other.id}')
++    assert resp.status_code == 200
++    assert other.is_deleted
++
++
++def test_condition_field_cannot_be_deleted_or_disabled(test_client, base_url, dummy_section, create_regform_field):
++    field = create_regform_field('checkbox', 'Aid')
++    create_regform_field('text', 'Details', show_if_field_id=field.id, show_if_field_values=[True])
++    resp = test_client.delete(f'{base_url}/{dummy_section.id}/fields/{field.id}')
++    assert resp.status_code == 400
++    assert not field.is_deleted
++    resp = test_client.post(f'{base_url}/{dummy_section.id}/fields/{field.id}/toggle?enable=false')
++    assert resp.status_code == 400
++    assert field.is_enabled
++
++
++def test_section_with_condition_field_cannot_be_disabled_or_manager_only(test_client, base_url, dummy_section,
++                                                                         create_regform_field):
++    field = create_regform_field('checkbox', 'Aid')
++    other_section = create_regform_field('text', 'Details', show_if_field_id=field.id,
++                                         show_if_field_values=[True]).parent
++    assert other_section == dummy_section  # the dependent is in the same section, but must still block
++    resp = test_client.post(f'{base_url}/{dummy_section.id}/toggle?enable=false')
++    assert resp.status_code == 400
++    assert dummy_section.is_enabled
++    resp = test_client.patch(f'{base_url}/{dummy_section.id}', json={'changes': {'is_manager_only': True}})
++    assert resp.status_code == 400
++    assert not dummy_section.is_manager_only
+diff --git a/indico/modules/events/registration/controllers/management/sections.py b/indico/modules/events/registration/controllers/management/sections.py
+index e8a80cd..6cff5c9 100644
+--- a/indico/modules/events/registration/controllers/management/sections.py
++++ b/indico/modules/events/registration/controllers/management/sections.py
+@@ -15,6 +15,7 @@ from indico.modules.events.registration.models.items import RegistrationFormItem
+ from indico.modules.events.registration.util import get_flat_section_positions_setup_data, update_regform_item_positions
+ from indico.modules.logs.models.entries import EventLogRealm, LogKind
+ from indico.modules.logs.util import make_diff_log
++from indico.util.i18n import _
+ from indico.web.util import jsonify_data
+ 
+ 
+@@ -32,6 +33,13 @@ class RHManageRegFormSectionBase(RHManageRegFormBase):
+         self.section = RegistrationFormSection.get_or_404(request.view_args['section_id'])
+ 
+ 
++def _get_condition_fields(section, *, only_used_outside=False):
++    """Get the fields of the section that decide whether other items are shown."""
++    return [field for field in section.fields
++            if not field.is_deleted and any(not item.is_deleted and (not only_used_outside or item.parent != section)
++                                            for item in field.conditional_items)]
++
++
+ class RHRegistrationFormAddSection(RHManageRegFormBase):
+     """Add a section to the registration form."""
+ 
+@@ -57,6 +65,9 @@ class RHRegistrationFormModifySection(RHManageRegFormSectionBase):
+     def _process_DELETE(self):
+         if self.section.type == RegistrationFormItemType.section_pd:
+             raise BadRequest
++        if condition_fields := _get_condition_fields(self.section, only_used_outside=True):
++            raise BadRequest(_('The section contains fields that other fields depend on: {}')
++                             .format(', '.join(f.title for f in condition_fields)))
+         self.section.is_deleted = True
+         db.session.flush()
+         self.section.log(
+@@ -66,12 +77,23 @@ class RHRegistrationFormModifySection(RHManageRegFormSectionBase):
+         logger.info('Section %s deleted by %s', self.section, session.user)
+         return jsonify(success=True)
+ 
++    def _check_can_be_manager_only(self):
++        # conditions can neither use the fields of a manager-only section nor be set on them
++        condition_fields = _get_condition_fields(self.section)
++        conditional_fields = [f for f in self.section.children if not f.is_deleted and f.show_if_id is not None]
++        if condition_fields or conditional_fields:
++            raise BadRequest(_('The section cannot be manager-only since it contains fields that are used as '
++                               'conditions or that depend on other fields: {}')
++                             .format(', '.join(f.title for f in condition_fields + conditional_fields)))
++
+     def _process_PATCH(self):
+         changes = request.json['changes']
+         if set(changes.keys()) > {'title', 'description', 'is_manager_only'}:
+             raise BadRequest
+         if self.section.type == RegistrationFormItemType.section_pd and changes.get('is_manager_only'):
+             raise BadRequest
++        if changes.get('is_manager_only'):
++            self._check_can_be_manager_only()
+         changes = self.section.populate_from_dict(changes)
+         db.session.flush()
+         changes = make_diff_log(changes, {
+@@ -95,6 +117,9 @@ class RHRegistrationFormToggleSection(RHManageRegFormSectionBase):
+         enabled = request.args.get('enable') == 'true'
+         if not enabled and self.section.type == RegistrationFormItemType.section_pd:
+             raise BadRequest
++        if not enabled and (condition_fields := _get_condition_fields(self.section)):
++            raise BadRequest(_('The section contains fields that other fields depend on: {}')
++                             .format(', '.join(f.title for f in condition_fields)))
+         self.section.is_enabled = enabled
+         update_regform_item_positions(self.regform)
+         db.session.flush()
+diff --git a/indico/modules/events/registration/fields/base.py b/indico/modules/events/registration/fields/base.py
+index 2bf1766..5e212a0 100644
+--- a/indico/modules/events/registration/fields/base.py
++++ b/indico/modules/events/registration/fields/base.py
+@@ -144,7 +144,7 @@ class RegistrationFormFieldBase:
+         if self.form_item.is_required and self.not_empty_if_required and not skip_required:
+             validators.append(not_empty)
+ 
+-        mm_field_kwargs = self.mm_field_kwargs
++        mm_field_kwargs = dict(self.mm_field_kwargs)
+         if skip_required:
+             mm_field_kwargs['allow_none'] = True
+ 
+diff --git a/indico/modules/events/registration/models/items.py b/indico/modules/events/registration/models/items.py
+index 88876f0..08e45bc 100644
+--- a/indico/modules/events/registration/models/items.py
++++ b/indico/modules/events/registration/models/items.py
+@@ -187,6 +187,9 @@ class RegistrationFormItem(db.Model):
+                            .format(t=RegistrationFormItemType,
+                                    required_fields=','.join([str(f.value) for f in PersonalDataType if f.is_required])),
+                            name='retention_period_allowed_fields'),
++        db.CheckConstraint('show_if_id IS NULL OR type IN ({t.field}, {t.field_pd}, {t.text})'  # noqa: UP032
++                           .format(t=RegistrationFormItemType),
++                           name='show_if_only_field_or_text'),
+         db.Index('ix_uq_form_items_pd_section', 'registration_form_id', unique=True,
+                  postgresql_where=db.text(f'type = {RegistrationFormItemType.section_pd}')),
+         db.Index('ix_uq_form_items_pd_field', 'registration_form_id', 'personal_data_type', unique=True,
+@@ -290,6 +293,20 @@ class RegistrationFormItem(db.Model):
+         nullable=False
+     )
+ 
++    #: The ID of the field whose value decides whether this item is shown
++    show_if_id = db.Column(
++        db.Integer,
++        db.ForeignKey('event_registration.form_items.id'),
++        index=True,
++        nullable=True
++    )
++    #: The values of the ``show_if`` field for which this item is shown
++    #: (booleans for checkbox/yes-no fields, choice IDs for other fields)
++    show_if_values = db.Column(
++        JSONB(none_as_null=True),
++        nullable=True
++    )
++
+     #: The ID of the latest data
+     current_data_id = db.Column(
+         db.Integer,
+@@ -323,6 +340,7 @@ class RegistrationFormItem(db.Model):
+     # The children of the item and the parent backref
+     children = db.relationship(
+         'RegistrationFormItem',
++        foreign_keys=parent_id,
+         lazy=True,
+         order_by='RegistrationFormItem.position',
+         backref=db.backref(
+@@ -332,14 +350,28 @@ class RegistrationFormItem(db.Model):
+         )
+     )
+ 
++    #: The field this item's visibility depends on
++    show_if = db.relationship(
++        'RegistrationFormItem',
++        foreign_keys=show_if_id,
++        remote_side=[id],
++        lazy=True,
++        backref=db.backref(
++            'conditional_items',
++            lazy=True
++        )
++    )
++
+     # relationship backrefs:
++    # - conditional_items (RegistrationFormItem.show_if)
+     # - parent (RegistrationFormItem.children)
+     # - registration_form (RegistrationForm.form_items)
+ 
+     @property
+     def view_data(self):
+         """Return object with data that the frontend can understand."""
+-        return {'id': self.id, 'description': self.description, 'position': self.position}
++        return {'id': self.id, 'description': self.description, 'position': self.position,
++                'show_if_field_id': self.show_if_id, 'show_if_field_values': self.show_if_values}
+ 
+     @property
+     def is_active(self):
+diff --git a/indico/modules/events/registration/models/registrations.py b/indico/modules/events/registration/models/registrations.py
+index 312481c..ed0306c 100644
+--- a/indico/modules/events/registration/models/registrations.py
++++ b/indico/modules/events/registration/models/registrations.py
+@@ -554,7 +554,12 @@ class Registration(db.Model):
+     @property
+     def sections_with_answered_fields(self):
+         return [x for x in self.registration_form.sections
+-                if any(child.id in self.data_by_field for child in x.children)]
++                if any(self.has_summary_data(child) for child in x.children)]
++
++    def has_summary_data(self, item):
++        """Check whether the item has data worth showing in the summary (or a purged one)."""
++        data = self.data_by_field.get(item.id)
++        return data is not None and (item.is_purged or bool(data.friendly_data))
+ 
+     @property
+     def visibility_before_override(self):
+diff --git a/indico/modules/events/registration/templates/display/_registration_summary_blocks.html b/indico/modules/events/registration/templates/display/_registration_summary_blocks.html
+index 22c50ce..5c81de1 100644
+--- a/indico/modules/events/registration/templates/display/_registration_summary_blocks.html
++++ b/indico/modules/events/registration/templates/display/_registration_summary_blocks.html
+@@ -4,7 +4,7 @@
+         <tr class="regform-done-title">
+             <td colspan="2">{{ section.title }}</td>
+         </tr>
+-        {% for field in section.children if (field.is_field and field.id in registration.data_by_field and
++        {% for field in section.children if (field.is_field and registration.has_summary_data(field) and
+                                              (from_management or not field.is_deleted)) -%}
+             <tr class="{{ 'deleted-field' if from_management and (field.is_deleted or section.is_deleted) }}">
+                 <th class="regform-done-caption">{{ field.title }}</th>
+diff --git a/indico/modules/events/registration/testing/fixtures.py b/indico/modules/events/registration/testing/fixtures.py
+index ac32052..5101b8b 100644
+--- a/indico/modules/events/registration/testing/fixtures.py
++++ b/indico/modules/events/registration/testing/fixtures.py
+@@ -7,6 +7,7 @@
+ 
+ import pytest
+ 
++from indico.modules.events.registration.controllers.management.fields import _fill_form_field_with_data
+ from indico.modules.events.registration.models.form_fields import RegistrationFormField
+ from indico.modules.events.registration.models.forms import RegistrationForm
+ from indico.modules.events.registration.models.items import RegistrationFormSection
+@@ -133,3 +134,39 @@ def create_accompanying_persons_field(db, dummy_regform, create_accompanying_per
+ def dummy_accompanying_persons_field(db, dummy_reg, create_accompanying_persons_field):
+     return create_accompanying_persons_field(max_persons=5, persons_count_against_limit=False,
+                                              registration=dummy_reg, num_persons=5)
++
++
++@pytest.fixture
++def dummy_section(db, dummy_regform):
++    """Create an (enabled, not manager-only) section in the dummy regform."""
++    section = RegistrationFormSection(registration_form=dummy_regform, title='Extra section')
++    db.session.add(section)
++    db.session.flush()
++    return section
++
++
++@pytest.fixture
++def create_regform_field(db, dummy_regform, dummy_section):
++    """Return a callable that lets you create a field in the dummy regform.
++
++    The field goes through the same code as the management API, so any extra keyword
++    argument (e.g. ``show_if_field_id``) is validated just like in a real request.
++    For choice fields, pass the captions of the choices as ``choices``.
++    """
++    def _create_regform_field(input_type, title, *, section=None, is_required=False, choices=None, **kwargs):
++        field = RegistrationFormField(parent=section or dummy_section, registration_form=dummy_regform)
++        data = {'input_type': input_type, 'title': title, 'is_required': is_required} | kwargs
++        if choices:
++            data['choices'] = [{'id': f'new:{i}', 'caption': caption, 'is_enabled': True}
++                               for i, caption in enumerate(choices)]
++            if input_type == 'accommodation':
++                data['arrival'] = {'start_date': '2030-01-01', 'end_date': '2030-01-05'}
++                data['departure'] = {'start_date': '2030-01-02', 'end_date': '2030-01-10'}
++            elif input_type == 'single_choice':
++                data['item_type'] = 'dropdown'
++        _fill_form_field_with_data(field, data)
++        db.session.add(field)
++        db.session.flush()
++        return field
++
++    return _create_regform_field
+diff --git a/indico/modules/events/registration/util.py b/indico/modules/events/registration/util.py
+index 166486b..9ceca27 100644
+--- a/indico/modules/events/registration/util.py
++++ b/indico/modules/events/registration/util.py
+@@ -15,7 +15,7 @@ from io import BytesIO
+ from operator import attrgetter
+ 
+ from flask import json, session
+-from marshmallow import RAISE, ValidationError, fields, validates
++from marshmallow import RAISE, ValidationError, fields, validates, validates_schema
+ from PIL import Image, ImageOps
+ from qrcode import QRCode, constants
+ from sqlalchemy import and_, or_
+@@ -41,7 +41,8 @@ from indico.modules.events.registration.models.form_fields import (RegistrationF
+                                                                    RegistrationFormPersonalDataField)
+ from indico.modules.events.registration.models.forms import RegistrationForm
+ from indico.modules.events.registration.models.invitations import InvitationState, RegistrationInvitation
+-from indico.modules.events.registration.models.items import (PersonalDataType, RegistrationFormItemType,
++from indico.modules.events.registration.models.items import (PersonalDataType, RegistrationFormItem,
++                                                             RegistrationFormItemType,
+                                                              RegistrationFormPersonalDataSection)
+ from indico.modules.events.registration.models.registrations import (Registration, RegistrationData, RegistrationState,
+                                                                      RegistrationVisibility)
+@@ -188,6 +189,141 @@ def get_flat_section_submission_data(regform, *, management=False, registration=
+     return {'sections': section_data, 'items': item_data}
+ 
+ 
++#: Input types of the fields that can be used as the condition of other items
++CONDITION_INPUT_TYPES = frozenset({'checkbox', 'bool', 'single_choice', 'multi_choice', 'accommodation'})
++
++
++def validate_show_if_condition(item, show_if_id, show_if_values):
++    """Check that ``item`` can be shown only if a field has one of some values.
++
++    :param item: The field or static text that is made conditional (may be new)
++    :param show_if_id: The ID of the field it depends on, or `None`
++    :param show_if_values: The values of that field for which the item is shown
++    :raises ValidationError: if the condition is not acceptable
++    """
++    if show_if_id is None:
++        if show_if_values:
++            raise ValidationError(_('Values can only be specified together with a field.'), 'show_if_field_values')
++        return
++    with db.session.no_autoflush:
++        section = item.parent or RegistrationFormItem.get(item.parent_id)
++        if section.is_manager_only:
++            raise ValidationError(_('Fields in manager-only sections cannot be conditional.'), 'show_if_field_id')
++        if (item.type == RegistrationFormItemType.field_pd and item.personal_data_type.is_required):
++            raise ValidationError(_('This field is mandatory and cannot be conditional.'), 'show_if_field_id')
++        condition = RegistrationFormItem.get(show_if_id)
++        if (condition is None or not condition.is_field or condition.registration_form != item.registration_form
++                or condition.is_deleted):
++            raise ValidationError(_('The field does not exist in this registration form.'), 'show_if_field_id')
++        if condition is item:
++            raise ValidationError(_('A field cannot depend on itself.'), 'show_if_field_id')
++        if not condition.is_active:
++            raise ValidationError(_('A disabled field cannot be used as a condition.'), 'show_if_field_id')
++        if condition.parent.is_manager_only:
++            raise ValidationError(_('A field in a manager-only section cannot be used as a condition.'),
++                                  'show_if_field_id')
++        if condition.input_type not in CONDITION_INPUT_TYPES:
++            raise ValidationError(_('This type of field cannot be used as a condition.'), 'show_if_field_id')
++        seen = set()
++        ancestor = condition
++        while ancestor is not None and ancestor.id not in seen:
++            if ancestor is item:
++                raise ValidationError(_('This condition would create a cycle between fields.'), 'show_if_field_id')
++            seen.add(ancestor.id)
++            ancestor = ancestor.show_if
++        if not isinstance(show_if_values, list) or not show_if_values:
++            raise ValidationError(_('Select at least one value.'), 'show_if_field_values')
++        if condition.input_type in {'checkbox', 'bool'}:
++            valid = all(isinstance(value, bool) for value in show_if_values)
++        else:
++            choice_ids = {choice['id'] for choice in condition.versioned_data['choices']}
++            valid = all(isinstance(value, str) and value in choice_ids for value in show_if_values)
++        if not valid:
++            raise ValidationError(_('Invalid values for the selected field.'), 'show_if_field_values')
++
++
++def _is_longer_retention(period, other):
++    """Check if a retention period is longer than another one (`None` being indefinite)."""
++    if period is None:
++        return other is not None
++    return other is not None and period > other
++
++
++def validate_show_if_retention(item, show_if_id, retention_period):
++    """Check that a conditional field is not kept longer than the field it depends on.
++
++    The data of the field that decides whether another one is shown must be kept at
++    least as long as the data of the latter, otherwise it would be unclear whether the
++    other field should have data.
++
++    :raises ValidationError: if the retention periods of the field and the fields
++                             it depends on, or that depend on it, are incompatible
++    """
++    with db.session.no_autoflush:
++        if show_if_id is not None:
++            condition = RegistrationFormItem.get(show_if_id)
++            if _is_longer_retention(retention_period, condition.retention_period):
++                raise ValidationError(_('The retention period cannot be longer than that of the field this field '
++                                        'depends on ("{}").').format(condition.title), 'retention_period')
++        for dependent in item.conditional_items:
++            if not dependent.is_deleted and _is_longer_retention(dependent.retention_period, retention_period):
++                raise ValidationError(_('The retention period cannot be shorter than that of the field "{}", which '
++                                        'depends on this field.').format(dependent.title), 'retention_period')
++
++
++def get_hidden_item_ids(regform, data, registration=None):
++    """Get the IDs of the active items that are hidden for the given data.
++
++    :param regform: The registration form
++    :param data: The submitted data, as a dict keyed by the HTML name of the fields
++    :param registration: The existing registration if one is being modified; its data
++                         is used for the fields that are not in ``data``
++    """
++    data_by_field = registration.data_by_field if registration else {}
++
++    def _get_value(field):
++        if field.html_field_name in data:
++            return data[field.html_field_name]
++        elif registration:
++            return data_by_field[field.id].data if field.id in data_by_field else None
++        default = field.field_impl.default_value
++        return None if default is NotImplemented else default
++
++    hidden = {}
++
++    def _is_hidden(item):
++        if item.show_if_id is None:
++            return False
++        elif item.id not in hidden:
++            hidden[item.id] = True  # protect against cycles, which should not exist anyway
++            condition = item.show_if
++            hidden[item.id] = (not condition.is_active or _is_hidden(condition) or
++                               not _condition_matches(condition, _get_value(condition), item.show_if_values))
++        return hidden[item.id]
++
++    return {item.id for item in itertools.chain(regform.active_fields, regform.active_labels) if _is_hidden(item)}
++
++
++def _condition_matches(condition, value, show_if_values):
++    if condition.input_type in {'checkbox', 'bool'}:
++        return isinstance(value, bool) and value in show_if_values
++    elif not isinstance(value, dict):
++        return False
++    elif condition.input_type == 'accommodation':
++        return value.get('choice') in show_if_values
++    else:
++        return any(choice_id in show_if_values for choice_id, slots in value.items() if slots)
++
++
++def _is_empty_value(value):
++    """Check whether a submitted value means "nothing" (e.g. what a form sends for an untouched field)."""
++    if isinstance(value, dict):
++        # inside choice data, 0 (slots) and False are what an unselected choice looks like
++        return all(v in (None, '', False, 0, []) or _is_empty_value(v) for v in value.values())
++    # a top-level boolean (e.g. an unchecked checkbox) is a value, not "nothing"
++    return value is None or (isinstance(value, (str, list)) and not value)
++
++
+ def get_initial_form_values(regform, *, management=False):
+     initial_values = {}
+     for item in regform.active_fields:
+@@ -343,7 +479,34 @@ def make_registration_schema(
+             if status['status'] == 'error':
+                 raise ValidationError('Email validation failed: ' + status['conflict'])
+ 
++        @validates_schema(skip_on_field_errors=True, pass_original=True)
++        def validate_conditional_fields(self, data, original_data, **kwargs):
++            # Fields that are hidden cannot have a value; fields that are shown follow their
++            # normal rules, which we could not apply earlier since being required depends
++            # on the data of other fields
++            hidden = get_hidden_item_ids(regform, data, registration)
++            data_by_field = registration.data_by_field if registration else {}
++            errors = {}
++            for item in conditional_fields:
++                name = item.html_field_name
++                if item.id in hidden:
++                    if name in data and not _is_empty_value(data[name]):
++                        errors[name] = [_('This field is not available with the current answers.')]
++                elif item.id in strict_fields:
++                    strict_field = strict_fields[item.id]
++                    if name in original_data:
++                        try:
++                            strict_field.deserialize(original_data[name])
++                        except ValidationError as exc:
++                            errors[name] = exc.messages
++                    elif item.id not in data_by_field:
++                        errors[name] = [strict_field.error_messages['required']]
++            if errors:
++                raise ValidationError(errors)
++
+     schema = {}
++    conditional_fields = []
++    strict_fields = {}
+ 
+     if management:
+         schema['notify_user'] = fields.Boolean()
+@@ -358,11 +521,18 @@ def make_registration_schema(
+         if not management and form_item.parent.is_manager_only:
+             continue
+ 
++        skip_required = management and override_required
++        is_conditional = form_item.show_if_id is not None
+         if mm_field := form_item.field_impl.create_mm_field(
+             registration=registration,
+-            override_required=(management and override_required)
++            override_required=(skip_required or is_conditional)
+         ):
+             schema[form_item.html_field_name] = mm_field
++            if is_conditional:
++                # whether the field is required depends on the data of the other fields
++                conditional_fields.append(form_item)
++                if form_item.is_required and not skip_required:
++                    strict_fields[form_item.id] = form_item.field_impl.create_mm_field(registration=registration)
+ 
+     return RegistrationSchema.from_dict(schema, name='RegistrationSchema')
+ 
+@@ -395,8 +565,9 @@ def create_registration(regform, data, invitation=None, management=False, notify
+                                 base_price=regform.base_price, currency=regform.currency, created_by_manager=management)
+     if skip_moderation is None:
+         skip_moderation = management
++    hidden_item_ids = get_hidden_item_ids(regform, data)
+     for form_item in regform.active_fields:
+-        if form_item.is_purged or form_item.get_locked_reason(None):
++        if form_item.is_purged or form_item.get_locked_reason(None) or form_item.id in hidden_item_ids:
+             # Leave the registration data empty
+             continue
+         default = form_item.field_impl.default_value
+@@ -445,10 +616,21 @@ def modify_registration(registration, data, management=False, notify_user=True):
+         registration.user = get_user_by_email(data['email'])
+ 
+     billable_items_locked = not management and registration.is_paid
++    hidden_item_ids = get_hidden_item_ids(regform, data, registration)
+     for form_item in regform.active_fields:
+         if form_item.is_purged or form_item.get_locked_reason(registration):
+             continue
+ 
++        if form_item.id in hidden_item_ids:
++            # the field is not shown (anymore), so it cannot have any data
++            if (old_entry := data_by_field.get(form_item.id)) and not (billable_items_locked and old_entry.price):
++                if form_item.field_impl.is_file_field and old_entry.storage_file_id is not None:
++                    delete_previous_registration_file.apply_async([old_entry, old_entry.storage_backend,
++                                                                   old_entry.storage_file_id], countdown=600)
++                registration.data.remove(old_entry)
++                del data_by_field[form_item.id]
++            continue
++
+         field_impl = form_item.field_impl
+         has_data = form_item.html_field_name in data
+         can_modify = management or not form_item.parent.is_manager_only
+@@ -992,9 +1174,13 @@ def diff_registration_data(old_data, new_data):
+              the old and new friendly data and the field price
+     """
+     diff = {}
+-    for html_field_name in old_data:
+-        old = old_data[html_field_name]
+-        new = new_data[html_field_name]
++    for html_field_name in old_data.keys() | new_data.keys():
++        # fields may appear or disappear when they have a condition and it stops/starts matching
++        existing = old_data.get(html_field_name) or new_data[html_field_name]
++        empty = {'price': 0, 'data': None, 'storage_file_id': None, 'is_file_field': existing['is_file_field'],
++                 'friendly_data': ''}
++        old = old_data.get(html_field_name, empty)
++        new = new_data.get(html_field_name, empty)
+         if old['data'] != new['data'] or (old['is_file_field'] and old['storage_file_id'] != new['storage_file_id']):
+             diff[html_field_name] = {
+                 'old': {'price': old['price'], 'friendly_data': old['friendly_data']},
+diff --git a/indico/modules/events/registration/util_test.py b/indico/modules/events/registration/util_test.py
+index 4069936..5e611d5 100644
+--- a/indico/modules/events/registration/util_test.py
++++ b/indico/modules/events/registration/util_test.py
+@@ -12,6 +12,7 @@ from pathlib import Path
+ 
+ import pytest
+ from flask import session
++from marshmallow import ValidationError
+ 
+ from indico.core.db import db
+ from indico.core.errors import UserValueError
+@@ -19,9 +20,11 @@ from indico.modules.events.models.persons import EventPerson
+ from indico.modules.events.registration.controllers.management.fields import _fill_form_field_with_data
+ from indico.modules.events.registration.models.form_fields import RegistrationFormField
+ from indico.modules.events.registration.models.invitations import RegistrationInvitation
+-from indico.modules.events.registration.models.items import RegistrationFormItemType, RegistrationFormSection
+-from indico.modules.events.registration.models.registrations import RegistrationVisibility
++from indico.modules.events.registration.models.items import (RegistrationFormItemType, RegistrationFormSection,
++                                                             RegistrationFormText)
++from indico.modules.events.registration.models.registrations import RegistrationData, RegistrationVisibility
+ from indico.modules.events.registration.util import (create_registration, get_event_regforms_registrations,
++                                                     get_hidden_item_ids,
+                                                      get_registered_event_persons, get_ticket_qr_code_data,
+                                                      get_user_data, import_invitations_from_csv,
+                                                      import_registrations_from_csv, import_user_records_from_csv,
+@@ -731,3 +734,327 @@ def test_get_ticket_qr_code_data(request, mocker, snapshot, dummy_reg, url, tick
+     data = get_ticket_qr_code_data(person)
+     snapshot.snapshot_dir = Path(__file__).parent / 'tests'
+     assert_json_snapshot(snapshot, data, f'ticket_qr_code_data-{request.node.callspec.id}.json')
++
++
++# Conditional fields: validation of the condition (as done when saving a field)
++
++def _choice_ids(field):
++    return [c['id'] for c in field.versioned_data['choices']]
++
++
++def _set_condition(field, condition, values):
++    """Save the condition of a field the same way the management API does."""
++    _fill_form_field_with_data(field, {'input_type': field.input_type, 'title': field.title,
++                                       'show_if_field_id': condition.id if condition else None,
++                                       'show_if_field_values': values})
++
++
++@pytest.mark.parametrize(('input_type', 'make_values'), (
++    ('checkbox', lambda f: [True]),
++    ('checkbox', lambda f: [False]),
++    ('bool', lambda f: [True, False]),
++    ('single_choice', lambda f: _choice_ids(f)[:1]),
++    ('multi_choice', lambda f: _choice_ids(f)),
++    ('accommodation', lambda f: _choice_ids(f)[1:]),
++))
++def test_show_if_valid_condition_types(create_regform_field, input_type, make_values):
++    condition = create_regform_field(input_type, 'Condition', choices=['A', 'B'] if 'choice' in input_type or
++                                     input_type == 'accommodation' else None)
++    field = create_regform_field('text', 'Dependent', show_if_field_id=condition.id,
++                                 show_if_field_values=make_values(condition))
++    assert field.show_if_id == condition.id
++    assert field.show_if_values == make_values(condition)
++    text = RegistrationFormText(parent=field.parent, registration_form=field.registration_form)
++    _fill_form_field_with_data(text, {'title': 'Static', 'show_if_field_id': condition.id,
++                                      'show_if_field_values': make_values(condition)}, is_static_text=True)
++    assert text.show_if_id == condition.id
++
++
++@pytest.mark.parametrize('input_type', ('text', 'textarea', 'number', 'email', 'country', 'file'))
++def test_show_if_invalid_condition_type(create_regform_field, input_type):
++    condition = create_regform_field(input_type, 'Condition')
++    field = create_regform_field('text', 'Dependent')
++    with pytest.raises(ValidationError) as exc:
++        _set_condition(field, condition, ['x'])
++    assert 'show_if_field_id' in exc.value.messages
++
++
++@pytest.mark.parametrize('values', (
++    [],
++    None,
++    [True, 'nope'],
++    ['not-a-choice-id'],
++    'a-string',
++))
++def test_show_if_invalid_values(create_regform_field, values):
++    checkbox = create_regform_field('checkbox', 'Checkbox')
++    choice = create_regform_field('single_choice', 'Choice', choices=['A'])
++    field = create_regform_field('text', 'Dependent')
++    for condition in (checkbox, choice):
++        with pytest.raises(ValidationError) as exc:
++            _set_condition(field, condition, values)
++        assert 'show_if_field_values' in exc.value.messages
++    # booleans are not valid choice ids and vice versa
++    with pytest.raises(ValidationError):
++        _set_condition(field, choice, [True])
++    with pytest.raises(ValidationError):
++        _set_condition(field, checkbox, _choice_ids(choice))
++
++
++def test_show_if_values_without_field(create_regform_field):
++    field = create_regform_field('text', 'Dependent')
++    with pytest.raises(ValidationError):
++        _set_condition(field, None, [True])
++    _set_condition(field, None, [])
++    assert field.show_if_id is None
++    assert field.show_if_values is None
++
++
++def test_show_if_other_regform(create_regform, dummy_event, create_regform_field):
++    other = create_regform(dummy_event, title='Other', id=421)
++    section = RegistrationFormSection(registration_form=other, title='S')
++    db.session.add(section)
++    db.session.flush()
++    foreign = RegistrationFormField(parent=section, registration_form=other)
++    _fill_form_field_with_data(foreign, {'input_type': 'checkbox', 'title': 'Foreign'})
++    db.session.add(foreign)
++    db.session.flush()
++    field = create_regform_field('text', 'Dependent')
++    with pytest.raises(ValidationError):
++        _set_condition(field, foreign, [True])
++
++
++def test_show_if_disabled_deleted_or_manager_only_condition(create_regform_field, dummy_regform):
++    manager_section = RegistrationFormSection(registration_form=dummy_regform, title='Managers', is_manager_only=True)
++    db.session.add(manager_section)
++    db.session.flush()
++    field = create_regform_field('text', 'Dependent')
++    disabled = create_regform_field('checkbox', 'Disabled')
++    disabled.is_enabled = False
++    deleted = create_regform_field('checkbox', 'Deleted')
++    deleted.is_deleted = True
++    manager_only = create_regform_field('checkbox', 'Manager', section=manager_section)
++    for condition in (disabled, deleted, manager_only):
++        with pytest.raises(ValidationError):
++            _set_condition(field, condition, [True])
++
++
++def test_show_if_disabled_section_condition(create_regform_field, dummy_section):
++    field = create_regform_field('text', 'Dependent')
++    condition = create_regform_field('checkbox', 'Condition')
++    dummy_section.is_enabled = False
++    with pytest.raises(ValidationError):
++        _set_condition(field, condition, [True])
++
++
++def test_show_if_field_in_manager_only_section(create_regform_field, dummy_regform):
++    manager_section = RegistrationFormSection(registration_form=dummy_regform, title='Managers', is_manager_only=True)
++    db.session.add(manager_section)
++    db.session.flush()
++    condition = create_regform_field('checkbox', 'Condition')
++    with pytest.raises(ValidationError):
++        create_regform_field('text', 'Manager field', section=manager_section, show_if_field_id=condition.id,
++                             show_if_field_values=[True])
++
++
++def test_show_if_required_personal_data_field(dummy_regform, create_regform_field):
++    condition = create_regform_field('checkbox', 'Condition')
++    email = next(f for f in dummy_regform.active_fields if f.html_field_name == 'email')
++    with pytest.raises(ValidationError):
++        _set_condition(email, condition, [True])
++
++
++def test_show_if_self_and_cycles(create_regform_field):
++    a = create_regform_field('checkbox', 'A')
++    b = create_regform_field('checkbox', 'B', show_if_field_id=a.id, show_if_field_values=[True])
++    c = create_regform_field('checkbox', 'C', show_if_field_id=b.id, show_if_field_values=[True])
++    with pytest.raises(ValidationError):
++        _set_condition(a, a, [True])
++    with pytest.raises(ValidationError):
++        _set_condition(a, b, [True])
++    with pytest.raises(ValidationError):
++        _set_condition(a, c, [True])
++    # a chain without a cycle is fine
++    d = create_regform_field('checkbox', 'D')
++    _set_condition(d, c, [True])
++    assert d.show_if_id == c.id
++
++
++@pytest.mark.parametrize(('cond_weeks', 'dep_weeks', 'ok'), (
++    (4, 4, True),
++    (8, 4, True),
++    (4, 8, False),
++    (None, 8, True),
++    (None, None, True),
++    (4, None, False),
++))
++def test_show_if_retention_period_of_dependent(create_regform_field, cond_weeks, dep_weeks, ok):
++    condition = create_regform_field('checkbox', 'Condition', retention_period=cond_weeks)
++    field = create_regform_field('text', 'Dependent', retention_period=dep_weeks)
++    if ok:
++        _set_condition_with_retention(field, condition, dep_weeks)
++        assert field.show_if_id == condition.id
++    else:
++        with pytest.raises(ValidationError) as exc:
++            _set_condition_with_retention(field, condition, dep_weeks)
++        assert 'retention_period' in exc.value.messages or 'show_if_field_id' in exc.value.messages
++
++
++def _set_condition_with_retention(field, condition, weeks):
++    _fill_form_field_with_data(field, {'input_type': field.input_type, 'title': field.title,
++                                      'retention_period': weeks, 'show_if_field_id': condition.id,
++                                      'show_if_field_values': [True]})
++
++
++@pytest.mark.parametrize(('new_weeks', 'ok'), (
++    (8, True),
++    (4, True),
++    (2, False),
++    (None, True),
++))
++def test_retention_period_of_condition_field_checked_against_dependents(create_regform_field, new_weeks, ok):
++    condition = create_regform_field('checkbox', 'Condition', retention_period=8)
++    create_regform_field('text', 'Dependent', retention_period=4, show_if_field_id=condition.id,
++                         show_if_field_values=[True])
++    data = {'input_type': 'checkbox', 'title': 'Condition', 'retention_period': new_weeks}
++    if ok:
++        _fill_form_field_with_data(condition, data)
++        assert condition.retention_period is None or condition.retention_period.days == new_weeks * 7
++    else:
++        with pytest.raises(ValidationError) as exc:
++            _fill_form_field_with_data(condition, data)
++        assert 'retention_period' in exc.value.messages
++
++
++# Conditional fields: which items are hidden for some data
++
++def test_hidden_items_checkbox_and_bool(dummy_regform, create_regform_field):
++    checkbox = create_regform_field('checkbox', 'Checkbox')
++    yes_no = create_regform_field('bool', 'Yes/no')
++    on_checked = create_regform_field('text', 'On checked', show_if_field_id=checkbox.id, show_if_field_values=[True])
++    on_unchecked = create_regform_field('text', 'On unchecked', show_if_field_id=checkbox.id,
++                                        show_if_field_values=[False])
++    on_no = create_regform_field('text', 'On no', show_if_field_id=yes_no.id, show_if_field_values=[False])
++    plain = create_regform_field('text', 'Plain')
++    all_hidden = {on_checked.id, on_unchecked.id, on_no.id}
++    assert get_hidden_item_ids(dummy_regform, {checkbox.html_field_name: True, yes_no.html_field_name: True}) == {
++        on_unchecked.id, on_no.id}
++    assert get_hidden_item_ids(dummy_regform, {checkbox.html_field_name: False, yes_no.html_field_name: False}) == {
++        on_checked.id}
++    # no answer to a yes/no question (None) matches neither value
++    assert get_hidden_item_ids(dummy_regform, {checkbox.html_field_name: True, yes_no.html_field_name: None}) == {
++        on_unchecked.id, on_no.id}
++    assert plain.id not in all_hidden | get_hidden_item_ids(dummy_regform, {})
++
++
++def test_hidden_items_choices(dummy_regform, create_regform_field):
++    single = create_regform_field('single_choice', 'Role', choices=['Speaker', 'Participant', 'Other'])
++    multi = create_regform_field('multi_choice', 'Meals', choices=['Lunch', 'Dinner'])
++    speaker, participant, other = _choice_ids(single)
++    lunch, dinner = _choice_ids(multi)
++    talk = create_regform_field('text', 'Talk', show_if_field_id=single.id, show_if_field_values=[speaker, other])
++    vegan = create_regform_field('text', 'Vegan?', show_if_field_id=multi.id, show_if_field_values=[lunch, dinner])
++    name = single.html_field_name
++    meals = multi.html_field_name
++    assert get_hidden_item_ids(dummy_regform, {name: {speaker: 1}, meals: {dinner: 1}}) == set()
++    assert get_hidden_item_ids(dummy_regform, {name: {other: 1}, meals: {lunch: 1, dinner: 1}}) == set()
++    assert get_hidden_item_ids(dummy_regform, {name: {participant: 1}, meals: {}}) == {talk.id, vegan.id}
++    # a choice with zero slots is not chosen
++    assert get_hidden_item_ids(dummy_regform, {name: {speaker: 0}, meals: {lunch: 0}}) == {talk.id, vegan.id}
++
++
++def test_hidden_items_accommodation(dummy_regform, create_regform_field):
++    accommodation = create_regform_field('accommodation', 'Hotel', choices=['No accommodation', 'Hotel A'])
++    none, hotel = _choice_ids(accommodation)
++    field = create_regform_field('text', 'Room', show_if_field_id=accommodation.id, show_if_field_values=[hotel])
++    name = accommodation.html_field_name
++    assert get_hidden_item_ids(dummy_regform, {name: {'choice': hotel, 'isNoAccommodation': False}}) == set()
++    assert get_hidden_item_ids(dummy_regform, {name: {'choice': none, 'isNoAccommodation': True}}) == {field.id}
++    assert get_hidden_item_ids(dummy_regform, {name: {'choice': None}}) == {field.id}
++
++
++def test_hidden_items_chain(dummy_regform, create_regform_field):
++    a = create_regform_field('checkbox', 'A')
++    b = create_regform_field('checkbox', 'B', show_if_field_id=a.id, show_if_field_values=[True])
++    c = create_regform_field('text', 'C', show_if_field_id=b.id, show_if_field_values=[True])
++    # b is checked but hidden, so c is hidden too
++    assert get_hidden_item_ids(dummy_regform, {a.html_field_name: False, b.html_field_name: True}) == {b.id, c.id}
++    assert get_hidden_item_ids(dummy_regform, {a.html_field_name: True, b.html_field_name: True}) == set()
++    assert get_hidden_item_ids(dummy_regform, {a.html_field_name: True, b.html_field_name: False}) == {c.id}
++
++
++def test_hidden_items_static_text(dummy_regform, create_regform_field):
++    checkbox = create_regform_field('checkbox', 'Checkbox')
++    text = RegistrationFormText(parent=checkbox.parent, registration_form=dummy_regform)
++    _fill_form_field_with_data(text, {'title': 'Info', 'show_if_field_id': checkbox.id,
++                                      'show_if_field_values': [True]}, is_static_text=True)
++    db.session.add(text)
++    db.session.flush()
++    assert get_hidden_item_ids(dummy_regform, {checkbox.html_field_name: False}) == {text.id}
++
++
++def test_hidden_items_use_existing_data_and_defaults(dummy_regform, dummy_reg, create_regform_field):
++    checkbox = create_regform_field('checkbox', 'Checkbox')
++    field = create_regform_field('text', 'Dependent', show_if_field_id=checkbox.id, show_if_field_values=[True])
++    # a new registration without data for the condition uses its default value (unchecked)
++    assert get_hidden_item_ids(dummy_regform, {}) == {field.id}
++    # an existing registration falls back to the stored data when the condition is not submitted
++    assert get_hidden_item_ids(dummy_regform, {}, dummy_reg) == {field.id}
++    dummy_reg.data.append(RegistrationData(field_data=checkbox.current_data, data=True))
++    db.session.flush()
++    assert get_hidden_item_ids(dummy_regform, {}, dummy_reg) == set()
++    # ... but submitted data wins
++    assert get_hidden_item_ids(dummy_regform, {checkbox.html_field_name: False}, dummy_reg) == {field.id}
++
++
++# Conditional fields: registration data of hidden fields
++
++def _regdata(registration, field):
++    return registration.data_by_field.get(field.id)
++
++
++@pytest.mark.usefixtures('request_context')
++def test_create_registration_hidden_field_stores_nothing(dummy_regform, create_regform_field):
++    checkbox = create_regform_field('checkbox', 'Checkbox')
++    field = create_regform_field('text', 'Dependent', show_if_field_id=checkbox.id, show_if_field_values=[True])
++    data = {'email': 'a@example.test', 'first_name': 'A', 'last_name': 'B'}
++    reg = create_registration(dummy_regform, data | {checkbox.html_field_name: False}, notify_user=False)
++    assert _regdata(reg, checkbox).data is False
++    assert _regdata(reg, field) is None
++    reg = create_registration(dummy_regform, data | {'email': 'c@example.test', checkbox.html_field_name: True,
++                                                     field.html_field_name: 'x'}, notify_user=False)
++    assert _regdata(reg, field).data == 'x'
++
++
++@pytest.mark.usefixtures('request_context')
++def test_modify_registration_hiding_removes_data_and_files(mocker, dummy_regform, create_regform_field):
++    delete_file = mocker.patch('indico.modules.events.registration.tasks.delete_previous_registration_file')
++    checkbox = create_regform_field('checkbox', 'Checkbox')
++    text = create_regform_field('text', 'Text', show_if_field_id=checkbox.id, show_if_field_values=[True])
++    upload = create_regform_field('file', 'Upload', show_if_field_id=checkbox.id, show_if_field_values=[True])
++    unrelated = create_regform_field('text', 'Unrelated')
++    data = {'email': 'a@example.test', 'first_name': 'A', 'last_name': 'B', unrelated.html_field_name: 'keep',
++            checkbox.html_field_name: True, text.html_field_name: 'x'}
++    reg = create_registration(dummy_regform, data, notify_user=False)
++    file_data = _regdata(reg, upload)
++    file_data.filename = 'f.txt'
++    file_data.storage_backend = 'default'
++    file_data.storage_file_id = 'some-file'
++    db.session.flush()
++    assert _regdata(reg, text) is not None
++    modify_registration(reg, {checkbox.html_field_name: False}, notify_user=False)
++    db.session.expire(reg)
++    assert _regdata(reg, checkbox).data is False
++    assert _regdata(reg, text) is None
++    assert _regdata(reg, upload) is None
++    assert _regdata(reg, unrelated).data == 'keep'
++    assert delete_file.apply_async.call_count == 1
++
++
++@pytest.mark.parametrize(('value', 'empty'), (
++    (None, True), ('', True), ([], True), ({}, True), ({'a': 0, 'b': []}, True),
++    (False, False), (0, False), ('x', False), ({'a': 1}, False), (True, False),
++))
++def test_is_empty_value(value, empty):
++    from indico.modules.events.registration.util import _is_empty_value
++    assert _is_empty_value(value) is empty

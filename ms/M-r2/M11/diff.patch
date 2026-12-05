@@ -1,0 +1,888 @@
+diff --git a/acceptance-tests.json b/acceptance-tests.json
+index 0fce402..0a2804e 100644
+--- a/acceptance-tests.json
++++ b/acceptance-tests.json
+@@ -4,8 +4,13 @@
+   "channels": ["in-process"],
+   "step": 8,
+   "status": "complete",
+-  "artifacts": [],
++  "artifacts": [
++    "infrastructure/tests/acceptance/cases/capture-rescheduled.cases.ts",
++    "infrastructure/tests/acceptance/dsl/monitoring.dsl.ts",
++    "infrastructure/tests/acceptance/drivers/in-process/care-pathway.in-process.driver.ts"
++  ],
+   "stepMemories": {
+-    "0": "Suite exists under care-pathway/infrastructure/tests/acceptance (cases/dsl/drivers/support). In-process substrate conformant. Extend MonitoringDsl; no mocking. Gaps: lab-result send removed, send failure must be retried (handler returns failed), only available captures notified."
++    "0": "Suite exists under care-pathway/infrastructure/tests/acceptance. Extended MonitoringDsl with expectCaptureControlDay, expectAgendaWindow, expectContentOnTimeWhenProvidedOn.",
++    "3": "RED for the right reason (control day stayed Nov 16, then agenda window opened Nov 16). GREEN: Capture follows derived dueDay; CaptureClosingMoved carries dueDay+opensOn; projector moveClosing copies them to the read model."
+   }
+ }
+diff --git a/libs/api/care-pathway/application/src/lib/capture-request.projector.ts b/libs/api/care-pathway/application/src/lib/capture-request.projector.ts
+index 9fc79b6..964a4e4 100644
+--- a/libs/api/care-pathway/application/src/lib/capture-request.projector.ts
++++ b/libs/api/care-pathway/application/src/lib/capture-request.projector.ts
+@@ -48,6 +48,8 @@ export type PatientEventPlannedProjection = {
+ export type CaptureClosingMovedProjection = {
+   captureRequestKey: CaptureRequestKeyProps
+   closesOn: ZonedDateTime
++  dueDay?: PlainDate
++  opensOn?: ZonedDateTime
+ }
+ 
+ export type CaptureRequestedProjection = {
+@@ -134,7 +136,9 @@ export class CaptureRequestProjector {
+     return Result.ok(undefined)
+   }
+ 
+-  // On CaptureClosingMoved: copies the closing the capture now holds. The
++  // On CaptureClosingMoved: copies the closing the capture now holds, with the
++  // control day and the opening it follows its cure to when the event states
++  // them. The
+   // writer's guard keeps a settled row on the closing it settled on, so a
+   // redelivery or a late copy never reopens anything. A row not projected yet
+   // reports an error, as for `onCaptureRequested`, so the copy is retried.
+@@ -144,10 +148,11 @@ export class CaptureRequestProjector {
+     const captureRequestKey = CaptureRequestKey.create(
+       command.captureRequestKey,
+     ).toSnapshot()
+-    const outcome = await this.captureRequests.moveClosing(
+-      captureRequestKey,
+-      command.closesOn,
+-    )
++    const outcome = await this.captureRequests.moveClosing(captureRequestKey, {
++      closesOn: command.closesOn,
++      dueDay: command.dueDay,
++      opensOn: command.opensOn,
++    })
+     if (outcome === 'not-found') {
+       return Result.err(
+         new CaptureRequestNotYetProjectedError(captureRequestKey),
+diff --git a/libs/api/care-pathway/application/src/lib/ports/outbound/capture-request-writer.port.ts b/libs/api/care-pathway/application/src/lib/ports/outbound/capture-request-writer.port.ts
+index d28f5d4..d3a4cbc 100644
+--- a/libs/api/care-pathway/application/src/lib/ports/outbound/capture-request-writer.port.ts
++++ b/libs/api/care-pathway/application/src/lib/ports/outbound/capture-request-writer.port.ts
+@@ -1,5 +1,5 @@
+ import { type AnswerLateness } from '@moonshot/api-care-pathway-domain'
+-import { type ZonedDateTime } from '@moonshot/dates'
++import { type PlainDate, type ZonedDateTime } from '@moonshot/dates'
+ 
+ import {
+   type CaptureRequestKeySnapshot,
+@@ -79,9 +79,7 @@ export interface CaptureRequestWriterPort {
+   // window had closed before the slot was ever requested, so its capture was
+   // recorded as missed. A settled row is a `no-op`, and a row not projected
+   // yet is retryable, as for `markExpired`.
+-  markMissed(
+-    key: CaptureRequestKeySnapshot,
+-  ): Promise<CaptureRequestFlipOutcome>
++  markMissed(key: CaptureRequestKeySnapshot): Promise<CaptureRequestFlipOutcome>
+ 
+   // Withdraws the targeted capture request, only from `sent`: its capture was
+   // dispatched and then canceled because its slot is no longer owed. The
+@@ -137,7 +135,11 @@ export interface CaptureRequestWriterPort {
+   // with no row yet is `not-found`, so a copy can be retried until it lands.
+   moveClosing(
+     key: CaptureRequestKeySnapshot,
+-    closesOn: ZonedDateTime,
++    moved: {
++      closesOn: ZonedDateTime
++      dueDay?: PlainDate
++      opensOn?: ZonedDateTime
++    },
+   ): Promise<CaptureRequestFlipOutcome>
+   // Moves the closing of a capture request still pending, and nothing else: a
+   // sent row's closing belongs to its capture, which the read model copies
+diff --git a/libs/api/care-pathway/application/src/lib/recalculate-capture-closing.usecase.ts b/libs/api/care-pathway/application/src/lib/recalculate-capture-closing.usecase.ts
+index 4db7ec0..2beec78 100644
+--- a/libs/api/care-pathway/application/src/lib/recalculate-capture-closing.usecase.ts
++++ b/libs/api/care-pathway/application/src/lib/recalculate-capture-closing.usecase.ts
+@@ -86,7 +86,11 @@ export class RecalculateCaptureClosingUsecase {
+ 
+         const capture = loaded.value
+         const moved = capture.followDerivedClosing(
+-          { closesOn: derived.value.projection.closesOn },
++          {
++            closesOn: derived.value.projection.closesOn,
++            dueDay: derived.value.projection.dueDay.civilDay(),
++            opensOn: derived.value.projection.opensOn,
++          },
+           command.occurredAt,
+         )
+         if (!moved) return Result.ok({ moved: false })
+diff --git a/libs/api/care-pathway/domain/src/lib/entities/capture.availability.spec.ts b/libs/api/care-pathway/domain/src/lib/entities/capture.availability.spec.ts
+index 3c10874..ced4ed4 100644
+--- a/libs/api/care-pathway/domain/src/lib/entities/capture.availability.spec.ts
++++ b/libs/api/care-pathway/domain/src/lib/entities/capture.availability.spec.ts
+@@ -13,6 +13,9 @@ import { Capture } from './capture.entity.js'
+ const ZONE = IanaTimezone.from('Europe/Paris')
+ const OPENED = Instant.from('2026-11-12T08:00:00Z')
+ const CLOSING = Instant.from('2026-11-14T22:00:00Z')
++const HELD_DAY = PlainDate.from('2026-11-12')
++const HELD_OPENING = toZonedDateTime(OPENED, ZONE)
++const NEW_OPENING = toZonedDateTime(Instant.from('2026-11-19T23:00:00Z'), ZONE)
+ 
+ function requested(how: 'miss' | 'request' = 'request'): Capture {
+   return (how === 'miss' ? Capture.miss : Capture.request)(
+@@ -86,7 +89,11 @@ describe('Capture following its derived closing', () => {
+     const capture = requested()
+     expect(
+       capture.followDerivedClosing(
+-        { closesOn: at('2026-11-22T22:00:00Z') },
++        {
++          closesOn: at('2026-11-22T22:00:00Z'),
++          dueDay: HELD_DAY,
++          opensOn: HELD_OPENING,
++        },
+         NOW,
+       ),
+     ).toBe(true)
+@@ -96,7 +103,14 @@ describe('Capture following its derived closing', () => {
+ 
+   test('a closing already passed expires the capture at once', () => {
+     const capture = requested()
+-    capture.followDerivedClosing({ closesOn: at('2026-11-16T22:00:00Z') }, NOW)
++    capture.followDerivedClosing(
++      {
++        closesOn: at('2026-11-16T22:00:00Z'),
++        dueDay: HELD_DAY,
++        opensOn: HELD_OPENING,
++      },
++      NOW,
++    )
+     expect(capture.toSnapshot().status).toBe('expired')
+     expect(capture.toSnapshot().expiredAt?.instant().toString()).toBe(
+       NOW.toString(),
+@@ -106,7 +120,11 @@ describe('Capture following its derived closing', () => {
+   test('an unchanged closing moves nothing', () => {
+     expect(
+       requested().followDerivedClosing(
+-        { closesOn: toZonedDateTime(CLOSING, ZONE) },
++        {
++          closesOn: toZonedDateTime(CLOSING, ZONE),
++          dueDay: HELD_DAY,
++          opensOn: HELD_OPENING,
++        },
+         NOW,
+       ),
+     ).toBe(false)
+@@ -117,7 +135,11 @@ describe('Capture following its derived closing', () => {
+     capture.markReceived(OPENED)
+     expect(
+       capture.followDerivedClosing(
+-        { closesOn: at('2026-11-16T22:00:00Z') },
++        {
++          closesOn: at('2026-11-16T22:00:00Z'),
++          dueDay: HELD_DAY,
++          opensOn: HELD_OPENING,
++        },
+         NOW,
+       ),
+     ).toBe(false)
+@@ -147,7 +169,7 @@ describe('Capture following its derived closing', () => {
+     const later = toZonedDateTime(Instant.from('2026-11-30T22:00:00Z'), ZONE)
+     expect(
+       capture.followDerivedClosing(
+-        { closesOn: later },
++        { closesOn: later, dueDay: HELD_DAY, opensOn: HELD_OPENING },
+         Instant.from('2026-11-20T08:00:00Z'),
+       ),
+     ).toBe(false)
+@@ -181,6 +203,8 @@ describe('Capture following its derived closing', () => {
+       capture.followDerivedClosing(
+         {
+           closesOn: toZonedDateTime(Instant.from('2026-11-30T22:00:00Z'), ZONE),
++          dueDay: HELD_DAY,
++          opensOn: HELD_OPENING,
+         },
+         Instant.from('2026-11-20T08:00:00Z'),
+       ),
+@@ -205,3 +229,54 @@ describe('Capture following its derived closing', () => {
+     },
+   )
+ })
++
++describe('Capture following its derived control day', () => {
++  const NOW = Instant.from('2026-11-13T09:00:00Z')
++  const NEW_DAY = PlainDate.from('2026-11-20')
++
++  test('a moved control day is followed even when the closing does not move', () => {
++    const capture = requested()
++    expect(
++      capture.followDerivedClosing(
++        {
++          closesOn: toZonedDateTime(CLOSING, ZONE),
++          dueDay: NEW_DAY,
++          opensOn: NEW_OPENING,
++        },
++        NOW,
++      ),
++    ).toBe(true)
++    expect(capture.toSnapshot().dueDay.serialize()).toBe('2026-11-20')
++  })
++
++  test('content provided on the new control day is on time', () => {
++    const capture = requested()
++    capture.followDerivedClosing(
++      {
++        closesOn: toZonedDateTime(Instant.from('2026-11-22T22:00:00Z'), ZONE),
++        dueDay: NEW_DAY,
++        opensOn: NEW_OPENING,
++      },
++      NOW,
++    )
++    capture.markReceived(Instant.from('2026-11-20T11:00:00Z'))
++    const [received] = capture.pullDomainEvents().slice(-1)
++    expect(received).toMatchObject({ lateness: 'on-time' })
++  })
++
++  test('a received capture keeps its control day', () => {
++    const capture = requested()
++    capture.markReceived(OPENED)
++    expect(
++      capture.followDerivedClosing(
++        {
++          closesOn: toZonedDateTime(CLOSING, ZONE),
++          dueDay: NEW_DAY,
++          opensOn: NEW_OPENING,
++        },
++        NOW,
++      ),
++    ).toBe(false)
++    expect(capture.toSnapshot().dueDay.serialize()).toBe('2026-11-12')
++  })
++})
+diff --git a/libs/api/care-pathway/domain/src/lib/entities/capture.entity.ts b/libs/api/care-pathway/domain/src/lib/entities/capture.entity.ts
+index aa4e49d..e4aa731 100644
+--- a/libs/api/care-pathway/domain/src/lib/entities/capture.entity.ts
++++ b/libs/api/care-pathway/domain/src/lib/entities/capture.entity.ts
+@@ -82,7 +82,7 @@ export class Capture extends AggregateRoot {
+   private readonly key: CaptureRequestKey
+   private readonly patientId: string
+   private readonly module: PinnedModuleVersion
+-  private readonly dueDay: MonitoringDay
++  private dueDay: MonitoringDay
+   private closesOn: ZonedDateTime
+   private readonly requestedAt: ZonedDateTime
+   private sentAt: null | ZonedDateTime
+@@ -274,36 +274,42 @@ export class Capture extends AggregateRoot {
+     return Result.ok(undefined)
+   }
+ 
+-  // Follows the closing its request is derived with from the events now
+-  // posed, the capture's own event rescheduled included. A later closing
+-  // postpones its expiry; a closing that has already passed expires it right
+-  // away, at the instant the derivation happened. Settled or unchanged,
+-  // nothing moves.
++  // Follows the control day and the closing its request is derived with from
++  // the events now posed, the capture's own event rescheduled included. The
++  // control day is what the capture judges the lateness of its content
++  // against, so it moves with the cure while the capture is still available.
++  // A later closing postpones its expiry; a closing that has already passed
++  // expires it right away, at the instant the derivation happened. Settled or
++  // unchanged, nothing moves.
+   followDerivedClosing(
+-    derived: { closesOn: ZonedDateTime },
++    derived: {
++      closesOn: ZonedDateTime
++      dueDay: PlainDate
++      opensOn: ZonedDateTime
++    },
+     occurredAt: Instant,
+   ): boolean {
+-    const moved = this.moveClosing(derived.closesOn, occurredAt)
+-    return moved && this.expire(occurredAt) ? true : moved
+-  }
+-
+-  // Moves the last day the capture may be answered, while its window still
+-  // runs. A received or expired capture keeps the closing it settled on, and a
+-  // closing that does not change tells nobody.
+-  private moveClosing(closesOn: ZonedDateTime, occurredAt: Instant): boolean {
+     if (this.status !== 'available') return false
+-    if (closesOn.instant().equals(this.closesOn.instant())) return false
+-    this.closesOn = closesOn
++    const closingMoved = !derived.closesOn
++      .instant()
++      .equals(this.closesOn.instant())
++    const dueDayMoved = !this.dueDay.civilDay().equals(derived.dueDay)
++    if (!closingMoved && !dueDayMoved) return false
++    this.closesOn = derived.closesOn
++    this.dueDay = MonitoringDay.of(derived.dueDay)
+     this.domainEvents.push(
+       new CaptureClosingMoved({
+         aggregateVersion: this.nextVersion(),
+         movedAt: this.zonedInItsZone(occurredAt),
+         captureId: this.id,
+         captureRequestKey: this.key.toSnapshot(),
+-        closesOn,
++        closesOn: derived.closesOn,
++        dueDay: derived.dueDay,
++        opensOn: derived.opensOn,
+         patientId: this.patientId,
+       }),
+     )
++    this.expire(occurredAt)
+     return true
+   }
+ 
+diff --git a/libs/api/care-pathway/domain/src/lib/events/capture-closing-moved.event.ts b/libs/api/care-pathway/domain/src/lib/events/capture-closing-moved.event.ts
+index e25a70b..2488c2d 100644
+--- a/libs/api/care-pathway/domain/src/lib/events/capture-closing-moved.event.ts
++++ b/libs/api/care-pathway/domain/src/lib/events/capture-closing-moved.event.ts
+@@ -1,4 +1,8 @@
+-import { type Instant, type ZonedDateTime } from '@moonshot/dates'
++import {
++  type Instant,
++  type PlainDate,
++  type ZonedDateTime,
++} from '@moonshot/dates'
+ import { DomainEvent } from '@moonshot/utils'
+ 
+ import { type CaptureRequestKeyValue } from './capture-request-key-value.js'
+@@ -13,6 +17,8 @@ export class CaptureClosingMoved extends DomainEvent<Instant> {
+   readonly captureId: string
+   readonly captureRequestKey: CaptureRequestKeyValue
+   readonly closesOn: ZonedDateTime
++  readonly dueDay: PlainDate
++  readonly opensOn: ZonedDateTime
+   readonly patientId: string
+ 
+   constructor(props: {
+@@ -20,7 +26,9 @@ export class CaptureClosingMoved extends DomainEvent<Instant> {
+     captureId: string
+     captureRequestKey: CaptureRequestKeyValue
+     closesOn: ZonedDateTime
++    dueDay: PlainDate
+     movedAt: ZonedDateTime
++    opensOn: ZonedDateTime
+     patientId: string
+   }) {
+     super(props.movedAt.instant())
+@@ -29,6 +37,8 @@ export class CaptureClosingMoved extends DomainEvent<Instant> {
+     this.captureId = props.captureId
+     this.captureRequestKey = props.captureRequestKey
+     this.closesOn = props.closesOn
++    this.dueDay = props.dueDay
++    this.opensOn = props.opensOn
+     this.patientId = props.patientId
+   }
+ }
+diff --git a/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/capture-closing-moved-payload.readers.ts b/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/capture-closing-moved-payload.readers.ts
+index 71e6acc..99ccd0d 100644
+--- a/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/capture-closing-moved-payload.readers.ts
++++ b/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/capture-closing-moved-payload.readers.ts
+@@ -1,5 +1,7 @@
+ import { z } from 'zod'
+ 
++import { plainDateSchema } from '@moonshot/dates'
++
+ import { zonedDateTimePayloadField } from './zoned-date-time-payload-field.js'
+ 
+ // Consumer-side tolerant reader for the `capture-closing-moved` payload the
+@@ -10,7 +12,10 @@ import { zonedDateTimePayloadField } from './zoned-date-time-payload-field.js'
+ export const captureClosingMovedPayloadReader = z.object({
+   closesOn: zonedDateTimePayloadField,
+   controlId: z.string().min(1),
++  // Absent from a closing moved before the control day followed the cure.
++  dueDay: plainDateSchema.optional(),
+   moduleId: z.string().min(1),
++  opensOn: zonedDateTimePayloadField.optional(),
+   patientEventId: z.string().min(1),
+   rank: z.number().int().nonnegative().default(0),
+   scenarioId: z.string().min(1),
+diff --git a/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/capture-request-projection.event-handler.ts b/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/capture-request-projection.event-handler.ts
+index 237ff45..3986709 100644
+--- a/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/capture-request-projection.event-handler.ts
++++ b/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/capture-request-projection.event-handler.ts
+@@ -8,6 +8,7 @@ import {
+   type EventHandler,
+   type EventHandlerResult,
+ } from '@moonshot/api-event-delivery-contracts'
++import { PlainDate } from '@moonshot/dates'
+ import { type Result } from '@moonshot/utils'
+ 
+ import { captureCanceledKeyPayloadReader } from './capture-canceled-key-payload.readers.js'
+@@ -88,6 +89,13 @@ export class CaptureRequestProjectionEventHandler implements EventHandler {
+       await this.captureRequestProjector.onCaptureClosingMoved({
+         captureRequestKey: captureRequestKeyOf(payload.data),
+         closesOn: payload.data.closesOn,
++        ...(payload.data.dueDay === undefined ||
++        payload.data.opensOn === undefined
++          ? {}
++          : {
++              dueDay: PlainDate.from(payload.data.dueDay),
++              opensOn: payload.data.opensOn,
++            }),
+       }),
+     )
+   }
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-capture-request.repository.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-capture-request.repository.ts
+index f432f82..9c8ca34 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-capture-request.repository.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-capture-request.repository.ts
+@@ -15,7 +15,11 @@ import {
+   type AnswerLateness,
+   CaptureRequestKey,
+ } from '@moonshot/api-care-pathway-domain'
+-import { type Instant, type ZonedDateTime } from '@moonshot/dates'
++import {
++  type Instant,
++  type PlainDate,
++  type ZonedDateTime,
++} from '@moonshot/dates'
+ 
+ // The same identity `CaptureRequestKey` serializes: the Prisma table has a real
+ // composite primary key and cannot collide, so a fake joining the components
+@@ -205,12 +209,21 @@ export class InMemoryCaptureRequestRepository
+ 
+   async moveClosing(
+     key: CaptureRequestKeySnapshot,
+-    closesOn: ZonedDateTime,
++    moved: {
++      closesOn: ZonedDateTime
++      dueDay?: PlainDate
++      opensOn?: ZonedDateTime
++    },
+   ): Promise<CaptureRequestFlipOutcome> {
+     const storeKey = captureRequestStoreKey(key)
+     const existing = this.captureRequests.get(storeKey)
+     if (existing !== undefined && isCaptureRequestOpen(existing.status)) {
+-      this.captureRequests.set(storeKey, { ...existing, closesOn })
++      this.captureRequests.set(storeKey, {
++        ...existing,
++        closesOn: moved.closesOn,
++        dueDay: moved.dueDay ?? existing.dueDay,
++        opensOn: moved.opensOn ?? existing.opensOn,
++      })
+       return 'applied'
+     }
+     return outcomeOfMiss(existing ? [existing.status] : [])
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-capture-request.repository.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-capture-request.repository.ts
+index 8a20c29..e994d46 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-capture-request.repository.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-capture-request.repository.ts
+@@ -19,6 +19,7 @@ import {
+ import {
+   IanaTimezone,
+   Instant,
++  type PlainDate,
+   type ShiftSnapshot,
+   toZonedDateTime,
+   type ZonedDateTime,
+@@ -401,12 +402,24 @@ export class PrismaCaptureRequestRepository
+ 
+   async moveClosing(
+     key: CaptureRequestKeySnapshot,
+-    closesOn: ZonedDateTime,
++    moved: {
++      closesOn: ZonedDateTime
++      dueDay?: PlainDate
++      opensOn?: ZonedDateTime
++    },
+   ): Promise<CaptureRequestFlipOutcome> {
++    const { closesOn } = moved
+     const result = await this.prisma.captureRequest.updateMany({
+       data: {
+         closesOn: closesOn.instant().toDate(),
+         closesOnTimezone: closesOn.timezone().serialize(),
++        ...(moved.dueDay === undefined || moved.opensOn === undefined
++          ? {}
++          : {
++              dueOn: dateColumnOf(moved.dueDay),
++              opensOn: moved.opensOn.instant().toDate(),
++              opensOnTimezone: moved.opensOn.timezone().serialize(),
++            }),
+       },
+       where: {
+         ...captureRequestKeyPredicate(key),
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/events/care-pathway-event.serializer.ts b/libs/api/care-pathway/infrastructure/src/lib/events/care-pathway-event.serializer.ts
+index 826cc3d..0bf15f1 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/events/care-pathway-event.serializer.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/events/care-pathway-event.serializer.ts
+@@ -122,10 +122,12 @@ export type CaptureClosingMovedPayload = {
+   captureId: string
+   closesOn: ZonedDateTimeSnapshot
+   controlId: string
++  dueDay: string
+   moduleId: string
+   movedAt: ZonedDateTimeSnapshot
+   name: 'capture-closing-moved'
+   occurredAt: string
++  opensOn: ZonedDateTimeSnapshot
+   patientEventId: string
+   patientId: string
+   rank: number
+@@ -369,9 +371,11 @@ export function serializeCarePathwayEvent(
+         captureId: event.captureId,
+         closesOn: event.closesOn.serialize(),
+         controlId: event.captureRequestKey.controlId,
++        dueDay: event.dueDay.serialize(),
+         moduleId: event.captureRequestKey.moduleId,
+         name: event.name,
+         occurredAt: event.occurredAt.serialize(),
++        opensOn: event.opensOn.serialize(),
+         patientEventId: event.captureRequestKey.patientEventId,
+         patientId: event.patientId,
+         rank: event.captureRequestKey.rank,
+diff --git a/libs/api/care-pathway/infrastructure/tests/acceptance/archive-patient-event.spec.ts b/libs/api/care-pathway/infrastructure/tests/acceptance/archive-patient-event.spec.ts
+index f5394b7..2c87409 100644
+--- a/libs/api/care-pathway/infrastructure/tests/acceptance/archive-patient-event.spec.ts
++++ b/libs/api/care-pathway/infrastructure/tests/acceptance/archive-patient-event.spec.ts
+@@ -7,6 +7,7 @@ import { captureCanceledSuite } from './cases/capture-canceled.cases.js'
+ import { captureExpirySuite } from './cases/capture-expiry.cases.js'
+ import { captureMissedSuite } from './cases/capture-missed.cases.js'
+ import { captureNotificationSuite } from './cases/capture-notification.cases.js'
++import { captureRescheduledSuite } from './cases/capture-rescheduled.cases.js'
+ import { listMonitoredPatientsSuite } from './cases/list-monitored-patients.cases.js'
+ import { oncoIvChemoSuite } from './cases/onco-iv-chemo.cases.js'
+ import { previewOfferedProgramSuite } from './cases/preview-offered-program.cases.js'
+@@ -30,6 +31,7 @@ for (const suite of [
+   captureExpirySuite,
+   captureMissedSuite,
+   captureNotificationSuite,
++  captureRescheduledSuite,
+   listMonitoredPatientsSuite,
+   oncoIvChemoSuite,
+   previewOfferedProgramSuite,
+diff --git a/libs/api/care-pathway/infrastructure/tests/acceptance/cases/capture-rescheduled.cases.ts b/libs/api/care-pathway/infrastructure/tests/acceptance/cases/capture-rescheduled.cases.ts
+new file mode 100644
+index 0000000..5c98869
+--- /dev/null
++++ b/libs/api/care-pathway/infrastructure/tests/acceptance/cases/capture-rescheduled.cases.ts
+@@ -0,0 +1,83 @@
++import type { MonitoringDsl } from '../dsl/monitoring.dsl.js'
++import type { AcceptanceSuite } from '../support/acceptance-suite.js'
++
++export const captureRescheduledSuite = {
++  feature:
++    'An available capture follows its cure when it is rescheduled: its control day, its window and the lateness of its content',
++  scenarios: [
++    {
++      name: 'a cure rescheduled later moves its available capture to the new control day',
++      run: async (monitoring) => {
++        // given
++        await monitoring.givenPatient({ name: 'Patient A' })
++        await monitoring.givenPatientFollowsProgram({
++          answerableForDays: 2,
++          daysBeforeEveryCure: 5,
++          module: 'EQ-5D-5L',
++          patient: 'Patient A',
++        })
++        await monitoring.givenNowIs({ at: '2026-11-17T09:00:00Z' })
++        await monitoring.givenEvent({
++          day: '2026-11-21',
++          name: 'Cure 2',
++          patient: 'Patient A',
++        })
++        await monitoring.expectCapturesAvailable({
++          count: 1,
++          event: 'Cure 2',
++          module: 'EQ-5D-5L',
++        })
++        // when
++        await monitoring.rescheduleEvent({ day: '2026-11-25', event: 'Cure 2' })
++        // then
++        await monitoring.expectCaptureControlDay({
++          day: '2026-11-20',
++          event: 'Cure 2',
++          module: 'EQ-5D-5L',
++        })
++        await monitoring.expectAgendaWindow({
++          event: 'Cure 2',
++          from: '2026-11-20',
++          module: 'EQ-5D-5L',
++          to: '2026-11-22',
++        })
++        await monitoring.expectContentOnTimeWhenProvidedOn({
++          day: '2026-11-20',
++          event: 'Cure 2',
++          module: 'EQ-5D-5L',
++        })
++      },
++    },
++    {
++      name: 'a fulfilled capture keeps its control day when its cure is rescheduled',
++      run: async (monitoring) => {
++        // given
++        await monitoring.givenPatient({ name: 'Patient A' })
++        await monitoring.givenPatientFollowsProgram({
++          answerableForDays: 2,
++          daysBeforeEveryCure: 5,
++          module: 'EQ-5D-5L',
++          patient: 'Patient A',
++        })
++        await monitoring.givenNowIs({ at: '2026-11-17T09:00:00Z' })
++        await monitoring.givenEvent({
++          day: '2026-11-21',
++          name: 'Cure 2',
++          patient: 'Patient A',
++        })
++        await monitoring.givenCaptureAnswered({
++          event: 'Cure 2',
++          module: 'EQ-5D-5L',
++        })
++        // when
++        await monitoring.rescheduleEvent({ day: '2026-11-25', event: 'Cure 2' })
++        // then
++        await monitoring.expectCaptureControlDay({
++          day: '2026-11-16',
++          event: 'Cure 2',
++          module: 'EQ-5D-5L',
++        })
++      },
++    },
++  ],
++} as const satisfies AcceptanceSuite<MonitoringDsl>
+diff --git a/libs/api/care-pathway/infrastructure/tests/acceptance/drivers/in-process/care-pathway.in-process.driver.ts b/libs/api/care-pathway/infrastructure/tests/acceptance/drivers/in-process/care-pathway.in-process.driver.ts
+index 6e9a796..cd7004a 100644
+--- a/libs/api/care-pathway/infrastructure/tests/acceptance/drivers/in-process/care-pathway.in-process.driver.ts
++++ b/libs/api/care-pathway/infrastructure/tests/acceptance/drivers/in-process/care-pathway.in-process.driver.ts
+@@ -15,12 +15,12 @@ import {
+   PlainDate,
+ } from '@moonshot/dates'
+ 
+-import { ONCO_IV_CHEMO_PRESET } from '../../../../../entrypoint/src/lib/presets/onco-iv-chemo.preset.js'
+ import {
+   type CarePathwayModule,
+   createCarePathwayConsumers,
+   createCarePathwayModule,
+ } from '../../../../../entrypoint/src/index.js'
++import { ONCO_IV_CHEMO_PRESET } from '../../../../../entrypoint/src/lib/presets/onco-iv-chemo.preset.js'
+ import {
+   InMemoryCaptureRequestRepository,
+   InMemoryClinicalTrialPrograms,
+@@ -266,6 +266,108 @@ export class CarePathwayInProcessDriver
+     ).toBe('PatientEventNotFoundError')
+   }
+ 
++  async expectCaptureControlDay(props: {
++    day: string
++    event: string
++    module: string
++  }): Promise<void> {
++    expect(
++      this.capturesOfSlot(props).map((capture) => capture.dueDay.serialize()),
++      `the capture of module "${props.module}" for the event "${props.event}" does not have ${props.day} as its control day`,
++    ).toEqual([props.day])
++  }
++
++  async expectAgendaWindow(props: {
++    event: string
++    from: string
++    module: string
++    to: string
++  }): Promise<void> {
++    const { closes, opens } = await this.agendaWindowOf(props)
++    expect(
++      opens,
++      `the agenda does not show the window of module "${props.module}" for the event "${props.event}" opening on ${props.from}`,
++    ).toMatch(new RegExp(`^${props.from}T00:00:00`))
++    expect(
++      closes,
++      `the agenda does not show the window of module "${props.module}" for the event "${props.event}" closing at the end of ${props.to}`,
++    ).toMatch(new RegExp(`^${props.to}T23:59:59`))
++  }
++
++  async expectContentOnTimeWhenProvidedOn(props: {
++    day: string
++    event: string
++    module: string
++  }): Promise<void> {
++    this.clock.set(Instant.from(`${props.day}T12:00:00Z`))
++    const provided = await this.module.recordCaptureAnswer.execute({
++      captureRequestKey: this.captureRequestKeyOf(props),
++      occurredAt: this.clock.now(),
++    })
++    if (provided.isErr()) {
++      throw new Error(
++        `the content provided on ${props.day} for the capture of module "${props.module}" for the event "${props.event}" was refused: ${provided.error.message}`,
++      )
++    }
++    await this.deliverOutbox()
++    const opens = await this.agendaItemsOf(props)
++    expect(
++      opens.map((item) => item.lateness),
++      `the content provided on ${props.day} for the capture of module "${props.module}" for the event "${props.event}" is not on time`,
++    ).toEqual(['on-time', 'on-time'])
++  }
++
++  private capturesOfSlot(props: {
++    event: string
++    module: string
++  }): CaptureSnapshot[] {
++    return [...this.captures.values()].filter(
++      (capture) =>
++        capture.key.patientEventId === props.event &&
++        capture.key.moduleId === props.module,
++    )
++  }
++
++  private async agendaItemsOf(props: {
++    event: string
++    module: string
++  }): Promise<
++    {
++      date: string
++      lateness?: string
++      type: 'request-closes' | 'request-opens'
++    }[]
++  > {
++    const [capture] = this.capturesOfSlot(props)
++    if (capture === undefined) {
++      throw new Error(
++        `no capture of module "${props.module}" for the event "${props.event}" in the agenda`,
++      )
++    }
++    const agenda = await this.module.getPatientAgenda.query({
++      patientId: capture.patientId,
++    })
++    const items = agenda.days.flatMap((day) => day.items)
++    return items.flatMap((item) =>
++      (item.type === 'request-opens' || item.type === 'request-closes') &&
++      item.patientEventId === props.event &&
++      item.module.moduleId === props.module
++        ? [item]
++        : [],
++    )
++  }
++
++  private async agendaWindowOf(props: {
++    event: string
++    module: string
++  }): Promise<{ closes: string; opens: string }> {
++    const items = await this.agendaItemsOf(props)
++    return {
++      closes: items.find((item) => item.type === 'request-closes')?.date ?? '',
++      opens: items.find((item) => item.type === 'request-opens')?.date ?? '',
++    }
++  }
++
+   async expectCaptureExpired(props: {
+     event: string
+     module: string
+diff --git a/libs/api/care-pathway/infrastructure/tests/acceptance/dsl/monitoring.dsl.ts b/libs/api/care-pathway/infrastructure/tests/acceptance/dsl/monitoring.dsl.ts
+index 42a9ded..b3257cb 100644
+--- a/libs/api/care-pathway/infrastructure/tests/acceptance/dsl/monitoring.dsl.ts
++++ b/libs/api/care-pathway/infrastructure/tests/acceptance/dsl/monitoring.dsl.ts
+@@ -38,12 +38,20 @@ export type MonitoringDsl = PatientCalendarDsl & {
+     event: string
+     module: string
+   }): Promise<void>
+-  failedNotificationsRetried(): Promise<void>
+-  givenNotificationsCanBeDeliveredAgain(): Promise<void>
+-  givenPatientFollowsOncoIvChemo(props: { patient: string }): Promise<void>
+   cancelCaptureRequest(props: { event: string; module: string }): Promise<void>
+   engineStartsAt(props: { at: string }): Promise<void>
++  expectAgendaWindow(props: {
++    event: string
++    from: string
++    module: string
++    to: string
++  }): Promise<void>
+   expectCaptureCanceled(props: { event: string; module: string }): Promise<void>
++  expectCaptureControlDay(props: {
++    day: string
++    event: string
++    module: string
++  }): Promise<void>
+   expectCaptureExpired(props: { event: string; module: string }): Promise<void>
+   expectCaptureFulfilled(props: {
+     event: string
+@@ -61,6 +69,11 @@ export type MonitoringDsl = PatientCalendarDsl & {
+     event: string
+     module: string
+   }): Promise<void>
++  expectContentOnTimeWhenProvidedOn(props: {
++    day: string
++    event: string
++    module: string
++  }): Promise<void>
+   expectContentRefused(props: {
+     because: ContentRefusal
+     event: string
+@@ -74,8 +87,11 @@ export type MonitoringDsl = PatientCalendarDsl & {
+     module?: string
+     patient: string
+   }): Promise<void>
++  failedNotificationsRetried(): Promise<void>
+   givenCaptureAnswered(props: { event: string; module: string }): Promise<void>
++  givenNotificationsCanBeDeliveredAgain(): Promise<void>
+   givenNotificationsCannotBeDelivered(): Promise<void>
++  givenPatientFollowsOncoIvChemo(props: { patient: string }): Promise<void>
+   givenPatientFollowsProgram(props: {
+     alsoAsks?: StatedAsk
+     answerableForDays?: number
+@@ -97,12 +113,20 @@ export type MonitoringDriver = PatientCalendarDriver & {
+     event: string
+     module: string
+   }): Promise<void>
+-  failedNotificationsRetried(): Promise<void>
+-  givenNotificationsCanBeDeliveredAgain(): Promise<void>
+-  givenPatientFollowsOncoIvChemo(props: { patient: string }): Promise<void>
+   cancelCaptureRequest(props: { event: string; module: string }): Promise<void>
+   engineStartsAt(props: { at: string }): Promise<void>
++  expectAgendaWindow(props: {
++    event: string
++    from: string
++    module: string
++    to: string
++  }): Promise<void>
+   expectCaptureCanceled(props: { event: string; module: string }): Promise<void>
++  expectCaptureControlDay(props: {
++    day: string
++    event: string
++    module: string
++  }): Promise<void>
+   expectCaptureExpired(props: { event: string; module: string }): Promise<void>
+   expectCaptureFulfilled(props: {
+     event: string
+@@ -120,6 +144,11 @@ export type MonitoringDriver = PatientCalendarDriver & {
+     event: string
+     module: string
+   }): Promise<void>
++  expectContentOnTimeWhenProvidedOn(props: {
++    day: string
++    event: string
++    module: string
++  }): Promise<void>
+   expectContentRefused(props: {
+     because: ContentRefusal
+     event: string
+@@ -133,8 +162,11 @@ export type MonitoringDriver = PatientCalendarDriver & {
+     module?: string
+     patient: string
+   }): Promise<void>
++  failedNotificationsRetried(): Promise<void>
+   givenCaptureAnswered(props: { event: string; module: string }): Promise<void>
++  givenNotificationsCanBeDeliveredAgain(): Promise<void>
+   givenNotificationsCannotBeDelivered(): Promise<void>
++  givenPatientFollowsOncoIvChemo(props: { patient: string }): Promise<void>
+   givenPatientFollowsProgram(props: {
+     asks: FilledAsk[]
+     eventSubType?: string
+@@ -167,6 +199,25 @@ export function createMonitoringDsl(
+       }),
+     cancelCaptureRequest: ({ event, module }) =>
+       driver.cancelCaptureRequest({ event: context.alias(event), module }),
++    expectAgendaWindow: ({ event, from, module, to }) =>
++      driver.expectAgendaWindow({
++        event: context.alias(event),
++        from,
++        module,
++        to,
++      }),
++    expectCaptureControlDay: ({ day, event, module }) =>
++      driver.expectCaptureControlDay({
++        day,
++        event: context.alias(event),
++        module,
++      }),
++    expectContentOnTimeWhenProvidedOn: ({ day, event, module }) =>
++      driver.expectContentOnTimeWhenProvidedOn({
++        day,
++        event: context.alias(event),
++        module,
++      }),
+     expectCaptureCanceled: ({ event, module }) =>
+       driver.expectCaptureCanceled({ event: context.alias(event), module }),
+     expectQuestionnairesSent: ({ count, module, patient }) =>

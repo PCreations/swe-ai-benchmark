@@ -1,0 +1,449 @@
+diff --git a/libs/api/care-pathway/application/src/index.ts b/libs/api/care-pathway/application/src/index.ts
+index 01c0797..34cf2b2 100644
+--- a/libs/api/care-pathway/application/src/index.ts
++++ b/libs/api/care-pathway/application/src/index.ts
+@@ -132,6 +132,7 @@ export {
+ } from './lib/ports/outbound/capture-request-reader.port.js'
+ export {
+   type CaptureRequestFlipOutcome,
++  type CaptureRequestSchedule,
+   type CaptureRequestWriterPort,
+ } from './lib/ports/outbound/capture-request-writer.port.js'
+ export {
+diff --git a/libs/api/care-pathway/application/src/lib/capture-request.projector.ts b/libs/api/care-pathway/application/src/lib/capture-request.projector.ts
+index 735c8ac..4318753 100644
+--- a/libs/api/care-pathway/application/src/lib/capture-request.projector.ts
++++ b/libs/api/care-pathway/application/src/lib/capture-request.projector.ts
+@@ -21,7 +21,10 @@ import { CaptureRequestNotYetProjectedError } from './errors/capture-request-not
+ import { WorkingCalendarNotFoundError } from './errors/working-calendar-not-found.error.js'
+ import { eventSubTypeCandidateFrom } from './event-sub-type-candidate.js'
+ import { type CaptureRequestReaderPort } from './ports/outbound/capture-request-reader.port.js'
+-import { type CaptureRequestWriterPort } from './ports/outbound/capture-request-writer.port.js'
++import {
++  type CaptureRequestSchedule,
++  type CaptureRequestWriterPort,
++} from './ports/outbound/capture-request-writer.port.js'
+ import {
+   type CaptureRequestKeySnapshot,
+   type CaptureRequestReadModel,
+@@ -48,6 +51,7 @@ export type PatientEventPlannedProjection = {
+ export type CaptureClosingMovedProjection = {
+   captureRequestKey: CaptureRequestKeyProps
+   closesOn: ZonedDateTime
++  schedule?: CaptureRequestSchedule
+ }
+ 
+ export type CaptureRequestedProjection = {
+@@ -147,6 +151,7 @@ export class CaptureRequestProjector {
+     const outcome = await this.captureRequests.moveClosing(
+       captureRequestKey,
+       command.closesOn,
++      command.schedule,
+     )
+     if (outcome === 'not-found') {
+       return Result.err(
+diff --git a/libs/api/care-pathway/application/src/lib/ports/outbound/capture-request-writer.port.ts b/libs/api/care-pathway/application/src/lib/ports/outbound/capture-request-writer.port.ts
+index 798e1b6..a155915 100644
+--- a/libs/api/care-pathway/application/src/lib/ports/outbound/capture-request-writer.port.ts
++++ b/libs/api/care-pathway/application/src/lib/ports/outbound/capture-request-writer.port.ts
+@@ -1,5 +1,5 @@
+ import { type AnswerLateness } from '@moonshot/api-care-pathway-domain'
+-import { type ZonedDateTime } from '@moonshot/dates'
++import { type PlainDate, type ZonedDateTime } from '@moonshot/dates'
+ 
+ import {
+   type CaptureRequestKeySnapshot,
+@@ -18,6 +18,11 @@ import {
+ // Either way the caller must treat it as retryable, never as silent success,
+ // so at-least-once redelivery gives the create reaction time to land instead
+ // of the flip being lost forever. `outcomeOfMiss` owns that rule.
++export type CaptureRequestSchedule = {
++  dueDay: PlainDate
++  opensOn: ZonedDateTime
++}
++
+ export type CaptureRequestFlipOutcome = 'applied' | 'no-op' | 'not-found'
+ 
+ // `status` is written only by `upsert`'s create branch (as `pending`) and by
+@@ -124,9 +129,12 @@ export interface CaptureRequestWriterPort {
+   // answered, expired or canceled row keeps the closing it settled on, and a
+   // row at any other status is left as it is: a settled `no-op`, while a key
+   // with no row yet is `not-found`, so a copy can be retried until it lands.
++  // A schedule, stated when the capture's own cure was rescheduled, moves the
++  // control day and the opening of the window along with the closing.
+   moveClosing(
+     key: CaptureRequestKeySnapshot,
+     closesOn: ZonedDateTime,
++    schedule?: CaptureRequestSchedule,
+   ): Promise<CaptureRequestFlipOutcome>
+   // Moves the closing of a capture request still pending, and nothing else: a
+   // sent row's closing belongs to its capture, which the read model copies
+diff --git a/libs/api/care-pathway/application/src/lib/recalculate-capture-closing.usecase.ts b/libs/api/care-pathway/application/src/lib/recalculate-capture-closing.usecase.ts
+index fb09921..be1a2d0 100644
+--- a/libs/api/care-pathway/application/src/lib/recalculate-capture-closing.usecase.ts
++++ b/libs/api/care-pathway/application/src/lib/recalculate-capture-closing.usecase.ts
+@@ -92,6 +92,8 @@ export class RecalculateCaptureClosingUsecase {
+         const moved = capture.followDerivedClosing(
+           {
+             closesOn: derived.value.projection.closesOn,
++            dueDay: derived.value.projection.dueDay.civilDay(),
++            opensOn: derived.value.projection.opensOn,
+             window: MonitoringWindow.fromSnapshot(
+               derived.value.projection.window,
+             ),
+diff --git a/libs/api/care-pathway/domain/src/lib/entities/capture-reschedule.spec.ts b/libs/api/care-pathway/domain/src/lib/entities/capture-reschedule.spec.ts
+index 7440b98..92a96f1 100644
+--- a/libs/api/care-pathway/domain/src/lib/entities/capture-reschedule.spec.ts
++++ b/libs/api/care-pathway/domain/src/lib/entities/capture-reschedule.spec.ts
+@@ -78,4 +78,23 @@ describe('capture following its rescheduled event', () => {
+     )
+     expect(moved).toBe(false)
+   })
++
++  it('moves its control day with its rescheduled event, so content on the new day is on time', () => {
++    const capture = availableCapture()
++    const moved = capture.followDerivedClosing(
++      {
++        closesOn: closing('2026-11-22T22:59:59Z'),
++        dueDay: PlainDate.from('2026-11-25'),
++        opensOn: closing('2026-11-19T23:00:00Z'),
++        window,
++      },
++      at('2026-11-17T08:00:00Z'),
++      { ownEventMoved: true },
++    )
++    expect(moved).toBe(true)
++    expect(capture.toSnapshot().dueDay.serialize()).toBe('2026-11-25')
++    const events = capture.pullDomainEvents()
++    expect(events).toHaveLength(1)
++    expect(capture.markReceived(at('2026-11-20T08:00:00Z')).isOk()).toBe(true)
++  })
+ })
+diff --git a/libs/api/care-pathway/domain/src/lib/entities/capture.entity.ts b/libs/api/care-pathway/domain/src/lib/entities/capture.entity.ts
+index bb071ce..51aebc3 100644
+--- a/libs/api/care-pathway/domain/src/lib/entities/capture.entity.ts
++++ b/libs/api/care-pathway/domain/src/lib/entities/capture.entity.ts
+@@ -82,7 +82,7 @@ export class Capture extends AggregateRoot {
+   private readonly key: CaptureRequestKey
+   private readonly patientId: string
+   private readonly module: PinnedModuleVersion
+-  private readonly dueDay: MonitoringDay
++  private dueDay: MonitoringDay
+   private closesOn: ZonedDateTime
+   private readonly requestedAt: ZonedDateTime
+   private receivedAt: null | ZonedDateTime
+@@ -268,18 +268,31 @@ export class Capture extends AggregateRoot {
+   // has already passed expires the capture on the spot rather than leaving it
+   // to the next sweep.
+   followDerivedClosing(
+-    derived: { closesOn: ZonedDateTime; window: MonitoringWindow },
++    derived: {
++      closesOn: ZonedDateTime
++      dueDay?: PlainDate
++      opensOn?: ZonedDateTime
++      window: MonitoringWindow
++    },
+     occurredAt: Instant,
+     options: { ownEventMoved?: boolean } = {},
+   ): boolean {
++    const ownEventMoved = options.ownEventMoved === true
++    const schedule =
++      ownEventMoved &&
++      derived.dueDay !== undefined &&
++      derived.opensOn !== undefined
++        ? { dueDay: derived.dueDay, opensOn: derived.opensOn }
++        : undefined
+     const moved = this.moveClosing(
+-      options.ownEventMoved === true
++      ownEventMoved
+         ? derived.closesOn
+         : derived.window.closingOnceAnotherEventIsProjected({
+             derived: derived.closesOn,
+             held: this.closesOn,
+           }),
+       occurredAt,
++      schedule,
+     )
+     if (moved) this.expire(occurredAt)
+     return moved
+@@ -309,11 +322,21 @@ export class Capture extends AggregateRoot {
+ 
+   // Moves the last day the capture may be answered, while its window still
+   // runs. A received or expired capture keeps the closing it settled on, and a
+-  // closing that does not change tells nobody.
+-  private moveClosing(closesOn: ZonedDateTime, occurredAt: Instant): boolean {
++  // closing that does not change tells nobody. A rescheduled cure also gives
++  // the capture its new control day, the one its content's lateness is judged
++  // against.
++  private moveClosing(
++    closesOn: ZonedDateTime,
++    occurredAt: Instant,
++    schedule?: { dueDay: PlainDate; opensOn: ZonedDateTime },
++  ): boolean {
+     if (this.status !== 'available') return false
+-    if (closesOn.instant().equals(this.closesOn.instant())) return false
++    const closingMoved = !closesOn.instant().equals(this.closesOn.instant())
++    const dayMoved =
++      schedule !== undefined && !schedule.dueDay.equals(this.dueDay.civilDay())
++    if (!closingMoved && !dayMoved) return false
+     this.closesOn = closesOn
++    if (schedule !== undefined) this.dueDay = MonitoringDay.of(schedule.dueDay)
+     this.domainEvents.push(
+       new CaptureClosingMoved({
+         aggregateVersion: this.nextVersion(),
+@@ -322,6 +345,7 @@ export class Capture extends AggregateRoot {
+         captureRequestKey: this.key.toSnapshot(),
+         closesOn,
+         patientId: this.patientId,
++        ...(schedule === undefined ? {} : { schedule }),
+       }),
+     )
+     return true
+diff --git a/libs/api/care-pathway/domain/src/lib/events/capture-closing-moved.event.ts b/libs/api/care-pathway/domain/src/lib/events/capture-closing-moved.event.ts
+index e25a70b..62daa4c 100644
+--- a/libs/api/care-pathway/domain/src/lib/events/capture-closing-moved.event.ts
++++ b/libs/api/care-pathway/domain/src/lib/events/capture-closing-moved.event.ts
+@@ -1,4 +1,4 @@
+-import { type Instant, type ZonedDateTime } from '@moonshot/dates'
++import { type Instant, type PlainDate, type ZonedDateTime } from '@moonshot/dates'
+ import { DomainEvent } from '@moonshot/utils'
+ 
+ import { type CaptureRequestKeyValue } from './capture-request-key-value.js'
+@@ -14,6 +14,10 @@ export class CaptureClosingMoved extends DomainEvent<Instant> {
+   readonly captureRequestKey: CaptureRequestKeyValue
+   readonly closesOn: ZonedDateTime
+   readonly patientId: string
++  // Present when the capture's own patient event was rescheduled: the control
++  // day and the opening of the window it now holds, moved along with its
++  // closing.
++  readonly schedule?: { dueDay: PlainDate; opensOn: ZonedDateTime }
+ 
+   constructor(props: {
+     aggregateVersion: number
+@@ -22,6 +26,7 @@ export class CaptureClosingMoved extends DomainEvent<Instant> {
+     closesOn: ZonedDateTime
+     movedAt: ZonedDateTime
+     patientId: string
++    schedule?: { dueDay: PlainDate; opensOn: ZonedDateTime }
+   }) {
+     super(props.movedAt.instant())
+     this.aggregateVersion = props.aggregateVersion
+@@ -30,5 +35,6 @@ export class CaptureClosingMoved extends DomainEvent<Instant> {
+     this.captureRequestKey = props.captureRequestKey
+     this.closesOn = props.closesOn
+     this.patientId = props.patientId
++    if (props.schedule !== undefined) this.schedule = props.schedule
+   }
+ }
+diff --git a/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/capture-closing-moved-payload.readers.ts b/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/capture-closing-moved-payload.readers.ts
+index 71e6acc..f6b4220 100644
+--- a/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/capture-closing-moved-payload.readers.ts
++++ b/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/capture-closing-moved-payload.readers.ts
+@@ -1,5 +1,7 @@
+ import { z } from 'zod'
+ 
++import { plainDateFromWire } from '@moonshot/dates'
++
+ import { zonedDateTimePayloadField } from './zoned-date-time-payload-field.js'
+ 
+ // Consumer-side tolerant reader for the `capture-closing-moved` payload the
+@@ -10,7 +12,9 @@ import { zonedDateTimePayloadField } from './zoned-date-time-payload-field.js'
+ export const captureClosingMovedPayloadReader = z.object({
+   closesOn: zonedDateTimePayloadField,
+   controlId: z.string().min(1),
++  dueDay: plainDateFromWire.optional(),
+   moduleId: z.string().min(1),
++  opensOn: zonedDateTimePayloadField.optional(),
+   patientEventId: z.string().min(1),
+   rank: z.number().int().nonnegative().default(0),
+   scenarioId: z.string().min(1),
+diff --git a/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/capture-request-projection.event-handler.ts b/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/capture-request-projection.event-handler.ts
+index b451fcb..088441f 100644
+--- a/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/capture-request-projection.event-handler.ts
++++ b/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/capture-request-projection.event-handler.ts
+@@ -90,6 +90,15 @@ export class CaptureRequestProjectionEventHandler implements EventHandler {
+       await this.captureRequestProjector.onCaptureClosingMoved({
+         captureRequestKey: captureRequestKeyOf(payload.data),
+         closesOn: payload.data.closesOn,
++        ...(payload.data.dueDay === undefined ||
++        payload.data.opensOn === undefined
++          ? {}
++          : {
++              schedule: {
++                dueDay: payload.data.dueDay,
++                opensOn: payload.data.opensOn,
++              },
++            }),
+       }),
+     )
+   }
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/capture-schedule-moved.spec.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/capture-schedule-moved.spec.ts
+new file mode 100644
+index 0000000..48ab634
+--- /dev/null
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/capture-schedule-moved.spec.ts
+@@ -0,0 +1,63 @@
++import { describe, expect, it } from 'vitest'
++
++import { type CaptureRequestReadModel } from '@moonshot/api-care-pathway-application'
++import {
++  IanaTimezone,
++  Instant,
++  PlainDate,
++  toZonedDateTime,
++} from '@moonshot/dates'
++
++import { InMemoryCaptureRequestRepository } from './in-memory-capture-request.repository.js'
++import { InMemoryPatientAgendaQueryAdapter } from './in-memory-patient-agenda.query-adapter.js'
++
++const timezone = IanaTimezone.from('Europe/Paris')
++const zoned = (iso: string) =>
++  toZonedDateTime(Instant.from(new Date(iso)), timezone)
++
++const key = {
++  controlId: 'c1',
++  moduleId: 'eq-5d-5l',
++  patientEventId: 'cure-2',
++  rank: 0,
++  scenarioId: 's1',
++}
++
++describe('a sent capture request whose cure is rescheduled', () => {
++  it('shows the control day and window the capture now holds', async () => {
++    const rows = new Map<string, CaptureRequestReadModel>()
++    const repository = new InMemoryCaptureRequestRepository(rows)
++    await repository.upsert({
++      closesOn: zoned('2026-11-18T22:59:59Z'),
++      dueDay: PlainDate.from('2026-11-21'),
++      key,
++      module: { moduleId: 'eq-5d-5l', moduleType: 'questionnaire', sensors: [] },
++      opensOn: zoned('2026-11-15T23:00:00Z'),
++      patientId: 'alice',
++      plannedDay: PlainDate.from('2026-11-21'),
++      status: 'sent',
++      timezone: 'Europe/Paris',
++      window: {},
++    } as unknown as CaptureRequestReadModel)
++
++    await repository.moveClosing(key, zoned('2026-11-22T22:59:59Z'), {
++      dueDay: PlainDate.from('2026-11-20'),
++      opensOn: zoned('2026-11-19T23:00:00Z'),
++    })
++
++    const [row] = await new InMemoryPatientAgendaQueryAdapter(
++      rows,
++    ).listForPatient('alice')
++    const days = Object.fromEntries(
++      (row?.toAgendaItems() ?? []).map(({ day, item }) => [
++        item.type,
++        day.serialize(),
++      ]),
++    )
++    expect(days).toMatchObject({
++      control: '2026-11-20',
++      'request-closes': '2026-11-22',
++      'request-opens': '2026-11-20',
++    })
++  })
++})
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-capture-request.repository.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-capture-request.repository.ts
+index 165767a..bd40236 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-capture-request.repository.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-capture-request.repository.ts
+@@ -3,6 +3,7 @@ import {
+   type CaptureRequestFlipOutcome,
+   type CaptureRequestKeySnapshot,
+   type CaptureRequestReaderPort,
++  type CaptureRequestSchedule,
+   type CaptureRequestReadModel,
+   type CaptureRequestSlot,
+   type CaptureRequestStatus,
+@@ -210,11 +211,12 @@ export class InMemoryCaptureRequestRepository
+   async moveClosing(
+     key: CaptureRequestKeySnapshot,
+     closesOn: ZonedDateTime,
++    schedule?: CaptureRequestSchedule,
+   ): Promise<CaptureRequestFlipOutcome> {
+     const storeKey = captureRequestStoreKey(key)
+     const existing = this.captureRequests.get(storeKey)
+     if (existing !== undefined && isCaptureRequestOpen(existing.status)) {
+-      this.captureRequests.set(storeKey, { ...existing, closesOn })
++      this.captureRequests.set(storeKey, { ...existing, ...schedule, closesOn })
+       return 'applied'
+     }
+     return outcomeOfMiss(existing ? [existing.status] : [])
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-capture-request.repository.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-capture-request.repository.ts
+index 7d0e34c..a0230fa 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-capture-request.repository.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-capture-request.repository.ts
+@@ -3,6 +3,7 @@ import {
+   type CaptureRequestFlipOutcome,
+   type CaptureRequestKeySnapshot,
+   type CaptureRequestReaderPort,
++  type CaptureRequestSchedule,
+   type CaptureRequestReadModel,
+   type CaptureRequestSlot,
+   type CaptureRequestStatus,
+@@ -404,11 +405,19 @@ export class PrismaCaptureRequestRepository
+   async moveClosing(
+     key: CaptureRequestKeySnapshot,
+     closesOn: ZonedDateTime,
++    schedule?: CaptureRequestSchedule,
+   ): Promise<CaptureRequestFlipOutcome> {
+     const result = await this.prisma.captureRequest.updateMany({
+       data: {
+         closesOn: closesOn.instant().toDate(),
+         closesOnTimezone: closesOn.timezone().serialize(),
++        ...(schedule === undefined
++          ? {}
++          : {
++              dueOn: dateColumnOf(schedule.dueDay),
++              opensOn: schedule.opensOn.instant().toDate(),
++              opensOnTimezone: schedule.opensOn.timezone().serialize(),
++            }),
+       },
+       where: {
+         ...captureRequestKeyPredicate(key),
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-capture.repository.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-capture.repository.ts
+index d7ef498..fbc9fa7 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-capture.repository.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-capture.repository.ts
+@@ -196,6 +196,7 @@ export class PrismaCaptureRepository implements CaptureRepository {
+       data: {
+         closesOn: snapshot.closesOn.instant().toDate(),
+         closesOnTimezone: snapshot.closesOn.timezone().serialize(),
++        dueDate: dateColumnOf(snapshot.dueDay),
+         expiredAt: zonedColumns(snapshot.expiredAt).at,
+         expiredAtTimezone: zonedColumns(snapshot.expiredAt).timezone,
+         receivedAt: zonedColumns(snapshot.receivedAt).at,
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/events/care-pathway-event.serializer.ts b/libs/api/care-pathway/infrastructure/src/lib/events/care-pathway-event.serializer.ts
+index 5267544..58ebeb6 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/events/care-pathway-event.serializer.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/events/care-pathway-event.serializer.ts
+@@ -108,11 +108,13 @@ export type CaptureClosingMovedPayload = {
+   captureId: string
+   closesOn: ZonedDateTimeSnapshot
+   controlId: string
++  dueDay?: string
+   moduleId: string
+   movedAt: ZonedDateTimeSnapshot
+   name: 'capture-closing-moved'
+   occurredAt: string
+   patientEventId: string
++  opensOn?: ZonedDateTimeSnapshot
+   patientId: string
+   rank: number
+   scenarioId: string
+@@ -331,6 +333,12 @@ export function serializeCarePathwayEvent(
+         captureId: event.captureId,
+         closesOn: event.closesOn.serialize(),
+         controlId: event.captureRequestKey.controlId,
++        ...(event.schedule === undefined
++          ? {}
++          : {
++              dueDay: event.schedule.dueDay.serialize(),
++              opensOn: event.schedule.opensOn.serialize(),
++            }),
+         moduleId: event.captureRequestKey.moduleId,
+         name: event.name,
+         occurredAt: event.occurredAt.serialize(),

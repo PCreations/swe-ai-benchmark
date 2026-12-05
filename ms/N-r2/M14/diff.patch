@@ -1,0 +1,567 @@
+diff --git a/apps/api/src/adapters/http/simulator-answer-route.ts b/apps/api/src/adapters/http/simulator-answer-route.ts
+index bf9e04c..f0de5d8 100644
+--- a/apps/api/src/adapters/http/simulator-answer-route.ts
++++ b/apps/api/src/adapters/http/simulator-answer-route.ts
+@@ -1,15 +1,20 @@
+ import { type IncomingMessage, type ServerResponse } from 'node:http'
+ 
+-import {
+-  CaptureRequestKey,
+-  type CarePathwayModule,
+-} from '@moonshot/api-care-pathway-entrypoint'
++import { type CarePathwayModule } from '@moonshot/api-care-pathway-entrypoint'
+ import { type Clock } from '@moonshot/dates'
+ 
+ // The engine simulator's no-auth answer endpoint. A questionnaire email links to
+ // `GET /simulator/answer?captureId=…`, which renders a one-button page that POSTs
+ // the same captureId back to record the answer. Unauthenticated by design: it
+ // exists only to demonstrate the capture-answer leg end to end.
++const CAPTURE_ID =
++  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
++
++// A capture's own id is a UUID; anything else is refused before it is echoed.
++function isCaptureId(value: string): boolean {
++  return CAPTURE_ID.test(value)
++}
++
+ const ANSWER_PATH = '/simulator/answer'
+ 
+ // A submitted form body is a single short `captureId=…` field; anything past
+@@ -82,7 +87,7 @@ export async function handleSimulatorAnswer({
+     const captureId = url.searchParams.get('captureId') ?? ''
+     // Validate before echoing: a malformed value is refused rather than
+     // reflected into the page, and the value is HTML-escaped as a second guard.
+-    if (CaptureRequestKey.deserialize(captureId) === null) {
++    if (!isCaptureId(captureId)) {
+       respondHtml({
+         res,
+         status: 400,
+@@ -119,8 +124,7 @@ export async function handleSimulatorAnswer({
+       new URLSearchParams(body).get('captureId') ??
+       url.searchParams.get('captureId') ??
+       ''
+-    const key = CaptureRequestKey.deserialize(captureId)
+-    if (key === null) {
++    if (!isCaptureId(captureId)) {
+       respondHtml({
+         res,
+         status: 400,
+@@ -129,7 +133,7 @@ export async function handleSimulatorAnswer({
+       return true
+     }
+     const result = await deps.carePathwayModule.recordCaptureAnswer.execute({
+-      captureRequestKey: key,
++      captureId,
+       occurredAt: deps.clock.now(),
+     })
+     if (result.isErr()) {
+diff --git a/libs/api/care-pathway/GLOSSARY.md b/libs/api/care-pathway/GLOSSARY.md
+index fcfc90d..54869b9 100644
+--- a/libs/api/care-pathway/GLOSSARY.md
++++ b/libs/api/care-pathway/GLOSSARY.md
+@@ -60,7 +60,7 @@ the `Capture` aggregate, never by a capture-request row.
+ | Monitoring capture request | `MonitoringCaptureRequest`                      | One dated act a scenario derives from one patient event: a module, a due day and its window, carrying the lifecycle status of what was asked. The plan, not the dispatch.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+ | Capture request key        | `CaptureRequestKey`                             | What names one capture request: the anchor instance it derives from, the scenario, the control point placing its date, the module that control asks for, and the rank of the dating — `patientEventId`, `scenarioId`, `controlId`, `moduleId`, `rank`. `patientEventId` holds the anchor instance's identity: the patient event's id for a scenario anchored on a patient event, and the pathway's for one anchored on the program activation, which has no event of its own; the segment keeps the narrower name because it is persisted and serialized, so widening it is a migration of its own. Every component is authored by the program or carried by the anchor instance, so nothing is positional. `rank` is the grammar's repeat rank `k`: it tells apart the datings one repeating control derives, and is zero for a control point. A rank of zero adds no segment to the serialized identifier, so a control point's identifier has four segments and a repeat's five. The capture events carry it, and the Postgres rows store it in a `rank` column that is part of their key. A row of a repeat leaves its offset columns empty, since only a control point authors an offset. |
+ | Answer lateness            | `AnswerLateness`                                | Where the patient stood when their answer came back: on time up to the control point, late from there to the closing, where the answer still counts. The whole control day is on time, since a control point is a date and not an instant. The `Capture` aggregate judges it against its own control day, the civil day its request is due, when it receives the answer and states it on `CaptureReceived`; the read model shows the verdict, it never re-derives one. A closing reached with no answer is neither: it is the alert `CaptureExpired` already raises.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+-| Capture                    | `Capture`                                       | The unit a patient answers, with its own lifecycle: available, then received or expired. It is available from the moment its window opens, whether or not the patient was told about it, and is fulfilled once — a second content is refused (`CaptureAlreadyReceivedError`). Telling the patient (the questionnaire email) reacts to `CaptureRequested` and never changes the capture: a failed email blocks neither the answer nor the expiry. It holds the closing of its window and expires only once that day has passed: it takes its first closing from its capture request, the write side re-derives an at-next closing as events move. |
++| Capture                    | `Capture`                                       | The unit a patient answers, with its own lifecycle: available, then received or expired. It is available from the moment its window opens, whether or not the patient was told about it, and is fulfilled once — a second content is refused (`CaptureAlreadyReceivedError`). Telling the patient (the questionnaire email) reacts to `CaptureRequested` and never changes the capture: a failed email blocks neither the answer nor the expiry. It has an identity of its own, a UUID minted when it is dispatched: its events and the patient answer link carry that id and nothing of the capture request key, which stays the idempotency key (dispatch looks the capture up by key before it mints an id). It holds the closing of its window and expires only once that day has passed: it takes its first closing from its capture request, the write side re-derives an at-next closing as events move. |
+ | Capture request adjustment | `CaptureRequestAdjustment`                      | The fact that a practitioner cancelled one projected capture request, recorded once however many times the cancellation is replayed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+ | Patient agenda             | `PatientAgenda`                                 | The read side: every capture request a patient holds, expanded into the control points it is checked at and the days its window opens and closes, with the patient events they derive from. Its item kinds are `control`, `request-opens`, `request-closes` and `patient-event`. A `control` or `patient-event` item names a civil day. Within a day the `patient-event` item reads first, then the `control` items by scenario id, control id and rank, then the timed `request-opens` and `request-closes` items by their instant. Each timed item lands on the civil day of its instant in its own capture request's zone. The agenda also states the zone of the patient's pathway or, before the patient is enrolled, the zone of the organization referring them, the one enrollment will hold; it does not use that zone to place any item.                                                                                                                                                                                                                                                                                                                                             |
+ | Agenda control item        | `'control'`                                     | One civil day the practitioner checks, emitted once per dating of a control point of one anchor instance however many requests converge on it, and named by `patientEventId` + `scenarioId` + `controlId` + `rank`, so each repeat of a periodic step is its own item. It carries no module, since several requests converge on it, but a status rated from all of them (`ControlPointStatus`): `open` while one is pending or sent, then `complete` when every one came back, `partial` when some did and the others expired, `missed` when none did. A canceled request is not owed and does not count; a control point whose requests are all canceled is `canceled`. Two control points sharing a date stay two items.                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+diff --git a/libs/api/care-pathway/application/src/lib/cancel-captures.usecase.ts b/libs/api/care-pathway/application/src/lib/cancel-captures.usecase.ts
+index ee7bf18..a46404b 100644
+--- a/libs/api/care-pathway/application/src/lib/cancel-captures.usecase.ts
++++ b/libs/api/care-pathway/application/src/lib/cancel-captures.usecase.ts
+@@ -40,7 +40,9 @@ export class CancelCapturesUsecase {
+     command: CancelCapturesCommand,
+   ): Promise<Result<void, CaptureVersionConflictError>> {
+     const kept = new Set(
+-      (command.keep ?? []).map((key) => CaptureRequestKey.create(key).serialize()),
++      (command.keep ?? []).map((key) =>
++        CaptureRequestKey.create(key).serialize(),
++      ),
+     )
+     const only =
+       command.slot === undefined
+@@ -54,19 +56,19 @@ export class CancelCapturesUsecase {
+       if (key.patientEventId !== command.patientEventId) continue
+       const id = CaptureRequestKey.create(key).serialize()
+       if (kept.has(id) || (only !== undefined && only !== id)) continue
+-      const canceled = await this.cancelOne(id)
++      const canceled = await this.cancelOne(key)
+       if (canceled.isErr()) conflict = canceled
+     }
+     return conflict
+   }
+ 
+   private async cancelOne(
+-    id: string,
++    key: CaptureRequestKeyProps,
+   ): Promise<Result<void, CaptureVersionConflictError>> {
+     let last: Result<void, CaptureVersionConflictError> = Result.ok(undefined)
+     for (let attempt = 1; attempt <= ATTEMPTS; attempt += 1) {
+       last = await this.deps.tx.run(async ({ captures, outbox }) => {
+-        const loaded = await captures.getById(id)
++        const loaded = await captures.getByKey(key)
+         if (loaded.isErr()) return Result.ok(undefined)
+         const capture = loaded.value
+         if (!capture.cancel(this.deps.clock.now())) return Result.ok(undefined)
+diff --git a/libs/api/care-pathway/application/src/lib/dispatch-due-captures.usecase.ts b/libs/api/care-pathway/application/src/lib/dispatch-due-captures.usecase.ts
+index f6031a5..0034bca 100644
+--- a/libs/api/care-pathway/application/src/lib/dispatch-due-captures.usecase.ts
++++ b/libs/api/care-pathway/application/src/lib/dispatch-due-captures.usecase.ts
+@@ -1,3 +1,5 @@
++import { randomUUID } from 'node:crypto'
++
+ import {
+   Capture,
+   type CaptureVersionConflictError,
+@@ -39,8 +41,8 @@ function hasClosedAt(
+ // cancel/capture flip already settled must never be dispatched off the
+ // window move alone). Each capture request gets its own transaction: one capture
+ // is one aggregate write, so a failure on one capture request never stalls or
+-// rolls back its siblings. Also idempotent by the natural key
+-// `Capture.request` derives its id from, so calling it twice for the same
++// rolls back its siblings. Also idempotent by the capture request key
++// (looked up before an id is minted), so calling it twice for the same
+ // still-pending capture request — once inline on the anchoring event, once on a
+ // later tick — still yields exactly one capture; it never flips an
+ // capture request's status, that transition is owned by the capture request
+@@ -105,6 +107,10 @@ export class DispatchDueCapturesUsecase {
+     return created
+   }
+ 
++  private newId(): string {
++    return randomUUID()
++  }
++
+   private async requestCaptureFor(
+     captureRequest: CaptureRequestReadModel,
+     closed: boolean,
+@@ -118,6 +124,7 @@ export class DispatchDueCapturesUsecase {
+         {
+           closesOn: captureRequest.closesOn,
+           dueDay: captureRequest.dueDay,
++          id: this.newId(),
+           key: captureRequest.key,
+           module: PinnedModuleVersion.fromSnapshot(captureRequest.module),
+           patientId: captureRequest.patientId,
+@@ -125,13 +132,13 @@ export class DispatchDueCapturesUsecase {
+         },
+         this.clock.now(),
+       )
+-      const existing = await captures.getById(capture.captureId())
++      const existing = await captures.getByKey(captureRequest.key)
+       if (existing.isOk()) return Result.ok('existing')
+ 
+       const saved = await captures.save(capture)
+-      // Losing the race to a concurrent dispatch is benign: the id is derived
+-      // from the natural key, so the row the winner inserted is this very
+-      // capture, and its events are the winner's to publish. The version
++      // Losing the race to a concurrent dispatch is benign: the store refuses
++      // a second capture for the same capture request key, so the row the
++      // winner inserted is this very slot's capture, and its events are the winner's to publish. The version
+       // conflict is unreachable from here — this path only ever inserts a
+       // freshly built capture — so discriminating is defensive. It is what
+       // stops a capture being reported as requested but never written, the
+diff --git a/libs/api/care-pathway/application/src/lib/expire-capture.usecase.ts b/libs/api/care-pathway/application/src/lib/expire-capture.usecase.ts
+index d96552d..4d572ec 100644
+--- a/libs/api/care-pathway/application/src/lib/expire-capture.usecase.ts
++++ b/libs/api/care-pathway/application/src/lib/expire-capture.usecase.ts
+@@ -36,8 +36,8 @@ export class ExpireCaptureUsecase {
+     >
+   > {
+     return this.tx.run(async ({ captures, outbox }) => {
+-      const id = CaptureRequestKey.create(command.captureRequestKey).serialize()
+-      const loaded = await captures.getById(id)
++      const key = CaptureRequestKey.create(command.captureRequestKey)
++      const loaded = await captures.getByKey(key.toSnapshot())
+       if (loaded.isErr()) return Result.err(loaded.error)
+ 
+       const capture = loaded.value
+diff --git a/libs/api/care-pathway/application/src/lib/recalculate-capture-closing.usecase.ts b/libs/api/care-pathway/application/src/lib/recalculate-capture-closing.usecase.ts
+index be1a2d0..5d70df8 100644
+--- a/libs/api/care-pathway/application/src/lib/recalculate-capture-closing.usecase.ts
++++ b/libs/api/care-pathway/application/src/lib/recalculate-capture-closing.usecase.ts
+@@ -59,7 +59,7 @@ export class RecalculateCaptureClosingUsecase {
+     return this.tx.run(
+       async ({ captures, outbox, pathways, posedPatientEvents }) => {
+         const key = CaptureRequestKey.create(command.captureRequestKey)
+-        const loaded = await captures.getById(key.serialize())
++        const loaded = await captures.getByKey(key.toSnapshot())
+         if (loaded.isErr()) return Result.err(loaded.error)
+         const pathway = await pathways.getByPatientId(command.patientId)
+         if (pathway.isErr()) return Result.err(pathway.error)
+diff --git a/libs/api/care-pathway/application/src/lib/record-capture-answer.usecase.ts b/libs/api/care-pathway/application/src/lib/record-capture-answer.usecase.ts
+index 6a41528..da56a68 100644
+--- a/libs/api/care-pathway/application/src/lib/record-capture-answer.usecase.ts
++++ b/libs/api/care-pathway/application/src/lib/record-capture-answer.usecase.ts
+@@ -13,15 +13,19 @@ import {
+ import { type Instant } from '@moonshot/dates'
+ import { Result } from '@moonshot/utils'
+ 
+-export type RecordCaptureAnswerCommand = {
+-  captureRequestKey: CaptureRequestKeyProps
++// The capture is named by its own id (the one its answer link carries) or by
++// the capture request key of its slot.
++export type RecordCaptureAnswerCommand = (
++  | { captureId: string; captureRequestKey?: undefined }
++  | { captureId?: undefined; captureRequestKey: CaptureRequestKeyProps }
++) & {
+   occurredAt: Instant
+ }
+ 
+ export type RecordCaptureAnswerResult = { received: true }
+ 
+ // Records that the patient's content for an available capture came back: loads
+-// the capture by its natural key, asks it to receive, persists the change and
++// the capture by its id or key, asks it to receive, persists the change and
+ // appends its `CaptureReceived` event to the outbox. That event projects the
+ // answered outcome onto the capture request read-model as the terminal
+ // `received` status. A capture is fulfilled once: a content for an already
+@@ -45,8 +49,12 @@ export class RecordCaptureAnswerUsecase {
+     >
+   > {
+     return this.tx.run(async ({ captures, outbox }) => {
+-      const id = CaptureRequestKey.create(command.captureRequestKey).serialize()
+-      const loaded = await captures.getById(id)
++      const loaded =
++        command.captureId !== undefined
++          ? await captures.getById(command.captureId)
++          : await captures.getByKey(
++              CaptureRequestKey.create(command.captureRequestKey).toSnapshot(),
++            )
+       if (loaded.isErr()) return Result.err(loaded.error)
+ 
+       const capture = loaded.value
+diff --git a/libs/api/care-pathway/domain/src/lib/entities/capture.entity.ts b/libs/api/care-pathway/domain/src/lib/entities/capture.entity.ts
+index 51aebc3..cab5d5b 100644
+--- a/libs/api/care-pathway/domain/src/lib/entities/capture.entity.ts
++++ b/libs/api/care-pathway/domain/src/lib/entities/capture.entity.ts
+@@ -107,11 +107,11 @@ export class Capture extends AggregateRoot {
+     this.domainEvents = [...(props.events ?? [])]
+   }
+ 
+-  // The capture's id is derived from its natural key, not generated: two
+-  // requests for the same patient event, scenario, control point and module
+-  // always resolve to the same capture, which is what makes a repeated
+-  // capture request idempotent without a dedicated uniqueness guard — while
+-  // two control points of one scenario stay two captures.
++  // The capture has an identity of its own, minted by the dispatch (a UUID):
++  // it is the id its events and the patient answer link carry, and it exposes
++  // nothing of the key. The capture request key stays the idempotency key —
++  // the dispatch looks the capture up by key (`CaptureRepository.getByKey`)
++  // before it mints an id, and the key's uniqueness is guarded by the store.
+   // The pinned module travels with the capture rather than being re-resolved
+   // at send time: the pathway's pinned version can be replaced by a later
+   // activation, and a capture must send the module it was requested for.
+@@ -119,6 +119,7 @@ export class Capture extends AggregateRoot {
+     props: {
+       closesOn: ZonedDateTime
+       dueDay: PlainDate
++      id: string
+       key: CaptureRequestKeySnapshot
+       module: PinnedModuleVersion
+       patientId: string
+@@ -127,7 +128,7 @@ export class Capture extends AggregateRoot {
+     occurredAt: Instant,
+   ): Capture {
+     const key = CaptureRequestKey.create(props.key)
+-    const id = key.serialize()
++    const id = props.id
+     const requestedAt = toZonedDateTime(occurredAt, props.timezone)
+     return new Capture({
+       closesOn: props.closesOn,
+@@ -164,7 +165,7 @@ export class Capture extends AggregateRoot {
+     occurredAt: Instant,
+   ): Capture {
+     const key = CaptureRequestKey.create(props.key)
+-    const id = key.serialize()
++    const id = props.id
+     const missedAt = toZonedDateTime(occurredAt, props.timezone)
+     return new Capture({
+       closesOn: props.closesOn,
+@@ -376,10 +377,7 @@ export class Capture extends AggregateRoot {
+     return toZonedDateTime(instant, this.timezone)
+   }
+ 
+-  // The id the capture is stored under, derived from its key here and nowhere
+-  // else: a caller that needs it before the write — an idempotency lookup —
+-  // reads it off the aggregate rather than re-deriving it from its own reading
+-  // of the key, which is how the two derivations could disagree.
++  // The id the capture is stored under, minted at dispatch.
+   captureId(): string {
+     return this.id
+   }
+diff --git a/libs/api/care-pathway/domain/src/lib/ports/outbound/capture.repository.ts b/libs/api/care-pathway/domain/src/lib/ports/outbound/capture.repository.ts
+index c35a2b4..7ab2f0a 100644
+--- a/libs/api/care-pathway/domain/src/lib/ports/outbound/capture.repository.ts
++++ b/libs/api/care-pathway/domain/src/lib/ports/outbound/capture.repository.ts
+@@ -4,6 +4,7 @@ import { type Capture } from '../../entities/capture.entity.js'
+ import { type CaptureAlreadyRequestedError } from '../../errors/capture-already-requested.error.js'
+ import { type CaptureNotFoundError } from '../../errors/capture-not-found.error.js'
+ import { type CaptureVersionConflictError } from '../../errors/capture-version-conflict.error.js'
++import { type CaptureRequestKeySnapshot } from '../../value-objects/capture-request-key.js'
+ 
+ // Write port for the Capture aggregate. `save` persists the aggregate,
+ // branching insert-vs-update inside the adapter on whether a row already
+@@ -14,6 +15,10 @@ import { type CaptureVersionConflictError } from '../../errors/capture-version-c
+ // conflict rather than a silent overwrite.
+ export interface CaptureRepository {
+   getById(id: string): Promise<Result<Capture, CaptureNotFoundError>>
++  // The idempotency lookup: the capture dispatched for a capture request key.
++  getByKey(
++    key: CaptureRequestKeySnapshot,
++  ): Promise<Result<Capture, CaptureNotFoundError>>
+   save(
+     capture: Capture,
+   ): Promise<
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/capture-canceled.spec.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/capture-canceled.spec.ts
+index d517d70..46ee33f 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/capture-canceled.spec.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/capture-canceled.spec.ts
+@@ -9,7 +9,6 @@ import {
+   SendModuleCaptureUsecase,
+ } from '@moonshot/api-care-pathway-application'
+ import {
+-  CaptureRequestKey,
+   type CaptureSnapshot,
+ } from '@moonshot/api-care-pathway-domain'
+ import {
+@@ -129,8 +128,9 @@ describe('canceled capture', () => {
+   })
+ 
+   it('is never sent, even by a redelivered send', async () => {
+-    const { cancel, dispatch, tx } = setup('2026-11-13T08:00:00Z')
++    const { cancel, captures, dispatch, tx } = setup('2026-11-13T08:00:00Z')
+     await dispatch.execute([slot], at('2026-11-13T08:00:00Z'))
++    const [captureId = ''] = [...captures.keys()]
+     await cancel.execute({ patientEventId: 'cure-1', patientId: 'alice' })
+     const sent: unknown[] = []
+     const sender = { send: (c: unknown) => (sent.push(c), Promise.resolve()) }
+@@ -139,7 +139,7 @@ describe('canceled capture', () => {
+       tx,
+     })
+     await send.execute({
+-      captureId: CaptureRequestKey.create(key).serialize(),
++      captureId,
+       patientId: 'alice',
+     })
+     expect(sent).toEqual([])
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/capture-identity.spec.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/capture-identity.spec.ts
+new file mode 100644
+index 0000000..9f6c59b
+--- /dev/null
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/capture-identity.spec.ts
+@@ -0,0 +1,85 @@
++import { describe, expect, it } from 'vitest'
++
++import {
++  type CaptureRequestReadModel,
++  DispatchDueCapturesUsecase,
++  RecordCaptureAnswerUsecase,
++} from '@moonshot/api-care-pathway-application'
++import { type CaptureSnapshot } from '@moonshot/api-care-pathway-domain'
++import {
++  IanaTimezone,
++  Instant,
++  PlainDate,
++  toZonedDateTime,
++} from '@moonshot/dates'
++
++import { MutableClock } from '../mutable-clock.js'
++import { InMemoryTransactionRunner } from './in-memory-transaction-runner.js'
++
++const timezone = IanaTimezone.from('Europe/Paris')
++const at = (iso: string) => Instant.from(new Date(iso))
++const key = {
++  controlId: 'c1',
++  moduleId: 'qlq-c30',
++  patientEventId: 'cure-1',
++  rank: 0,
++  scenarioId: 's1',
++}
++const slot = {
++  closesOn: toZonedDateTime(at('2026-11-14T22:59:59Z'), timezone),
++  dueDay: PlainDate.from('2026-11-13'),
++  key,
++  module: { moduleId: 'qlq-c30', moduleType: 'questionnaire', sensors: [] },
++  opensOn: toZonedDateTime(at('2026-11-11T23:00:00Z'), timezone),
++  patientId: 'alice',
++  plannedDay: PlainDate.from('2026-11-10'),
++  status: 'pending',
++  timezone: 'Europe/Paris',
++  window: {},
++} as unknown as CaptureRequestReadModel
++
++const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
++
++function setup() {
++  const captures = new Map<string, CaptureSnapshot>()
++  const outbox = new Map()
++  const tx = new InMemoryTransactionRunner({ captures, outbox })
++  const clock = new MutableClock(at('2026-11-13T08:00:00Z'))
++  return {
++    captures,
++    dispatch: new DispatchDueCapturesUsecase({ clock, tx }),
++    outbox,
++    tx,
++  }
++}
++
++describe('dispatched capture identity', () => {
++  it('gets its own UUID, carried by its events', async () => {
++    const { captures, dispatch, outbox } = setup()
++    await dispatch.execute([slot], at('2026-11-13T08:00:00Z'))
++    const [capture] = [...captures.values()]
++    expect(capture?.id).toMatch(UUID)
++    const payloads = [...outbox.values()].map((r) => JSON.stringify(r))
++    expect(payloads.some((p) => p.includes(capture?.id ?? ''))).toBe(true)
++  })
++
++  it('stays one capture, with one id, when the key is dispatched twice', async () => {
++    const { captures, dispatch } = setup()
++    await dispatch.execute([slot], at('2026-11-13T08:00:00Z'))
++    const [first] = [...captures.keys()]
++    await dispatch.execute([slot], at('2026-11-14T08:00:00Z'))
++    expect([...captures.keys()]).toEqual([first])
++  })
++
++  it('is answered by its id as well as by its key', async () => {
++    const { captures, dispatch, tx } = setup()
++    await dispatch.execute([slot], at('2026-11-13T08:00:00Z'))
++    const [captureId = ''] = [...captures.keys()]
++    const answer = await new RecordCaptureAnswerUsecase(tx).execute({
++      captureId,
++      occurredAt: at('2026-11-13T09:00:00Z'),
++    })
++    expect(answer.isOk()).toBe(true)
++    expect(captures.get(captureId)?.status).toBe('received')
++  })
++})
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-capture.repository.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-capture.repository.ts
+index 7bfeb55..11b9b25 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-capture.repository.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-capture.repository.ts
+@@ -3,6 +3,8 @@ import {
+   CaptureAlreadyRequestedError,
+   CaptureNotFoundError,
+   type CaptureRepository,
++  CaptureRequestKey,
++  type CaptureRequestKeySnapshot,
+   type CaptureSnapshot,
+   CaptureVersionConflictError,
+ } from '@moonshot/api-care-pathway-domain'
+@@ -17,6 +19,18 @@ export class InMemoryCaptureRepository implements CaptureRepository {
+     return Result.ok(Capture.fromSnapshot(snapshot))
+   }
+ 
++  async getByKey(
++    key: CaptureRequestKeySnapshot,
++  ): Promise<Result<Capture, CaptureNotFoundError>> {
++    const wanted = CaptureRequestKey.create(key).serialize()
++    for (const snapshot of this.captures.values()) {
++      if (CaptureRequestKey.fromSnapshot(snapshot.key).serialize() === wanted) {
++        return Result.ok(Capture.fromSnapshot(snapshot))
++      }
++    }
++    return Result.err(new CaptureNotFoundError(wanted))
++  }
++
+   // Mirrors the Prisma adapter on both branches, so a lost race and a stale
+   // write fail identically on the in-process channel.
+   async save(
+@@ -26,7 +40,8 @@ export class InMemoryCaptureRepository implements CaptureRepository {
+   > {
+     const snapshot = capture.toSnapshot()
+     if (capture.currentVersion() === 0) {
+-      if (this.captures.has(snapshot.id)) {
++      const taken = (await this.getByKey(snapshot.key)).isOk()
++      if (taken || this.captures.has(snapshot.id)) {
+         return Result.err(new CaptureAlreadyRequestedError(snapshot.id))
+       }
+       this.captures.set(snapshot.id, {
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-transaction-runner.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-transaction-runner.ts
+index f308d18..a233bbf 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-transaction-runner.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-transaction-runner.ts
+@@ -3,6 +3,7 @@ import {
+   type CaptureRepository,
+   type CaptureRequestAdjustmentRepository,
+   type CaptureRequestAdjustmentSnapshot,
++  type CaptureRequestKeySnapshot,
+   type CaptureSnapshot,
+   type CarePathwayOutboxWriter,
+   type Pathway,
+@@ -71,6 +72,10 @@ class UndoableCaptureRepository implements CaptureRepository {
+     return this.inner.getById(id)
+   }
+ 
++  getByKey(key: CaptureRequestKeySnapshot) {
++    return this.inner.getByKey(key)
++  }
++
+   async save(capture: Capture) {
+     recordBeforeWrite({
+       store: this.captures,
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-capture.repository.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-capture.repository.ts
+index fbc9fa7..d800650 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-capture.repository.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/prisma/prisma-capture.repository.ts
+@@ -5,6 +5,8 @@ import {
+   CaptureAlreadyRequestedError,
+   CaptureNotFoundError,
+   type CaptureRepository,
++  CaptureRequestKey,
++  type CaptureRequestKeySnapshot,
+   type CaptureSnapshot,
+   type CaptureStatus,
+   CaptureVersionConflictError,
+@@ -22,6 +24,7 @@ import {
+ import { Result } from '@moonshot/utils'
+ 
+ import {
++  captureRequestKeyPredicate,
+   toCaptureRequestKey,
+   toCaptureRequestKeyColumns,
+ } from './capture-request-key.readers.js'
+@@ -54,7 +57,13 @@ type CaptureRow = {
+ }
+ 
+ const KNOWN_CAPTURE_STATUSES: ReadonlySet<CaptureStatus> =
+-  new Set<CaptureStatus>(['available', 'canceled', 'expired', 'missed', 'received'])
++  new Set<CaptureStatus>([
++    'available',
++    'canceled',
++    'expired',
++    'missed',
++    'received',
++  ])
+ 
+ function isCaptureStatus(value: string): value is CaptureStatus {
+   return KNOWN_CAPTURE_STATUSES.has(value as CaptureStatus)
+@@ -149,7 +158,23 @@ export class PrismaCaptureRepository implements CaptureRepository {
+     return Result.ok(Capture.fromSnapshot(toSnapshot(row)))
+   }
+ 
+-  // A never-persisted capture is a fresh insert on its natural-key id, and a
++  async getByKey(
++    key: CaptureRequestKeySnapshot,
++  ): Promise<Result<Capture, CaptureNotFoundError>> {
++    const row = await this.prisma.capture.findFirst({
++      where: captureRequestKeyPredicate(key),
++    })
++    if (!row) {
++      return Result.err(
++        new CaptureNotFoundError(CaptureRequestKey.create(key).serialize()),
++      )
++    }
++    return Result.ok(Capture.fromSnapshot(toSnapshot(row)))
++  }
++
++  // A never-persisted capture is a fresh insert, and a duplicate of its
++  // capture request key (the table's unique key) is refused as data, not an
++  // exception: and a
+   // conflict there is data, not an exception: `skipDuplicates` lets the
+   // database refuse the row without aborting the surrounding transaction,
+   // which a raised constraint violation would leave unusable for every later

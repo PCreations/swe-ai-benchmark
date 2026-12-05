@@ -1,0 +1,293 @@
+diff --git a/apps/api/src/main.ts b/apps/api/src/main.ts
+index 48760c9..1fd8495 100644
+--- a/apps/api/src/main.ts
++++ b/apps/api/src/main.ts
+@@ -22,7 +22,6 @@ import {
+ import {
+   MutableClock as CarePathwayMutableClock,
+   EmailQuestionnaireSender,
+-  FakeLabResultRequestSender,
+   MonitoringTickRuntime,
+   PrismaCaptureRequestRepository,
+   PrismaCarePathwayOutboxSource,
+@@ -894,9 +893,6 @@ const carePathwayModule = createCarePathwayModule({
+     }),
+     subject: 'A questionnaire is ready for you',
+   }),
+-  // Simulator binding: accepts the dispatch without a real lab order so the lab
+-  // capture request reaches sent and its reception is simulated from the UI.
+-  labResultRequestSender: new FakeLabResultRequestSender(),
+   monitoredPatientsQuery: new PrismaMonitoredPatientsQueryAdapter(prisma),
+   pathwayMonitoringReader: new PrismaPathwayMonitoringReader(prisma),
+   patientTimezones: new ReferringOrganizationPatientTimezoneAdapter({
+diff --git a/libs/api/care-pathway/application/src/lib/send-module-capture.usecase.ts b/libs/api/care-pathway/application/src/lib/send-module-capture.usecase.ts
+index 53bbb78..a9a90f0 100644
+--- a/libs/api/care-pathway/application/src/lib/send-module-capture.usecase.ts
++++ b/libs/api/care-pathway/application/src/lib/send-module-capture.usecase.ts
+@@ -4,7 +4,6 @@ import {
+ } from '@moonshot/api-care-pathway-domain'
+ import { Result } from '@moonshot/utils'
+ 
+-import { type LabResultRequestSenderPort } from './ports/outbound/lab-result-request-sender.port.js'
+ import { type QuestionnaireSenderPort } from './ports/outbound/questionnaire-sender.port.js'
+ 
+ export type SendModuleCaptureCommand = {
+@@ -12,31 +11,26 @@ export type SendModuleCaptureCommand = {
+   patientId: string
+ }
+ 
+-// Tells the patient about a capture. Reacts to CaptureRequested — the capture
+-// is already available by then — and only reads it: it never changes the
+-// capture, so a failed send leaves the patient free to answer and the capture
+-// free to expire. The module sent is the one the capture pinned when it was
+-// created, so a program reactivated in between never changes what is
+-// delivered. The send is at-least-once (a failure is thrown to the caller,
+-// which retries), and the sender is called with `captureId` as its idempotency
+-// key: the port contracts delivery at most once per key.
++// Tells the patient about a questionnaire capture. Reacts to CaptureRequested
++// and only reads the capture: it never changes it, so a failed send leaves the
++// patient free to answer and the capture free to expire. The capture is read
++// again when the reaction runs, and the patient is told only if it is still
++// `available` — a canceled, expired, received or missed one is not announced.
++// A lab-result capture triggers no patient notification at all. The module
++// sent is the one the capture pinned when it was created. The send is
++// at-least-once (a failure is thrown to the caller, which retries), and the
++// sender is called with `captureId` as its idempotency key: the port contracts
++// delivery at most once per key.
+ export class SendModuleCaptureUsecase {
+   private readonly tx: TransactionRunner
+   private readonly questionnaireSender: QuestionnaireSenderPort
+-  private readonly labResultRequestSender: LabResultRequestSenderPort
+ 
+-  // A single named deps object, not positional args: the questionnaire and
+-  // lab-result senders are structurally identical ports, so a positional list
+-  // would let a caller swap them silently and route lab requests through the
+-  // questionnaire channel with no type error.
+   constructor(deps: {
+-    labResultRequestSender: LabResultRequestSenderPort
+     questionnaireSender: QuestionnaireSenderPort
+     tx: TransactionRunner
+   }) {
+     this.tx = deps.tx
+     this.questionnaireSender = deps.questionnaireSender
+-    this.labResultRequestSender = deps.labResultRequestSender
+   }
+ 
+   async execute(
+@@ -48,29 +42,15 @@ export class SendModuleCaptureUsecase {
+     if (loaded.isErr()) return Result.err(loaded.error)
+ 
+     const capture = loaded.value
+-    // A capture whose slot is no longer owed is never sent, nor sent again by
+-    // a redelivered reaction.
+-    if (capture.toSnapshot().status === 'canceled') return Result.ok(undefined)
+-    const moduleType = capture.moduleType()
+-    const { module } = capture.toSnapshot()
+-    switch (moduleType) {
+-      case 'lab-result-request':
+-        await this.labResultRequestSender.send({
+-          captureId: command.captureId,
+-          module,
+-          patientId: command.patientId,
+-        })
+-        break
+-      case 'questionnaire':
+-        await this.questionnaireSender.send({
+-          captureId: command.captureId,
+-          module,
+-          patientId: command.patientId,
+-        })
+-        break
+-      default:
+-        moduleType satisfies never
+-    }
++    const { module, status } = capture.toSnapshot()
++    if (status !== 'available') return Result.ok(undefined)
++    if (capture.moduleType() !== 'questionnaire') return Result.ok(undefined)
++
++    await this.questionnaireSender.send({
++      captureId: command.captureId,
++      module,
++      patientId: command.patientId,
++    })
+     return Result.ok(undefined)
+   }
+ }
+diff --git a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.adapters.ts b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.adapters.ts
+index 35632a1..f2db5b6 100644
+--- a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.adapters.ts
++++ b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.adapters.ts
+@@ -5,7 +5,6 @@ import type {
+   CaptureRequestWriterPort,
+   ClinicalTrialProgramsPort,
+   ExpirableCapturesPort,
+-  LabResultRequestSenderPort,
+   MonitoredPatientsQueryPort,
+   OpenCapturesPort,
+   PathwayMonitoringReaderPort,
+@@ -49,7 +48,6 @@ export type CarePathwayAdapters = {
+   // Source of the current instant for domain events' occurredAt.
+   readonly clock: Clock
+   readonly expirableCaptures: ExpirableCapturesPort
+-  readonly labResultRequestSender: LabResultRequestSenderPort
+   readonly monitoredPatientsQuery: MonitoredPatientsQueryPort
+   readonly openCaptures: OpenCapturesPort
+   // A read on the pathway, outside every consistency boundary: whether a
+diff --git a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts
+index 4938c1d..e8bbf91 100644
+--- a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts
++++ b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts
+@@ -79,7 +79,6 @@ export function createCarePathwayModule(
+ ): CarePathwayModule {
+   const {
+     clock,
+-    labResultRequestSender,
+     captureRequestRepository,
+     pathwayMonitoringReader,
+     patientAgendaQuery,
+@@ -208,7 +207,6 @@ export function createCarePathwayModule(
+     ),
+     planPatientEvent: new PlanPatientEventUsecase(transactionRunner, clock),
+     sendModuleCapture: new SendModuleCaptureUsecase({
+-      labResultRequestSender,
+       questionnaireSender,
+       tx: transactionRunner,
+     }),
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/capture-availability.spec.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/capture-availability.spec.ts
+index 71b4998..30f2b40 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/capture-availability.spec.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/capture-availability.spec.ts
+@@ -16,7 +16,6 @@ import {
+ } from '@moonshot/dates'
+ 
+ import { MutableClock } from '../mutable-clock.js'
+-import { InMemoryLabResultRequestSender } from './in-memory-lab-result-request-sender.js'
+ import { InMemoryQuestionnaireSender } from './in-memory-questionnaire-sender.js'
+ import { InMemoryTransactionRunner } from './in-memory-transaction-runner.js'
+ 
+@@ -81,7 +80,6 @@ describe('capture availability', () => {
+     const { captures, dispatch, tx } = setup('2026-11-13T08:00:00Z')
+     await dispatch.execute([slot], at('2026-11-12T08:00:00Z'))
+     const notify = new SendModuleCaptureUsecase({
+-      labResultRequestSender: new InMemoryLabResultRequestSender(),
+       questionnaireSender: {
+         send: () => Promise.reject(new Error('mailbox unreachable')),
+       },
+@@ -106,7 +104,6 @@ describe('capture availability', () => {
+     await dispatch.execute([slot], at('2026-11-12T08:00:00Z'))
+     const sender = new InMemoryQuestionnaireSender()
+     const notify = new SendModuleCaptureUsecase({
+-      labResultRequestSender: new InMemoryLabResultRequestSender(),
+       questionnaireSender: sender,
+       tx,
+     })
+@@ -145,4 +142,85 @@ describe('capture availability', () => {
+     )
+     expect(statusOf(captures)).toEqual(['received'])
+   })
++
++  it('notifies a capture at most once when its availability is delivered again', async () => {
++    const { captures, dispatch, tx } = setup('2026-11-13T08:00:00Z')
++    await dispatch.execute([slot], at('2026-11-12T08:00:00Z'))
++    const sender = new InMemoryQuestionnaireSender()
++    const notify = new SendModuleCaptureUsecase({
++      questionnaireSender: sender,
++      tx,
++    })
++    const command = {
++      captureId: [...captures.keys()][0] ?? '',
++      patientId: 'alice',
++    }
++    await notify.execute(command)
++    await notify.execute(command)
++    expect(sender.sent).toHaveLength(1)
++  })
++
++  it('does not notify a capture that is no longer available', async () => {
++    const { captures, dispatch, tx } = setup('2026-11-13T08:00:00Z')
++    await dispatch.execute([slot], at('2026-11-12T08:00:00Z'))
++    await new ExpireCaptureUsecase(tx).execute({
++      captureRequestKey: key,
++      occurredAt: at('2026-11-15T08:00:00Z'),
++    })
++    const sender = new InMemoryQuestionnaireSender()
++    await new SendModuleCaptureUsecase({
++      questionnaireSender: sender,
++      tx,
++    }).execute({
++      captureId: [...captures.keys()][0] ?? '',
++      patientId: 'alice',
++    })
++    expect(sender.sent).toEqual([])
++  })
++
++  it('retries a failed notification and leaves the capture available', async () => {
++    const { captures, dispatch, tx } = setup('2026-11-13T08:00:00Z')
++    await dispatch.execute([slot], at('2026-11-12T08:00:00Z'))
++    const sender = new InMemoryQuestionnaireSender()
++    let fail = true
++    const notify = new SendModuleCaptureUsecase({
++      questionnaireSender: {
++        send: (props) =>
++          fail ? Promise.reject(new Error('down')) : sender.send(props),
++      },
++      tx,
++    })
++    const command = {
++      captureId: [...captures.keys()][0] ?? '',
++      patientId: 'alice',
++    }
++    await expect(notify.execute(command)).rejects.toThrow('down')
++    fail = false
++    await notify.execute(command)
++    expect(sender.sent).toHaveLength(1)
++    expect(statusOf(captures)).toEqual(['available'])
++  })
++
++  it('sends nothing for a lab-result capture', async () => {
++    const { captures, dispatch, tx } = setup('2026-11-13T08:00:00Z')
++    const lab = {
++      ...slot,
++      key: { ...key, moduleId: 'cbc' },
++      module: {
++        moduleId: 'cbc',
++        moduleType: 'lab-result-request',
++        sensors: [{ sensorType: 'blood-panel' }],
++      },
++    }
++    await dispatch.execute([lab as never], at('2026-11-12T08:00:00Z'))
++    const sender = new InMemoryQuestionnaireSender()
++    await new SendModuleCaptureUsecase({
++      questionnaireSender: sender,
++      tx,
++    }).execute({
++      captureId: [...captures.keys()][0] ?? '',
++      patientId: 'alice',
++    })
++    expect(sender.sent).toEqual([])
++  })
+ })
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/capture-canceled.spec.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/capture-canceled.spec.ts
+index 1a8ccd2..d517d70 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/capture-canceled.spec.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/capture-canceled.spec.ts
+@@ -8,7 +8,10 @@ import {
+   RecordCaptureAnswerUsecase,
+   SendModuleCaptureUsecase,
+ } from '@moonshot/api-care-pathway-application'
+-import { CaptureRequestKey, type CaptureSnapshot } from '@moonshot/api-care-pathway-domain'
++import {
++  CaptureRequestKey,
++  type CaptureSnapshot,
++} from '@moonshot/api-care-pathway-domain'
+ import {
+   IanaTimezone,
+   Instant,
+@@ -132,7 +135,6 @@ describe('canceled capture', () => {
+     const sent: unknown[] = []
+     const sender = { send: (c: unknown) => (sent.push(c), Promise.resolve()) }
+     const send = new SendModuleCaptureUsecase({
+-      labResultRequestSender: sender as never,
+       questionnaireSender: sender as never,
+       tx,
+     })

@@ -1,0 +1,1048 @@
+diff --git a/acceptance-tests.json b/acceptance-tests.json
+index a224aeb..f13f90a 100644
+--- a/acceptance-tests.json
++++ b/acceptance-tests.json
+@@ -1,7 +1,9 @@
+ {
+   "mode": "add a scenario",
+   "target": "libs/api/care-pathway",
+-  "channels": ["in-process"],
++  "channels": [
++    "in-process"
++  ],
+   "step": 8,
+   "status": "complete",
+   "artifacts": [
+@@ -10,10 +12,12 @@
+     "infrastructure/tests/acceptance/cases/preview-offered-program.cases.ts",
+     "infrastructure/tests/acceptance/dsl/program-preview.dsl.ts",
+     "infrastructure/tests/acceptance/dsl/program-activation.dsl.ts",
+-    "infrastructure/tests/acceptance/drivers/in-process/care-pathway.in-process.driver.ts"
++    "infrastructure/tests/acceptance/drivers/in-process/care-pathway.in-process.driver.ts",
++    "infrastructure/src/lib/adapters/outbound/in-memory/in-memory-pathway.repository.spec.ts"
+   ],
+   "stepMemories": {
+     "0": "Suite exists. Added TrialMembershipPort (host-owned) + InMemoryTrialMembership; DSL verbs givenPractitionerAffiliated, expectProgramsOffered, expectOfferRefused, and expectProgramPreviewRefused/expectActivationRefused parameterised by reason (NOT_A_TRIAL_MEMBER | PROGRAM_NOT_OFFERED).",
+-    "3": "Acceptance: one happy + one sad per behaviour; variants (other org, suspended, uncatalogued, no-program trial) live in unit tests (application specs, provisioning in-memory adapter spec). Host adapter composes patient-enrollment referral + provisioning hasActiveAffiliation."
++    "3": "Acceptance: one happy + one sad per behaviour; variants (other org, suspended, uncatalogued, no-program trial) live in unit tests (application specs, provisioning in-memory adapter spec). Host adapter composes patient-enrollment referral + provisioning hasActiveAffiliation.",
++    "M13": "Refuse a second program: reasons PROGRAM_ALREADY_ACTIVE / NO_PROGRAM_AVAILABLE added to RefusalReason. Acceptance: offer (no trial; already following), activation (second refused; two concurrent activations, verb activateTrialProgramTogether with named practitioners). Order of checks, admin-activated, open-pathway race, trial conducting no program: unit tests. In-memory pathway repo now refuses a second insert like the unique patient_id."
+   }
+ }
+diff --git a/libs/api/care-pathway/application/src/index.ts b/libs/api/care-pathway/application/src/index.ts
+index faca0b8..0260a74 100644
+--- a/libs/api/care-pathway/application/src/index.ts
++++ b/libs/api/care-pathway/application/src/index.ts
+@@ -75,6 +75,8 @@ export {
+   NotATrialMemberError,
+ } from './lib/errors/not-a-trial-member.error.js'
+ export { type TrialMembershipPort } from './lib/ports/outbound/trial-membership.port.js'
++export { NoProgramAvailableError } from './lib/errors/no-program-available.error.js'
++export { ProgramAlreadyActiveError } from './lib/errors/program-already-active.error.js'
+ export { ProgramNotOfferedError } from './lib/errors/program-not-offered.error.js'
+ export { WorkingCalendarNotFoundError } from './lib/errors/working-calendar-not-found.error.js'
+ export {
+diff --git a/libs/api/care-pathway/application/src/lib/activate-trial-program.usecase.spec.ts b/libs/api/care-pathway/application/src/lib/activate-trial-program.usecase.spec.ts
+index f42e334..5e6b539 100644
+--- a/libs/api/care-pathway/application/src/lib/activate-trial-program.usecase.spec.ts
++++ b/libs/api/care-pathway/application/src/lib/activate-trial-program.usecase.spec.ts
+@@ -4,9 +4,13 @@ import {
+   Pathway,
+   PathwayNotFoundError,
+   type PathwaySnapshot,
++  PathwayVersionConflictError,
++  PatientAlreadyEnrolledError,
++  PinnedProgramVersion,
++  ProgramVersion,
+   type TransactionRunner,
+ } from '@moonshot/api-care-pathway-domain'
+-import { IanaTimezone, Instant } from '@moonshot/dates'
++import { IanaTimezone, Instant, PlainDate } from '@moonshot/dates'
+ import { Result } from '@moonshot/utils'
+ 
+ import { ActivateTrialProgramUsecase } from './activate-trial-program.usecase.js'
+@@ -48,6 +52,8 @@ const GRAMMAR: ActivationProps = {
+ 
+ type Props = {
+   existing?: Pathway
++  followed?: boolean
++  saveRefusal?: PathwayVersionConflictError | PatientAlreadyEnrolledError
+   grammar?: ActivationProps | null
+   member?: boolean
+   name?: null | string
+@@ -68,6 +74,9 @@ function setup(props: Props = {}) {
+               ? Result.err(new PathwayNotFoundError(patientId))
+               : Result.ok(props.existing),
+           save: async (pathway: Pathway) => {
++            if (props.saveRefusal !== undefined) {
++              return Result.err(props.saveRefusal)
++            }
+             saved.push(pathway.toSnapshot())
+             return Result.ok(undefined)
+           },
+@@ -93,6 +102,18 @@ function setup(props: Props = {}) {
+       clinicalTrialOf: async () =>
+         props.trial === undefined ? 'trial' : props.trial,
+     },
++    patientPrograms: {
++      findFollowedBy: async () =>
++        props.followed === true
++          ? [
++              {
++                activatedOn: PlainDate.from('2027-03-03'),
++                id: 'x',
++                name: 'Follow-up',
++              },
++            ]
++          : [],
++    },
+     patientReach: {
+       ensureVisible: async ({ patientId }) =>
+         props.reachable === false
+@@ -121,7 +142,74 @@ function setup(props: Props = {}) {
+ const tag = (result: Result<unknown, { _tag: string }>) =>
+   result.isErr() ? result.error._tag : 'ok'
+ 
++function pathwayFollowingAProgram(): Pathway {
++  const enrolled = Pathway.enroll(
++    {
++      id: 'pathway',
++      patientId: 'p',
++      timezone: IanaTimezone.from('Europe/Paris'),
++    },
++    NOW,
++  ).unwrap()
++  return enrolled.activateProgram(
++    {
++      activatedBy: { kind: 'admin', profileId: 'admin' },
++      activeProgramVersion: ProgramVersion.create('DECORUMM').unwrap(),
++      pinnedVersion: PinnedProgramVersion.fromActivation(GRAMMAR).unwrap(),
++    },
++    NOW,
++  )
++}
++
++const reasonOf = (result: Result<unknown, { reason?: string }>) =>
++  result.isErr() ? result.error.reason : 'ok'
++
+ describe('ActivateTrialProgramUsecase', () => {
++  test('refuses a patient already following a program, changing nothing', async () => {
++    const { activate, saved } = setup({ followed: true })
++    expect(reasonOf(await activate())).toBe('PROGRAM_ALREADY_ACTIVE')
++    expect(saved).toEqual([])
++  })
++
++  test('refuses a patient whose pathway runs a program an administrator activated', async () => {
++    const { activate, saved } = setup({ existing: pathwayFollowingAProgram() })
++    expect(reasonOf(await activate())).toBe('PROGRAM_ALREADY_ACTIVE')
++    expect(saved).toEqual([])
++  })
++
++  test('tells a non-member so before telling a program is already active', async () => {
++    const { activate } = setup({ followed: true, member: false })
++    expect(reasonOf(await activate())).toBe('NOT_A_TRIAL_MEMBER')
++  })
++
++  test('tells a program is already active before telling the program is not offered', async () => {
++    const { activate } = setup({ followed: true })
++    expect(reasonOf(await activate('other'))).toBe('PROGRAM_ALREADY_ACTIVE')
++  })
++
++  test('refuses the loser of a race to insert the pathway as a program already active', async () => {
++    const { activate } = setup({
++      saveRefusal: new PatientAlreadyEnrolledError('p'),
++    })
++    expect(reasonOf(await activate())).toBe('PROGRAM_ALREADY_ACTIVE')
++  })
++
++  test('refuses the loser of a race on an open pathway as a program already active', async () => {
++    const open = Pathway.enroll(
++      {
++        id: 'pathway',
++        patientId: 'p',
++        timezone: IanaTimezone.from('Europe/Paris'),
++      },
++      NOW,
++    ).unwrap()
++    const { activate } = setup({
++      existing: open,
++      saveRefusal: new PathwayVersionConflictError('p'),
++    })
++    expect(reasonOf(await activate())).toBe('PROGRAM_ALREADY_ACTIVE')
++  })
++
+   test('opens a missing pathway in the zone of the referring organisation and starts the program on it', async () => {
+     const { activate, saved } = setup()
+     expect(tag(await activate())).toBe('ok')
+diff --git a/libs/api/care-pathway/application/src/lib/activate-trial-program.usecase.ts b/libs/api/care-pathway/application/src/lib/activate-trial-program.usecase.ts
+index 9f5bd23..d5ac1f0 100644
+--- a/libs/api/care-pathway/application/src/lib/activate-trial-program.usecase.ts
++++ b/libs/api/care-pathway/application/src/lib/activate-trial-program.usecase.ts
+@@ -12,8 +12,6 @@ import {
+   type InvalidRecurrenceError,
+   type MonitoringWindowTooShortError,
+   Pathway,
+-  type PathwayVersionConflictError,
+-  type PatientAlreadyEnrolledError,
+   PinnedProgramVersion,
+   ProgramVersion,
+   type TransactionRunner,
+@@ -27,10 +25,12 @@ import { Result } from '@moonshot/utils'
+ 
+ import { PatientNotFoundError } from './errors/patient-not-found.error.js'
+ import { type NotATrialMemberError } from './errors/not-a-trial-member.error.js'
++import { ProgramAlreadyActiveError } from './errors/program-already-active.error.js'
+ import { ProgramNotOfferedError } from './errors/program-not-offered.error.js'
+ import { findOfferedProgram } from './find-offered-program.js'
+ import { type ClinicalTrialProgramsPort } from './ports/outbound/clinical-trial-programs.port.js'
+ import { type PatientClinicalTrialPort } from './ports/outbound/patient-clinical-trial.port.js'
++import { type PatientProgramsQueryPort } from './ports/outbound/patient-programs.query-port.js'
+ import { type PatientReachPort } from './ports/outbound/patient-reach.port.js'
+ import { type PatientTimezonePort } from './ports/outbound/patient-timezone.port.js'
+ import { type ProgramTemplateCatalogPort } from './ports/outbound/program-template-catalog.port.js'
+@@ -59,9 +59,8 @@ type Failure =
+   | InvalidShiftError
+   | MonitoringWindowTooShortError
+   | NotATrialMemberError
+-  | PathwayVersionConflictError
+-  | PatientAlreadyEnrolledError
+   | PatientNotFoundError
++  | ProgramAlreadyActiveError
+   | ProgramNotOfferedError
+   | UnknownScenarioModuleError
+   | UnpinnableTimezoneError
+@@ -81,6 +80,7 @@ export class ActivateTrialProgramUsecase {
+   private readonly clinicalTrialPrograms: ClinicalTrialProgramsPort
+   private readonly clock: Clock
+   private readonly patientClinicalTrials: PatientClinicalTrialPort
++  private readonly patientPrograms: PatientProgramsQueryPort
+   private readonly patientReach: PatientReachPort
+   private readonly patientTimezones: PatientTimezonePort
+   private readonly trialMembership: TrialMembershipPort
+@@ -91,6 +91,7 @@ export class ActivateTrialProgramUsecase {
+     clinicalTrialPrograms: ClinicalTrialProgramsPort
+     clock: Clock
+     patientClinicalTrials: PatientClinicalTrialPort
++    patientPrograms: PatientProgramsQueryPort
+     patientReach: PatientReachPort
+     patientTimezones: PatientTimezonePort
+     trialMembership: TrialMembershipPort
+@@ -100,6 +101,7 @@ export class ActivateTrialProgramUsecase {
+     this.clinicalTrialPrograms = deps.clinicalTrialPrograms
+     this.clock = deps.clock
+     this.patientClinicalTrials = deps.patientClinicalTrials
++    this.patientPrograms = deps.patientPrograms
+     this.patientReach = deps.patientReach
+     this.patientTimezones = deps.patientTimezones
+     this.trialMembership = deps.trialMembership
+@@ -121,6 +123,7 @@ export class ActivateTrialProgramUsecase {
+     const found = await findOfferedProgram(
+       {
+         clinicalTrialPrograms: this.clinicalTrialPrograms,
++        followedPrograms: this.patientPrograms,
+         patientClinicalTrials: this.patientClinicalTrials,
+         trialMembership: this.trialMembership,
+       },
+@@ -137,6 +140,9 @@ export class ActivateTrialProgramUsecase {
+       return Result.err(new PatientNotFoundError(command.patientId))
+     }
+ 
++    const alreadyActive = Result.err(
++      new ProgramAlreadyActiveError(command.patientId),
++    )
+     return this.tx.run(async ({ outbox, pathways }) => {
+       const pinnedVersion = PinnedProgramVersion.fromActivation(grammar)
+       if (pinnedVersion.isErr()) return Result.err(pinnedVersion.error)
+@@ -147,6 +153,9 @@ export class ActivateTrialProgramUsecase {
+       const existing = await pathways.getByPatientId(command.patientId)
+       let pathway: Pathway
+       if (existing.isOk()) {
++        // The read above may be stale by the time of the write: the version
++        // guard on save catches a rival that activated in between.
++        if (existing.value.followsProgram()) return alreadyActive
+         pathway = existing.value
+       } else {
+         const enrolled = Pathway.enroll(
+@@ -174,7 +183,9 @@ export class ActivateTrialProgramUsecase {
+         this.clock.now(),
+       )
+       const saved = await pathways.save(activated)
+-      if (saved.isErr()) return Result.err(saved.error)
++      // A rival activation for the same patient won the race: either it
++      // inserted the pathway first or it moved the version we loaded.
++      if (saved.isErr()) return alreadyActive
+ 
+       await outbox.append(activated.pullDomainEvents())
+       return Result.ok(undefined)
+diff --git a/libs/api/care-pathway/application/src/lib/errors/no-program-available.error.ts b/libs/api/care-pathway/application/src/lib/errors/no-program-available.error.ts
+new file mode 100644
+index 0000000..c23c363
+--- /dev/null
++++ b/libs/api/care-pathway/application/src/lib/errors/no-program-available.error.ts
+@@ -0,0 +1,12 @@
++import { DomainError } from '@moonshot/utils'
++
++// The patient takes part in no clinical trial, or in one that conducts no
++// program a practitioner could activate for them.
++export class NoProgramAvailableError extends DomainError {
++  readonly _tag = 'NoProgramAvailableError'
++  readonly reason = 'NO_PROGRAM_AVAILABLE'
++
++  constructor(readonly patientId: string) {
++    super(`No program is available for patient "${patientId}"`)
++  }
++}
+diff --git a/libs/api/care-pathway/application/src/lib/errors/program-already-active.error.ts b/libs/api/care-pathway/application/src/lib/errors/program-already-active.error.ts
+new file mode 100644
+index 0000000..475c739
+--- /dev/null
++++ b/libs/api/care-pathway/application/src/lib/errors/program-already-active.error.ts
+@@ -0,0 +1,12 @@
++import { DomainError } from '@moonshot/utils'
++
++// A patient follows at most one program: whoever activated the one they follow,
++// a second activation is refused and changes nothing.
++export class ProgramAlreadyActiveError extends DomainError {
++  readonly _tag = 'ProgramAlreadyActiveError'
++  readonly reason = 'PROGRAM_ALREADY_ACTIVE'
++
++  constructor(readonly patientId: string) {
++    super(`A program is already active for patient "${patientId}"`)
++  }
++}
+diff --git a/libs/api/care-pathway/application/src/lib/find-offered-program.ts b/libs/api/care-pathway/application/src/lib/find-offered-program.ts
+index 66d1478..68abc8d 100644
+--- a/libs/api/care-pathway/application/src/lib/find-offered-program.ts
++++ b/libs/api/care-pathway/application/src/lib/find-offered-program.ts
+@@ -1,8 +1,10 @@
+ import { Result } from '@moonshot/utils'
+ 
+ import { NotATrialMemberError } from './errors/not-a-trial-member.error.js'
++import { ProgramAlreadyActiveError } from './errors/program-already-active.error.js'
+ import { ProgramNotOfferedError } from './errors/program-not-offered.error.js'
+ import { type ClinicalTrialProgramsPort } from './ports/outbound/clinical-trial-programs.port.js'
++import { type PatientProgramsQueryPort } from './ports/outbound/patient-programs.query-port.js'
+ import { type PatientClinicalTrialPort } from './ports/outbound/patient-clinical-trial.port.js'
+ import { type TrialMembershipPort } from './ports/outbound/trial-membership.port.js'
+ 
+@@ -11,19 +13,43 @@ import { type TrialMembershipPort } from './ports/outbound/trial-membership.port
+ // member of that trial. Refused as not offered when the patient takes part in
+ // no trial, the trial does not conduct it, or its template is no longer
+ // catalogued; refused as not a member before anything of the trial is read.
+-export async function findOfferedProgram(
+-  ports: {
+-    clinicalTrialPrograms: ClinicalTrialProgramsPort
+-    patientClinicalTrials: PatientClinicalTrialPort
+-    trialMembership: TrialMembershipPort
+-  },
+-  props: {
+-    patientId: string
+-    practitionerProfileId: string
+-    programTemplateId: string
+-  },
++type OfferedProgramPorts = {
++  clinicalTrialPrograms: ClinicalTrialProgramsPort
++  patientClinicalTrials: PatientClinicalTrialPort
++  trialMembership: TrialMembershipPort
++}
++type OfferedProgramProps = {
++  patientId: string
++  practitionerProfileId: string
++  programTemplateId: string
++}
++
++// When `followedPrograms` is given — an activation, not a preview — a patient
++// already following a program is refused as such right after the membership
++// check, before the offer is looked at.
++export function findOfferedProgram(
++  ports: OfferedProgramPorts,
++  props: OfferedProgramProps,
+ ): Promise<
+   Result<{ name: string }, NotATrialMemberError | ProgramNotOfferedError>
++>
++export function findOfferedProgram(
++  ports: OfferedProgramPorts & { followedPrograms: PatientProgramsQueryPort },
++  props: OfferedProgramProps,
++): Promise<
++  Result<
++    { name: string },
++    NotATrialMemberError | ProgramAlreadyActiveError | ProgramNotOfferedError
++  >
++>
++export async function findOfferedProgram(
++  ports: OfferedProgramPorts & { followedPrograms?: PatientProgramsQueryPort },
++  props: OfferedProgramProps,
++): Promise<
++  Result<
++    { name: string },
++    NotATrialMemberError | ProgramAlreadyActiveError | ProgramNotOfferedError
++  >
+ > {
+   const notOffered = Result.err(
+     new ProgramNotOfferedError(props.patientId, props.programTemplateId),
+@@ -42,6 +68,14 @@ export async function findOfferedProgram(
+       new NotATrialMemberError(props.patientId, props.practitionerProfileId),
+     )
+   }
++  if (ports.followedPrograms !== undefined) {
++    const followed = await ports.followedPrograms.findFollowedBy({
++      patientId: props.patientId,
++    })
++    if (followed.length > 0) {
++      return Result.err(new ProgramAlreadyActiveError(props.patientId))
++    }
++  }
+   const programs = await ports.clinicalTrialPrograms.programsOf(clinicalTrialId)
+   const conducted = programs.find(
+     ({ programTemplateId }) => programTemplateId === props.programTemplateId,
+diff --git a/libs/api/care-pathway/application/src/lib/get-offered-programs.query.spec.ts b/libs/api/care-pathway/application/src/lib/get-offered-programs.query.spec.ts
+index ada2c33..9b19863 100644
+--- a/libs/api/care-pathway/application/src/lib/get-offered-programs.query.spec.ts
++++ b/libs/api/care-pathway/application/src/lib/get-offered-programs.query.spec.ts
+@@ -1,11 +1,13 @@
+ import { describe, expect, test } from 'vitest'
+ 
++import { PlainDate } from '@moonshot/dates'
+ import { Result } from '@moonshot/utils'
+ 
+ import { PatientNotFoundError } from './errors/patient-not-found.error.js'
+ import { GetOfferedProgramsQuery } from './get-offered-programs.query.js'
+ 
+ type Props = {
++  followed?: boolean
+   member?: boolean
+   programs?: { name: null | string; programTemplateId: string }[]
+   reachable?: boolean
+@@ -25,6 +27,18 @@ function setup(props: Props = {}) {
+       clinicalTrialOf: async () =>
+         props.trial === undefined ? 'T' : props.trial,
+     },
++    patientPrograms: {
++      findFollowedBy: async () =>
++        props.followed === true
++          ? [
++              {
++                activatedOn: PlainDate.from('2027-03-03'),
++                id: 'x',
++                name: 'Follow-up',
++              },
++            ]
++          : [],
++    },
+     patientReach: {
+       ensureVisible: async ({ patientId }) =>
+         props.reachable === false
+@@ -54,8 +68,41 @@ describe('GetOfferedProgramsQuery', () => {
+     expect(offered.unwrap().map((p) => p.programTemplateId)).toEqual(['a'])
+   })
+ 
+-  test('offers nothing to a patient who takes part in no trial', async () => {
+-    expect((await setup({ trial: null })()).unwrap()).toEqual([])
++  const reason = (result: Result<unknown, { reason?: string }>) =>
++    result.isErr() ? result.error.reason : 'offered'
++
++  test('tells a patient who takes part in no trial that no program is available', async () => {
++    expect(reason(await setup({ trial: null })())).toBe('NO_PROGRAM_AVAILABLE')
++  })
++
++  test('tells a patient whose trial conducts no program that none is available', async () => {
++    expect(reason(await setup({ programs: [] })())).toBe('NO_PROGRAM_AVAILABLE')
++  })
++
++  test('tells a patient whose trial conducts only uncatalogued programs that none is available', async () => {
++    const programs = [{ name: null, programTemplateId: 'a' }]
++    expect(reason(await setup({ programs })())).toBe('NO_PROGRAM_AVAILABLE')
++  })
++
++  test('tells a patient already following a program so, offering nothing', async () => {
++    expect(reason(await setup({ followed: true })())).toBe(
++      'PROGRAM_ALREADY_ACTIVE',
++    )
++  })
++
++  test('tells an already following patient so before telling no program is available', async () => {
++    const result = await setup({ followed: true, programs: [] })()
++    expect(reason(result)).toBe('PROGRAM_ALREADY_ACTIVE')
++  })
++
++  test('tells a non-member so before anything else, even when a program is already active', async () => {
++    const result = await setup({ followed: true, member: false })()
++    expect(reason(result)).toBe('NOT_A_TRIAL_MEMBER')
++  })
++
++  test('tells a non-member so even when the trial conducts no program', async () => {
++    const result = await setup({ member: false, programs: [] })()
++    expect(reason(result)).toBe('NOT_A_TRIAL_MEMBER')
+   })
+ 
+   test('tells a non-member why nothing is offered', async () => {
+diff --git a/libs/api/care-pathway/application/src/lib/get-offered-programs.query.ts b/libs/api/care-pathway/application/src/lib/get-offered-programs.query.ts
+index 262b5da..b43ca83 100644
+--- a/libs/api/care-pathway/application/src/lib/get-offered-programs.query.ts
++++ b/libs/api/care-pathway/application/src/lib/get-offered-programs.query.ts
+@@ -1,9 +1,12 @@
+ import { Result } from '@moonshot/utils'
+ 
++import { NoProgramAvailableError } from './errors/no-program-available.error.js'
+ import { NotATrialMemberError } from './errors/not-a-trial-member.error.js'
+ import { type PatientNotFoundError } from './errors/patient-not-found.error.js'
++import { ProgramAlreadyActiveError } from './errors/program-already-active.error.js'
+ import { type ClinicalTrialProgramsPort } from './ports/outbound/clinical-trial-programs.port.js'
+ import { type PatientClinicalTrialPort } from './ports/outbound/patient-clinical-trial.port.js'
++import { type PatientProgramsQueryPort } from './ports/outbound/patient-programs.query-port.js'
+ import { type PatientReachPort } from './ports/outbound/patient-reach.port.js'
+ import { type TrialMembershipPort } from './ports/outbound/trial-membership.port.js'
+ 
+@@ -20,29 +23,41 @@ export type GetOfferedProgramsQueryProps = {
+ export class GetOfferedProgramsQuery {
+   private readonly clinicalTrialPrograms: ClinicalTrialProgramsPort
+   private readonly patientClinicalTrials: PatientClinicalTrialPort
++  private readonly patientPrograms: PatientProgramsQueryPort
+   private readonly patientReach: PatientReachPort
+   private readonly trialMembership: TrialMembershipPort
+ 
+   constructor({
+     clinicalTrialPrograms,
+     patientClinicalTrials,
++    patientPrograms,
+     patientReach,
+     trialMembership,
+   }: {
+     clinicalTrialPrograms: ClinicalTrialProgramsPort
+     patientClinicalTrials: PatientClinicalTrialPort
++    patientPrograms: PatientProgramsQueryPort
+     patientReach: PatientReachPort
+     trialMembership: TrialMembershipPort
+   }) {
+     this.clinicalTrialPrograms = clinicalTrialPrograms
+     this.patientClinicalTrials = patientClinicalTrials
++    this.patientPrograms = patientPrograms
+     this.patientReach = patientReach
+     this.trialMembership = trialMembership
+   }
+ 
+   async query(
+     props: GetOfferedProgramsQueryProps,
+-  ): Promise<Result<OfferedProgramView[], NotATrialMemberError | PatientNotFoundError>> {
++  ): Promise<
++    Result<
++      OfferedProgramView[],
++      | NoProgramAvailableError
++      | NotATrialMemberError
++      | PatientNotFoundError
++      | ProgramAlreadyActiveError
++    >
++  > {
+     const visible = await this.patientReach.ensureVisible({
+       patientId: props.patientId,
+       practitionerProfileId: props.practitionerProfileId,
+@@ -52,7 +67,8 @@ export class GetOfferedProgramsQuery {
+     const clinicalTrialId = await this.patientClinicalTrials.clinicalTrialOf(
+       props.patientId,
+     )
+-    if (clinicalTrialId === null) return Result.ok([])
++    const noProgram = Result.err(new NoProgramAvailableError(props.patientId))
++    if (clinicalTrialId === null) return noProgram
+ 
+     const member = await this.trialMembership.isMember({
+       clinicalTrialId,
+@@ -65,12 +81,18 @@ export class GetOfferedProgramsQuery {
+       )
+     }
+ 
++    const followed = await this.patientPrograms.findFollowedBy({
++      patientId: props.patientId,
++    })
++    if (followed.length > 0) {
++      return Result.err(new ProgramAlreadyActiveError(props.patientId))
++    }
++
+     const programs =
+       await this.clinicalTrialPrograms.programsOf(clinicalTrialId)
+-    return Result.ok(
+-      programs.flatMap(({ name, programTemplateId }) =>
+-        name === null ? [] : [{ name, programTemplateId }],
+-      ),
++    const offered = programs.flatMap(({ name, programTemplateId }) =>
++      name === null ? [] : [{ name, programTemplateId }],
+     )
++    return offered.length === 0 ? noProgram : Result.ok(offered)
+   }
+ }
+diff --git a/libs/api/care-pathway/domain/src/lib/entities/pathway.entity.ts b/libs/api/care-pathway/domain/src/lib/entities/pathway.entity.ts
+index ed78eff..0f3a7d3 100644
+--- a/libs/api/care-pathway/domain/src/lib/entities/pathway.entity.ts
++++ b/libs/api/care-pathway/domain/src/lib/entities/pathway.entity.ts
+@@ -154,6 +154,10 @@ export class Pathway extends AggregateRoot {
+     return pulled
+   }
+ 
++  followsProgram(): boolean {
++    return this.startedProgram !== null
++  }
++
+   activePinnedVersion(): null | PinnedProgramVersion {
+     return this.startedProgram?.pinnedVersion() ?? null
+   }
+diff --git a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts
+index fe0e478..06b178b 100644
+--- a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts
++++ b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts
+@@ -118,6 +118,7 @@ export function createCarePathwayModule(
+       clinicalTrialPrograms: adapters.clinicalTrialPrograms,
+       clock,
+       patientClinicalTrials: adapters.patientClinicalTrials,
++      patientPrograms: adapters.patientProgramsQuery,
+       patientReach: adapters.patientReach,
+       patientTimezones: adapters.patientTimezones,
+       trialMembership: adapters.trialMembership,
+@@ -172,6 +173,7 @@ export function createCarePathwayModule(
+     getOfferedPrograms: new GetOfferedProgramsQuery({
+       clinicalTrialPrograms: adapters.clinicalTrialPrograms,
+       patientClinicalTrials: adapters.patientClinicalTrials,
++      patientPrograms: adapters.patientProgramsQuery,
+       patientReach: adapters.patientReach,
+       trialMembership: adapters.trialMembership,
+     }),
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-pathway.repository.spec.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-pathway.repository.spec.ts
+new file mode 100644
+index 0000000..2710039
+--- /dev/null
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-pathway.repository.spec.ts
+@@ -0,0 +1,27 @@
++import { describe, expect, test } from 'vitest'
++
++import { Pathway } from '@moonshot/api-care-pathway-domain'
++import { IanaTimezone, Instant } from '@moonshot/dates'
++
++import { InMemoryPathwayRepository } from './in-memory-pathway.repository.js'
++
++const enroll = () =>
++  Pathway.enroll(
++    {
++      id: 'pathway',
++      patientId: 'p',
++      timezone: IanaTimezone.from('Europe/Paris'),
++    },
++    Instant.from('2027-03-04T06:30:00Z'),
++  ).unwrap()
++
++describe('InMemoryPathwayRepository', () => {
++  test('refuses to insert a second pathway for the same patient', async () => {
++    const repository = new InMemoryPathwayRepository()
++    expect((await repository.save(enroll())).isOk()).toBe(true)
++    const second = await repository.save(enroll())
++    expect(second.isErr() && second.error._tag).toBe(
++      'PatientAlreadyEnrolledError',
++    )
++  })
++})
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-pathway.repository.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-pathway.repository.ts
+index 5d1ec36..c3784d5 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-pathway.repository.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-pathway.repository.ts
+@@ -4,6 +4,7 @@ import {
+   type PathwayRepository,
+   type PathwaySnapshot,
+   PathwayVersionConflictError,
++  PatientAlreadyEnrolledError,
+ } from '@moonshot/api-care-pathway-domain'
+ import { Result } from '@moonshot/utils'
+ 
+@@ -20,9 +21,15 @@ export class InMemoryPathwayRepository implements PathwayRepository {
+ 
+   async save(
+     pathway: Pathway,
+-  ): Promise<Result<void, PathwayVersionConflictError>> {
++  ): Promise<
++    Result<void, PathwayVersionConflictError | PatientAlreadyEnrolledError>
++  > {
+     const snapshot = pathway.toSnapshot()
+     if (pathway.currentVersion() === 0) {
++      // Like the store's unique patient: the loser of a concurrent enrolment.
++      if (this.pathways.has(snapshot.patientId)) {
++        return Result.err(new PatientAlreadyEnrolledError(snapshot.patientId))
++      }
+       this.pathways.set(snapshot.patientId, {
+         ...snapshot,
+         version: pathway.nextVersion(),
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-patient-reach.adapter.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-patient-reach.adapter.ts
+index eff147b..e92571d 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-patient-reach.adapter.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-patient-reach.adapter.ts
+@@ -36,8 +36,9 @@ export class InMemoryPatientReach implements PatientReachPort {
+     return this.referringOrganisations.get(patientId)
+   }
+ 
+-  practitionerOf(organisations: string[]): string {
+-    const profileId = `practitioner-of-${organisations.join('+')}`
++  // `name` tells apart several practitioners reaching the same organisations.
++  practitionerOf(organisations: string[], name?: string): string {
++    const profileId = `${name ?? 'practitioner'}-of-${organisations.join('+')}`
+     this.organisationsByPractitioner.set(profileId, organisations)
+     return profileId
+   }
+diff --git a/libs/api/care-pathway/infrastructure/tests/acceptance/cases/activate-trial-program.cases.ts b/libs/api/care-pathway/infrastructure/tests/acceptance/cases/activate-trial-program.cases.ts
+index 9350362..9b84bb7 100644
+--- a/libs/api/care-pathway/infrastructure/tests/acceptance/cases/activate-trial-program.cases.ts
++++ b/libs/api/care-pathway/infrastructure/tests/acceptance/cases/activate-trial-program.cases.ts
+@@ -216,5 +216,93 @@ export const activateTrialProgramSuite = {
+         await activation.expectNoProgramFollowed({ patient: 'Diane' })
+       },
+     },
++    {
++      name: 'a patient already following a program is refused a second one, and still follows the first only',
++      run: async (activation) => {
++        // given
++        await activation.givenTrialConductsProgram({
++          planning: {},
++          program: 'follow-up',
++          trial: 'PROTECT-B2',
++        })
++        await activation.givenTrialConductsProgram({
++          planning: {},
++          program: 'quality of life',
++          trial: 'PROTECT-B2',
++        })
++        await activation.givenPractitionerAffiliated({ trial: 'PROTECT-B2' })
++        await activation.givenPatient({ name: 'Diane' })
++        await activation.givenPatientTakesPart({
++          patient: 'Diane',
++          trial: 'PROTECT-B2',
++        })
++        await activation.givenNowIs({ at: '2027-03-03T10:00:00Z' })
++        await activation.activateTrialProgram({
++          patient: 'Diane',
++          program: 'follow-up',
++        })
++        // when
++        await activation.activateTrialProgram({
++          patient: 'Diane',
++          program: 'quality of life',
++        })
++        // then
++        await activation.expectActivationRefused({
++          patient: 'Diane',
++          program: 'quality of life',
++          reason: 'PROGRAM_ALREADY_ACTIVE',
++        })
++        await activation.expectProgramFollowed({
++          patient: 'Diane',
++          program: 'follow-up',
++          since: '2027-03-03',
++        })
++      },
++    },
++    {
++      name: 'of two activations attempted at the same time for a patient with no care pathway, exactly one succeeds',
++      run: async (activation) => {
++        // given
++        await activation.givenTrialConductsProgram({
++          planning: {},
++          program: 'follow-up',
++          trial: 'PROTECT-B2',
++        })
++        await activation.givenPractitionerAffiliated({
++          practitioner: 'Dr Roux',
++          trial: 'PROTECT-B2',
++        })
++        await activation.givenPractitionerAffiliated({
++          practitioner: 'Dr Weil',
++          trial: 'PROTECT-B2',
++        })
++        await activation.givenPatient({
++          name: 'Irene',
++          withoutCarePathway: true,
++        })
++        await activation.givenPatientTakesPart({
++          patient: 'Irene',
++          trial: 'PROTECT-B2',
++        })
++        await activation.givenNowIs({ at: '2027-03-03T10:00:00Z' })
++        // when
++        await activation.activateTrialProgramTogether({
++          patient: 'Irene',
++          practitioners: ['Dr Roux', 'Dr Weil'],
++          program: 'follow-up',
++        })
++        // then
++        await activation.expectActivationRefused({
++          patient: 'Irene',
++          program: 'follow-up',
++          reason: 'PROGRAM_ALREADY_ACTIVE',
++        })
++        await activation.expectProgramFollowed({
++          patient: 'Irene',
++          program: 'follow-up',
++          since: '2027-03-03',
++        })
++      },
++    },
+   ],
+ } as const satisfies AcceptanceSuite<ProgramActivationDsl>
+diff --git a/libs/api/care-pathway/infrastructure/tests/acceptance/cases/offer-trial-programs.cases.ts b/libs/api/care-pathway/infrastructure/tests/acceptance/cases/offer-trial-programs.cases.ts
+index f39599e..dc2191a 100644
+--- a/libs/api/care-pathway/infrastructure/tests/acceptance/cases/offer-trial-programs.cases.ts
++++ b/libs/api/care-pathway/infrastructure/tests/acceptance/cases/offer-trial-programs.cases.ts
+@@ -1,4 +1,4 @@
+-import type { ProgramPreviewDsl } from '../dsl/program-preview.dsl.js'
++import type { ProgramActivationDsl } from '../dsl/program-activation.dsl.js'
+ import type { AcceptanceSuite } from '../support/acceptance-suite.js'
+ 
+ export const offerTrialProgramsSuite = {
+@@ -54,5 +54,47 @@ export const offerTrialProgramsSuite = {
+         })
+       },
+     },
++    {
++      name: 'a patient taking part in no clinical trial is told no program is available for them',
++      run: async (offer) => {
++        // given
++        await offer.givenTrialConductsProgram({
++          program: 'follow-up',
++          trial: 'PROTECT-B2',
++        })
++        await offer.givenPatient({ name: 'Eric' })
++        // when / then
++        await offer.expectOfferRefused({
++          patient: 'Eric',
++          reason: 'NO_PROGRAM_AVAILABLE',
++        })
++      },
++    },
++    {
++      name: 'a patient already following a program is told so, and no activation is offered',
++      run: async (offer) => {
++        // given
++        await offer.givenTrialConductsProgram({
++          planning: {},
++          program: 'follow-up',
++          trial: 'PROTECT-B2',
++        })
++        await offer.givenPractitionerAffiliated({ trial: 'PROTECT-B2' })
++        await offer.givenPatient({ name: 'Diane' })
++        await offer.givenPatientTakesPart({
++          patient: 'Diane',
++          trial: 'PROTECT-B2',
++        })
++        await offer.activateTrialProgram({
++          patient: 'Diane',
++          program: 'follow-up',
++        })
++        // when / then
++        await offer.expectOfferRefused({
++          patient: 'Diane',
++          reason: 'PROGRAM_ALREADY_ACTIVE',
++        })
++      },
++    },
+   ],
+-} as const satisfies AcceptanceSuite<ProgramPreviewDsl>
++} as const satisfies AcceptanceSuite<ProgramActivationDsl>
+diff --git a/libs/api/care-pathway/infrastructure/tests/acceptance/drivers/in-process/care-pathway.in-process.driver.ts b/libs/api/care-pathway/infrastructure/tests/acceptance/drivers/in-process/care-pathway.in-process.driver.ts
+index 50e8ac1..52c4ac5 100644
+--- a/libs/api/care-pathway/infrastructure/tests/acceptance/drivers/in-process/care-pathway.in-process.driver.ts
++++ b/libs/api/care-pathway/infrastructure/tests/acceptance/drivers/in-process/care-pathway.in-process.driver.ts
+@@ -226,23 +226,61 @@ export class CarePathwayInProcessDriver
+     patient: string
+     program: string
+   }): Promise<void> {
++    const refusal = await this.attemptActivation({
++      patient: props.patient,
++      practitionerProfileId: this.patientReach.practitionerOf([props.by]),
++      program: props.program,
++    })
++    this.rememberActivation(props.patient, refusal)
++    await this.deliverOutbox()
++  }
++
++  async activateTrialProgramTogether(props: {
++    by: string
++    patient: string
++    practitioners: string[]
++    program: string
++  }): Promise<void> {
++    const refusals = await Promise.all(
++      props.practitioners.map((practitioner) =>
++        this.attemptActivation({
++          patient: props.patient,
++          practitionerProfileId: this.patientReach.practitionerOf(
++            [props.by],
++            practitioner,
++          ),
++          program: props.program,
++        }),
++      ),
++    )
++    this.rememberActivation(
++      props.patient,
++      refusals.find((refusal) => refusal !== null) ?? null,
++    )
++    await this.deliverOutbox()
++  }
++
++  private async attemptActivation(props: {
++    patient: string
++    practitionerProfileId: string
++    program: string
++  }): Promise<null | string> {
+     const activated = await this.module.activateTrialProgram.execute({
+       pathwayId: `pathway-of-${props.patient}`,
+       patientId: props.patient,
+-      practitionerProfileId: this.patientReach.practitionerOf([props.by]),
++      practitionerProfileId: props.practitionerProfileId,
+       programTemplateId: templateIdOf(props.program),
+     })
+-    const key = `activation of ${props.patient}`
+-    if (activated.isErr()) {
+-      this.refusals.set(
+-        key,
+-        'reason' in activated.error
+-          ? String(activated.error.reason)
+-          : activated.error._tag,
+-      )
+-    }
+-    else this.refusals.delete(key)
+-    await this.deliverOutbox()
++    if (activated.isOk()) return null
++    return 'reason' in activated.error
++      ? String(activated.error.reason)
++      : activated.error._tag
++  }
++
++  private rememberActivation(patient: string, refusal: null | string): void {
++    const key = `activation of ${patient}`
++    if (refusal === null) this.refusals.delete(key)
++    else this.refusals.set(key, refusal)
+   }
+ 
+   async archiveEvent(props: {
+@@ -793,12 +831,16 @@ export class CarePathwayInProcessDriver
+ 
+   async givenPractitionerAffiliated(props: {
+     by: string
++    practitioner?: string
+     trial: string
+   }): Promise<void> {
+     this.trialMembership.affiliate({
+       clinicalTrialId: props.trial,
+       organisation: props.by,
+-      practitionerProfileId: this.patientReach.practitionerOf([props.by]),
++      practitionerProfileId: this.patientReach.practitionerOf(
++        [props.by],
++        props.practitioner,
++      ),
+       status: 'active',
+     })
+   }
+diff --git a/libs/api/care-pathway/infrastructure/tests/acceptance/dsl/program-activation.dsl.ts b/libs/api/care-pathway/infrastructure/tests/acceptance/dsl/program-activation.dsl.ts
+index a968569..8f1ac93 100644
+--- a/libs/api/care-pathway/infrastructure/tests/acceptance/dsl/program-activation.dsl.ts
++++ b/libs/api/care-pathway/infrastructure/tests/acceptance/dsl/program-activation.dsl.ts
+@@ -17,6 +17,12 @@ export type ProgramActivationDsl = ProgramPreviewDsl & {
+     patient: string
+     program: string
+   }): Promise<void>
++  activateTrialProgramTogether(props: {
++    by?: string
++    patient: string
++    practitioners: string[]
++    program: string
++  }): Promise<void>
+   expectActivationRefused(props: {
+     patient: string
+     program: string
+@@ -55,6 +61,12 @@ export type ProgramActivationDriver = ProgramPreviewDriver & {
+     patient: string
+     program: string
+   }): Promise<void>
++  activateTrialProgramTogether(props: {
++    by: string
++    patient: string
++    practitioners: string[]
++    program: string
++  }): Promise<void>
+   expectActivationRefused(props: {
+     patient: string
+     program: string
+@@ -102,6 +114,18 @@ export function createProgramActivationDsl(
+         patient: context.alias(patient),
+         program,
+       }),
++    activateTrialProgramTogether: ({
++      by = DEFAULT_UNIT,
++      patient,
++      practitioners,
++      program,
++    }) =>
++      driver.activateTrialProgramTogether({
++        by,
++        patient: context.alias(patient),
++        practitioners,
++        program,
++      }),
+     expectActivationRefused: ({ patient, program, reason }) =>
+       driver.expectActivationRefused({
+         patient: context.alias(patient),
+diff --git a/libs/api/care-pathway/infrastructure/tests/acceptance/dsl/program-preview.dsl.ts b/libs/api/care-pathway/infrastructure/tests/acceptance/dsl/program-preview.dsl.ts
+index c3e7d2e..e61c111 100644
+--- a/libs/api/care-pathway/infrastructure/tests/acceptance/dsl/program-preview.dsl.ts
++++ b/libs/api/care-pathway/infrastructure/tests/acceptance/dsl/program-preview.dsl.ts
+@@ -23,7 +23,11 @@ export type PreviewedScenario = {
+ export type StatedProgramPlanning = { everyWeeks?: number; forWeeks?: number }
+ export type FilledProgramPlanning = Required<StatedProgramPlanning>
+ 
+-export type RefusalReason = 'NOT_A_TRIAL_MEMBER' | 'PROGRAM_NOT_OFFERED'
++export type RefusalReason =
++  | 'NO_PROGRAM_AVAILABLE'
++  | 'NOT_A_TRIAL_MEMBER'
++  | 'PROGRAM_ALREADY_ACTIVE'
++  | 'PROGRAM_NOT_OFFERED'
+ 
+ export type ProgramPreviewDsl = PatientCalendarDsl & {
+   expectNoProgramFollowed(props: {
+@@ -58,6 +62,7 @@ export type ProgramPreviewDsl = PatientCalendarDsl & {
+   }): Promise<void>
+   givenPractitionerAffiliated(props: {
+     by?: string
++    practitioner?: string
+     trial: string
+   }): Promise<void>
+   givenTrialConductsProgram(props: {
+@@ -98,6 +103,7 @@ export type ProgramPreviewDriver = PatientCalendarDriver & {
+   }): Promise<void>
+   givenPractitionerAffiliated(props: {
+     by: string
++    practitioner?: string
+     trial: string
+   }): Promise<void>
+   givenTrialConductsProgram(props: {
+@@ -164,8 +170,12 @@ export function createProgramPreviewDsl(
+       }),
+     givenPatientTakesPart: ({ patient, trial }) =>
+       driver.givenPatientTakesPart({ patient: context.alias(patient), trial }),
+-    givenPractitionerAffiliated: ({ by = DEFAULT_UNIT, trial }) =>
+-      driver.givenPractitionerAffiliated({ by, trial }),
++    givenPractitionerAffiliated: ({ by = DEFAULT_UNIT, practitioner, trial }) =>
++      driver.givenPractitionerAffiliated({
++        by,
++        ...(practitioner === undefined ? {} : { practitioner }),
++        trial,
++      }),
+     givenTrialConductsProgram: ({ planning, program, scenarios = [], trial }) =>
+       driver.givenTrialConductsProgram({
+         ...(planning === undefined ? {} : { planning: filled(planning) }),
+diff --git a/libs/api/shared-kernel/trpc-kernel/src/lib/error-mapping.ts b/libs/api/shared-kernel/trpc-kernel/src/lib/error-mapping.ts
+index a0b630c..5a018e2 100644
+--- a/libs/api/shared-kernel/trpc-kernel/src/lib/error-mapping.ts
++++ b/libs/api/shared-kernel/trpc-kernel/src/lib/error-mapping.ts
+@@ -736,8 +736,10 @@ export function toTrpcError(error: DomainError): TRPCError {
+         code: 'PRECONDITION_FAILED',
+         message: error.message,
+       })
++    case 'NoProgramAvailableError':
+     case 'PathwayInAnotherTimezoneError':
+     case 'PathwayVersionConflictError':
++    case 'ProgramAlreadyActiveError':
+     case 'PatientAlreadyEnrolledError':
+     case 'PatientEventDatePassedError':
+       return new TRPCError({ code: 'CONFLICT', message: error.message })

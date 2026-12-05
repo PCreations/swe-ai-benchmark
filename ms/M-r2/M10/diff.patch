@@ -1,0 +1,1019 @@
+diff --git a/acceptance-tests.json b/acceptance-tests.json
+new file mode 100644
+index 0000000..0fce402
+--- /dev/null
++++ b/acceptance-tests.json
+@@ -0,0 +1,11 @@
++{
++  "mode": "add a scenario",
++  "target": "libs/api/care-pathway",
++  "channels": ["in-process"],
++  "step": 8,
++  "status": "complete",
++  "artifacts": [],
++  "stepMemories": {
++    "0": "Suite exists under care-pathway/infrastructure/tests/acceptance (cases/dsl/drivers/support). In-process substrate conformant. Extend MonitoringDsl; no mocking. Gaps: lab-result send removed, send failure must be retried (handler returns failed), only available captures notified."
++  }
++}
+diff --git a/apps/api/src/main.ts b/apps/api/src/main.ts
+index 504959c..b98d5b9 100644
+--- a/apps/api/src/main.ts
++++ b/apps/api/src/main.ts
+@@ -22,7 +22,6 @@ import {
+ import {
+   MutableClock as CarePathwayMutableClock,
+   EmailQuestionnaireSender,
+-  FakeLabResultRequestSender,
+   MonitoringTickRuntime,
+   PrismaCaptureRequestRepository,
+   PrismaCarePathwayOutboxSource,
+@@ -890,9 +889,6 @@ const carePathwayModule = createCarePathwayModule({
+     }),
+     subject: 'A questionnaire is ready for you',
+   }),
+-  // Simulator binding: accepts the dispatch without a real lab order so the lab
+-  // capture request reaches sent and its reception is simulated from the UI.
+-  labResultRequestSender: new FakeLabResultRequestSender(),
+   monitoredPatientsQuery: new PrismaMonitoredPatientsQueryAdapter(prisma),
+   pathwayMonitoringReader: new PrismaPathwayMonitoringReader(prisma),
+   patientTimezones: new ReferringOrganizationPatientTimezoneAdapter({
+diff --git a/libs/api/care-pathway/application/src/index.ts b/libs/api/care-pathway/application/src/index.ts
+index 6732f30..25e8abb 100644
+--- a/libs/api/care-pathway/application/src/index.ts
++++ b/libs/api/care-pathway/application/src/index.ts
+@@ -137,7 +137,6 @@ export {
+   type ExpirableCapturesPage,
+   type ExpirableCapturesPort,
+ } from './lib/ports/outbound/expirable-captures.port.js'
+-export { type LabResultRequestSenderPort } from './lib/ports/outbound/lab-result-request-sender.port.js'
+ export { type MonitoredPatientsQueryPort } from './lib/ports/outbound/monitored-patients.query-port.js'
+ export { type OpenCapturesPort } from './lib/ports/outbound/open-captures.port.js'
+ export {
+diff --git a/libs/api/care-pathway/application/src/lib/ports/outbound/lab-result-request-sender.port.ts b/libs/api/care-pathway/application/src/lib/ports/outbound/lab-result-request-sender.port.ts
+deleted file mode 100644
+index 12d52dd..0000000
+--- a/libs/api/care-pathway/application/src/lib/ports/outbound/lab-result-request-sender.port.ts
++++ /dev/null
+@@ -1,16 +0,0 @@
+-import { type PinnedModuleSnapshot } from '@moonshot/api-care-pathway-domain'
+-
+-// Hands a lab-result-request capture to whoever dispatches it (the lab-order
+-// channel in production). Sibling of the questionnaire sender: a module is
+-// routed here by its type, never sent through the questionnaire path. Same
+-// fire-and-record contract — no expected failure modeled, the module travels
+-// with the send (the one the capture pinned), and `captureId` is the
+-// idempotency key an adapter MUST honour by delivering at most once per key,
+-// however many times `send` is called with it.
+-export type LabResultRequestSenderPort = {
+-  send(props: {
+-    captureId: string
+-    module: PinnedModuleSnapshot
+-    patientId: string
+-  }): Promise<void>
+-}
+diff --git a/libs/api/care-pathway/application/src/lib/send-module-capture.usecase.spec.ts b/libs/api/care-pathway/application/src/lib/send-module-capture.usecase.spec.ts
+index ff43129..d952c01 100644
+--- a/libs/api/care-pathway/application/src/lib/send-module-capture.usecase.spec.ts
++++ b/libs/api/care-pathway/application/src/lib/send-module-capture.usecase.spec.ts
+@@ -17,7 +17,9 @@ import { SendModuleCaptureUsecase } from './send-module-capture.usecase.js'
+ 
+ const ZONE = IanaTimezone.from('Europe/Paris')
+ 
+-function capture(): Capture {
++function capture(
++  moduleType: 'lab-result-request' | 'questionnaire' = 'questionnaire',
++): Capture {
+   return Capture.request(
+     {
+       closesOn: toZonedDateTime(Instant.from('2026-11-14T22:00:00Z'), ZONE),
+@@ -31,7 +33,7 @@ function capture(): Capture {
+       },
+       module: PinnedModuleVersion.create({
+         moduleId: 'QLQ-C30',
+-        moduleType: 'questionnaire',
++        moduleType,
+         sensors: [],
+       }),
+       patientId: 'patient-a',
+@@ -41,8 +43,11 @@ function capture(): Capture {
+   )
+ }
+ 
+-function setup(send: () => Promise<void>) {
+-  const stored = capture()
++function setup(
++  send: () => Promise<void>,
++  moduleType: 'lab-result-request' | 'questionnaire' = 'questionnaire',
++) {
++  const stored = capture(moduleType)
+   const save = vi.fn()
+   const tx = {
+     run: (work: (ctx: never) => Promise<unknown>) =>
+@@ -50,14 +55,11 @@ function setup(send: () => Promise<void>) {
+         captures: { getById: async () => Result.ok(stored), save },
+       } as never),
+   } as unknown as TransactionRunner
+-  const onError = vi.fn()
+   const usecase = new SendModuleCaptureUsecase({
+-    labResultRequestSender: { send: vi.fn() },
+-    onError,
+     questionnaireSender: { send },
+     tx,
+   })
+-  return { onError, save, stored, usecase }
++  return { save, stored, usecase }
+ }
+ 
+ const COMMAND = { captureId: capture().captureId(), patientId: 'patient-a' }
+@@ -72,12 +74,11 @@ describe('SendModuleCaptureUsecase', () => {
+     expect(stored.toSnapshot().status).toBe('available')
+   })
+ 
+-  test('reports a failed notification without failing nor changing the capture', async () => {
+-    const { onError, save, stored, usecase } = setup(async () => {
++  test('rejects a failed notification, so it is retried, without changing the capture', async () => {
++    const { save, stored, usecase } = setup(async () => {
+       throw new Error('mail provider down')
+     })
+-    expect((await usecase.execute(COMMAND)).isOk()).toBe(true)
+-    expect(onError).toHaveBeenCalledOnce()
++    await expect(usecase.execute(COMMAND)).rejects.toThrow('mail provider down')
+     expect(save).not.toHaveBeenCalled()
+     expect(stored.toSnapshot().status).toBe('available')
+   })
+@@ -89,4 +90,26 @@ describe('SendModuleCaptureUsecase', () => {
+     expect((await usecase.execute(COMMAND)).isOk()).toBe(true)
+     expect(send).not.toHaveBeenCalled()
+   })
++
++  test.each(['expired', 'received'] as const)(
++    'never notifies the patient of a %s capture',
++    async (outcome) => {
++      const send = vi.fn(async () => undefined)
++      const { stored, usecase } = setup(send)
++      if (outcome === 'expired') {
++        stored.expire(Instant.from('2026-12-01T00:00:00Z'))
++      } else {
++        stored.markReceived(Instant.from('2026-11-12T09:00:00Z'))
++      }
++      expect((await usecase.execute(COMMAND)).isOk()).toBe(true)
++      expect(send).not.toHaveBeenCalled()
++    },
++  )
++
++  test('never notifies the patient of a lab-result capture', async () => {
++    const send = vi.fn(async () => undefined)
++    const { usecase } = setup(send, 'lab-result-request')
++    expect((await usecase.execute(COMMAND)).isOk()).toBe(true)
++    expect(send).not.toHaveBeenCalled()
++  })
+ })
+diff --git a/libs/api/care-pathway/application/src/lib/send-module-capture.usecase.ts b/libs/api/care-pathway/application/src/lib/send-module-capture.usecase.ts
+index 515b033..7aa34a7 100644
+--- a/libs/api/care-pathway/application/src/lib/send-module-capture.usecase.ts
++++ b/libs/api/care-pathway/application/src/lib/send-module-capture.usecase.ts
+@@ -1,12 +1,10 @@
+ import {
+-  type Capture,
+   type CaptureAlreadyRequestedError,
+   type CaptureNotFoundError,
+   type TransactionRunner,
+ } from '@moonshot/api-care-pathway-domain'
+ import { Result } from '@moonshot/utils'
+ 
+-import { type LabResultRequestSenderPort } from './ports/outbound/lab-result-request-sender.port.js'
+ import { type QuestionnaireSenderPort } from './ports/outbound/questionnaire-sender.port.js'
+ 
+ export type SendModuleCaptureCommand = {
+@@ -14,39 +12,29 @@ export type SendModuleCaptureCommand = {
+   patientId: string
+ }
+ 
+-// Notifies the patient of a capture that was just created, as one module.
++// Notifies the patient of a questionnaire capture that became available.
+ // Reacts to CaptureRequested and only ever reads: the capture is available
+ // whether or not the patient was told about it, so this use case never changes
+-// it. The module sent is the one the capture pinned when it was requested, so
+-// a program reactivated in between never changes what the patient is told
+-// about. The send is at-least-once: the sender is called with `captureId` as
+-// its idempotency key and the port contracts delivery at most once per key. A
+-// send that fails is reported through `onError` and leaves the capture as it
+-// is, so it blocks neither the patient from answering nor the capture from
+-// expiring.
++// it. The patient is told only while the capture is still available when the
++// reaction runs: a capture canceled, expired, missed or answered in between is
++// not notified, and neither is a lab-result capture, which the patient has
++// nothing to answer. The module sent is the one the capture pinned when it was
++// requested, so a program reactivated in between never changes what the
++// patient is told about. The send is at-least-once: the sender is called with
++// `captureId` as its idempotency key and the port contracts delivery at most
++// once per key. A send that fails rejects, so the delivery of the event is
++// retried; the capture is left as it is, so the failure blocks neither the
++// patient from answering nor the capture from expiring.
+ export class SendModuleCaptureUsecase {
+   private readonly tx: TransactionRunner
+   private readonly questionnaireSender: QuestionnaireSenderPort
+-  private readonly labResultRequestSender: LabResultRequestSenderPort
+-  private readonly onError: (error: unknown, captureId: string) => void
+ 
+-  // A single named deps object, not positional args: the questionnaire and
+-  // lab-result senders are structurally identical ports, so a positional list
+-  // would let a caller swap them silently and route lab requests through the
+-  // questionnaire channel with no type error.
+   constructor(deps: {
+-    labResultRequestSender: LabResultRequestSenderPort
+-    onError?: (error: unknown, captureId: string) => void
+     questionnaireSender: QuestionnaireSenderPort
+     tx: TransactionRunner
+   }) {
+     this.tx = deps.tx
+     this.questionnaireSender = deps.questionnaireSender
+-    this.labResultRequestSender = deps.labResultRequestSender
+-    this.onError =
+-      deps.onError ??
+-      ((error, captureId) =>
+-        console.error('capture notification failed', { captureId, error }))
+   }
+ 
+   async execute(
+@@ -59,43 +47,17 @@ export class SendModuleCaptureUsecase {
+     )
+     if (loaded.isErr()) return Result.err(loaded.error)
+ 
+-    // A capture whose slot is no longer owed is never sent, nor sent again.
+-    if (loaded.value.toSnapshot().status === 'canceled') {
++    const capture = loaded.value
++    if (capture.moduleType() !== 'questionnaire') return Result.ok(undefined)
++    if (capture.toSnapshot().status !== 'available') {
+       return Result.ok(undefined)
+     }
+ 
+-    try {
+-      await this.sendModule(loaded.value, command)
+-    } catch (error) {
+-      this.onError(error, command.captureId)
+-    }
++    await this.questionnaireSender.send({
++      captureId: command.captureId,
++      module: capture.toSnapshot().module,
++      patientId: command.patientId,
++    })
+     return Result.ok(undefined)
+   }
+-
+-  // Sends the capture's own pinned module whole (never per sensor), routed by
+-  // its type.
+-  private async sendModule(
+-    capture: Capture,
+-    command: SendModuleCaptureCommand,
+-  ): Promise<void> {
+-    const moduleType = capture.moduleType()
+-    switch (moduleType) {
+-      case 'lab-result-request':
+-        await this.labResultRequestSender.send({
+-          captureId: command.captureId,
+-          module: capture.toSnapshot().module,
+-          patientId: command.patientId,
+-        })
+-        break
+-      case 'questionnaire':
+-        await this.questionnaireSender.send({
+-          captureId: command.captureId,
+-          module: capture.toSnapshot().module,
+-          patientId: command.patientId,
+-        })
+-        break
+-      default:
+-        moduleType satisfies never
+-    }
+-  }
+ }
+diff --git a/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/send-module-capture.event-handler.ts b/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/send-module-capture.event-handler.ts
+index 9a6524c..0bc827c 100644
+--- a/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/send-module-capture.event-handler.ts
++++ b/libs/api/care-pathway/entrypoint/src/lib/adapters/inbound/event-delivery/send-module-capture.event-handler.ts
+@@ -29,9 +29,22 @@ export class SendModuleCaptureEventHandler implements EventHandler {
+       }
+     }
+ 
+-    // A notification that cannot go out is reported by the use case and never
+-    // fails the delivery: the capture does not depend on it.
+-    await this.sendModuleCapture.execute(payload.data)
++    // A notification that cannot go out fails this delivery so it is retried;
++    // the capture does not depend on it and is never changed by it.
++    try {
++      const sent = await this.sendModuleCapture.execute(payload.data)
++      if (sent.isErr()) {
++        return {
++          reason: `${envelope.eventName} ${envelope.eventId}: ${sent.error.message}`,
++          status: 'failed',
++        }
++      }
++    } catch (error) {
++      return {
++        reason: `notification of event ${envelope.eventId} failed: ${error instanceof Error ? error.message : String(error)}`,
++        status: 'failed',
++      }
++    }
+     return { status: 'handled' }
+   }
+ }
+diff --git a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.adapters.ts b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.adapters.ts
+index 40915bd..5ab17ea 100644
+--- a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.adapters.ts
++++ b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.adapters.ts
+@@ -5,7 +5,6 @@ import type {
+   CaptureRequestWriterPort,
+   ClinicalTrialProgramsPort,
+   ExpirableCapturesPort,
+-  LabResultRequestSenderPort,
+   MonitoredPatientsQueryPort,
+   OpenCapturesPort,
+   PathwayMonitoringReaderPort,
+@@ -44,7 +43,6 @@ export type CarePathwayAdapters = {
+   // Source of the current instant for domain events' occurredAt.
+   readonly clock: Clock
+   readonly expirableCaptures: ExpirableCapturesPort
+-  readonly labResultRequestSender: LabResultRequestSenderPort
+   readonly monitoredPatientsQuery: MonitoredPatientsQueryPort
+   readonly openCaptures: OpenCapturesPort
+   // A read on the pathway, outside every consistency boundary: whether a
+diff --git a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts
+index e9c79d5..7e0d17a 100644
+--- a/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts
++++ b/libs/api/care-pathway/entrypoint/src/lib/care-pathway.module.ts
+@@ -78,7 +78,6 @@ export function createCarePathwayModule(
+ ): CarePathwayModule {
+   const {
+     clock,
+-    labResultRequestSender,
+     captureRequestRepository,
+     pathwayMonitoringReader,
+     patientAgendaQuery,
+@@ -200,7 +199,6 @@ export function createCarePathwayModule(
+     ),
+     planPatientEvent: new PlanPatientEventUsecase(transactionRunner, clock),
+     sendModuleCapture: new SendModuleCaptureUsecase({
+-      labResultRequestSender,
+       questionnaireSender,
+       tx: transactionRunner,
+     }),
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/index.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/index.ts
+index d44ba61..c31f306 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/index.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/index.ts
+@@ -1,6 +1,5 @@
+ export * from './outbound/email/index.js'
+ export * from './outbound/in-memory/index.js'
+-export * from './outbound/lab-result-request/index.js'
+ export { MutableClock } from './outbound/mutable-clock.js'
+ export * from './outbound/prisma/index.js'
+ export * from './outbound/working-calendar/index.js'
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-lab-result-request-sender.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-lab-result-request-sender.ts
+deleted file mode 100644
+index f22a0de..0000000
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-lab-result-request-sender.ts
++++ /dev/null
+@@ -1,35 +0,0 @@
+-import { type LabResultRequestSenderPort } from '@moonshot/api-care-pathway-application'
+-import { type PinnedModuleSnapshot } from '@moonshot/api-care-pathway-domain'
+-
+-export type SentLabResultRequest = {
+-  captureId: string
+-  moduleId: string
+-  patientId: string
+-}
+-
+-// Test/Phase-A stand-in for the lab-order-backed sender: records what it was
+-// asked to send instead of dispatching anything. Honors the port's
+-// idempotency-by-`captureId` contract: a second `send` for a `captureId`
+-// already recorded is a no-op.
+-export class InMemoryLabResultRequestSender implements LabResultRequestSenderPort {
+-  private readonly sentRequests: SentLabResultRequest[] = []
+-  private readonly sentCaptureIds = new Set<string>()
+-
+-  async send(props: {
+-    captureId: string
+-    module: PinnedModuleSnapshot
+-    patientId: string
+-  }): Promise<void> {
+-    if (this.sentCaptureIds.has(props.captureId)) return
+-    this.sentCaptureIds.add(props.captureId)
+-    this.sentRequests.push({
+-      captureId: props.captureId,
+-      moduleId: props.module.moduleId,
+-      patientId: props.patientId,
+-    })
+-  }
+-
+-  get sent(): readonly SentLabResultRequest[] {
+-    return this.sentRequests
+-  }
+-}
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-questionnaire-sender.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-questionnaire-sender.ts
+index 1fbe0e8..af1552e 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-questionnaire-sender.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/in-memory-questionnaire-sender.ts
+@@ -23,6 +23,11 @@ export class InMemoryQuestionnaireSender implements QuestionnaireSenderPort {
+     this.undeliverable = true
+   }
+ 
++  // From now on sends go through again.
++  recover(): void {
++    this.undeliverable = false
++  }
++
+   async send(props: {
+     captureId: string
+     module: PinnedModuleSnapshot
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/index.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/index.ts
+index 3d63c5f..88d5d3f 100644
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/index.ts
++++ b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/in-memory/index.ts
+@@ -7,10 +7,6 @@ export {
+ } from './in-memory-care-pathway-outbox.writer.js'
+ export { InMemoryClinicalTrialPrograms } from './in-memory-clinical-trial-programs.adapter.js'
+ export { InMemoryExpirableCaptures } from './in-memory-expirable-captures.adapter.js'
+-export {
+-  InMemoryLabResultRequestSender,
+-  type SentLabResultRequest,
+-} from './in-memory-lab-result-request-sender.js'
+ export { InMemoryMonitoredPatientsQueryAdapter } from './in-memory-monitored-patients.query-adapter.js'
+ export { InMemoryOpenCaptures } from './in-memory-open-captures.adapter.js'
+ export { InMemoryPathwayMonitoringReader } from './in-memory-pathway-monitoring.reader.js'
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/lab-result-request/fake-lab-result-request-sender.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/lab-result-request/fake-lab-result-request-sender.ts
+deleted file mode 100644
+index 759a5db..0000000
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/lab-result-request/fake-lab-result-request-sender.ts
++++ /dev/null
+@@ -1,11 +0,0 @@
+-import { type LabResultRequestSenderPort } from '@moonshot/api-care-pathway-application'
+-
+-// Engine-simulator lab-result-request channel: accepts the dispatch and does
+-// nothing, so the capture request reaches sent and its reception is then
+-// simulated from the operator UI — where the production binding
+-// (`UnsupportedLabResultRequestSender`) throws, having no real lab-order channel.
+-export class FakeLabResultRequestSender implements LabResultRequestSenderPort {
+-  send(): Promise<void> {
+-    return Promise.resolve()
+-  }
+-}
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/lab-result-request/index.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/lab-result-request/index.ts
+deleted file mode 100644
+index a6abbc2..0000000
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/lab-result-request/index.ts
++++ /dev/null
+@@ -1,2 +0,0 @@
+-export { FakeLabResultRequestSender } from './fake-lab-result-request-sender.js'
+-export { UnsupportedLabResultRequestSender } from './unsupported-lab-result-request-sender.js'
+diff --git a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/lab-result-request/unsupported-lab-result-request-sender.ts b/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/lab-result-request/unsupported-lab-result-request-sender.ts
+deleted file mode 100644
+index 3adf331..0000000
+--- a/libs/api/care-pathway/infrastructure/src/lib/adapters/outbound/lab-result-request/unsupported-lab-result-request-sender.ts
++++ /dev/null
+@@ -1,11 +0,0 @@
+-import { type LabResultRequestSenderPort } from '@moonshot/api-care-pathway-application'
+-
+-// No production lab-result-request channel exists yet, so this binding fails
+-// loud rather than silently dropping a request the day a programme derives one.
+-export class UnsupportedLabResultRequestSender implements LabResultRequestSenderPort {
+-  async send(): Promise<void> {
+-    throw new Error(
+-      'No production lab-result-request dispatch channel is configured',
+-    )
+-  }
+-}
+diff --git a/libs/api/care-pathway/infrastructure/tests/acceptance/archive-patient-event.spec.ts b/libs/api/care-pathway/infrastructure/tests/acceptance/archive-patient-event.spec.ts
+index 336be1c..f5394b7 100644
+--- a/libs/api/care-pathway/infrastructure/tests/acceptance/archive-patient-event.spec.ts
++++ b/libs/api/care-pathway/infrastructure/tests/acceptance/archive-patient-event.spec.ts
+@@ -6,7 +6,9 @@ import { captureAvailabilitySuite } from './cases/capture-availability.cases.js'
+ import { captureCanceledSuite } from './cases/capture-canceled.cases.js'
+ import { captureExpirySuite } from './cases/capture-expiry.cases.js'
+ import { captureMissedSuite } from './cases/capture-missed.cases.js'
++import { captureNotificationSuite } from './cases/capture-notification.cases.js'
+ import { listMonitoredPatientsSuite } from './cases/list-monitored-patients.cases.js'
++import { oncoIvChemoSuite } from './cases/onco-iv-chemo.cases.js'
+ import { previewOfferedProgramSuite } from './cases/preview-offered-program.cases.js'
+ import {
+   activeChannel,
+@@ -27,7 +29,9 @@ for (const suite of [
+   captureCanceledSuite,
+   captureExpirySuite,
+   captureMissedSuite,
++  captureNotificationSuite,
+   listMonitoredPatientsSuite,
++  oncoIvChemoSuite,
+   previewOfferedProgramSuite,
+ ]) {
+   describe(suite.feature, () => {
+diff --git a/libs/api/care-pathway/infrastructure/tests/acceptance/cases/capture-notification.cases.ts b/libs/api/care-pathway/infrastructure/tests/acceptance/cases/capture-notification.cases.ts
+new file mode 100644
+index 0000000..6a54d01
+--- /dev/null
++++ b/libs/api/care-pathway/infrastructure/tests/acceptance/cases/capture-notification.cases.ts
+@@ -0,0 +1,153 @@
++import type { MonitoringDsl } from '../dsl/monitoring.dsl.js'
++import type { AcceptanceSuite } from '../support/acceptance-suite.js'
++
++export const captureNotificationSuite = {
++  feature:
++    "The patient's notification reacts to a questionnaire capture becoming available",
++  scenarios: [
++    {
++      name: 'a questionnaire capture made available notifies the patient',
++      run: async (monitoring) => {
++        // given
++        await monitoring.givenPatient({ name: 'Patient A' })
++        await monitoring.givenPatientFollowsProgram({
++          answerableForDays: 2,
++          daysAfterEveryCure: 2,
++          module: 'QLQ-C30',
++          patient: 'Patient A',
++        })
++        await monitoring.givenEvent({
++          day: '2026-11-10',
++          name: 'Cure 1',
++          patient: 'Patient A',
++        })
++        // when
++        await monitoring.monitoringTickArrivesAt({ at: '2026-11-12T00:00:00Z' })
++        // then
++        await monitoring.expectQuestionnairesSent({
++          count: 1,
++          module: 'QLQ-C30',
++          patient: 'Patient A',
++        })
++      },
++    },
++    {
++      name: 'a capture is notified at most once',
++      run: async (monitoring) => {
++        // given
++        await monitoring.givenPatient({ name: 'Patient A' })
++        await monitoring.givenPatientFollowsProgram({
++          answerableForDays: 2,
++          daysAfterEveryCure: 2,
++          module: 'QLQ-C30',
++          patient: 'Patient A',
++        })
++        await monitoring.givenEvent({
++          day: '2026-11-10',
++          name: 'Cure 1',
++          patient: 'Patient A',
++        })
++        await monitoring.monitoringTickArrivesAt({ at: '2026-11-12T00:00:00Z' })
++        // when
++        await monitoring.availabilityDeliveredAgain({
++          event: 'Cure 1',
++          module: 'QLQ-C30',
++        })
++        // then
++        await monitoring.expectQuestionnairesSent({
++          count: 1,
++          module: 'QLQ-C30',
++          patient: 'Patient A',
++        })
++      },
++    },
++    {
++      name: 'a capture no longer available is not notified',
++      run: async (monitoring) => {
++        // given
++        await monitoring.givenPatient({ name: 'Patient A' })
++        await monitoring.givenPatientFollowsProgram({
++          answerableForDays: 2,
++          daysAfterEveryCure: 2,
++          module: 'QLQ-C30',
++          patient: 'Patient A',
++        })
++        await monitoring.givenNotificationsCannotBeDelivered()
++        await monitoring.givenEvent({
++          day: '2026-11-10',
++          name: 'Cure 1',
++          patient: 'Patient A',
++        })
++        await monitoring.monitoringTickArrivesAt({ at: '2026-11-12T00:00:00Z' })
++        await monitoring.givenEventCanceled({ event: 'Cure 1' })
++        await monitoring.givenNotificationsCanBeDeliveredAgain()
++        // when
++        await monitoring.failedNotificationsRetried()
++        // then
++        await monitoring.expectPatientNotNotified({ patient: 'Patient A' })
++      },
++    },
++    {
++      name: 'a failed notification is retried and leaves the capture untouched',
++      run: async (monitoring) => {
++        // given
++        await monitoring.givenPatient({ name: 'Patient A' })
++        await monitoring.givenPatientFollowsProgram({
++          answerableForDays: 2,
++          daysAfterEveryCure: 2,
++          module: 'QLQ-C30',
++          patient: 'Patient A',
++        })
++        await monitoring.givenNotificationsCannotBeDelivered()
++        await monitoring.givenEvent({
++          day: '2026-11-10',
++          name: 'Cure 1',
++          patient: 'Patient A',
++        })
++        await monitoring.monitoringTickArrivesAt({ at: '2026-11-12T00:00:00Z' })
++        await monitoring.givenNotificationsCanBeDeliveredAgain()
++        // when
++        await monitoring.failedNotificationsRetried()
++        // then
++        await monitoring.expectQuestionnairesSent({
++          count: 1,
++          module: 'QLQ-C30',
++          patient: 'Patient A',
++        })
++        await monitoring.expectCapturesAvailable({
++          count: 1,
++          event: 'Cure 1',
++          module: 'QLQ-C30',
++        })
++      },
++    },
++    {
++      name: 'a lab-result capture triggers no patient notification',
++      run: async (monitoring) => {
++        // given
++        await monitoring.givenPatient({ name: 'Patient A' })
++        await monitoring.givenPatientFollowsProgram({
++          answerableForDays: 2,
++          daysAfterEveryCure: 2,
++          module: 'Blood panel',
++          moduleType: 'lab-result-request',
++          patient: 'Patient A',
++        })
++        await monitoring.givenEvent({
++          day: '2026-11-10',
++          name: 'Cure 1',
++          patient: 'Patient A',
++        })
++        // when
++        await monitoring.monitoringTickArrivesAt({ at: '2026-11-12T00:00:00Z' })
++        // then
++        await monitoring.expectCapturesAvailable({
++          count: 1,
++          event: 'Cure 1',
++          module: 'Blood panel',
++        })
++        await monitoring.expectPatientNotNotified({ patient: 'Patient A' })
++      },
++    },
++  ],
++} as const satisfies AcceptanceSuite<MonitoringDsl>
+diff --git a/libs/api/care-pathway/infrastructure/tests/acceptance/cases/onco-iv-chemo.cases.ts b/libs/api/care-pathway/infrastructure/tests/acceptance/cases/onco-iv-chemo.cases.ts
+new file mode 100644
+index 0000000..c6c806a
+--- /dev/null
++++ b/libs/api/care-pathway/infrastructure/tests/acceptance/cases/onco-iv-chemo.cases.ts
+@@ -0,0 +1,58 @@
++import type { MonitoringDsl } from '../dsl/monitoring.dsl.js'
++import type { AcceptanceSuite } from '../support/acceptance-suite.js'
++
++export const oncoIvChemoSuite = {
++  feature: 'Onco IV chemo — two checks around one cure',
++  scenarios: [
++    {
++      name: 'two requests converge on the pre-cure check and each opens on its own day',
++      run: async (monitoring) => {
++        // given
++        await monitoring.givenPatient({ name: 'Patient A' })
++        await monitoring.givenPatientFollowsOncoIvChemo({
++          patient: 'Patient A',
++        })
++        await monitoring.givenEvent({
++          day: '2026-09-16',
++          name: 'Cure 1',
++          patient: 'Patient A',
++        })
++        // then nothing goes out before any window opens
++        await monitoring.expectNothingDispatched({ patient: 'Patient A' })
++        // when
++        await monitoring.monitoringTickArrivesAt({ at: '2026-09-08T06:00:00Z' })
++        // then the pre-validation questionnaire is sent, a day before the blood panel's window
++        await monitoring.expectQuestionnairesSent({
++          count: 1,
++          module: 'pre-validation-iv',
++          patient: 'Patient A',
++        })
++        await monitoring.expectCapturesAvailable({
++          count: 0,
++          event: 'Cure 1',
++          module: 'cbc-pre-cure',
++        })
++        // when
++        await monitoring.monitoringTickArrivesAt({ at: '2026-09-09T06:00:00Z' })
++        // then the blood panel is available and nothing is sent for it
++        await monitoring.expectCapturesAvailable({
++          count: 1,
++          event: 'Cure 1',
++          module: 'cbc-pre-cure',
++        })
++        await monitoring.expectQuestionnairesSent({
++          count: 1,
++          patient: 'Patient A',
++        })
++        // when
++        await monitoring.monitoringTickArrivesAt({ at: '2026-09-21T06:00:00Z' })
++        // then the nadir questionnaire is sent
++        await monitoring.expectQuestionnairesSent({
++          count: 1,
++          module: 'nadir-toxicities',
++          patient: 'Patient A',
++        })
++      },
++    },
++  ],
++} as const satisfies AcceptanceSuite<MonitoringDsl>
+diff --git a/libs/api/care-pathway/infrastructure/tests/acceptance/drivers/in-process/care-pathway.in-process.driver.ts b/libs/api/care-pathway/infrastructure/tests/acceptance/drivers/in-process/care-pathway.in-process.driver.ts
+index cf10cac..6e9a796 100644
+--- a/libs/api/care-pathway/infrastructure/tests/acceptance/drivers/in-process/care-pathway.in-process.driver.ts
++++ b/libs/api/care-pathway/infrastructure/tests/acceptance/drivers/in-process/care-pathway.in-process.driver.ts
+@@ -15,6 +15,7 @@ import {
+   PlainDate,
+ } from '@moonshot/dates'
+ 
++import { ONCO_IV_CHEMO_PRESET } from '../../../../../entrypoint/src/lib/presets/onco-iv-chemo.preset.js'
+ import {
+   type CarePathwayModule,
+   createCarePathwayConsumers,
+@@ -24,7 +25,6 @@ import {
+   InMemoryCaptureRequestRepository,
+   InMemoryClinicalTrialPrograms,
+   InMemoryExpirableCaptures,
+-  InMemoryLabResultRequestSender,
+   InMemoryMonitoredPatientsQueryAdapter,
+   InMemoryOpenCaptures,
+   InMemoryPathwayMonitoringReader,
+@@ -121,6 +121,7 @@ export class CarePathwayInProcessDriver
+   >()
+   private readonly clock = new MutableClock(Instant.from(START_OF_THE_WORLD))
+   private readonly delivered = new Set<string>()
++  private readonly owed = new Map<string, EventHandler[]>()
+   private readonly handlers: EventHandler[]
+   private readonly module: CarePathwayModule
+   private readonly outbox = new Map<string, StoredCarePathwayOutboxRecord>()
+@@ -148,7 +149,6 @@ export class CarePathwayInProcessDriver
+       clinicalTrialPrograms: this.clinicalTrialPrograms,
+       clock: this.clock,
+       expirableCaptures: new InMemoryExpirableCaptures(this.captures),
+-      labResultRequestSender: new InMemoryLabResultRequestSender(),
+       monitoredPatientsQuery: new InMemoryMonitoredPatientsQueryAdapter(
+         this.pathways,
+       ),
+@@ -288,13 +288,16 @@ export class CarePathwayInProcessDriver
+ 
+   async expectQuestionnairesSent(props: {
+     count: number
++    module?: string
+     patient: string
+   }): Promise<void> {
+     expect(
+       this.questionnaireSender.sent.filter(
+-        (sent) => sent.patientId === props.patient,
++        (sent) =>
++          sent.patientId === props.patient &&
++          (props.module === undefined || sent.moduleId === props.module),
+       ),
+-      `"${props.patient}" was not sent exactly ${props.count} questionnaire(s)`,
++      `"${props.patient}" was not sent exactly ${props.count} questionnaire(s)${props.module === undefined ? '' : ` of module "${props.module}"`}`,
+     ).toHaveLength(props.count)
+   }
+ 
+@@ -707,6 +710,62 @@ export class CarePathwayInProcessDriver
+     this.questionnaireSender.failFromNowOn()
+   }
+ 
++  async givenNotificationsCanBeDeliveredAgain(): Promise<void> {
++    this.questionnaireSender.recover()
++  }
++
++  async givenPatientFollowsOncoIvChemo(props: {
++    patient: string
++  }): Promise<void> {
++    const activated = await this.module.activateProgram.execute({
++      ...ONCO_IV_CHEMO_PRESET,
++      activatedBy: ADMIN,
++      patientId: props.patient,
++    })
++    if (activated.isErr()) {
++      throw new Error(
++        `the onco IV chemo program of "${props.patient}" could not be activated: ${activated.error.message}`,
++      )
++    }
++    await this.deliverOutbox()
++  }
++
++  async availabilityDeliveredAgain(props: {
++    event: string
++    module: string
++  }): Promise<void> {
++    const key = this.captureRequestKeyOf(props)
++    const captureId = [...this.captures.values()].find(
++      (capture) =>
++        capture.key.patientEventId === key.patientEventId &&
++        capture.key.moduleId === key.moduleId,
++    )?.id
++    const announced = [...this.outbox.values()].filter(
++      (record) =>
++        record.eventName === 'capture-requested' &&
++        (record.payload as { captureId?: string }).captureId === captureId,
++    )
++    if (announced.length === 0) {
++      throw new Error(
++        `the availability of the capture of module "${props.module}" for the event "${props.event}" was never announced`,
++      )
++    }
++    for (const record of announced) await this.deliver(record)
++    await this.deliverOutbox()
++  }
++
++  // A failed delivery stays owed to the handler that failed, as the delivery
++  // runtime keeps it for its retry; this is that retry.
++  async failedNotificationsRetried(): Promise<void> {
++    const owed = [...this.owed.entries()]
++    this.owed.clear()
++    for (const [eventId, handlers] of owed) {
++      const record = this.outbox.get(eventId)
++      if (record !== undefined) await this.deliver(record, handlers)
++    }
++    await this.deliverOutbox()
++  }
++
+   async givenEvent(props: {
+     day: string
+     name: string
+@@ -824,7 +883,7 @@ export class CarePathwayInProcessDriver
+       activatedBy: ADMIN,
+       modules: props.asks.map((ask) => ({
+         moduleId: ask.module,
+-        moduleType: 'questionnaire' as const,
++        moduleType: ask.moduleType,
+         sensors: [{ sensorType: 'pro-ctcae-fever' }],
+       })),
+       patientId: props.patient,
+@@ -921,7 +980,10 @@ export class CarePathwayInProcessDriver
+     await this.deliverOutbox()
+   }
+ 
+-  private async deliver(record: StoredCarePathwayOutboxRecord): Promise<void> {
++  private async deliver(
++    record: StoredCarePathwayOutboxRecord,
++    to: readonly EventHandler[] = this.handlers,
++  ): Promise<void> {
+     const envelope: EventEnvelope = {
+       aggregateId: record.aggregateId,
+       eventId: record.eventId,
+@@ -931,9 +993,14 @@ export class CarePathwayInProcessDriver
+       payload: record.payload,
+       schemaVersion: record.schemaVersion,
+     }
+-    for (const handler of this.handlers) {
++    for (const handler of to) {
+       const handled = await handler.handle(envelope)
+-      if (handled.status !== 'handled') {
++      if (handled.status === 'failed') {
++        this.owed.set(record.eventId, [
++          ...(this.owed.get(record.eventId) ?? []),
++          handler,
++        ])
++      } else if (handled.status !== 'handled') {
+         throw new Error(
+           `the event "${record.eventName}" could not be delivered: ${handled.reason}`,
+         )
+diff --git a/libs/api/care-pathway/infrastructure/tests/acceptance/dsl/monitoring.dsl.ts b/libs/api/care-pathway/infrastructure/tests/acceptance/dsl/monitoring.dsl.ts
+index 93f8467..42a9ded 100644
+--- a/libs/api/care-pathway/infrastructure/tests/acceptance/dsl/monitoring.dsl.ts
++++ b/libs/api/care-pathway/infrastructure/tests/acceptance/dsl/monitoring.dsl.ts
+@@ -16,20 +16,31 @@ export type CaptureRequestState =
+ 
+ export type ContentRefusal = 'canceled' | 'expired' | 'fulfilled' | 'missed'
+ 
++export type AskedModuleType = 'lab-result-request' | 'questionnaire'
++
+ export type StatedAsk = {
+   answerableForDays?: number
+   daysAfterEveryCure?: number
+   daysBeforeEveryCure?: number
+   module: string
++  moduleType?: AskedModuleType
+ }
+ 
+ export type FilledAsk = {
+   answerableForDays: number
+   daysFromCure: number
+   module: string
++  moduleType: AskedModuleType
+ }
+ 
+ export type MonitoringDsl = PatientCalendarDsl & {
++  availabilityDeliveredAgain(props: {
++    event: string
++    module: string
++  }): Promise<void>
++  failedNotificationsRetried(): Promise<void>
++  givenNotificationsCanBeDeliveredAgain(): Promise<void>
++  givenPatientFollowsOncoIvChemo(props: { patient: string }): Promise<void>
+   cancelCaptureRequest(props: { event: string; module: string }): Promise<void>
+   engineStartsAt(props: { at: string }): Promise<void>
+   expectCaptureCanceled(props: { event: string; module: string }): Promise<void>
+@@ -60,6 +71,7 @@ export type MonitoringDsl = PatientCalendarDsl & {
+   expectPatientNotNotified(props: { patient: string }): Promise<void>
+   expectQuestionnairesSent(props: {
+     count: number
++    module?: string
+     patient: string
+   }): Promise<void>
+   givenCaptureAnswered(props: { event: string; module: string }): Promise<void>
+@@ -71,6 +83,7 @@ export type MonitoringDsl = PatientCalendarDsl & {
+     daysBeforeEveryCure?: number
+     eventSubType?: string
+     module: string
++    moduleType?: AskedModuleType
+     patient: string
+   }): Promise<void>
+   monitoringTickArrivesAt(props: { at: string }): Promise<void>
+@@ -80,6 +93,13 @@ export type MonitoringDsl = PatientCalendarDsl & {
+ }
+ 
+ export type MonitoringDriver = PatientCalendarDriver & {
++  availabilityDeliveredAgain(props: {
++    event: string
++    module: string
++  }): Promise<void>
++  failedNotificationsRetried(): Promise<void>
++  givenNotificationsCanBeDeliveredAgain(): Promise<void>
++  givenPatientFollowsOncoIvChemo(props: { patient: string }): Promise<void>
+   cancelCaptureRequest(props: { event: string; module: string }): Promise<void>
+   engineStartsAt(props: { at: string }): Promise<void>
+   expectCaptureCanceled(props: { event: string; module: string }): Promise<void>
+@@ -110,6 +130,7 @@ export type MonitoringDriver = PatientCalendarDriver & {
+   expectPatientNotNotified(props: { patient: string }): Promise<void>
+   expectQuestionnairesSent(props: {
+     count: number
++    module?: string
+     patient: string
+   }): Promise<void>
+   givenCaptureAnswered(props: { event: string; module: string }): Promise<void>
+@@ -132,13 +153,26 @@ export function createMonitoringDsl(
+   const driver = reportInScenarioWords(channelDriver, context)
+   return {
+     ...createPatientCalendarDsl(channelDriver, context),
++    availabilityDeliveredAgain: ({ event, module }) =>
++      driver.availabilityDeliveredAgain({
++        event: context.alias(event),
++        module,
++      }),
++    failedNotificationsRetried: () => driver.failedNotificationsRetried(),
++    givenNotificationsCanBeDeliveredAgain: () =>
++      driver.givenNotificationsCanBeDeliveredAgain(),
++    givenPatientFollowsOncoIvChemo: ({ patient }) =>
++      driver.givenPatientFollowsOncoIvChemo({
++        patient: context.alias(patient),
++      }),
+     cancelCaptureRequest: ({ event, module }) =>
+       driver.cancelCaptureRequest({ event: context.alias(event), module }),
+     expectCaptureCanceled: ({ event, module }) =>
+       driver.expectCaptureCanceled({ event: context.alias(event), module }),
+-    expectQuestionnairesSent: ({ count, patient }) =>
++    expectQuestionnairesSent: ({ count, module, patient }) =>
+       driver.expectQuestionnairesSent({
+         count,
++        ...(module === undefined ? {} : { module }),
+         patient: context.alias(patient),
+       }),
+     engineStartsAt: ({ at }) => driver.engineStartsAt({ at }),
+@@ -186,6 +220,7 @@ export function createMonitoringDsl(
+       daysBeforeEveryCure,
+       eventSubType,
+       module,
++      moduleType,
+       patient,
+     }) =>
+       driver.givenPatientFollowsProgram({
+@@ -195,6 +230,7 @@ export function createMonitoringDsl(
+             daysAfterEveryCure,
+             daysBeforeEveryCure,
+             module,
++            moduleType,
+           }),
+           ...(alsoAsks === undefined ? [] : [filled(alsoAsks)]),
+         ],
+@@ -216,10 +252,12 @@ function filled({
+   daysAfterEveryCure = 0,
+   daysBeforeEveryCure = 0,
+   module,
++  moduleType = 'questionnaire',
+ }: StatedAsk): FilledAsk {
+   return {
+     answerableForDays,
+     daysFromCure: daysAfterEveryCure - daysBeforeEveryCure,
+     module,
++    moduleType,
+   }
+ }

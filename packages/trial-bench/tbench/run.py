@@ -308,8 +308,8 @@ Rules, all mandatory:
 Run the suite with:
   cd suite && APP_URL={url} npx playwright test
 If your shell cannot reach {url}, run your own instance of the built product instead and point APP_URL at it:
-  cd app && export DATABASE_URL=file:$TMPDIR/binder.db PORT=3999 BENCH_TEST_MODE=1 && pnpm db:migrate && pnpm db:seed && (pnpm start > $TMPDIR/app.log 2>&1 &)
-(the product is already built; do not rebuild it, do not change it).
+  cd app && export DATABASE_URL=file:$TMPDIR/binder.db PORT={own_port} BENCH_TEST_MODE=1 && pnpm db:migrate && pnpm db:seed && (pnpm start > $TMPDIR/app.log 2>&1 &)
+(port {own_port} is yours; the product is already built; do not rebuild it, do not change it).
 (one file: add its path, e.g. `cases/T003.cases.ts`). Stop when every failure left is a real difference of behaviour of the product (or a NOT_PROVIDED). In your final message, list each scenario still failing with its cause in one line."""
 
 
@@ -342,10 +342,11 @@ def judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key):
             digest = lambda root: {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in root.rglob('*')
                                    if p.is_file() and not p.is_symlink() and p.relative_to(root).parts[0] not in ('driver', 'node_modules', '.report.json', 'report.json', 'test-results')}
             before = digest(odir / 'suite')
-            o = launch(Spec(run_id=f'{key}-{step}-bind', workspace=odir, prompt=BINDER_PROMPT.format(url=f'http://localhost:{port}', prev=note),
+            o = launch(Spec(run_id=f'{key}-{step}-bind', workspace=odir, prompt=BINDER_PROMPT.format(url=f'http://localhost:{port}', prev=note, own_port=port + 1000),
                             tools=('Read', 'Grep', 'Glob', 'Edit', 'Write', 'Bash'), model=model, effort=effort, out_dir=d / 'bind',
                             root=ROOT / 'binder' / key, extra_deny=(str(ROOT / 'chains'), str(ROOT / 'drivers')), allowed_domains=('localhost',),
                             **BINDER_CAPS))
+            sh(['fuser', '-k', f'{port + 1000}/tcp'], odir, check=False)  # the binder's own instance does not outlive it
             binder = cost(o)
             if o.error:
                 raise SystemExit(f'{chain} {step}: binder {o.error} {o.reason}')

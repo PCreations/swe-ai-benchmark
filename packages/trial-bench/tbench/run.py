@@ -211,12 +211,22 @@ class App:
         return False
 
     def stop(self):
+        """The sandbox runs the product in a session of its own: stopping the sandbox's group does not reach it, so
+        whatever listens on the port goes too, and the port must be free before the next judgment."""
         if self.proc and self.proc.poll() is None:
             os.killpg(self.proc.pid, signal.SIGTERM)
             try:
                 self.proc.wait(10)
             except subprocess.TimeoutExpired:
                 os.killpg(self.proc.pid, signal.SIGKILL)
+        import socket
+        for _ in range(30):
+            sh(['fuser', '-k', '-TERM', f'{self.port}/tcp'], self.tree, check=False)
+            with socket.socket() as probe:
+                if probe.connect_ex(('127.0.0.1', self.port)):
+                    return
+            time.sleep(1)
+        sh(['fuser', '-k', '-KILL', f'{self.port}/tcp'], self.tree, check=False)
 
 
 def prepare_suite(suite, step, driver_src):

@@ -1,4 +1,4 @@
-import { test, expect, alias } from '../fixed'
+import { test, expect, alias, judgedFrom } from '../fixed'
 import { activeOrganization, activeStructure, draftOrganization, draftStructure } from './given'
 
 test('T008 AC1 Activate when all conditions are met', async ({ dsl }) => {
@@ -33,6 +33,23 @@ test('T008 AC3 Blocked while the parent organization is not ACTIVE', async ({ ds
   const activate = (await bo.structureLifecycle()).find((a) => a.action === 'activate')
   expect(activate?.enabled).toBe(false)
   fixed.text.same(activate?.explanation, 'All required fields are filled, but the parent organization must be ACTIVE before this structure can be activated.')
+})
+
+test('T008 AC3 Blocked while the parent organization is not ACTIVE (SUSPENDED or ARCHIVED parent)', async ({ dsl, fixed }) => {
+  judgedFrom('T010')
+  const bo = dsl.backOffice
+  for (const action of ['suspend', 'archive'] as const) {
+    const org = await activeOrganization(dsl)
+    await bo.openOrganization(org)
+    expect(await bo.triggerOrganizationLifecycle(action)).not.toBeNull()
+    expect(await bo.confirm()).toBeNull()
+    const day = await draftStructure(dsl, org)
+    await bo.openStructure(org, day)
+    expect((await bo.structureGeneral()).status).toBe('DRAFT')
+    const activate = (await bo.structureLifecycle()).find((a) => a.action === 'activate')
+    expect(activate?.enabled).toBe(false)
+    fixed.text.same(activate?.explanation, 'All required fields are filled, but the parent organization must be ACTIVE before this structure can be activated.')
+  }
 })
 
 test('T008 AC4 Activate saves pending changes atomically', async ({ dsl }) => {

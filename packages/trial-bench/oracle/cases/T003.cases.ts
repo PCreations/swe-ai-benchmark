@@ -47,7 +47,7 @@ test('T003 AC4 Activate saves pending changes atomically', async ({ dsl }) => {
   expect(await bo.triggerOrganizationLifecycle('activate')).not.toBeNull()
   expect(await bo.confirm()).toBeNull()
   expect(await bo.organizationStatus()).toBe('ACTIVE')
-  expect((await bo.leave('another section')).prompted).toBe(false)
+  expect((await bo.leave('back')).prompted).toBe(false)
   await bo.openOrganization(org, 'General')
   const general = await bo.organizationGeneral()
   expect(general.values.timezone).toBe('Europe/London')

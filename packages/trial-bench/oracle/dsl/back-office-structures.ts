@@ -65,7 +65,7 @@ export interface BackOfficeStructures {
   enterStructureName(name: string): Promise<void>
   /** Picks `area` in the therapeutic area field of the open creation dialog. */
   pickStructureArea(area: string): Promise<void>
-  /** Tries to confirm the structure creation dialog; returns the refusal message shown, or null when the dialog closed on a creation. */
+  /** Tries to confirm the structure creation dialog (also by submitting the form when the button is disabled); returns the refusal message shown, or null when the dialog closed on a creation. */
   confirmStructureCreation(): Promise<Refusal>
   /** Closes the structure creation dialog with Cancel or its close control. */
   cancelStructureCreation(how: 'cancel' | 'close'): Promise<void>

@@ -1,5 +1,5 @@
-import { test, expect } from '../fixed'
-import { activePractitioner, activeOrganization, ddmmyyyy, draftStructure, newPractitioner, readyPractitioner } from './given'
+import { test, expect, judgedFrom } from '../fixed'
+import { activePractitioner, activeOrganization, catalogTrial, ddmmyyyy, deployedTrial, draftStructure, newPractitioner, readyPractitioner } from './given'
 
 const DAY1 = '2026-03-10T12:00:00Z'
 const DAY3 = '2026-03-12T12:00:00Z'
@@ -135,6 +135,7 @@ test('T017 AC7 Disabled when not ready', async ({ dsl }) => {
 })
 
 test('T017 AC8 Hidden for ACTIVE', async ({ dsl, fixed }) => {
+  judgedFrom('T020')
   const bo = dsl.backOffice
   const p = await activePractitioner(dsl, fixed)
   await bo.openPractitioner(p.email, 'General')
@@ -155,6 +156,21 @@ test('T017 AC10 Invitation date shown with the status', async ({ dsl, fixed }) =
   expect(identity.status).toBe('INVITATION_PENDING')
   expect(identity.statusSubLine).toBe(ddmmyyyy(DAY1))
   const row = await bo.findPractitionerRow(p.email)
+  expect(row?.status).toBe('INVITATION_PENDING')
+  expect(row?.statusSubLine).toBe(ddmmyyyy(DAY1))
+})
+
+test('T017 AC10 Invitation date shown with the status (trial members rows)', async ({ dsl, fixed }) => {
+  judgedFrom('T031')
+  const bo = dsl.backOffice
+  await fixed.clock.set(DAY1)
+  const p = await readyPractitioner(dsl)
+  await bo.invitePractitioner(p.email)
+  const trial = await catalogTrial(dsl, 'CARDINAL-3')
+  await deployedTrial(dsl, p.organization, trial)
+  await bo.associatePractitioners(p.organization, trial, [{ email: p.email, roles: ['Admin'] }])
+  await bo.openTrialMembers(p.organization, trial)
+  const row = (await bo.trialMembers()).rows.find((r) => r.email === p.email)
   expect(row?.status).toBe('INVITATION_PENDING')
   expect(row?.statusSubLine).toBe(ddmmyyyy(DAY1))
 })

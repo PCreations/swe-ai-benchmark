@@ -1,7 +1,8 @@
-import { test, expect, alias, aliasEmail } from '../fixed'
+import { test, expect, alias, aliasEmail, judgedFrom } from '../fixed'
 import { newPractitioner } from './given'
 
 test('T011 AC1 Default listing', async ({ dsl }) => {
+  judgedFrom('T012')
   const bo = dsl.backOffice
   const zimmer = await newPractitioner(dsl, 'Zimmer', 'Paul')
   const abbott = await newPractitioner(dsl, 'Abbott', 'Lea')
@@ -23,6 +24,7 @@ test('T011 AC1 Default listing', async ({ dsl }) => {
 })
 
 test('T011 AC2 Open a practitioner', async ({ dsl }) => {
+  judgedFrom('T012')
   const bo = dsl.backOffice
   const p = await newPractitioner(dsl)
   await bo.findPractitionerRow(p.email)
@@ -35,6 +37,7 @@ test('T011 AC2 Open a practitioner', async ({ dsl }) => {
 // not observable: T011 AC3 (Empty state) - it needs a platform with no practitioner, while scenarios share one platform
 
 test('T011 AC4 Load more on scroll', async ({ dsl }) => {
+  judgedFrom('T012')
   test.setTimeout(600_000)
   const bo = dsl.backOffice
   const emails: string[] = []

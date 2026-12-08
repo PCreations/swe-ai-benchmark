@@ -1,7 +1,8 @@
-import { test, expect } from '../fixed'
+import { test, expect, judgedFrom } from '../fixed'
 import { activeOrganization, activeStructure, draftOrganization, draftStructure, newPractitioner } from './given'
 
 test('T015 AC1 Grouped display', async ({ dsl }) => {
+  judgedFrom('T016')
   const bo = dsl.backOffice
   const north = await activeOrganization(dsl, 'Northfield Hospital')
   const lake = await draftOrganization(dsl, 'Lakeside Clinic')
@@ -34,6 +35,7 @@ test('T015 AC1 Grouped display', async ({ dsl }) => {
 })
 
 test('T015 AC2 Ordering and batches', async ({ dsl }) => {
+  judgedFrom('T016')
   test.setTimeout(900_000)
   const bo = dsl.backOffice
   const items: { organization: string; structure: string; roles: ['Admin'] }[] = []
@@ -58,6 +60,7 @@ test('T015 AC2 Ordering and batches', async ({ dsl }) => {
 })
 
 test('T015 AC3 Load more inside a section', async ({ dsl }) => {
+  judgedFrom('T016')
   test.setTimeout(900_000)
   const bo = dsl.backOffice
   const big = await draftOrganization(dsl, 'Big Hospital')
@@ -97,11 +100,11 @@ test('T015 AC4 Empty state', async ({ dsl }) => {
   await bo.openPractitioner(p.email, 'Structures')
   const view = await bo.practitionerStructures()
   expect(view.sections).toEqual([])
-  expect(view.emptyMessage).toBeTruthy()
-  expect(view.emptyStateOffersAssociation).toBe(true)
+  expect(view.emptyMessage ?? '').toMatch(/associat/i)
 })
 
 test('T015 AC5 Open a structure from a row', async ({ dsl }) => {
+  judgedFrom('T016')
   const bo = dsl.backOffice
   const org = await draftOrganization(dsl)
   const unit = await draftStructure(dsl, org)
@@ -117,6 +120,7 @@ test('T015 AC5 Open a structure from a row', async ({ dsl }) => {
 })
 
 test('T015 AC6 Per-row menu', async ({ dsl }) => {
+  judgedFrom('T019')
   const bo = dsl.backOffice
   const org = await draftOrganization(dsl)
   const unit = await draftStructure(dsl, org)
@@ -129,6 +133,7 @@ test('T015 AC6 Per-row menu', async ({ dsl }) => {
 })
 
 test('T015 AC7 Collapse and expand', async ({ dsl }) => {
+  judgedFrom('T016')
   const bo = dsl.backOffice
   const a = await draftOrganization(dsl, 'Alder Clinic')
   const b = await draftOrganization(dsl, 'Birch Clinic')
@@ -152,6 +157,7 @@ test('T015 AC7 Collapse and expand', async ({ dsl }) => {
 })
 
 test('T015 AC8 Open the organization', async ({ dsl }) => {
+  judgedFrom('T016')
   const bo = dsl.backOffice
   const a = await draftOrganization(dsl, 'Alder Clinic')
   const b = await draftOrganization(dsl, 'Birch Clinic')

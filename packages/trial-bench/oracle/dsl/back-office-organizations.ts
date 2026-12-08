@@ -64,7 +64,7 @@ export interface OrganizationGeneralView {
   fieldOrder: string[]
   /** Values currently in the form. */
   values: OrganizationFields
-  /** Labels of the fields currently flagged as required (empty mandatory fields). */
+  /** Labels of the fields currently showing a required indicator, as the page shows them (the driver reports the indicators, it never infers them from empty values). */
   flagged: string[]
   /** Labels of the entries National ID shows: two for France ("Legal entity ID", "Geographic site ID"), one otherwise. */
   nationalIdEntries: string[]
@@ -86,7 +86,7 @@ export interface GroupSearch {
 
 /** Back-office verbs about organizations (T001-T004, T010, T038). */
 export interface BackOfficeOrganizations {
-  /** Opens the organizations list page. */
+  /** Opens the organizations list page (before the list exists, T004, the back-office page that offers "Add organization"). */
   openOrganizationsList(): Promise<void>
   /** Reads the organizations list page as shown, with only the rows loaded so far. */
   organizationsList(): Promise<OrganizationsListView>

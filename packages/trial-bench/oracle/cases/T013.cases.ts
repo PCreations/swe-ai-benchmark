@@ -61,16 +61,19 @@ test('T013 AC5 Save disabled without change', async ({ dsl }) => {
 test('T013 AC6 Unsaved-changes warning', async ({ dsl }) => {
   const bo = dsl.backOffice
   const p = await newPractitioner(dsl)
-  for (const means of ['another section', 'reload'] as const) {
+  await newPractitioner(dsl, 'Benali', 'Karim')
+  for (const means of ['another item', 'reload'] as const) {
     await bo.openPractitioner(p.email, 'General')
     await bo.editPractitionerGeneral({ billingNumber: '100000001' })
     const prompt = await bo.leave(means)
     expect(prompt.prompted).toBe(true)
-    if (means === 'another section') expect(prompt.choices).toEqual(expect.arrayContaining(['Discard changes', 'Stay on the page']))
+    if (means === 'another item') expect(prompt.choices).toEqual(expect.arrayContaining(['Discard changes', 'Stay on the page']))
     await bo.answerLeavePrompt('stay')
+    expect((await bo.location()).practitioner).toBe(p.email)
     expect((await bo.practitionerGeneral()).values.billingNumber).toBe('100000001')
     await bo.leave(means)
     await bo.answerLeavePrompt('discard')
+    if (means === 'another item') expect((await bo.location()).practitioner).not.toBe(p.email)
     await bo.openPractitioner(p.email, 'General')
     expect((await bo.practitionerGeneral()).values.billingNumber).toBe('')
   }

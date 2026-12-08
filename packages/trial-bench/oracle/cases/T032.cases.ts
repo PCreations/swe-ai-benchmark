@@ -1,4 +1,4 @@
-import { test, expect, alias } from '../fixed'
+import { test, expect, alias, judgedFrom } from '../fixed'
 import { activeOrganization, affiliateToTrials, catalogTrial, deployedTrial, draftOrganization, draftStructure, newPractitioner } from './given'
 
 test('T032 AC1 Grouped by trial, each listing its organizations', async ({ dsl }) => {
@@ -167,6 +167,7 @@ test('T032 AC7 Open a row', async ({ dsl }) => {
 })
 
 test('T032 AC8 Row actions', async ({ dsl }) => {
+  judgedFrom('T036')
   const bo = dsl.backOffice
   const north = await draftOrganization(dsl, 'Northfield Hospital')
   const lake = await draftOrganization(dsl, 'Lakeside Clinic')

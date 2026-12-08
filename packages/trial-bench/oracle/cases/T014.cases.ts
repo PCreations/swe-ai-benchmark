@@ -1,9 +1,10 @@
-import { test, expect } from '../fixed'
+import { test, expect, judgedFrom } from '../fixed'
 import { activePractitioner, newPractitioner, PASSWORD } from './given'
 
 const actionsOf = (list: { action: string }[]) => list.map((a) => a.action).sort()
 
 test('T014 AC1 Suspend an ACTIVE practitioner', async ({ dsl, fixed }) => {
+  judgedFrom('T021')
   const bo = dsl.backOffice
   const p = await activePractitioner(dsl, fixed)
   await bo.openPractitioner(p.email, 'General')
@@ -21,6 +22,7 @@ test('T014 AC1 Suspend an ACTIVE practitioner', async ({ dsl, fixed }) => {
 })
 
 test('T014 AC2 Cancel the suspension', async ({ dsl, fixed }) => {
+  judgedFrom('T021')
   const bo = dsl.backOffice
   const p = await activePractitioner(dsl, fixed)
   await bo.openPractitioner(p.email, 'General')
@@ -31,6 +33,7 @@ test('T014 AC2 Cancel the suspension', async ({ dsl, fixed }) => {
 })
 
 test('T014 AC3 Archive', async ({ dsl, fixed }) => {
+  judgedFrom('T021')
   const bo = dsl.backOffice
   for (const start of ['ACTIVE', 'SUSPENDED'] as const) {
     const p = await activePractitioner(dsl, fixed)
@@ -50,6 +53,7 @@ test('T014 AC3 Archive', async ({ dsl, fixed }) => {
 })
 
 test('T014 AC4 Reactivate', async ({ dsl, fixed }) => {
+  judgedFrom('T021')
   const bo = dsl.backOffice
   for (const action of ['suspend', 'archive'] as const) {
     const p = await activePractitioner(dsl, fixed)
@@ -67,6 +71,7 @@ test('T014 AC4 Reactivate', async ({ dsl, fixed }) => {
 })
 
 test('T014 AC5 Reactivate saves pending changes atomically', async ({ dsl, fixed }) => {
+  judgedFrom('T021')
   const bo = dsl.backOffice
   const p = await activePractitioner(dsl, fixed)
   await bo.changePractitionerLifecycle(p.email, 'suspend')
@@ -76,17 +81,38 @@ test('T014 AC5 Reactivate saves pending changes atomically', async ({ dsl, fixed
   expect(await bo.triggerPractitionerLifecycle('reactivate')).not.toBeNull()
   expect(await bo.confirm()).toBeNull()
   expect((await bo.practitionerSidebar()).identity.status).toBe('ACTIVE')
-  expect((await bo.leave('another section')).prompted).toBe(false)
+  expect((await bo.leave('back')).prompted).toBe(false)
   await bo.openPractitioner(p.email, 'General')
   expect((await bo.practitionerGeneral()).values.billingNumber).toBe('100000001')
   expect(await dsl.device('other').practitioner.signIn(p.email, PASSWORD)).toBeNull()
 })
 
-test('T014 AC6 Delete a practitioner', async ({ dsl, fixed }) => {
+test('T014 AC6 Delete a practitioner', async ({ dsl }) => {
   const bo = dsl.backOffice
-  const active = await activePractitioner(dsl, fixed)
   const notInvited = await newPractitioner(dsl, 'Fresh', 'Tom')
-  for (const p of [active, notInvited]) {
+  await bo.openPractitioner(notInvited.email, 'General')
+  const confirmation = await bo.triggerPractitionerLifecycle('delete')
+  expect(confirmation?.text ?? '').toMatch(/permanent/i)
+  expect(confirmation?.text ?? '').toMatch(/irreversible/i)
+  expect(confirmation?.canAbandon).toBe(true)
+  expect(await bo.confirm()).toBeNull()
+  // not observable: the audit record (acting user, timestamp) is shown nowhere
+  expect((await bo.location()).page).toBe('practitioners list')
+  expect(await bo.findPractitionerRow(notInvited.email)).toBeNull()
+})
+
+test('T014 AC6 Delete a practitioner (in any status, account removed)', async ({ dsl, fixed }) => {
+  judgedFrom('T021')
+  const bo = dsl.backOffice
+  const active = await activePractitioner(dsl, fixed, { on: dsl.device('activation-active').practitioner })
+  const suspended = await activePractitioner(dsl, fixed, { on: dsl.device('activation-suspended').practitioner })
+  await bo.changePractitionerLifecycle(suspended.email, 'suspend')
+  const archived = await activePractitioner(dsl, fixed, { on: dsl.device('activation-archived').practitioner })
+  await bo.changePractitionerLifecycle(archived.email, 'archive')
+  const pending = await newPractitioner(dsl, 'Pending', 'Ina')
+  await bo.associateStructures(pending.email, [{ organization: active.organization, structure: active.structure, roles: ['Admin'] }])
+  await bo.invitePractitioner(pending.email)
+  for (const p of [active, suspended, archived, pending]) {
     await bo.openPractitioner(p.email, 'General')
     const confirmation = await bo.triggerPractitionerLifecycle('delete')
     expect(confirmation?.text ?? '').toMatch(/permanent/i)
@@ -108,6 +134,7 @@ test('T014 AC7 NOT_INVITED has only Delete', async ({ dsl }) => {
 })
 
 test('T014 AC8 Abandoning applies nothing', async ({ dsl, fixed }) => {
+  judgedFrom('T020')
   const bo = dsl.backOffice
   const p = await activePractitioner(dsl, fixed)
   for (const action of ['suspend', 'archive', 'delete'] as const) {

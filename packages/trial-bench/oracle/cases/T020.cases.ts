@@ -1,4 +1,4 @@
-import { test, expect, aliasEmail } from '../fixed'
+import { test, expect, aliasEmail, judgedFrom } from '../fixed'
 import { activePractitioner, lastLinkTo, PASSWORD, readyPractitioner } from './given'
 
 test('T020 AC1 Set my password in one step', async ({ dsl, fixed }) => {
@@ -12,7 +12,15 @@ test('T020 AC1 Set my password in one step', async ({ dsl, fixed }) => {
   expect((await app.screen()).screen).toBe('set password')
   await app.typePassword(PASSWORD, PASSWORD)
   expect(await app.submitPassword()).toBeNull()
-  expect((await app.screen()).screen).toBe('consent gate')
+  expect(['sign-in', 'activation welcome', 'set password', 'link no longer valid']).not.toContain((await app.screen()).screen)
+})
+
+test('T020 AC1 Set my password in one step (persisted, consent gate takes over)', async ({ dsl, fixed }) => {
+  judgedFrom('T025')
+  const p = await readyPractitioner(dsl)
+  await dsl.backOffice.invitePractitioner(p.email)
+  expect(await dsl.practitioner.activateAccount(await lastLinkTo(fixed, p.email), PASSWORD)).toBeNull()
+  expect((await dsl.practitioner.screen()).screen).toBe('consent gate')
   expect(await dsl.device('other').practitioner.signIn(p.email, PASSWORD)).toBeNull()
 })
 
@@ -69,6 +77,7 @@ test('T020 AC3 Expired or used link', async ({ dsl, fixed }) => {
 })
 
 test('T020 AC4 Login email change reaches the account', async ({ dsl, fixed }) => {
+  judgedFrom('T021')
   const bo = dsl.backOffice
   const p = await activePractitioner(dsl, fixed)
   const newEmail = aliasEmail('jane.doe.new')

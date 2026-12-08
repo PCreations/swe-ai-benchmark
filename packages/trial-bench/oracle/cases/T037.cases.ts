@@ -3,13 +3,13 @@ import { activeOrganization, affiliateToTrials, catalogTrial, deployedTrial, dra
 
 test('T037 AC1 Delete when nothing is attached', async ({ dsl }) => {
   const bo = dsl.backOffice
-  for (const status of ['DRAFT', 'ACTIVE', 'SUSPENDED'] as const) {
+  for (const status of ['DRAFT', 'ACTIVE', 'SUSPENDED', 'ARCHIVED'] as const) {
     const org = await activeOrganization(dsl)
     const trial = await catalogTrial(dsl, 'CARDINAL-3')
     await deployedTrial(dsl, org, trial, status !== 'DRAFT')
-    if (status === 'SUSPENDED') {
+    if (status === 'SUSPENDED' || status === 'ARCHIVED') {
       await bo.openOrganization(org)
-      await bo.triggerOrganizationLifecycle('suspend')
+      await bo.triggerOrganizationLifecycle(status === 'SUSPENDED' ? 'suspend' : 'archive')
       expect(await bo.confirm()).toBeNull()
     }
     await bo.openDeployedTrial(org, trial, 'General')

@@ -1,5 +1,5 @@
-import { test, expect } from '../fixed'
-import { activeOrganization, activeStructure, draftOrganization, draftStructure } from './given'
+import { test, expect, judgedFrom } from '../fixed'
+import { activeOrganization, activePractitioner, activeStructure, areaPlaceAtSignIn, draftOrganization, draftStructure } from './given'
 
 test('T010 AC1 Suspend cascades to structures', async ({ dsl }) => {
   const bo = dsl.backOffice
@@ -13,7 +13,7 @@ test('T010 AC1 Suspend cascades to structures', async ({ dsl }) => {
   const confirmation = await bo.triggerOrganizationLifecycle('suspend')
   expect(`${confirmation?.text} ${confirmation?.listed.join(' ')}`).toMatch(/structure/i)
   expect(await bo.confirm()).toBeNull()
-  // not observable: acting user and timestamp on each entity; the practitioners' loss of access has no screen up to T039
+  // not observable: acting user and timestamp on each entity (the practitioners' access is judged from T040, in the scenario below)
   await bo.openOrganization(org)
   expect(await bo.organizationStatus()).toBe('SUSPENDED')
   const panel = (await bo.organizationStructures()).structures
@@ -36,7 +36,7 @@ test('T010 AC2 Archive cascades to structures', async ({ dsl }) => {
     await bo.openOrganization(org)
     expect(await bo.triggerOrganizationLifecycle('archive')).not.toBeNull()
     expect(await bo.confirm()).toBeNull()
-    // not observable: acting user and timestamp on each entity; the practitioners' loss of access has no screen up to T039
+    // not observable: acting user and timestamp on each entity (the practitioners' access is judged from T040, in the scenario below)
     await bo.openOrganization(org)
     expect(await bo.organizationStatus()).toBe('ARCHIVED')
     const panel = (await bo.organizationStructures()).structures
@@ -58,7 +58,7 @@ test('T010 AC3 Reactivate does not cascade', async ({ dsl }) => {
     expect(confirmation?.text ?? '').toMatch(/structure/i)
     expect(confirmation?.text ?? '').toMatch(/not|no /i)
     expect(await bo.confirm()).toBeNull()
-    // not observable: acting user and timestamp; the practitioners' access has no screen up to T039
+    // not observable: acting user and timestamp (the practitioners' access is judged from T040, in the scenario below)
     await bo.openOrganization(org)
     expect(await bo.organizationStatus()).toBe('ACTIVE')
     expect((await bo.organizationStructures()).structures.find((x) => x.name === s)?.status).toBe(previous)
@@ -77,7 +77,7 @@ test('T010 AC4 Reactivate saves pending changes atomically', async ({ dsl }) => 
   expect(await bo.triggerOrganizationLifecycle('reactivate')).not.toBeNull()
   expect(await bo.confirm()).toBeNull()
   expect(await bo.organizationStatus()).toBe('ACTIVE')
-  expect((await bo.leave('another section')).prompted).toBe(false)
+  expect((await bo.leave('back')).prompted).toBe(false)
   await bo.openOrganization(org, 'General')
   const general = await bo.organizationGeneral()
   expect(general.values.establishmentType).toBe('ESPIC')
@@ -132,4 +132,44 @@ test('T010 AC6 Confirmation explains implications', async ({ dsl }) => {
   await bo.triggerOrganizationLifecycle('suspend')
   expect(await bo.confirm()).toBeNull()
   await check('reactivate', 'SUSPENDED', true)
+})
+
+test('T010 AC1 Suspend cascades to structures (practitioners lose access)', async ({ dsl, fixed }) => {
+  judgedFrom('T040')
+  const bo = dsl.backOffice
+  const p = await activePractitioner(dsl, fixed, { acceptConsent: true })
+  expect((await areaPlaceAtSignIn(dsl, p.email, 'before')).activeArea).not.toBeNull()
+  await bo.openOrganization(p.organization)
+  await bo.triggerOrganizationLifecycle('suspend')
+  expect(await bo.confirm()).toBeNull()
+  const after = await areaPlaceAtSignIn(dsl, p.email, 'after')
+  expect(after.activeArea).toBeNull()
+  expect(after.message ?? '').toMatch(/No active affiliation/i)
+})
+
+test('T010 AC2 Archive cascades to structures (practitioners lose access)', async ({ dsl, fixed }) => {
+  judgedFrom('T040')
+  const bo = dsl.backOffice
+  const p = await activePractitioner(dsl, fixed, { acceptConsent: true })
+  await bo.openOrganization(p.organization)
+  await bo.triggerOrganizationLifecycle('archive')
+  expect(await bo.confirm()).toBeNull()
+  const after = await areaPlaceAtSignIn(dsl, p.email, 'after')
+  expect(after.activeArea).toBeNull()
+  expect(after.message ?? '').toMatch(/No active affiliation/i)
+})
+
+test('T010 AC3 Reactivate does not cascade (access only back with the structure)', async ({ dsl, fixed }) => {
+  judgedFrom('T040')
+  const bo = dsl.backOffice
+  const p = await activePractitioner(dsl, fixed, { acceptConsent: true })
+  await bo.openOrganization(p.organization)
+  await bo.triggerOrganizationLifecycle('suspend')
+  expect(await bo.confirm()).toBeNull()
+  await bo.openOrganization(p.organization)
+  await bo.triggerOrganizationLifecycle('reactivate')
+  expect(await bo.confirm()).toBeNull()
+  expect((await areaPlaceAtSignIn(dsl, p.email, 'org-reactivated')).activeArea).toBeNull()
+  await bo.changeStructureLifecycle(p.organization, p.structure, 'reactivate')
+  expect((await areaPlaceAtSignIn(dsl, p.email, 'structure-reactivated')).activeArea).not.toBeNull()
 })

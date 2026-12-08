@@ -2,7 +2,7 @@ import type { BatchLoad, Confirmation, LifecycleAction, LifecycleActionKind, Pra
 
 /** A row of the practitioners list. */
 export interface PractitionerRow {
-  /** Full name as shown (last name then first name). */
+  /** Full name as shown, verbatim (never recomposed from the name fields). */
   fullName: string
   /** National identifier shown, '' when none. */
   nationalIdentifier: string
@@ -46,7 +46,7 @@ export interface PractitionerCreationStep {
   /** Whether the flow is open. */
   open: boolean
   step: 'Identity' | 'Communication' | 'Billing'
-  /** Values of the fields of every step as currently held by the flow (fields of other steps included). */
+  /** Values of the fields the current step shows, as shown; fields not shown on the current step read ''. */
   values: PractitionerFields
   /** Validation messages shown on the current step, verbatim. */
   errors: string[]
@@ -120,7 +120,7 @@ export interface BackOfficePractitioners {
   practitionerCreationStep(): Promise<PractitionerCreationStep>
   /** Sets the given fields on the current step of the creation flow (only fields of that step). */
   fillPractitionerCreation(values: Partial<PractitionerFields>): Promise<void>
-  /** Tries "Continue" on the current step; returns the refusal or validation message shown, or null when the next step opened. */
+  /** Tries "Continue" on the current step (also by submitting the step when the button is disabled); returns the refusal or validation message shown, or null when the next step opened. */
   continuePractitionerCreation(): Promise<Refusal>
   /** Goes back to the previous step of the creation flow. */
   backPractitionerCreation(): Promise<void>

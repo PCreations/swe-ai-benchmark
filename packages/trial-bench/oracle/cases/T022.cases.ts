@@ -70,7 +70,7 @@ test('T022 AC4 New password, other devices kept', async ({ dsl, fixed }) => {
   await fixed.clock.advance(15)
   for (const other of [b, c]) {
     await other.useApp()
-    expect((await other.screen()).screen).toBe('patients view')
+    expect((await other.screen()).screen).not.toBe('sign-in')
   }
   expect(await dsl.device('d').practitioner.signIn(p.email, NEW_PASSWORD)).toBeNull()
 })

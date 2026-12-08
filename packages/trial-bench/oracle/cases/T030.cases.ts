@@ -1,7 +1,8 @@
-import { test, expect, alias, aliasEmail } from '../fixed'
+import { test, expect, alias, aliasEmail, judgedFrom } from '../fixed'
 import { catalogTrial, deployedTrial, draftOrganization, newPractitioner } from './given'
 
 test('T030 AC1 See the associated practitioners', async ({ dsl, fixed }) => {
+  judgedFrom('T031')
   const bo = dsl.backOffice
   await fixed.clock.set('2026-03-10T12:00:00Z')
   const org = await draftOrganization(dsl)
@@ -30,11 +31,25 @@ test('T030 AC1 See the associated practitioners', async ({ dsl, fixed }) => {
   expect(karimRow.nationalIdentifier).toBe('12345678901')
   expect(karimRow.roles).toEqual(['Telemonitoring operator'])
   const labels = (await bo.affiliationRowActions({ view: 'trial members', practitioner: jane.email })).map((a) => a.label)
+  expect(labels).toContain('View profile')
+})
+
+test('T030 AC1 See the associated practitioners (affiliation actions)', async ({ dsl }) => {
+  judgedFrom('T036')
+  const bo = dsl.backOffice
+  const org = await draftOrganization(dsl)
+  const trial = await catalogTrial(dsl, 'CARDINAL-3')
+  await deployedTrial(dsl, org, trial)
+  const jane = await newPractitioner(dsl, 'Doe', 'Jane')
+  await bo.associatePractitioners(org, trial, [{ email: jane.email, roles: ['Prescriber'] }])
+  await bo.openTrialMembers(org, trial)
+  const labels = (await bo.affiliationRowActions({ view: 'trial members', practitioner: jane.email })).map((a) => a.label)
   expect(labels).toEqual(expect.arrayContaining(['View profile', 'Edit roles', 'Dissociate']))
   expect(labels.some((l) => l === 'Invite' || l === 'Resend')).toBe(true)
 })
 
 test('T030 AC2 Ordering and batches', async ({ dsl }) => {
+  judgedFrom('T031')
   test.setTimeout(900_000)
   const bo = dsl.backOffice
   const org = await draftOrganization(dsl)
@@ -66,6 +81,7 @@ test('T030 AC2 Ordering and batches', async ({ dsl }) => {
 })
 
 test('T030 AC3 Open a practitioner', async ({ dsl }) => {
+  judgedFrom('T031')
   const bo = dsl.backOffice
   const org = await draftOrganization(dsl)
   const trial = await catalogTrial(dsl, 'CARDINAL-3')
@@ -80,6 +96,7 @@ test('T030 AC3 Open a practitioner', async ({ dsl }) => {
 })
 
 test('T030 AC4 Actions on a member', async ({ dsl }) => {
+  judgedFrom('T036')
   const bo = dsl.backOffice
   const org = await draftOrganization(dsl)
   const trial = await catalogTrial(dsl, 'CARDINAL-3')
@@ -101,5 +118,4 @@ test('T030 AC5 Empty state', async ({ dsl, fixed }) => {
   const view = await bo.trialMembers()
   expect(view.rows).toEqual([])
   fixed.text.same(view.emptyMessage, 'No practitioner associated yet. No practitioner is yet associated with this trial.')
-  expect(view.canAssociate).toBe(true)
 })

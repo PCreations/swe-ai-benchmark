@@ -1,5 +1,5 @@
-import { test, expect, retiredBy } from '../fixed'
-import { activePractitioner, lastLinkTo, PASSWORD, readyPractitioner } from './given'
+import { test, expect, retiredBy, judgedFrom } from '../fixed'
+import { activePractitioner, APP_SCREENS, lastLinkTo, PASSWORD, readyPractitioner } from './given'
 
 test('T025 AC1 First authentication shows the gate', async ({ dsl, fixed }) => {
   const viaActivation = await activePractitioner(dsl, fixed, { acceptConsent: false })
@@ -12,7 +12,7 @@ test('T025 AC1 First authentication shows the gate', async ({ dsl, fixed }) => {
   expect((await app.screen()).screen).toBe('consent gate')
   await app.acceptConsent()
   // not observable: the recorded consent (type, moment, identifier) is shown nowhere
-  expect((await app.screen()).screen).toBe('patients view')
+  expect(APP_SCREENS).toContain((await app.screen()).screen)
 
   const viaSignIn = await readyPractitioner(dsl)
   await dsl.backOffice.invitePractitioner(viaSignIn.email)
@@ -24,12 +24,12 @@ test('T025 AC1 First authentication shows the gate', async ({ dsl, fixed }) => {
   await signIn.tryToGetPastConsentGate()
   expect((await signIn.screen()).screen).toBe('consent gate')
   await signIn.acceptConsent()
-  expect((await signIn.screen()).screen).toBe('patients view')
+  expect(APP_SCREENS).toContain((await signIn.screen()).screen)
 })
 
 test('T025 AC2 A newly pending consent gates a practitioner whose consent is recorded', async ({ dsl, fixed }) => {
   retiredBy('T060')
-  const p = await activePractitioner(dsl, fixed)
+  const p = await activePractitioner(dsl, fixed, { acceptConsent: true })
   await dsl.developer.armPendingConsent(p.email)
   const app = dsl.device('again').practitioner
   expect(await app.signIn(p.email, PASSWORD)).toBeNull()
@@ -38,14 +38,14 @@ test('T025 AC2 A newly pending consent gates a practitioner whose consent is rec
   expect((await dsl.backOffice.practitionerSidebar()).identity.status).toBe('ACTIVE')
   await app.acceptConsent()
   // not observable: that the new consent record sits alongside the retained previous one
-  expect((await app.screen()).screen).toBe('patients view')
+  expect(APP_SCREENS).toContain((await app.screen()).screen)
 })
 
 test('T025 AC3 Recorded consent skips the gate', async ({ dsl, fixed }) => {
-  const p = await activePractitioner(dsl, fixed)
+  const p = await activePractitioner(dsl, fixed, { acceptConsent: true })
   const app = dsl.device('again').practitioner
   expect(await app.signIn(p.email, PASSWORD)).toBeNull()
-  expect((await app.screen()).screen).toBe('patients view')
+  expect(APP_SCREENS).toContain((await app.screen()).screen)
 })
 
 test('T025 AC4 Gate reappears while consent is not recorded', async ({ dsl, fixed }) => {
@@ -68,7 +68,7 @@ test('T025 AC4 Gate reappears while consent is not recorded', async ({ dsl, fixe
   await afterReset.tryToGetPastConsentGate()
   expect((await afterReset.screen()).screen).toBe('consent gate')
   await afterReset.acceptConsent()
-  expect((await afterReset.screen()).screen).toBe('patients view')
+  expect(APP_SCREENS).toContain((await afterReset.screen()).screen)
 })
 
 test('T025 AC5 Read the documents without losing my place', async ({ dsl, fixed }) => {
@@ -81,4 +81,20 @@ test('T025 AC5 Read the documents without losing my place', async ({ dsl, fixed 
     expect((await app.screen()).screen).toBe('consent gate')
     expect(await app.consentGate()).toEqual(before)
   }
+})
+
+test('T025 AC1 First authentication shows the gate (accepting reaches the Patients view)', async ({ dsl, fixed }) => {
+  judgedFrom('T043')
+  const p = await activePractitioner(dsl, fixed)
+  expect((await p.app.screen()).screen).toBe('consent gate')
+  await p.app.acceptConsent()
+  expect((await p.app.screen()).screen).toBe('patients view')
+})
+
+test('T025 AC3 Recorded consent skips the gate (straight to the Patients view)', async ({ dsl, fixed }) => {
+  judgedFrom('T043')
+  const p = await activePractitioner(dsl, fixed, { acceptConsent: true })
+  const app = dsl.device('again').practitioner
+  expect(await app.signIn(p.email, PASSWORD)).toBeNull()
+  expect((await app.screen()).screen).toBe('patients view')
 })

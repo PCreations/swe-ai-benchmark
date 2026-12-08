@@ -1,4 +1,4 @@
-import { test, expect, alias } from '../fixed'
+import { test, expect, alias, judgedFrom } from '../fixed'
 import { draftOrganization } from './given'
 
 test('T002 AC1 See all fields with mandatory indicators', async ({ dsl }) => {
@@ -44,7 +44,19 @@ test('T002 AC3 Optional fields can stay empty', async ({ dsl }) => {
   expect(general.values.group).toBe('')
   expect(general.flagged).toEqual([])
   expect(general.generalTabFlagged).toBe(false)
-  // not observable here: "considered complete for activation" is read through the activation of T003
+})
+
+test('T002 AC3 Optional fields can stay empty (complete for activation)', async ({ dsl }) => {
+  judgedFrom('T003')
+  const bo = dsl.backOffice
+  const org = await draftOrganization(dsl)
+  await bo.openOrganization(org, 'General')
+  await bo.editOrganizationGeneral({ timezone: 'Europe/London' })
+  expect(await bo.saveOrganizationGeneral()).toBeNull()
+  const general = await bo.organizationGeneral()
+  expect(general.values.establishmentType).toBe('')
+  expect(general.values.group).toBe('')
+  expect((await bo.organizationLifecycle()).find((a) => a.action === 'activate')?.enabled).toBe(true)
 })
 
 test('T002 AC4 Cannot empty a filled mandatory field', async ({ dsl }) => {
@@ -82,7 +94,7 @@ test('T002 AC7 Warning when leaving with unsaved changes', async ({ dsl }) => {
   const bo = dsl.backOffice
   const org = await draftOrganization(dsl)
   await draftOrganization(dsl, 'Lakeside Clinic')
-  for (const means of ['another section', 'another item', 'back'] as const) {
+  for (const means of ['another item', 'back'] as const) {
     await bo.openOrganization(org, 'General')
     const changed = alias('Pending Name')
     await bo.editOrganizationGeneral({ name: changed })
@@ -101,6 +113,36 @@ test('T002 AC7 Warning when leaving with unsaved changes', async ({ dsl }) => {
     await bo.openOrganization(org, 'General')
     expect((await bo.organizationGeneral()).values.name).toBe(org)
   }
+  await bo.openOrganization(org, 'General')
+  const changed = alias('Pending Name')
+  await bo.editOrganizationGeneral({ name: changed })
+  expect((await bo.leave('reload')).prompted).toBe(true)
+  await bo.answerLeavePrompt('stay')
+  expect((await bo.organizationGeneral()).values.name).toBe(changed)
+  await bo.leave('reload')
+  await bo.answerLeavePrompt('discard')
+  expect((await bo.organizationGeneral()).values.name).toBe(org)
+})
+
+test('T002 AC7 Warning when leaving with unsaved changes (another section)', async ({ dsl }) => {
+  judgedFrom('T005')
+  const bo = dsl.backOffice
+  const org = await draftOrganization(dsl)
+  await bo.openOrganization(org, 'General')
+  const changed = alias('Pending Name')
+  await bo.editOrganizationGeneral({ name: changed })
+  const prompt = await bo.leave('another section')
+  expect(prompt.prompted).toBe(true)
+  expect(prompt.choices.some((c) => /discard/i.test(c))).toBe(true)
+  expect(prompt.choices.some((c) => /keep editing/i.test(c))).toBe(true)
+  await bo.answerLeavePrompt('stay')
+  expect((await bo.location()).section).toBe('General')
+  expect((await bo.organizationGeneral()).values.name).toBe(changed)
+  await bo.leave('another section')
+  await bo.answerLeavePrompt('discard')
+  expect((await bo.location()).section).not.toBe('General')
+  await bo.openOrganization(org, 'General')
+  expect((await bo.organizationGeneral()).values.name).toBe(org)
 })
 
 test('T002 AC8 National ID adapts to the country', async ({ dsl }) => {

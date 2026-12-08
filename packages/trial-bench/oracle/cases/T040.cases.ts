@@ -1,7 +1,7 @@
 import { test, expect, retiredBy } from '../fixed'
 import type { Dsl, Practitioner } from '../dsl'
 import type { Fixed } from '../fixed'
-import { activeOrganization, activeStructure, affiliateToTrials, catalogTrial, deployedTrial, draftStructure, lastLinkTo, newPractitioner, PASSWORD } from './given'
+import { activeOrganization, activeStructure, affiliateToTrials, APP_SCREENS, catalogTrial, deployedTrial, draftStructure, lastLinkTo, newPractitioner, PASSWORD } from './given'
 
 const NO_AREA = 'None of your structures is active, so no therapeutic area is open to you. An administrator can restore your access.'
 
@@ -29,7 +29,7 @@ test('T040 AC1 Move from one therapeutic area to another', async ({ dsl, fixed }
   const target = before.activeArea === 'Oncology' ? 'Psychiatry' : 'Oncology'
   await p.app.switchArea(target)
   expect((await p.app.areaPlace()).activeArea).toBe(target)
-  // not observable up to T040: no screen other than the header shows area-scoped content yet
+  // not observable up to T040: "everything the app shows follows it" has no area-scoped screen before the Patients view (T043), whose verbs are not in the DSL yet
 })
 
 test('T040 AC2 The app names the area I am working in', async ({ dsl, fixed }) => {
@@ -85,6 +85,7 @@ test('T040 AC7 Only an active structure opens an area', async ({ dsl, fixed }) =
   const p = await practitionerIn(dsl, fixed, [{ area: 'Oncology', active: true }, { area: 'Psychiatry', active: false }])
   const place = await p.app.areaPlace()
   expect(place.activeArea).toBe('Oncology')
+  expect(place.switchOffered).toBe(false)
   expect(place.reachableAreas).not.toContain('Psychiatry')
 })
 
@@ -92,7 +93,9 @@ test('T040 AC8 A structure returning to active opens its area again', async ({ d
   const p = await practitionerIn(dsl, fixed, [{ area: 'Oncology', active: true }, { area: 'Psychiatry', active: true }])
   await dsl.backOffice.changeStructureLifecycle(p.org, p.unit('Psychiatry'), 'suspend')
   await p.app.useApp()
-  expect((await p.app.areaPlace()).reachableAreas).not.toContain('Psychiatry')
+  const without = await p.app.areaPlace()
+  expect(without.switchOffered).toBe(false)
+  expect(without.reachableAreas).not.toContain('Psychiatry')
   await dsl.backOffice.changeStructureLifecycle(p.org, p.unit('Psychiatry'), 'reactivate')
   await p.app.useApp()
   expect((await p.app.areaPlace()).reachableAreas).toContain('Psychiatry')
@@ -116,7 +119,7 @@ test('T040 AC9 The last area is no longer reachable', async ({ dsl, fixed }) => 
     }
     expect(await app.signIn(p.email, PASSWORD)).toBeNull()
     const screen = await app.screen()
-    expect(screen.screen).toBe('patients view')
+    expect(APP_SCREENS).toContain(screen.screen)
     const place = await app.areaPlace()
     expect(place.activeArea).toBe('Psychiatry')
     expect(place.message).toBeNull()
@@ -135,6 +138,17 @@ test('T040 AC10 No active structure gives no area', async ({ dsl, fixed }) => {
   await dsl.backOffice.changeStructureLifecycle(p.org, p.unit('Psychiatry'), 'reactivate')
   await p.app.useApp()
   expect((await p.app.areaPlace()).activeArea).toBe('Psychiatry')
+
+  const bo = dsl.backOffice
+  const none = await practitionerIn(dsl, fixed, [{ area: 'Oncology', active: true }], dsl.device('affiliated-to-none').practitioner)
+  await none.app.signOut()
+  await bo.openPractitioner(none.email, 'Structures')
+  await bo.pickAffiliationRowAction({ view: 'practitioner structures', organization: none.org, structure: none.unit('Oncology') }, 'Dissociate')
+  expect(await bo.confirm()).toBeNull()
+  expect(await none.app.signIn(none.email, PASSWORD)).toBeNull()
+  const empty = await none.app.areaPlace()
+  expect(empty.activeArea).toBeNull()
+  expect(empty.message ?? '').toMatch(/No active affiliation/i)
 })
 
 test('T040 AC11 Moving does not re-authenticate', async ({ dsl, fixed }) => {
@@ -148,11 +162,11 @@ test('T040 AC11 Moving does not re-authenticate', async ({ dsl, fixed }) => {
   }
   await p.app.switchArea('Psychiatry')
   const screen = await p.app.screen()
-  expect(screen.screen).toBe('patients view')
+  expect(APP_SCREENS).toContain(screen.screen)
   expect((await p.app.areaPlace()).activeArea).toBe('Psychiatry')
   await fixed.clock.advance(20 * 60)
   await p.app.useApp()
-  expect((await p.app.screen()).screen).toBe('patients view')
+  expect(APP_SCREENS).toContain((await p.app.screen()).screen)
   await fixed.clock.set(new Date(signedInAt + 7 * 24 * 3600_000 + 5 * 60_000).toISOString())
   await p.app.useApp()
   expect((await p.app.screen()).screen).toBe('sign-in')

@@ -1,7 +1,8 @@
-import { test, expect } from '../fixed'
+import { test, expect, judgedFrom } from '../fixed'
 import { activeOrganization, activeStructure, catalogTrial, deployedTrial, draftOrganization, draftStructure } from './given'
 
 test('T026 AC1 List the clinical trials an organization runs', async ({ dsl }) => {
+  judgedFrom('T027')
   const bo = dsl.backOffice
   const north = await activeOrganization(dsl, 'Northfield Hospital')
   await draftStructure(dsl, north)
@@ -18,6 +19,7 @@ test('T026 AC1 List the clinical trials an organization runs', async ({ dsl }) =
 })
 
 test('T026 AC2 The status shown is the organization\'s, not the catalog\'s', async ({ dsl }) => {
+  judgedFrom('T028')
   const bo = dsl.backOffice
   const cardinal = await catalogTrial(dsl, 'CARDINAL-3')
   const riverside = await activeOrganization(dsl, 'Riverside Cancer Centre')
@@ -32,6 +34,7 @@ test('T026 AC2 The status shown is the organization\'s, not the catalog\'s', asy
 })
 
 test('T026 AC3 Open a trial and get its own context', async ({ dsl }) => {
+  judgedFrom('T027')
   const bo = dsl.backOffice
   const north = await activeOrganization(dsl, 'Northfield Hospital')
   const unit = await draftStructure(dsl, north, 'Day hospital')
@@ -44,7 +47,6 @@ test('T026 AC3 Open a trial and get its own context', async ({ dsl }) => {
   expect(context.trial).toBe('AURORA-2')
   expect(context.organization).toBe(north)
   expect(context.status).toBe('DRAFT')
-  expect(context.sections).toEqual(['General', 'Members', 'Programs', 'Modules'])
   const nav = await bo.organizationNavigation()
   expect(nav.sections.find((s) => s.title === 'Clinical trials')?.entries).toContain(other)
   expect(nav.sections.find((s) => s.title === 'Structures')?.entries).toContain(unit)
@@ -65,10 +67,30 @@ test('T026 AC4 No clinical trial deployed', async ({ dsl, fixed }) => {
   const view = await bo.organizationTrials()
   expect(view.trials).toEqual([])
   fixed.text.same(view.emptyMessage, 'No clinical trial yet')
+})
+
+test('T026 AC4 No clinical trial deployed (addition still offered)', async ({ dsl }) => {
+  judgedFrom('T027')
+  const bo = dsl.backOffice
+  const lake = await draftOrganization(dsl, 'Lakeside Clinic')
+  await bo.openOrganization(lake, 'Clinical trials')
+  const view = await bo.organizationTrials()
+  expect(view.trials).toEqual([])
   expect(view.canAdd).toBe(true)
 })
 
+test('T026 AC3 Open a trial and get its own context (its sections)', async ({ dsl }) => {
+  judgedFrom('T078')
+  const bo = dsl.backOffice
+  const north = await activeOrganization(dsl, 'Northfield Hospital')
+  await deployedTrial(dsl, north, 'AURORA-2')
+  await bo.openOrganization(north, 'Clinical trials')
+  await bo.goToOrganizationEntry('Clinical trials', 'AURORA-2')
+  expect((await bo.deployedTrialContext()).sections).toEqual(['General', 'Members', 'Programs', 'Modules'])
+})
+
 test('T026 AC5 Organization lifecycle reaches the deployed trials', async ({ dsl }) => {
+  judgedFrom('T028')
   const bo = dsl.backOffice
   const org = await activeOrganization(dsl)
   const unit = await activeStructure(dsl, org)

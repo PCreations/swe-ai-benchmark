@@ -1,4 +1,4 @@
-import type { Dsl, Practitioner, Role } from '../dsl'
+import type { AreaPlace, Dsl, Practitioner, PractitionerScreenKind, Role } from '../dsl'
 import { alias, aliasEmail, expect, type Fixed } from '../fixed'
 
 export const PASSWORD = 'Str0ng!Passw0rd#1'
@@ -83,16 +83,18 @@ export async function lastLinkTo(fixed: Fixed, email: string): Promise<string> {
   return link as string
 }
 
+/** An ACTIVE practitioner (invited, activated through the link) on `on`; acceptConsent: true needs the gate (T025), 'when asked' passes it only when it shows (scenarios judged before and after T025). */
 export async function activePractitioner(
   dsl: Dsl,
   fixed: Fixed,
-  options: { area?: string; acceptConsent?: boolean; on?: Practitioner } = {},
+  options: { area?: string; acceptConsent?: boolean | 'when asked'; on?: Practitioner } = {},
 ): Promise<GivenPractitioner & { organization: string; structure: string; app: Practitioner }> {
   const p = await readyPractitioner(dsl, options.area)
   await dsl.backOffice.invitePractitioner(p.email)
   const app = options.on ?? dsl.practitioner
   expect(await app.activateAccount(await lastLinkTo(fixed, p.email), PASSWORD)).toBeNull()
-  if (options.acceptConsent ?? true) await app.acceptConsent()
+  const accept = options.acceptConsent ?? false
+  if (accept === true || (accept === 'when asked' && (await app.screen()).screen === 'consent gate')) await app.acceptConsent()
   return { ...p, app }
 }
 
@@ -120,4 +122,14 @@ export async function deployedTrial(dsl: Dsl, organization: string, trial: strin
 
 export async function affiliateToTrials(dsl: Dsl, email: string, items: { trial: string; organization: string; roles: Role[] }[]): Promise<void> {
   for (const item of items) await dsl.backOffice.associatePractitioners(item.organization, item.trial, [{ email, roles: item.roles }])
+}
+
+/** Screens of the practitioner app proper, past sign-in, activation, reset and consent pages (the Patients view from T043). */
+export const APP_SCREENS: PractitionerScreenKind[] = ['patients view', 'other']
+
+/** Signs the practitioner in on a fresh device and reads the place naming the therapeutic area (T040). */
+export async function areaPlaceAtSignIn(dsl: Dsl, email: string, device: string): Promise<AreaPlace> {
+  const app = dsl.device(device).practitioner
+  expect(await app.signIn(email, PASSWORD)).toBeNull()
+  return app.areaPlace()
 }

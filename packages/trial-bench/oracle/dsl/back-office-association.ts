@@ -12,7 +12,7 @@ export interface AssociationDialogView {
   stepLabel: string
   /** Selection counter text shown, verbatim (e.g. "3 trials selected"). */
   counter: string
-  /** Number of items currently selected. */
+  /** The number of selected items the counter states (read from `counter`, never counted from the checkboxes). */
   selectedCount: number
   /** Whether "Continue" is enabled (step 1). */
   canContinue: boolean
@@ -133,7 +133,7 @@ export interface BackOfficeAssociation {
   /** Clears every active-filter tag at once ("Clear all" or equivalent). */
   clearAllActiveFilterTags(): Promise<void>
 
-  /** Clicks "Continue" (step 1 to step 2). */
+  /** Clicks "Continue" (step 1 to step 2), also when it is disabled; the flow stays on step 1 when it is unavailable. */
   continueAssociation(): Promise<void>
   /** Clicks "Back" (step 2 to step 1). */
   backAssociation(): Promise<void>

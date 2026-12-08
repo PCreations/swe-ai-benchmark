@@ -1,7 +1,15 @@
-import { test, expect, aliasEmail } from '../fixed'
-import { activePractitioner, PASSWORD } from './given'
+import { test, expect, aliasEmail, judgedFrom } from '../fixed'
+import { activePractitioner, APP_SCREENS, PASSWORD } from './given'
 
 test('T021 AC1 Sign in with email and password', async ({ dsl, fixed }) => {
+  const p = await activePractitioner(dsl, fixed, { on: dsl.device('activation').practitioner })
+  const app = dsl.device('signin').practitioner
+  expect(await app.signIn(p.email, PASSWORD)).toBeNull()
+  expect((await app.screen()).screen).not.toBe('sign-in')
+})
+
+test('T021 AC1 Sign in with email and password (consent gate while pending, the app otherwise)', async ({ dsl, fixed }) => {
+  judgedFrom('T025')
   const pending = await activePractitioner(dsl, fixed, { acceptConsent: false, on: dsl.device('activation-1').practitioner })
   const first = dsl.device('signin-1').practitioner
   expect(await first.signIn(pending.email, PASSWORD)).toBeNull()
@@ -10,7 +18,15 @@ test('T021 AC1 Sign in with email and password', async ({ dsl, fixed }) => {
   const accepted = await activePractitioner(dsl, fixed, { acceptConsent: true, on: dsl.device('activation-2').practitioner })
   const second = dsl.device('signin-2').practitioner
   expect(await second.signIn(accepted.email, PASSWORD)).toBeNull()
-  expect((await second.screen()).screen).toBe('patients view')
+  expect(APP_SCREENS).toContain((await second.screen()).screen)
+})
+
+test('T021 AC1 Sign in with email and password (the Patients view)', async ({ dsl, fixed }) => {
+  judgedFrom('T043')
+  const accepted = await activePractitioner(dsl, fixed, { acceptConsent: true, on: dsl.device('activation').practitioner })
+  const app = dsl.device('signin').practitioner
+  expect(await app.signIn(accepted.email, PASSWORD)).toBeNull()
+  expect((await app.screen()).screen).toBe('patients view')
 })
 
 test('T021 AC2 Invalid credentials', async ({ dsl, fixed }) => {

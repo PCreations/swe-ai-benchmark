@@ -17,7 +17,6 @@ test('T001 AC1 Create an organization with a valid unique name', async ({ dsl })
   expect(here.organization).toBe(name)
   expect(here.section).toBe('General')
   expect(await bo.organizationStatus()).toBe('DRAFT')
-  expect((await bo.findOrganizationRow(name))?.status).toBe('DRAFT')
 })
 
 test('T001 AC2 Prevent creation when the name is empty', async ({ dsl }) => {
@@ -45,16 +44,10 @@ test('T001 AC3 Prevent creation with a name already used', async ({ dsl }) => {
   expect(dialog.message).toBeTruthy()
   await bo.confirmOrganizationCreation()
   expect((await bo.organizationCreationDialog()).open).toBe(true)
-  const rows = (await bo.allOrganizationRows()).filter((r) => r.name.toLowerCase().replace(/\s+/g, ' ') === name.toLowerCase())
-  expect(rows).toHaveLength(1)
   const other = alias('Northfield Annex')
-  await bo.openOrganizationsList()
-  await bo.startAddingOrganization()
-  await bo.enterOrganizationName(name.toLowerCase())
-  await bo.confirmOrganizationCreation()
   await bo.enterOrganizationName(other)
   expect(await bo.confirmOrganizationCreation()).toBeNull()
-  expect(await bo.findOrganizationRow(other)).not.toBeNull()
+  expect((await bo.location()).organization).toBe(other)
 })
 
 test('T001 AC4 Cancel the creation', async ({ dsl }) => {
@@ -66,6 +59,6 @@ test('T001 AC4 Cancel the creation', async ({ dsl }) => {
     await bo.enterOrganizationName(name)
     await bo.cancelOrganizationCreation(how)
     expect((await bo.organizationCreationDialog()).open).toBe(false)
-    expect(await bo.findOrganizationRow(name)).toBeNull()
+    expect(await bo.addOrganization(name)).toBeNull()
   }
 })

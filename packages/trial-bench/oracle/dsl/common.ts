@@ -53,7 +53,7 @@ export interface BatchLoad {
   appended: number
   /** Whether a loading indicator was shown while the batch loaded. */
   loadingIndicatorShown: boolean
-  /** Whether every entry is now loaded. */
+  /** Whether the list is now complete: the list says so, or a further scroll to its bottom appends nothing and shows no loading indicator. */
   allLoaded: boolean
 }
 

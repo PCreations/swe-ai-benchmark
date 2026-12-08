@@ -59,13 +59,13 @@ export interface Practitioner {
   submitPassword(): Promise<Refusal>
   /** Follows an invitation link, passes the welcome step, sets and confirms `password` and submits; returns the refusal message or the invalid-link message, or null when the password was set. */
   activateAccount(link: string, password: string): Promise<Refusal>
-  /** Signs in from the sign-in entry (opening it first, signing out of nothing); returns the refusal message, or null when authenticated. */
+  /** Opens the sign-in entry in this browser (which holds no open session) and signs in with these credentials; returns the refusal message shown, or null when authenticated, whatever screen follows (consent gate or the app). */
   signIn(email: string, password: string): Promise<Refusal>
   /** From the sign-in entry, takes the "forgot password" path, submits `email` and returns the confirmation text shown. */
   requestPasswordReset(email: string): Promise<string>
   /** On the open reset page, types and confirms `password`, picks whether to sign out the other devices, and submits; returns the refusal message, or null when accepted. */
   setNewPassword(password: string, options: { signOutOtherDevices: boolean }): Promise<Refusal>
-  /** Performs a meaningful interaction with the app (navigates to another screen of the app and back, sending requests to the API). */
+  /** Performs a meaningful interaction, sending authenticated requests to the API: navigates to another screen of the app and back, or, when a gate (consent) holds the app, reloads that gate. When the session has ended, the app then shows the sign-in entry. */
   useApp(): Promise<void>
   /** Triggers log-out from the app shell (avatar); returns whether a confirmation was asked. */
   startLogOut(): Promise<boolean>
@@ -75,7 +75,7 @@ export interface Practitioner {
   cancelLogOut(): Promise<void>
   /** Signs out (log-out confirmed) when signed in; does nothing otherwise. */
   signOut(): Promise<void>
-  /** Reads the consent gate, or null when it is not shown. */
+  /** Reads the consent gate, or null when it is not shown: the names of the documents it presents, verbatim, in order, and whether an acceptance action is offered. */
   consentGate(): Promise<{ documents: string[]; acceptOffered: boolean } | null>
   /** Tries every way past the consent gate other than accepting (dismiss controls, navigating to app screens). */
   tryToGetPastConsentGate(): Promise<void>

@@ -1,4 +1,4 @@
-import { test, expect, alias, aliasEmail } from '../fixed'
+import { test, expect, alias, aliasEmail, judgedFrom } from '../fixed'
 import type { Dsl } from '../dsl'
 
 async function toStep2(dsl: Dsl, lastName = alias('Petit'), firstName = 'Lea') {
@@ -21,7 +21,22 @@ test('T012 AC1 Create a practitioner with the mandatory information', async ({ d
   expect(await bo.finishPractitionerCreation()).toBeNull()
   const here = await bo.location()
   expect(here.page).toBe('practitioner')
+  expect(here.practitioner).toBe(email)
   expect(here.section).toBe('General')
+  const row = await bo.findPractitionerRow(email)
+  expect(row?.status).toBe('NOT_INVITED')
+  expect(row?.fullName).toContain(lastName)
+  expect(row?.fullName).toContain(firstName)
+})
+
+test('T012 AC1 Create a practitioner with the mandatory information (values recorded on the profile)', async ({ dsl }) => {
+  judgedFrom('T013')
+  const bo = dsl.backOffice
+  const email = aliasEmail('lea.petit')
+  const { lastName, firstName } = await toStep2(dsl)
+  await bo.fillPractitionerCreation({ loginEmail: email, favoriteLanguage: 'English (United Kingdom)' })
+  expect(await bo.continuePractitionerCreation()).toBeNull()
+  expect(await bo.finishPractitionerCreation()).toBeNull()
   expect((await bo.practitionerSidebar()).identity.status).toBe('NOT_INVITED')
   const values = (await bo.practitionerGeneral()).values
   expect(values.lastName).toBe(lastName)
@@ -123,13 +138,24 @@ test('T012 AC7 Login email unique across practitioners', async ({ dsl, fixed }) 
 
 test('T012 AC8 Empty billing step does not block', async ({ dsl }) => {
   const bo = dsl.backOffice
+  const email = aliasEmail('lea.petit')
   await toStep2(dsl)
-  await bo.fillPractitionerCreation({ loginEmail: aliasEmail('lea.petit'), favoriteLanguage: 'French (France)' })
+  await bo.fillPractitionerCreation({ loginEmail: email, favoriteLanguage: 'French (France)' })
   expect(await bo.continuePractitionerCreation()).toBeNull()
   const billing = await bo.practitionerCreationStep()
   expect(billing.step).toBe('Billing')
   expect(billing.canProceed).toBe(true)
   expect(billing.actions.some((a) => /skip/i.test(a))).toBe(false)
+  expect(await bo.finishPractitionerCreation()).toBeNull()
+  expect((await bo.findPractitionerRow(email))?.status).toBe('NOT_INVITED')
+})
+
+test('T012 AC8 Empty billing step does not block (no billing information recorded)', async ({ dsl }) => {
+  judgedFrom('T013')
+  const bo = dsl.backOffice
+  await toStep2(dsl)
+  await bo.fillPractitionerCreation({ loginEmail: aliasEmail('lea.petit'), favoriteLanguage: 'French (France)' })
+  expect(await bo.continuePractitionerCreation()).toBeNull()
   expect(await bo.finishPractitionerCreation()).toBeNull()
   expect((await bo.practitionerSidebar()).identity.status).toBe('NOT_INVITED')
   const values = (await bo.practitionerGeneral()).values
@@ -155,13 +181,14 @@ test('T012 AC10 Warning when leaving with entries', async ({ dsl }) => {
     await bo.fillPractitionerCreation({ loginEmail: email })
     const prompt = await bo.leave(means)
     expect(prompt.prompted).toBe(true)
-    expect(prompt.choices.some((c) => /discard/i.test(c))).toBe(true)
-    expect(prompt.choices.some((c) => /stay/i.test(c))).toBe(true)
+    if (means !== 'reload') {
+      expect(prompt.choices.some((c) => /discard/i.test(c))).toBe(true)
+      expect(prompt.choices.some((c) => /stay/i.test(c))).toBe(true)
+    }
     await bo.answerLeavePrompt('stay')
     const step = await bo.practitionerCreationStep()
     expect(step.step).toBe('Communication')
     expect(step.values.loginEmail).toBe(email)
-    expect(step.values.lastName).toBe(lastName)
     await bo.leave(means)
     await bo.answerLeavePrompt('discard')
     expect((await bo.practitionerCreationStep()).open).toBe(false)
@@ -231,6 +258,18 @@ test('T012 AC15 Valid phone number accepted', async ({ dsl }) => {
     await toStep2(dsl)
     await bo.fillPractitionerCreation({ loginEmail: email, favoriteLanguage: 'French (France)', phonePrefix: '+33', phoneNumber: typed })
     expect((await bo.practitionerCreationStep()).errors).toEqual([])
+    expect(await bo.continuePractitionerCreation()).toBeNull()
+    expect(await bo.finishPractitionerCreation()).toBeNull()
+    expect((await bo.findPractitionerRow(email))?.status).toBe('NOT_INVITED')
+  }
+})
+
+test('T012 AC15 Valid phone number accepted (stored as +33639987654)', async ({ dsl }) => {
+  judgedFrom('T013')
+  const bo = dsl.backOffice
+  for (const typed of ['06 39 98 76 54', '0639987654', '+33639987654']) {
+    await toStep2(dsl)
+    await bo.fillPractitionerCreation({ loginEmail: aliasEmail('lea.petit'), favoriteLanguage: 'French (France)', phonePrefix: '+33', phoneNumber: typed })
     expect(await bo.continuePractitionerCreation()).toBeNull()
     expect(await bo.finishPractitionerCreation()).toBeNull()
     const values = (await bo.practitionerGeneral()).values

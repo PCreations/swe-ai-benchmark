@@ -119,7 +119,7 @@ export interface BackOfficeAffiliations {
 
   /** Clicks the row outside its menu. */
   openAffiliationRow(row: AffiliationRowRef): Promise<void>
-  /** Opens the row's menu and returns the labels of its actions, in order, with their enabled state. */
+  /** Opens the row's menu, returns the labels of its actions, in order, with their enabled state, then closes the menu. */
   affiliationRowActions(row: AffiliationRowRef): Promise<{ label: string; enabled: boolean }[]>
   /** Opens the row's menu and picks the action labelled `label` (e.g. "Edit roles", "Dissociate", "Invite"). */
   pickAffiliationRowAction(row: AffiliationRowRef, label: string): Promise<void>

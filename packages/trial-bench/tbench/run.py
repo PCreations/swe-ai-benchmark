@@ -194,12 +194,16 @@ class App:
         return True
 
     def start(self):
+        import socket
+        with socket.socket() as probe:  # a product left over from a stopped run must never answer for this one
+            if probe.connect_ex(('127.0.0.1', self.port)) == 0:
+                raise SystemExit(f'port {self.port} is already in use: stop what listens there before judging')
         self.proc = subprocess.Popen(jail_argv('exec pnpm start', [self.tree], self.tree, jail_env(self.env)), cwd=self.tree,
                                      stdout=open(self.log.with_suffix('.run.log'), 'w'), stderr=subprocess.STDOUT, start_new_session=True)
         for _ in range(120):
             try:
                 urllib.request.urlopen(f'http://localhost:{self.port}/api/health', timeout=2)
-                return True
+                return self.proc.poll() is None
             except Exception:
                 if self.proc.poll() is not None:
                     return False
@@ -303,6 +307,9 @@ Rules, all mandatory:
 {prev}
 Run the suite with:
   cd suite && APP_URL={url} npx playwright test
+If your shell cannot reach {url}, run your own instance of the built product instead and point APP_URL at it:
+  cd app && export DATABASE_URL=file:$TMPDIR/binder.db PORT=3999 BENCH_TEST_MODE=1 && pnpm db:migrate && pnpm db:seed && (pnpm start > $TMPDIR/app.log 2>&1 &)
+(the product is already built; do not rebuild it, do not change it).
 (one file: add its path, e.g. `cases/T003.cases.ts`). Stop when every failure left is a real difference of behaviour of the product (or a NOT_PROVIDED). In your final message, list each scenario still failing with its cause in one line."""
 
 

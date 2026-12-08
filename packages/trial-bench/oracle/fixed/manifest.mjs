@@ -6,7 +6,8 @@ for (const f of readdirSync(new URL('../cases', import.meta.url)).filter((f) => 
   const re = /test\(\s*(['"`])(.+?)\1\s*,[^]*?(?=\ntest\(|$)/g
   for (const m of src.matchAll(re)) {
     const retired = m[0].match(/retiredBy\(\s*['"`](T\d{3})['"`]\s*\)/)
-    items.push({ title: m[2], retiredBy: retired ? retired[1] : null })
+    const from = m[0].match(/judgedFrom\(\s*['"`](T\d{3})['"`]\s*\)/)
+    items.push({ title: m[2], retiredBy: retired ? retired[1] : null, judgedFrom: from ? from[1] : null })
   }
   out[f.slice(0, 4)] = items
 }

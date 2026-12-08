@@ -14,6 +14,10 @@ export function aliasEmail(local: string): string {
   return `${local}.${runId}${counter}@example.org`
 }
 
+export function judgedFrom(ticket: string): void {
+  base.info().annotations.push({ type: 'judgedFrom', description: ticket })
+}
+
 export function retiredBy(ticket: string): void {
   base.info().annotations.push({ type: 'retiredBy', description: ticket })
 }

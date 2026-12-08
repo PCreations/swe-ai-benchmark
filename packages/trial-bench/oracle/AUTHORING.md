@@ -42,6 +42,9 @@ The suite judges a chain's application after each ticket. It is never visible to
   replaces gets the annotation `test.info().annotations` via the helper `retiredBy('Txxx')` as its first
   line. The runner stops counting it once Txxx is delivered. The change request's own scenarios assert
   the new behaviour (and that the old one is gone).
+- A scenario of ticket Txxx whose preconditions can only be built with a capability a LATER ticket Tyyy
+  delivers (for example an ACTIVE practitioner, which only exists once invitations work) gets
+  `judgedFrom('Tyyy')` as its first line: the runner starts judging it at Tyyy, as a new scenario.
 - Every file compiles against `dsl/` with `tsc --noEmit` (run it).
 
 ## Manifest

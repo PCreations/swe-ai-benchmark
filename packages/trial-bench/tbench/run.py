@@ -169,7 +169,8 @@ def expected(step):
     """Scenarios that judge the product after `step`: those of every ticket delivered so far, minus those a delivered
     change request retired."""
     manifest = json.loads((SUITE / 'manifest.json').read_text())
-    return {s['title']: t for t, items in manifest.items() if t <= step for s in items if not (s['retiredBy'] and s['retiredBy'] <= step)}
+    return {s['title']: t for t, items in manifest.items() if t <= step for s in items
+            if not (s['retiredBy'] and s['retiredBy'] <= step) and (s.get('judgedFrom') or t) <= step}
 
 
 # ---------------------------------------------------------------- judgment
@@ -268,12 +269,18 @@ def results_of(report):
     return seen, msgs
 
 
+def first_judged(step):
+    """Scenarios of an earlier ticket that start being judged at `step` (their preconditions arrive with it)."""
+    manifest = json.loads((SUITE / 'manifest.json').read_text())
+    return {s['title'] for items in manifest.values() for s in items if s.get('judgedFrom') == step}
+
+
 def score(report, step, build_ok=True):
     want = expected(step)
     seen, msgs = results_of(report) if build_ok else ({}, {})
     res = {'new_total': 0, 'new_passed': 0, 'regression_total': 0, 'regression_passed': 0, 'failed': [], 'build_ok': build_ok}
     for title, t in want.items():
-        kind = 'new' if t == step else 'regression'
+        kind = 'new' if t == step or title in first_judged(step) else 'regression'
         res[f'{kind}_total'] += 1
         if seen.get(title):
             res[f'{kind}_passed'] += 1

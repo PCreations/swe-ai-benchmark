@@ -24,7 +24,7 @@ export class Outbox {
   async send(message: OutgoingMessage): Promise<void> {
     const sentMessage = { ...message, sentAt: this.clock.now().toISOString() }
     this.sent.push(sentMessage)
-    this.logger.log(`${message.channel} to ${message.to}: ${message.subject ?? message.body.slice(0, 60)}`)
+    this.logger.log(`${message.channel} message sent`)
   }
 
   list(): readonly SentMessage[] {

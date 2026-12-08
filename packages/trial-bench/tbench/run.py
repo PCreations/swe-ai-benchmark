@@ -69,9 +69,39 @@ def git(ws, *a, check=True):
     return sh(['git', '-c', 'user.name=bench', '-c', 'user.email=bench@localhost', '-c', 'commit.gpgsign=false', *a], ws, check=check).stdout
 
 
+MASKED = ('/home', '/root', '/srv/bench', '/srv/qa', '/srv/msb', *[f'/srv/{w}{i}' for w in ('bw', 'qw') for i in (1, 2, 3)],
+          *[str(ROOT / d) for d in ('chains', 'drivers', 'binder', 'oracle')])
+
+
+def jail_env(extra=None):
+    return {'PATH': PATH, 'HOME': '/tmp/home', 'TMPDIR': '/tmp', 'PLAYWRIGHT_BROWSERS_PATH': '/opt/pw-browsers',
+            'PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD': '1', 'CI': '1', **(extra or {})}
+
+
+def jail_argv(cmd, rw, cwd, env):
+    """Runs code written by an agent (the product, a driver): the system read-only, nothing hidden visible, only `rw`
+    writable, a private /tmp, the host network (the suite reaches the product on localhost)."""
+    argv = ['bwrap', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--die-with-parent', '--new-session']
+    for m in MASKED:
+        if Path(m).exists():
+            argv += ['--tmpfs', m]
+    for d in rw:
+        argv += ['--bind', str(d), str(d)]
+    argv += ['--chdir', str(cwd), '--clearenv']
+    for k, v in env.items():
+        argv += ['--setenv', k, v]
+    return argv + ['sh', '-c', f'mkdir -p /tmp/home && {cmd}']
+
+
+def jailed(cmd, rw, cwd, env=None, timeout=1800):
+    return sh(jail_argv(cmd, rw, cwd, jail_env(env)), cwd, check=False, timeout=timeout)
+
+
 def install_deps(tree):
-    sh('pnpm install --offline --no-frozen-lockfile', tree, timeout=1800)
-    sh('pnpm db:generate', tree, check=False)
+    """Offline, from the local store, with no lifecycle script of the project (they are the agent's code); the native
+    modules of the store are rebuilt by their own scripts."""
+    sh('pnpm install --offline --no-frozen-lockfile --ignore-scripts', tree, timeout=1800)
+    sh('pnpm rebuild better-sqlite3 esbuild prisma @prisma/engines', tree, check=False, timeout=1800)
 
 
 def init_chain(chain):
@@ -149,12 +179,12 @@ class App:
 
     def __init__(self, tree, port, log):
         self.tree, self.port, self.log, self.proc = tree, port, log, None
-        self.env = {**os.environ, 'PATH': PATH, 'PORT': str(port), 'BENCH_TEST_MODE': '1', 'DATABASE_URL': f'file:{tree}/judge.db'}
+        self.env = {'PORT': str(port), 'BENCH_TEST_MODE': '1', 'DATABASE_URL': f'file:{tree}/judge.db'}
 
     def build(self):
         out = []
         for c in ('pnpm db:generate', 'pnpm build', 'pnpm db:migrate', 'pnpm db:seed'):
-            p = sh(c, self.tree, check=False, env=self.env, timeout=1800)
+            p = jailed(c, [self.tree], self.tree, self.env)
             out.append(f'$ {c}\n{p.stdout[-2000:]}{p.stderr[-2000:]}')
             if p.returncode and c != 'pnpm db:generate':
                 self.log.write_text('\n'.join(out))
@@ -163,8 +193,8 @@ class App:
         return True
 
     def start(self):
-        self.proc = subprocess.Popen('exec pnpm start', cwd=self.tree, shell=True, env=self.env, stdout=open(self.log.with_suffix('.run.log'), 'w'),
-                                     stderr=subprocess.STDOUT, start_new_session=True)
+        self.proc = subprocess.Popen(jail_argv('exec pnpm start', [self.tree], self.tree, jail_env(self.env)), cwd=self.tree,
+                                     stdout=open(self.log.with_suffix('.run.log'), 'w'), stderr=subprocess.STDOUT, start_new_session=True)
         for _ in range(120):
             try:
                 urllib.request.urlopen(f'http://localhost:{self.port}/api/health', timeout=2)
@@ -186,12 +216,12 @@ class App:
 
 def prepare_suite(suite, step, driver_src):
     shutil.rmtree(suite, ignore_errors=True)
-    shutil.copytree(SUITE, suite, symlinks=True, ignore=shutil.ignore_patterns('cases', 'driver', 'report.json', 'test-results', 'AUTHORING.md', 'node_modules'))
+    shutil.copytree(SUITE, suite, symlinks=False, ignore=shutil.ignore_patterns('cases', 'driver', 'report.json', 'test-results', 'AUTHORING.md', 'node_modules'))
     (suite / 'cases').mkdir()
     for f in (SUITE / 'cases').glob('T*.cases.ts'):
         if f.name[:4] <= step:
             shutil.copy(f, suite / 'cases' / f.name)
-    shutil.copytree(driver_src if driver_src and driver_src.exists() else SUITE / 'driver', suite / 'driver')
+    copy_driver(driver_src if driver_src and driver_src.exists() else SUITE / 'driver', suite / 'driver')
     deps = ROOT / 'suite-deps'  # the suite's dependencies, installed once where the binder's sandbox can read them
     assert (deps / 'node_modules' / '@playwright' / 'test').exists(), 'install the suite dependencies in /srv/tb/suite-deps'
     if (suite / 'node_modules').is_symlink() or (suite / 'node_modules').exists():
@@ -199,9 +229,21 @@ def prepare_suite(suite, step, driver_src):
     os.symlink(deps / 'node_modules', suite / 'node_modules')
 
 
+def copy_driver(src, dest):
+    """A driver is files only: a link could make the runner read or write outside it."""
+    links = [p for p in Path(src).rglob('*') if p.is_symlink()]
+    if links:
+        raise RuntimeError(f'the driver holds links: {links[:3]}')
+    shutil.rmtree(dest, ignore_errors=True)
+    shutil.copytree(src, dest, symlinks=True, ignore=shutil.ignore_patterns('node_modules'))
+
+
 def run_suite(suite, port, out):
-    env = {**os.environ, 'PATH': PATH, 'APP_URL': f'http://localhost:{port}', 'ORACLE_REPORT': str(out)}
-    p = sh('npx playwright test', suite, check=False, timeout=5400, env=env)
+    report = suite / '.report.json'
+    report.unlink(missing_ok=True)
+    p = jailed('npx playwright test', [suite], suite, {'APP_URL': f'http://localhost:{port}', 'ORACLE_REPORT': str(report)}, timeout=5400)
+    if report.exists() and not report.is_symlink():
+        shutil.copy(report, out)
     try:
         return json.loads(Path(out).read_text()), p.stdout[-3000:] + p.stderr[-3000:]
     except Exception:
@@ -279,8 +321,10 @@ def judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key):
             if drivers.exists():
                 note = ('4. `suite/driver/` already holds the driver as it was bound to the PREVIOUS state of this product (one ticket ago): '
                         'extend and adapt it rather than starting over.\n')
-            guard = {p: p.read_bytes() for p in (odir / 'suite').rglob('*') if p.is_file() and 'driver' not in p.relative_to(odir / 'suite').parts[:1]
-                     and 'node_modules' not in p.parts}
+            import hashlib
+            digest = lambda root: {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in root.rglob('*')
+                                   if p.is_file() and not p.is_symlink() and p.relative_to(root).parts[0] not in ('driver', 'node_modules', '.report.json', 'test-results')}
+            before = digest(odir / 'suite')
             o = launch(Spec(run_id=f'{key}-{step}-bind', workspace=odir, prompt=BINDER_PROMPT.format(url=f'http://localhost:{port}', prev=note),
                             tools=('Read', 'Grep', 'Glob', 'Edit', 'Write', 'Bash'), model=model, effort=effort, out_dir=d / 'bind',
                             root=ROOT / 'binder' / key, extra_deny=(str(ROOT / 'chains'), str(ROOT / 'drivers')), allowed_domains=('localhost',),
@@ -288,9 +332,11 @@ def judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key):
             binder = cost(o)
             if o.error:
                 raise SystemExit(f'{chain} {step}: binder {o.error} {o.reason}')
-            touched = [str(p) for p, b in guard.items() if not p.exists() or p.read_bytes() != b]
-            for p, b in guard.items():
-                p.write_bytes(b)
+            after = digest(odir / 'suite')
+            touched = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
+            drv_tmp = odir / 'driver-bound'
+            copy_driver(odir / 'suite' / 'driver', drv_tmp)  # the only part of the binder's work that is kept
+            prepare_suite(odir / 'suite', step, drv_tmp)
             outside = [ln[3:] for ln in git(odir / 'app', 'status', '--porcelain').split('\n') if ln.strip() and not ln[3:].startswith(('judge.db', 'dist', 'node_modules'))]
             binder['touched_outside'] = touched + outside
             if outside:
@@ -321,9 +367,7 @@ def judged(chain, step, ws, rev, d, confirmed, launch, Spec, model, effort):
             s2['first_binding_failed'] = sorted(names)
             s, drv = s2, drv2
     if drv and drv.exists():
-        dest = ROOT / 'drivers' / chain
-        shutil.rmtree(dest, ignore_errors=True)
-        shutil.copytree(drv, dest)
+        copy_driver(drv, ROOT / 'drivers' / chain)
     return s, binders
 
 
@@ -471,7 +515,7 @@ def run_step(chain, arm_name, a, step, ws, defs, last_id):
         save()
     after = st['commits'][-1]
     git(ws, 'reset', '-q', '--hard', after)
-    tc = sh('pnpm typecheck', ws, check=False, env={**os.environ, 'PATH': PATH})
+    tc = jailed('pnpm typecheck', [ws], ws)
     reviews_usd = sum(r['usd'] for r in st['reviews'].values()) + (st['review_fix']['usd'] if st.get('review_fix') else 0)
     first, last = st['judgments'][0], st['judgments'][-1]
     row = {'chain': chain, 'arm': arm_name, 'step': step, 'rank': int(step[1:]), 'qa_step': qa, 'commit_before': st['before'], 'commit_after': after,

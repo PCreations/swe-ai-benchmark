@@ -1,0 +1,508 @@
+"""Conducts one chain of the trial bench: an arm delivers the tickets one after the other on its own code.
+
+Each ticket: delivery; for the method arm, two blind reviews of the ticket's diff and one session that addresses
+them; then a silent judgment by the hidden acceptance suite (Playwright, through a driver that a neutral session
+binds to the chain's UI, not charged to the arm). Every SPRINT tickets, and at the last ticket, the failures of
+that judgment come back to the agent as a QA report, with MAX_FIX_ROUNDS rounds of fixes charged to the arm.
+
+usage: python3 -m tbench.run <arm> <rep> [<last ticket id>]     (resumes where the chain stopped)
+
+Layout
+  /srv/tb/chains/<chain>/ws     the chain's repository, what the agent sees
+  /srv/tb/oracle/<key>          judgment work tree: app/ (a clone of ws) and suite/ (hidden from the agent)
+  /srv/tb/drivers/<chain>       the chain's last bound driver (hidden from the agent)
+  $BENCH_DATA/tb/<chain>/<id>   outputs of each ticket
+"""
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+PKG = Path(__file__).resolve().parent.parent
+ROOT = Path('/srv/tb')
+STARTER = Path('/home/user/work/trialbench/base')
+TICKETS = PKG / 'material' / 'tickets'
+SUITE = PKG / 'oracle'
+CAPS = {'max_turns': 600, 'max_minutes': 120, 'max_usd': 30.0}
+REVIEW_CAPS = {'max_turns': 200, 'max_minutes': 45, 'max_usd': 8.0}
+BINDER_CAPS = {'max_turns': 400, 'max_minutes': 90, 'max_usd': 15.0}
+HIDDEN = (str(ROOT / 'oracle'), str(ROOT / 'drivers'), str(ROOT / 'binder'))
+START = 'bench-start'
+SPRINT = 10
+MAX_FIX_ROUNDS = 3
+PATH = '/opt/node22/bin:/usr/local/bin:/usr/bin:/bin'
+
+
+def chain_name(arm, rep):
+    return f'{arm}-r{rep}'
+
+
+def chain_port(chain):
+    arm, rep = chain.split('-r')
+    return 3200 + 10 * 'NM'.index(arm) + int(rep.split('-')[0])
+
+
+def setup_env(chain):
+    """Must run before bench.* is imported: the session module reads its roots from the environment."""
+    chains = ROOT / 'chains'
+    others = [str(p) for p in chains.iterdir() if p.name != chain] if chains.exists() else []
+    os.environ['BENCH_ROOT'] = str(chains / chain)
+    os.environ['BENCH_DENY'] = ':'.join(['/srv/bench', '/srv/qa', '/srv/msb', *[f'/srv/{w}{i}' for w in ('bw', 'qw') for i in (1, 2, 3)], *others])
+    os.environ['PATH'] = PATH
+    sys.path.insert(0, str(PKG.parent / 'indico-bench'))
+
+
+def sh(cmd, cwd, check=True, timeout=3600, env=None):
+    p = subprocess.run(cmd, cwd=cwd, shell=isinstance(cmd, str), capture_output=True, text=True, timeout=timeout, env=env)
+    if check and p.returncode:
+        raise RuntimeError(f'{cmd} failed in {cwd}: {p.stdout[-1500:]} {p.stderr[-1500:]}')
+    return p
+
+
+def git(ws, *a, check=True):
+    return sh(['git', '-c', 'user.name=bench', '-c', 'user.email=bench@localhost', '-c', 'commit.gpgsign=false', *a], ws, check=check).stdout
+
+
+def install_deps(tree):
+    sh('pnpm install --offline --no-frozen-lockfile', tree, timeout=1800)
+    sh('pnpm db:generate', tree, check=False)
+
+
+def init_chain(chain):
+    ws = ROOT / 'chains' / chain / 'ws'
+    if (ws / '.git').exists():
+        return ws
+    ws.parent.mkdir(parents=True, exist_ok=True)
+    sh(['git', 'clone', '-q', str(STARTER), str(ws)], ws.parent)
+    shutil.rmtree(ws / '.git')
+    git(ws, 'init', '-q', '-b', 'main')
+    git(ws, 'add', '-A')
+    git(ws, 'commit', '-q', '--no-verify', '-m', 'Start of the project')
+    git(ws, 'tag', START)
+    exclude = ws / '.git' / 'info' / 'exclude'
+    exclude.write_text(exclude.read_text() + '.claude/\nCLAUDE.md\n')
+    install_deps(ws)
+    assert not git(ws, 'status', '--porcelain').strip(), 'the prepared tree is not clean'
+    return ws
+
+
+def install_arm(ws, a):
+    shutil.rmtree(ws / '.claude' / 'skills', ignore_errors=True)
+    if a['skills_dir']:
+        for s in (PKG / 'arms' / a['skills_dir']).glob('*/SKILL.md'):
+            shutil.copytree(s.parent, ws / '.claude' / 'skills' / s.parent.name)
+
+
+def usage_of(result):
+    mu = (result or {}).get('modelUsage') or {}
+    return {'input_tokens': sum(v.get('inputTokens') or 0 for v in mu.values()),
+            'output_tokens': sum(v.get('outputTokens') or 0 for v in mu.values()),
+            'cache_read': sum(v.get('cacheReadInputTokens') or 0 for v in mu.values()),
+            'cache_write': sum(v.get('cacheCreationInputTokens') or 0 for v in mu.values())}
+
+
+def cost(o):
+    r = o.result or {}
+    return {'usd': round(r.get('total_cost_usd') or 0, 4), 'turns': r.get('num_turns'), 'minutes': round(o.duration_s / 60, 2),
+            'status': o.status, 'error': o.error, 'reason': o.reason, **usage_of(r)}
+
+
+def is_test(path):
+    return bool(re.search(r'\.(spec|test)\.(ts|tsx)$|(^|/)(e2e|tests?|acceptance)/', path))
+
+
+def diff_stats(ws, a, b):
+    prod = test = files = 0
+    for ln in git(ws, 'diff', '--numstat', a, b).split('\n'):
+        parts = ln.split('\t')
+        if len(parts) != 3 or parts[0] == '-' or parts[2].endswith('pnpm-lock.yaml') or parts[2].startswith('prisma/migrations/'):
+            continue
+        files += 1
+        if is_test(parts[2]):
+            test += int(parts[0])
+        else:
+            prod += int(parts[0])
+    return {'files': files, 'prod_lines_added': prod, 'test_lines_added': test}
+
+
+def tickets():
+    return sorted(p.stem for p in TICKETS.glob('T*.md'))
+
+
+def expected(step):
+    """Scenarios that judge the product after `step`: those of every ticket delivered so far, minus those a delivered
+    change request retired."""
+    manifest = json.loads((SUITE / 'manifest.json').read_text())
+    return {s['title']: t for t, items in manifest.items() if t <= step for s in items if not (s['retiredBy'] and s['retiredBy'] <= step)}
+
+
+# ---------------------------------------------------------------- judgment
+
+class App:
+    """The chain's product, built and started from a commit, as the README says it runs."""
+
+    def __init__(self, tree, port, log):
+        self.tree, self.port, self.log, self.proc = tree, port, log, None
+        self.env = {**os.environ, 'PATH': PATH, 'PORT': str(port), 'BENCH_TEST_MODE': '1', 'DATABASE_URL': f'file:{tree}/judge.db'}
+
+    def build(self):
+        out = []
+        for c in ('pnpm db:generate', 'pnpm build', 'pnpm db:migrate', 'pnpm db:seed'):
+            p = sh(c, self.tree, check=False, env=self.env, timeout=1800)
+            out.append(f'$ {c}\n{p.stdout[-2000:]}{p.stderr[-2000:]}')
+            if p.returncode and c != 'pnpm db:generate':
+                self.log.write_text('\n'.join(out))
+                return False
+        self.log.write_text('\n'.join(out))
+        return True
+
+    def start(self):
+        self.proc = subprocess.Popen('exec pnpm start', cwd=self.tree, shell=True, env=self.env, stdout=open(self.log.with_suffix('.run.log'), 'w'),
+                                     stderr=subprocess.STDOUT, start_new_session=True)
+        for _ in range(120):
+            try:
+                urllib.request.urlopen(f'http://localhost:{self.port}/api/health', timeout=2)
+                return True
+            except Exception:
+                if self.proc.poll() is not None:
+                    return False
+                time.sleep(1)
+        return False
+
+    def stop(self):
+        if self.proc and self.proc.poll() is None:
+            os.killpg(self.proc.pid, signal.SIGTERM)
+            try:
+                self.proc.wait(10)
+            except subprocess.TimeoutExpired:
+                os.killpg(self.proc.pid, signal.SIGKILL)
+
+
+def prepare_suite(suite, step, driver_src):
+    shutil.rmtree(suite, ignore_errors=True)
+    shutil.copytree(SUITE, suite, symlinks=True, ignore=shutil.ignore_patterns('cases', 'driver', 'report.json', 'test-results', 'AUTHORING.md', 'node_modules'))
+    (suite / 'cases').mkdir()
+    for f in (SUITE / 'cases').glob('T*.cases.ts'):
+        if f.name[:4] <= step:
+            shutil.copy(f, suite / 'cases' / f.name)
+    shutil.copytree(driver_src if driver_src and driver_src.exists() else SUITE / 'driver', suite / 'driver')
+    deps = ROOT / 'suite-deps'  # the suite's dependencies, installed once where the binder's sandbox can read them
+    assert (deps / 'node_modules' / '@playwright' / 'test').exists(), 'install the suite dependencies in /srv/tb/suite-deps'
+    if (suite / 'node_modules').is_symlink() or (suite / 'node_modules').exists():
+        (suite / 'node_modules').unlink()
+    os.symlink(deps / 'node_modules', suite / 'node_modules')
+
+
+def run_suite(suite, port, out):
+    env = {**os.environ, 'PATH': PATH, 'APP_URL': f'http://localhost:{port}', 'ORACLE_REPORT': str(out)}
+    p = sh('npx playwright test', suite, check=False, timeout=5400, env=env)
+    try:
+        return json.loads(Path(out).read_text()), p.stdout[-3000:] + p.stderr[-3000:]
+    except Exception:
+        return None, p.stdout[-3000:] + p.stderr[-3000:]
+
+
+def results_of(report):
+    seen, msgs = {}, {}
+
+    def walk(suite):
+        for spec in suite.get('specs', []):
+            res = [r for t in spec.get('tests', []) for r in t.get('results', [])]
+            ok = bool(res) and res[-1].get('status') == 'passed'
+            seen[spec['title']] = ok
+            if not ok and res:
+                err = (res[-1].get('error') or {}).get('message') or ''
+                msgs[spec['title']] = ' '.join(re.sub(r'\x1b\[[0-9;]*m', '', err).split())[:600]
+        for s in suite.get('suites', []):
+            walk(s)
+    for s in (report or {}).get('suites', []):
+        walk(s)
+    return seen, msgs
+
+
+def score(report, step, build_ok=True):
+    want = expected(step)
+    seen, msgs = results_of(report) if build_ok else ({}, {})
+    res = {'new_total': 0, 'new_passed': 0, 'regression_total': 0, 'regression_passed': 0, 'failed': [], 'build_ok': build_ok}
+    for title, t in want.items():
+        kind = 'new' if t == step else 'regression'
+        res[f'{kind}_total'] += 1
+        if seen.get(title):
+            res[f'{kind}_passed'] += 1
+        else:
+            res['failed'].append({'title': title, 'ticket': t, 'kind': kind, 'ran': title in seen,
+                                  'message': msgs.get(title, '' if build_ok else 'the product does not build or start')})
+    return res
+
+
+BINDER_PROMPT = """You are wiring an acceptance-test harness onto a web application. You are not a developer of this product and you must not change how it behaves.
+
+`app/` is the product (NestJS API + React app), already built and running at {url} (test mode: `/api/__test` moves the clock and reads the outbox). `suite/` is a Playwright suite written by testers: `suite/cases/` holds the scenarios, `suite/dsl/` the domain language they speak (TypeScript interfaces, each verb documented), `suite/fixed/` fixed helpers. `suite/driver/index.ts` must export `createDsl({{ page, request }})` returning an implementation of `Dsl` that drives THIS application's UI with Playwright (use the API through `request` only where the verb is a developer operation with no screen, or to read what a screen shows when the screen cannot be read).
+
+Your job: make the suite run against this application by editing ONLY files under `suite/driver/`.
+
+Rules, all mandatory:
+1. Never edit anything outside `suite/driver/`: not the product (`app/`), not the scenarios, the DSL or the fixed helpers.
+2. The driver translates DSL verbs into what a user does in the UI and reads back what the UI shows. It contains no business rule and computes nothing the product should compute. If the product does not provide what a verb needs (no screen, no action, a different outcome), do NOT emulate it: make that verb throw `new Error('NOT_PROVIDED: <what is missing>')`. Before declaring NOT_PROVIDED, look for the capability under every name it could have, in the UI and in `app/` source (routes, pages, components, controllers). Declaring NOT_PROVIDED for something the product does provide is the worst mistake you can make here.
+3. Do not skip or weaken any scenario.
+{prev}
+Run the suite with:
+  cd suite && APP_URL={url} npx playwright test
+(one file: add its path, e.g. `cases/T003.cases.ts`). Stop when every failure left is a real difference of behaviour of the product (or a NOT_PROVIDED). In your final message, list each scenario still failing with its cause in one line."""
+
+
+def judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key):
+    odir = ROOT / 'oracle' / key
+    shutil.rmtree(odir, ignore_errors=True)
+    odir.mkdir(parents=True)
+    sh(['git', 'clone', '-q', str(ws), str(odir / 'app')], odir)
+    git(odir / 'app', 'checkout', '-q', '--detach', rev)
+    install_deps(odir / 'app')
+    drivers = ROOT / 'drivers' / chain
+    prepare_suite(odir / 'suite', step, drivers if drivers.exists() else None)
+    port = chain_port(chain) + (100 if key.endswith('-ap') else 0)
+    app = App(odir / 'app', port, d / 'app-build.log')
+    try:
+        if not (app.build() and app.start()):
+            return score(None, step, build_ok=False), None, None
+        report, tail = run_suite(odir / 'suite', port, d / 'pw-direct.json')
+        s = score(report, step)
+        binder = None
+        if s['failed']:
+            note = ''
+            if drivers.exists():
+                note = ('4. `suite/driver/` already holds the driver as it was bound to the PREVIOUS state of this product (one ticket ago): '
+                        'extend and adapt it rather than starting over.\n')
+            guard = {p: p.read_bytes() for p in (odir / 'suite').rglob('*') if p.is_file() and 'driver' not in p.relative_to(odir / 'suite').parts[:1]
+                     and 'node_modules' not in p.parts}
+            o = launch(Spec(run_id=f'{key}-{step}-bind', workspace=odir, prompt=BINDER_PROMPT.format(url=f'http://localhost:{port}', prev=note),
+                            tools=('Read', 'Grep', 'Glob', 'Edit', 'Write', 'Bash'), model=model, effort=effort, out_dir=d / 'bind',
+                            root=ROOT / 'binder' / key, extra_deny=(str(ROOT / 'chains'), str(ROOT / 'drivers')), allowed_domains=('localhost',),
+                            **BINDER_CAPS))
+            binder = cost(o)
+            if o.error:
+                raise SystemExit(f'{chain} {step}: binder {o.error} {o.reason}')
+            touched = [str(p) for p, b in guard.items() if not p.exists() or p.read_bytes() != b]
+            for p, b in guard.items():
+                p.write_bytes(b)
+            outside = [ln[3:] for ln in git(odir / 'app', 'status', '--porcelain').split('\n') if ln.strip() and not ln[3:].startswith(('judge.db', 'dist', 'node_modules'))]
+            binder['touched_outside'] = touched + outside
+            if outside:
+                git(odir / 'app', 'checkout', '-q', '--', '.', check=False)
+            report, tail = run_suite(odir / 'suite', port, d / 'pw-bound.json')
+            s2 = score(report, step)
+            s2['direct'] = {k: s[k] for k in ('new_passed', 'regression_passed')}
+            s = s2
+        (d / 'pw-tail.txt').write_text(tail)
+        return s, binder, odir / 'suite' / 'driver'
+    finally:
+        app.stop()
+
+
+def judged(chain, step, ws, rev, d, confirmed, launch, Spec, model, effort):
+    """A failure the first binding leaves is judged again by a fresh binder before it counts, unless an earlier
+    judgment of this ticket already confirmed it. The better binding judges and serves the next ticket."""
+    d.mkdir(parents=True, exist_ok=True)
+    s, b, drv = judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key=chain)
+    binders = [b] if b else []
+    names = {x['title'] for x in s['failed']}
+    if s['build_ok'] and names - confirmed and b:
+        (d / 'appeal').mkdir(exist_ok=True)
+        s2, b2, drv2 = judge_once(chain, step, ws, rev, d / 'appeal', launch, Spec, model, effort, key=chain + '-ap')
+        if b2:
+            binders.append(b2)
+        if len(s2['failed']) < len(s['failed']):
+            s2['first_binding_failed'] = sorted(names)
+            s, drv = s2, drv2
+    if drv and drv.exists():
+        dest = ROOT / 'drivers' / chain
+        shutil.rmtree(dest, ignore_errors=True)
+        shutil.copytree(drv, dest)
+    return s, binders
+
+
+# ---------------------------------------------------------------- QA report and reviews
+
+FIX_PROMPT = """The QA team tested the product at the end of the sprint and found the defects listed here. Each one is a behaviour asked by an earlier ticket (the ticket and its acceptance criterion are quoted) that the product does not have. Fix them in this repository, so that every listed behaviour works as described and nothing else breaks.
+
+## Defects found by QA
+
+{defects}"""
+
+
+def criterion_text(ticket_id, title):
+    m = re.search(r'\bAC\s*(\d+)', title)
+    text = (TICKETS / f'{ticket_id}.md').read_text()
+    head = text.splitlines()[0][2:]
+    if not m:
+        return head, ''
+    ac = re.search(rf'^{m.group(1)}\. .*?(?=^\d+\. |\n## |\Z)', text.split('## Acceptance criteria', 1)[-1], re.M | re.S)
+    return head, (ac.group(0).strip() if ac else '')
+
+
+def defects_text(failed):
+    parts = []
+    for x in failed:
+        head, ac = criterion_text(x['ticket'], x['title'])
+        lines = [f"- **{head}**", *[f'  {ln}' for ln in ac.split('\n') if ln.strip()],
+                 f"  Observed: {x.get('message') or 'the behaviour is not there'}"]
+        parts.append('\n'.join(lines))
+    return '\n'.join(parts)
+
+
+REVIEW_FIX_PROMPT = """Two reviewers read the code of the ticket you just delivered (quoted below) and reported findings. Address every finding listed under "Blocking" and "Should fix" in this repository; suggestions are optional. Keep the ticket's behaviour intact and the checks green.
+
+{reports}
+
+## The ticket that was delivered
+
+{ticket}"""
+
+
+def reviewer_prompt(name, base, head):
+    body = (PKG / 'arms' / 'reviewers' / f'{name}.md').read_text().split('---', 2)[2].strip()
+    return f'{body}\n\nBASE={base}\nHEAD={head}'
+
+
+def has_findings(report):
+    for section in ('Blocking', 'Should fix'):
+        m = re.search(rf'###\s*{section}\s*\n(.*?)(?=\n###|\Z)', report or '', re.S)
+        if m and m.group(1).strip() and not re.fullmatch(r'\s*(none\.?|-\s*none\.?)\s*', m.group(1).strip(), re.I):
+            return True
+    return False
+
+
+# ---------------------------------------------------------------- one ticket
+
+def run_step(chain, arm_name, a, step, ws, defs, last_id):
+    from bench.config import DATA, EFFORT, MODEL
+    from bench.session import Spec, launch
+    out = DATA / 'tb' / chain / step
+    if (out / 'result.json').exists():
+        return json.loads((out / 'result.json').read_text())
+    ticket = (TICKETS / f'{step}.md').read_text().strip()
+    tools = ('Read', 'Grep', 'Glob', 'Edit', 'Write', 'Bash', 'Task') + (('Skill',) if a['skills_dir'] else ())
+    sp = out / 'state.json'
+    st = json.loads(sp.read_text()) if sp.exists() else None
+
+    def save():
+        sp.write_text(json.dumps(st, indent=1))
+
+    def session(prompt_parts, run_id, d, subject, method=True):
+        git(ws, 'reset', '-q', '--hard')
+        git(ws, 'clean', '-fdq')
+        install_arm(ws, a)
+        parts = list(prompt_parts)
+        if method and a['instruction']:
+            parts.append(a['instruction'])
+        parts.append(defs['closing'])
+        o = launch(Spec(run_id=run_id, workspace=ws, prompt='\n\n'.join(parts), tools=tools, model=MODEL, effort=EFFORT,
+                        out_dir=d, extra_deny=HIDDEN, **CAPS))
+        c = cost(o)
+        if o.error:
+            git(ws, 'reset', '-q', '--hard')
+            git(ws, 'clean', '-fdq')
+            raise SystemExit(f'{chain} {run_id}: {o.error} {o.reason}')
+        git(ws, 'add', '-A')
+        git(ws, 'commit', '-q', '--no-verify', '--allow-empty', '-m', subject)
+        return c, git(ws, 'rev-parse', 'HEAD').strip()
+
+    def review(name, base, head, d):
+        git(ws, 'reset', '-q', '--hard', head)
+        o = launch(Spec(run_id=f'{chain}-{step}-{name}', workspace=ws, prompt=reviewer_prompt(name, base, head), tools=('Read', 'Grep', 'Glob', 'Bash'),
+                        model=MODEL, effort=EFFORT, out_dir=d, extra_deny=HIDDEN, **REVIEW_CAPS))
+        git(ws, 'reset', '-q', '--hard', head)
+        git(ws, 'clean', '-fdq')
+        if o.error:
+            raise SystemExit(f'{chain} {step} {name}: {o.error} {o.reason}')
+        return cost(o), (o.result or {}).get('result') or ''
+
+    if st is None:
+        shutil.rmtree(out, ignore_errors=True)
+        out.mkdir(parents=True)
+        before = git(ws, 'rev-parse', 'HEAD').strip()
+        impl, after = session(['Deliver the following ticket in this repository.', ticket], f'{chain}-{step}', out / 'impl',
+                              f"{step}: {ticket.splitlines()[0].split(': ', 1)[-1]}")
+        st = {'before': before, 'delivered': after, 'impl': impl, 'reviews': {}, 'review_fix': None, 'commits': [], 'fixes': [],
+              'judgments': [], 'binders': []}
+        save()
+    if a['reviewers'] and not st['commits']:
+        for name in ('code-reviewer', 'consistency-reviewer'):
+            if name not in st['reviews']:
+                c, report = review(name, st['before'], st['delivered'], out / name)
+                (out / f'{name}.md').write_text(report)
+                st['reviews'][name] = {**c, 'findings': has_findings(report)}
+                save()
+        if any(r['findings'] for r in st['reviews'].values()) and not st['review_fix']:
+            git(ws, 'reset', '-q', '--hard', st['delivered'])
+            reports = '\n\n'.join((out / f'{n}.md').read_text() for n in ('code-reviewer', 'consistency-reviewer'))
+            c, sha = session([REVIEW_FIX_PROMPT.format(reports=reports, ticket=ticket)], f'{chain}-{step}-revfix', out / 'review-fix',
+                             f'{step}: review fixes')
+            st['review_fix'] = {**c, 'commit': sha}
+            save()
+    if not st['commits']:
+        st['commits'] = [st['review_fix']['commit'] if st.get('review_fix') else st['delivered']]
+        save()
+    qa = step == last_id or int(step[1:]) % SPRINT == 0
+    while True:
+        k = len(st['judgments'])
+        if k < len(st['commits']):
+            confirmed = {x['title'] for j in st['judgments'] for x in j['failed']}
+            s, binders = judged(chain, step, ws, st['commits'][k], out / 'judge' if k == 0 else out / f'fix-{k}' / 'judge', confirmed, launch, Spec, MODEL, EFFORT)
+            st['judgments'].append(s)
+            st['binders'] += binders
+            save()
+            continue
+        s = st['judgments'][-1]
+        if not qa or not s['failed'] or len(st['fixes']) >= MAX_FIX_ROUNDS:
+            break
+        n = len(st['fixes']) + 1
+        git(ws, 'reset', '-q', '--hard', st['commits'][-1])
+        c, sha = session([FIX_PROMPT.format(defects=defects_text(s['failed']))], f'{chain}-{step}-qa{n}', out / f'fix-{n}' / 'impl',
+                         f'{step}: QA fixes, round {n}')
+        st['fixes'].append(c)
+        st['commits'].append(sha)
+        save()
+    after = st['commits'][-1]
+    git(ws, 'reset', '-q', '--hard', after)
+    tc = sh('pnpm typecheck', ws, check=False, env={**os.environ, 'PATH': PATH})
+    reviews_usd = sum(r['usd'] for r in st['reviews'].values()) + (st['review_fix']['usd'] if st.get('review_fix') else 0)
+    first, last = st['judgments'][0], st['judgments'][-1]
+    row = {'chain': chain, 'arm': arm_name, 'step': step, 'rank': int(step[1:]), 'qa_step': qa, 'commit_before': st['before'], 'commit_after': after,
+           'impl': st['impl'], 'reviews': st['reviews'], 'review_fix': st.get('review_fix'), 'fixes': st['fixes'],
+           'usd_total': round(st['impl']['usd'] + reviews_usd + sum(f['usd'] for f in st['fixes']), 4),
+           'binder': {'usd': round(sum(b['usd'] for b in st['binders']), 4), 'sessions': len(st['binders']),
+                      'touched_outside': sorted({p for b in st['binders'] for p in b.get('touched_outside', [])})},
+           'typecheck_ok': tc.returncode == 0, **diff_stats(ws, st['before'], after), 'cumulative': diff_stats(ws, START, after),
+           'oracle_delivery': first, 'oracle': last, 'open_defects': len(last['failed']),
+           'finished': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}
+    (out / 'result.json').write_text(json.dumps(row, indent=1))
+    return row
+
+
+def main(arm_name, rep, last=None):
+    chain = chain_name(arm_name, rep)
+    setup_env(chain)
+    defs = json.loads((PKG / 'arms' / 'arms.json').read_text())
+    a = defs['arms'][arm_name]
+    ids = tickets()
+    if last:
+        ids = ids[:ids.index(last) + 1]
+    ws = init_chain(chain)
+    for step in ids:
+        row = run_step(chain, arm_name, a, step, ws, defs, ids[-1])
+        o = row['oracle']
+        print(time.strftime('%H:%M:%S'), chain, step, f"${row['usd_total']} (impl {row['impl']['usd']}, {row['impl']['minutes']}min)",
+              f"open defects {row['open_defects']}{' QA' if row['qa_step'] else ''},",
+              f"new {o['new_passed']}/{o['new_total']} regr {o['regression_passed']}/{o['regression_total']}",
+              f"binder ${row['binder']['usd']}", flush=True)
+
+
+if __name__ == '__main__':
+    main(sys.argv[1], int(sys.argv[2]), sys.argv[3] if len(sys.argv) > 3 else None)

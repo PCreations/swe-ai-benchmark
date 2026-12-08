@@ -5,7 +5,9 @@ patients enrolled in clinical studies (study set-up, enrolment, scheduled questi
 practitioner review). Built from an empty NestJS (TypeScript) repository: an HTTP API plus a
 back-office, a practitioner web app and a patient web app.
 
-- `tickets/R001.md` to `R132.md`: delivered in id order; each relies only on earlier tickets.
+- `tickets/T001.md` to `T140.md`: delivered in id order; each relies only on earlier tickets.
+  Eight of them are change requests (`Kind: change request`): the team revises a behaviour an earlier
+  ticket specified, after later tickets were built on it. These revisions follow the product's real history.
 - `reference/catalogue.md`: the seeded clinical catalogue the tickets point to.
 - `GLOSSARY.md`: the shared vocabulary (entities, roles, statuses, rules) and the ticket that introduces each term.
 - `INDEX.md`: the list of tickets by group.

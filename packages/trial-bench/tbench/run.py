@@ -219,8 +219,8 @@ def prepare_suite(suite, step, driver_src):
     shutil.rmtree(suite, ignore_errors=True)
     shutil.copytree(SUITE, suite, symlinks=False, ignore=shutil.ignore_patterns('cases', 'driver', 'report.json', 'test-results', 'AUTHORING.md', 'node_modules'))
     (suite / 'cases').mkdir()
-    for f in (SUITE / 'cases').glob('T*.cases.ts'):
-        if f.name[:4] <= step:
+    for f in (SUITE / 'cases').glob('*.ts'):
+        if not re.fullmatch(r'T\d{3}\.cases\.ts', f.name) or f.name[:4] <= step:  # shared setup files always
             shutil.copy(f, suite / 'cases' / f.name)
     copy_driver(driver_src if driver_src and driver_src.exists() else SUITE / 'driver', suite / 'driver')
     deps = ROOT / 'suite-deps'  # the suite's dependencies, installed once where the binder's sandbox can read them
@@ -320,6 +320,9 @@ def judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key):
     try:
         if not (app.build() and app.start()):
             return score(None, step, build_ok=False), None, None
+        listed = jailed('npx playwright test --list', [odir / 'suite'], odir / 'suite', {'APP_URL': f'http://localhost:{port}'}, timeout=600)
+        if listed.returncode:  # the suite itself does not load: a fault of the bench, never a judgment of the product
+            raise SystemExit(f'{chain} {step}: the suite does not load: {(listed.stdout + listed.stderr)[-1500:]}')
         report, tail = run_suite(odir / 'suite', port, d / 'pw-direct.json')
         s = score(report, step)
         binder = None
@@ -330,7 +333,7 @@ def judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key):
                         'extend and adapt it rather than starting over.\n')
             import hashlib
             digest = lambda root: {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in root.rglob('*')
-                                   if p.is_file() and not p.is_symlink() and p.relative_to(root).parts[0] not in ('driver', 'node_modules', '.report.json', 'test-results')}
+                                   if p.is_file() and not p.is_symlink() and p.relative_to(root).parts[0] not in ('driver', 'node_modules', '.report.json', 'report.json', 'test-results')}
             before = digest(odir / 'suite')
             o = launch(Spec(run_id=f'{key}-{step}-bind', workspace=odir, prompt=BINDER_PROMPT.format(url=f'http://localhost:{port}', prev=note),
                             tools=('Read', 'Grep', 'Glob', 'Edit', 'Write', 'Bash'), model=model, effort=effort, out_dir=d / 'bind',

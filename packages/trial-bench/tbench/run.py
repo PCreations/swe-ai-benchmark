@@ -379,14 +379,14 @@ def judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key):
         app.stop()
 
 
-def judged(chain, step, ws, rev, d, confirmed, launch, Spec, model, effort):
+def judged(chain, step, ws, rev, d, confirmed, launch, Spec, model, effort, appeal=True):
     """A failure the first binding leaves is judged again by a fresh binder before it counts, unless an earlier
     judgment of this ticket already confirmed it. The better binding judges and serves the next ticket."""
     d.mkdir(parents=True, exist_ok=True)
     s, b, drv = judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key=chain)
     binders = [b] if b else []
     names = {x['title'] for x in s['failed']}
-    if s['build_ok'] and names - confirmed and b:
+    if appeal and s['build_ok'] and names - confirmed and b:
         (d / 'appeal').mkdir(exist_ok=True)
         s2, b2, drv2 = judge_once(chain, step, ws, rev, d / 'appeal', launch, Spec, model, effort, key=chain + '-ap')
         if b2:
@@ -526,7 +526,8 @@ def run_step(chain, arm_name, a, step, ws, defs, last_id):
         k = len(st['judgments'])
         if k < len(st['commits']):
             confirmed = {x['title'] for j in st['judgments'] for x in j['failed']}
-            s, binders = judged(chain, step, ws, st['commits'][k], out / 'judge' if k == 0 else out / f'fix-{k}' / 'judge', confirmed, launch, Spec, MODEL, EFFORT)
+            s, binders = judged(chain, step, ws, st['commits'][k], out / 'judge' if k == 0 else out / f'fix-{k}' / 'judge', confirmed, launch, Spec, MODEL, EFFORT,
+                               appeal=qa)  # an appeal only where the judgment reaches the agent: a QA report
             st['judgments'].append(s)
             st['binders'] += binders
             save()

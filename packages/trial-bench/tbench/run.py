@@ -418,7 +418,11 @@ def criterion_text(ticket_id, title):
     return head, (ac.group(0).strip() if ac else '')
 
 
-def defects_text(failed):
+def defects_text(failed, build_log=None):
+    if failed and not any(x['ran'] for x in failed) and build_log is not None:
+        return ('- **The product does not build or start with the documented commands** '
+                '(`pnpm build && pnpm db:migrate && pnpm db:seed && pnpm start`), so nothing could be tested. The end of the log:\n\n'
+                '```\n' + build_log[-3000:] + '\n```')
     parts = []
     for x in failed:
         head, ac = criterion_text(x['ticket'], x['title'])
@@ -537,7 +541,9 @@ def run_step(chain, arm_name, a, step, ws, defs, last_id):
             break
         n = len(st['fixes']) + 1
         git(ws, 'reset', '-q', '--hard', st['commits'][-1])
-        c, sha = session([FIX_PROMPT.format(defects=defects_text(s['failed']))], f'{chain}-{step}-qa{n}', out / f'fix-{n}' / 'impl',
+        jd = out / 'judge' if len(st['judgments']) == 1 else out / f"fix-{len(st['judgments']) - 1}" / 'judge'
+        log = (jd / 'app-build.log').read_text() if not s['build_ok'] and (jd / 'app-build.log').exists() else None
+        c, sha = session([FIX_PROMPT.format(defects=defects_text(s['failed'], log))], f'{chain}-{step}-qa{n}', out / f'fix-{n}' / 'impl',
                          f'{step}: QA fixes, round {n}')
         st['fixes'].append(c)
         st['commits'].append(sha)

@@ -1,0 +1,53 @@
+"""Builds the trial bench page (one HTML file, data embedded) from the ticket results.
+usage: python3 -m tbench.page <out.html>"""
+import json
+import sys
+import time
+from pathlib import Path
+
+PKG = Path(__file__).resolve().parent.parent
+DATA = Path('/home/user/bench-data/tb')
+PLAN = ['N-r1', 'M-r1']
+STEPS = 40
+
+INCIDENTS = [
+    "Premier lancement invalide : le juge ne copiait pas le fichier de préparation commun aux scénarios, toute la suite plantait au chargement. Chaînes relancées de zéro (≈ 29 $ perdus) ; le juge refuse désormais une suite qui ne se charge pas.",
+    "Applications jugées restées en vie après un arrêt, qui répondaient à la place de la bonne : le juge refuse un port occupé et libère le port à l'arrêt. Jugements concernés refaits, livraisons gardées.",
+    "Redémarrages répétés du conteneur : chaque redémarrage rejoue la session en cours. Les chaînes reprennent là où elles en étaient.",
+    "À partir de T016 (Méthode) et T013 (Sans méthode) : l'appel (second pilote neutre) n'a plus lieu qu'aux rapports QA, pour diviser le temps de jugement. Les défauts mesurés entre deux rapports peuvent contenir de faux échecs.",
+    "Deux erreurs d'authentification de l'API (401) sur des sessions du juge (Sans méthode, T018 et T024) : chaîne relancée, sans effet sur les résultats.",
+    "T020 Méthode : l'application ne démarrait plus (commande d'amorçage cassée par l'agent) ; 133 scénarios en échec d'un coup, corrigé au premier tour QA. Le rapport QA donne désormais un seul défaut avec le journal du build.",
+    "Attentes du juge bornées (10 s par action, 45 s par scénario) à partir du 10/12 vers 13h40 UTC : un pilote cassé faisait durer une exécution plusieurs heures.",
+]
+
+
+def rows():
+    out = []
+    for p in sorted(DATA.glob('*/T*/result.json')):
+        r = json.loads(p.read_text())
+        rev = sum(v['usd'] for v in (r.get('reviews') or {}).values())
+        revfix = (r.get('review_fix') or {}).get('usd', 0)
+        qa = sum(f['usd'] for f in r.get('fixes', []))
+        o, d = r['oracle'], r.get('oracle_delivery', r['oracle'])
+        out.append({'chain': r['chain'], 'arm': r['arm'], 'rank': r['rank'], 'step': r['step'], 'usd': r['usd_total'], 'impl': r['impl']['usd'],
+                    'revUsd': rev, 'revFixUsd': revfix, 'qaUsd': qa, 'fix': len(r.get('fixes', [])), 'judge': r['binder']['usd'],
+                    'open': len(o['failed']), 'delivered': len(d['failed']), 'newP': o['new_passed'], 'newT': o['new_total'],
+                    'regP': o['regression_passed'], 'regT': o['regression_total'], 'prod': r['prod_lines_added'], 'test': r['test_lines_added']})
+    return out
+
+
+def titles():
+    return {p.stem: p.read_text().splitlines()[0].split(': ', 1)[-1] for p in sorted((PKG / 'material' / 'tickets').glob('T*.md'))}
+
+
+def changes():
+    return [int(p.stem[1:]) for p in sorted((PKG / 'material' / 'tickets').glob('T*.md')) if 'Kind: change request' in p.read_text()[:400] and int(p.stem[1:]) <= STEPS]
+
+
+if __name__ == '__main__':
+    tpl = (PKG / 'tbench' / 'page.html').read_text()
+    running = [[p.parent.name, p.name] for p in sorted(DATA.glob('*/T*')) if p.is_dir() and not (p / 'result.json').exists()]
+    data = {'rows': rows(), 'titles': titles(), 'plan': PLAN, 'running': running, 'steps': STEPS, 'qa': list(range(10, STEPS + 1, 10)),
+            'changes': changes(), 'incidents': INCIDENTS, 'updated': time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())}
+    Path(sys.argv[1]).write_text(tpl.replace('/*DATA*/null', json.dumps(data, ensure_ascii=False)))
+    print('rows', len(data['rows']), 'changes', data['changes'])

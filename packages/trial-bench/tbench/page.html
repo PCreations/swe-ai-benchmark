@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Banc essai clinique : pilote</title>
+<meta name="claude:search" content="Tableau de suivi d'un banc d'essai qui compare deux façons de faire développer un projet web par un agent : sans méthode, et avec ATDD plus deux relecteurs. Grille d'avancement par ticket, courbes de coût par ticket et cumulé, défauts ouverts, tableau par sprint et détail par ticket.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&display=swap">
+<style>
+/* Layout: one column, the cost-by-rank curve first, then the cumulative curve, then the step table. */
+:root{--bg:#f7f8fa;--panel:#ffffff;--fg:#17202b;--muted:#5d6b7a;--line:#dde3ea;--n:#c2571a;--m:#1f6fb5;--ok:#1d7f4e;--bad:#b3261e;--warn:#a86a00;--t1:#2b6cb0;--t2:#8fb4de;--t3:#c2571a;--t4:#5d6b7a;
+  --display:"Space Grotesk",system-ui,sans-serif;--body:Inter,system-ui,sans-serif}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--bg:#11161c;--panel:#182029;--fg:#e8edf2;--muted:#9aa8b6;--line:#2a3541;--n:#f0935a;--m:#6fb3ee;--ok:#5fca92;--bad:#f2867f;--warn:#e0a84a;--t1:#6fb3ee;--t2:#2f5d8a;--t3:#f0935a;--t4:#9aa8b6;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#11161c;--panel:#182029;--fg:#e8edf2;--muted:#9aa8b6;--line:#2a3541;--n:#f0935a;--m:#6fb3ee;--ok:#5fca92;--bad:#f2867f;--warn:#e0a84a;--t1:#6fb3ee;--t2:#2f5d8a;--t3:#f0935a;--t4:#9aa8b6;color-scheme:dark}
+body{background:var(--bg);color:var(--fg);font-family:var(--body);font-size:15px;line-height:1.5;padding-block:28px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+main{max-width:980px;margin:0 auto;display:flex;flex-direction:column;gap:22px}
+h1{font-family:var(--display);font-size:1.7rem;margin:0;text-wrap:balance}
+h2{font-family:var(--display);font-size:1.15rem;margin:0 0 6px;text-wrap:balance}
+p{margin:0;max-width:70ch}.muted{color:var(--muted)}.small{font-size:.86rem}
+section{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:18px;display:flex;flex-direction:column;gap:12px;min-width:0}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}
+.kpi{border-left:3px solid var(--line);padding-left:10px}.kpi b{display:block;font-family:var(--display);font-size:1.45rem;font-variant-numeric:tabular-nums}
+.kpi.n{border-color:var(--n)}.kpi.m{border-color:var(--m)}
+.legend{display:flex;flex-wrap:wrap;gap:14px;font-size:.86rem}.sw{display:inline-block;width:18px;height:3px;vertical-align:middle;margin-right:6px}
+svg{width:100%;height:auto;display:block}svg text{fill:var(--muted);font-family:var(--body);font-size:11px}
+.grid{display:grid;grid-template-columns:auto repeat(40,minmax(19px,1fr));gap:4px;align-items:center;font-size:.8rem;font-variant-numeric:tabular-nums;min-width:640px}
+.grid .h{color:var(--muted);text-align:center}.grid .l{padding-right:10px;white-space:nowrap}
+.cell{display:inline-flex;align-items:center;justify-content:center;height:30px;border-radius:5px;border:1px solid var(--line);font-weight:600}
+.legend .cell{width:16px;height:16px;vertical-align:middle;margin-right:6px}
+.cell.done{background:var(--ok);border-color:var(--ok);color:var(--panel)}.cell.fixd{background:var(--warn);border-color:var(--warn);color:var(--panel)}
+.cell.open{background:var(--bad);border-color:var(--bad);color:var(--panel)}.cell.run{border:2px dashed var(--m)}.cell.todo{background:transparent}
+h3.sub{font-family:var(--display);font-size:1rem;margin:10px 0 0}
+.tokbars{display:flex;flex-direction:column;gap:8px}.tokbar{display:grid;grid-template-columns:110px 1fr;gap:10px;align-items:center;font-size:.86rem}
+.tokbar .bar{display:flex;height:22px;border-radius:4px;overflow:hidden;background:var(--line)}.tokbar .bar i{display:block;height:100%}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:.86rem;font-variant-numeric:tabular-nums}
+th,td{text-align:right;padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap}th:first-child,td:first-child,th:nth-child(2),td:nth-child(2){text-align:left}
+td.t{white-space:normal;min-width:220px}th{color:var(--muted);font-weight:500}.ok{color:var(--ok)}.bad{color:var(--bad)}
+
+.cell.qa{outline:2px solid var(--fg);outline-offset:1px}.cell.cr::after{content:"★";font-size:9px;margin-left:1px}
+.grid .cell{height:24px;font-size:.72rem}.stack{display:flex;flex-direction:column;gap:8px}
+.inc li{margin-bottom:6px}
+</style>
+<main>
+  <header>
+    <h1>Banc essai clinique : la qualité finit-elle par payer ?</h1>
+    <p class="muted" id="sub"></p>
+  </header>
+  <section>
+    <h2>Où on en est</h2>
+    <div class="kpis" id="kpis"></div>
+    <p class="small muted">Un projet web anonymisé (API NestJS + back-office, application soignant, application patient), construit depuis un dépôt vierge. Les tickets arrivent un par un : l'agent ne voit que le ticket du jour et le code. « Sans méthode » ne reçoit aucune consigne. « Méthode » suit les skills ATDD, puis deux relecteurs passent à l'aveugle sur le diff (qualité du code, cohérence) et l'agent corrige leurs constats. Une suite cachée juge chaque ticket en silence ; ses échecs ne reviennent à l'agent qu'au rapport QA, tous les 10 tickets. Pilote : T001 à T040, une chaîne par bras.</p>
+  </section>
+  <section>
+    <h2>Avancement des chaînes</h2>
+    <p class="small muted">Une case par ticket. Couleur : défauts ouverts après le ticket (mesure silencieuse ; après correction aux rapports QA). Le chiffre est ce nombre de défauts. Cadre épais : rapport QA. ★ : ticket de changement de spec.</p>
+    <div class="legend"><span><i class="cell done"></i>0 défaut</span><span><i class="cell fixd"></i>1 à 3</span><span><i class="cell open"></i>4 ou plus</span><span><i class="cell run"></i>En cours</span><span><i class="cell todo"></i>À faire</span></div>
+    <div class="scroll"><div class="grid" id="grid"></div></div>
+  </section>
+  <section>
+    <h2>Coût du bras par ticket</h2>
+    <p class="small muted">Tout ce que paie le bras : livraison, relectures et correction (méthode), corrections QA. Le juge n'y est pas. Les rapports QA (T010, T020, T030, T040) concentrent les corrections.</p>
+    <div class="legend"><span><i class="sw" style="background:var(--n)"></i>Sans méthode</span><span><i class="sw" style="background:var(--m)"></i>Méthode</span></div>
+    <svg id="c1" viewBox="0 0 900 320" role="img" aria-label="Coût du bras par ticket"></svg>
+  </section>
+  <section>
+    <h2>Coût cumulé</h2>
+    <p class="small muted">La qualité « se rembourse » si la courbe Méthode s'infléchit et finit par passer sous l'autre.</p>
+    <svg id="c2" viewBox="0 0 900 320" role="img" aria-label="Coût cumulé"></svg>
+  </section>
+  <section>
+    <h2>Défauts ouverts après chaque ticket</h2>
+    <p class="small muted">Scénarios de la suite cachée en échec, nouveaux et régressions. Entre deux rapports QA, la mesure est silencieuse et faite par un seul passage du pilote neutre : elle peut contenir de faux échecs, que l'appel des rapports QA corrige.</p>
+    <svg id="c3" viewBox="0 0 900 320" role="img" aria-label="Défauts ouverts"></svg>
+  </section>
+  <section>
+    <h2>Par sprint</h2>
+    <p class="small muted">Un sprint = 10 tickets, clos par un rapport QA (3 tours de correction au plus).</p>
+    <div class="scroll"><table id="spr"></table></div>
+    <h3 class="sub">Où va l'argent du bras Méthode</h3>
+    <div class="stack" id="split"></div>
+    <div class="legend"><span><i class="sw" style="background:var(--t1)"></i>Livraison</span><span><i class="sw" style="background:var(--t2)"></i>Relectures</span><span><i class="sw" style="background:var(--t4)"></i>Correction des relectures</span><span><i class="sw" style="background:var(--t3)"></i>Corrections QA</span></div>
+  </section>
+  <section>
+    <h2>Détail par ticket</h2>
+    <div class="scroll"><table id="tab"></table></div>
+  </section>
+  <section>
+    <h2>Incidents et changements de protocole pendant le pilote</h2>
+    <ul class="small inc" id="inc"></ul>
+  </section>
+  <section>
+    <h2>Limites</h2>
+    <p class="small">Une chaîne par bras : c'est un pilote, une tendance, pas un résultat. Le juge (pilote neutre Playwright) peut se tromper ; l'appel ne passe qu'aux rapports QA. Les relecteurs, l'ATDD et le juge tournent tous sur le même modèle et le même effort. Le coût du juge n'est compté à aucun bras.</p>
+  </section>
+</main>
+<script>
+const D = /*DATA*/null;
+const arms = {N: {label: 'Sans méthode', color: 'var(--n)'}, M: {label: 'Méthode', color: 'var(--m)'}};
+const $ = (id) => document.getElementById(id);
+const usd = (v) => '$' + v.toFixed(2);
+const by = (c) => D.rows.filter((r) => r.chain === c).sort((a, b) => a.rank - b.rank);
+const armOf = (c) => c[0];
+$('sub').textContent = D.rows.length + ' tickets jugés sur ' + (D.plan.length * D.steps) + ' prévus (' + D.plan.length + ' chaînes). Mis à jour le ' + D.updated + '.';
+
+function kpis() {
+  const el = $('kpis'); el.replaceChildren();
+  for (const c of D.plan) {
+    const rs = by(c); if (!rs.length) continue;
+    const a = armOf(c), tot = rs.reduce((s, r) => s + r.usd, 0), judge = rs.reduce((s, r) => s + r.judge, 0);
+    const d = document.createElement('div'); d.className = 'kpi ' + a.toLowerCase();
+    d.innerHTML = '<span class="muted small"></span><b></b><span class="small"></span>';
+    d.children[0].textContent = arms[a].label + ' · ' + rs.length + ' tickets';
+    d.children[1].textContent = usd(tot);
+    d.children[2].textContent = usd(tot / rs.length) + ' par ticket · juge ' + usd(judge) + ' · défauts ouverts : ' + rs.at(-1).open;
+    el.append(d);
+  }
+  const n = by('N-r1'), m = by('M-r1'), k = Math.min(n.length, m.length);
+  if (k) {
+    const sn = n.slice(0, k).reduce((s, r) => s + r.usd, 0), sm = m.slice(0, k).reduce((s, r) => s + r.usd, 0);
+    const d = document.createElement('div'); d.className = 'kpi';
+    d.innerHTML = '<span class="muted small"></span><b></b><span class="small"></span>';
+    d.children[0].textContent = 'Rapport Méthode / Sans méthode'; d.children[1].textContent = '× ' + (sm / sn).toFixed(1);
+    d.children[2].textContent = 'sur les ' + k + ' premiers tickets faits par les deux';
+    el.append(d);
+  }
+}
+function chart(id, f, opts) {
+  const svg = $(id), W = 900, H = 320, L = 52, R = 16, T = 14, B = 34; svg.replaceChildren();
+  const series = D.plan.map((c) => { let acc = 0; return {arm: armOf(c), pts: by(c).map((r) => [r.rank, opts.cum ? (acc += f(r)) : f(r)])}; });
+  const max = Math.max(1, ...series.flatMap((s) => s.pts.map((p) => p[1]))) * 1.08;
+  const x = (k) => L + (k - 1) * (W - L - R) / (D.steps - 1), y = (v) => H - B - v * (H - T - B) / max;
+  const ns = 'http://www.w3.org/2000/svg';
+  const add = (tag, at, txt) => { const e = document.createElementNS(ns, tag); for (const k in at) e.setAttribute(k, at[k]); if (txt != null) e.textContent = txt; svg.append(e); return e; };
+  const step = max > 200 ? 50 : max > 80 ? 20 : max > 40 ? 10 : max > 16 ? 5 : max > 8 ? 2 : max > 3 ? 1 : 0.5;
+  for (const q of D.qa) add('line', {x1: x(q), x2: x(q), y1: T, y2: H - B, stroke: 'var(--line)', 'stroke-dasharray': '4 4'});
+  for (const q of D.changes) add('text', {x: x(q), y: T + 10, 'text-anchor': 'middle'}, '★');
+  for (let v = 0; v <= max; v += step) { add('line', {x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: 'var(--line)', 'stroke-width': 1}); add('text', {x: L - 8, y: y(v) + 4, 'text-anchor': 'end'}, opts.money ? '$' + v : v); }
+  for (let k = 1; k <= D.steps; k += (k === 1 ? 4 : 5)) add('text', {x: x(k), y: H - 12, 'text-anchor': 'middle'}, 'T' + String(k).padStart(3, '0'));
+  for (const s of series) {
+    if (!s.pts.length) continue;
+    add('polyline', {points: s.pts.map((p) => x(p[0]) + ',' + y(p[1])).join(' '), fill: 'none', stroke: arms[s.arm].color, 'stroke-width': 2.5, 'stroke-linejoin': 'round'});
+    for (const p of s.pts) { const c = add('circle', {cx: x(p[0]), cy: y(p[1]), r: 3, fill: arms[s.arm].color}); const t = document.createElementNS(ns, 'title'); t.textContent = arms[s.arm].label + ' · T' + String(p[0]).padStart(3, '0') + ' : ' + (opts.money ? usd(p[1]) : p[1]); c.append(t); }
+  }
+}
+function grid() {
+  const g = $('grid'); g.replaceChildren();
+  const el = (cls, txt) => { const d = document.createElement('div'); d.className = cls; if (txt != null) d.textContent = txt; g.append(d); return d; };
+  el('h', '');
+  for (let k = 1; k <= D.steps; k++) el('h', k % 5 === 0 || k === 1 ? k : '');
+  for (const c of D.plan) {
+    el('l', arms[armOf(c)].label);
+    const rs = by(c);
+    for (let k = 1; k <= D.steps; k++) {
+      const r = rs.find((x) => x.rank === k), run = D.running.some((x) => x[0] === c && x[1] === 'T' + String(k).padStart(3, '0'));
+      const cls = ['cell', r ? (r.open === 0 ? 'done' : r.open <= 3 ? 'fixd' : 'open') : run ? 'run' : 'todo'];
+      if (D.qa.includes(k)) cls.push('qa'); if (D.changes.includes(k)) cls.push('cr');
+      const d = el(cls.join(' '), r ? r.open : '');
+      d.title = 'T' + String(k).padStart(3, '0') + ' ' + (D.titles['T' + String(k).padStart(3, '0')] || '') + (r ? ' · ' + usd(r.usd) + ' · ' + r.open + ' défauts' : '');
+    }
+  }
+}
+function sprints() {
+  const t = $('spr'); t.replaceChildren();
+  const head = t.insertRow(); ['Sprint', 'Bras', 'Tickets', 'Coût du bras', 'dont corrections QA', 'Juge', 'Défauts avant QA', 'Après QA', 'Tours QA'].forEach((h) => { const th = document.createElement('th'); th.textContent = h; head.append(th); });
+  for (let s = 0; s < D.steps / 10; s++) for (const c of D.plan) {
+    const rs = by(c).filter((r) => r.rank > s * 10 && r.rank <= s * 10 + 10); if (!rs.length) continue;
+    const q = rs.find((r) => r.rank === s * 10 + 10);
+    const row = t.insertRow();
+    ['T' + String(s * 10 + 1).padStart(3, '0') + '–T' + String(s * 10 + 10).padStart(3, '0'), arms[armOf(c)].label, rs.length, usd(rs.reduce((a, r) => a + r.usd, 0)), usd(rs.reduce((a, r) => a + r.qaUsd, 0)), usd(rs.reduce((a, r) => a + r.judge, 0)), q ? q.delivered : '—', q ? q.open : '—', q ? q.fix : '—'].forEach((v) => { const td = document.createElement('td'); td.textContent = v; row.append(td); });
+  }
+}
+function split() {
+  const el = $('split'); el.replaceChildren();
+  for (let s = 0; s < D.steps / 10; s++) {
+    const rs = by('M-r1').filter((r) => r.rank > s * 10 && r.rank <= s * 10 + 10); if (!rs.length) continue;
+    const parts = [['impl', 'var(--t1)'], ['revUsd', 'var(--t2)'], ['revFixUsd', 'var(--t4)'], ['qaUsd', 'var(--t3)']].map(([k, col]) => [rs.reduce((a, r) => a + r[k], 0), col]);
+    const tot = parts.reduce((a, p) => a + p[0], 0);
+    const row = document.createElement('div'); row.className = 'tokbar';
+    const lab = document.createElement('span'); lab.textContent = 'Sprint ' + (s + 1) + ' · ' + usd(tot);
+    const bar = document.createElement('div'); bar.className = 'bar';
+    for (const [v, col] of parts) { const i = document.createElement('i'); i.style.width = (100 * v / tot) + '%'; i.style.background = col; i.title = usd(v); bar.append(i); }
+    row.append(lab, bar); el.append(row);
+  }
+}
+function table() {
+  const t = $('tab'); t.replaceChildren();
+  const head = t.insertRow(); ['Ticket', 'Bras', 'Coût', 'Livraison', 'Relectures + corr.', 'QA', 'Nouveaux', 'Régressions', 'Défauts', 'Juge', 'Lignes prod / test'].forEach((h) => { const th = document.createElement('th'); th.textContent = h; head.append(th); });
+  for (const r of [...D.rows].sort((a, b) => a.rank - b.rank || a.chain.localeCompare(b.chain))) {
+    const row = t.insertRow();
+    [r.step + (D.changes.includes(r.rank) ? ' ★' : '') + (D.qa.includes(r.rank) ? ' QA' : ''), arms[r.arm].label, usd(r.usd), usd(r.impl), r.arm === 'M' ? usd(r.revUsd + r.revFixUsd) : '—', r.fix ? usd(r.qaUsd) + ' (' + r.fix + ')' : '—', r.newP + '/' + r.newT, r.regP + '/' + r.regT, r.open, usd(r.judge), r.prod + ' / ' + r.test].forEach((v, i) => { const td = document.createElement('td'); td.textContent = v; if (i === 8) td.className = r.open ? 'bad' : 'ok'; row.append(td); });
+  }
+}
+function incidents() { const ul = $('inc'); ul.replaceChildren(); for (const s of D.incidents) { const li = document.createElement('li'); li.textContent = s; ul.append(li); } }
+kpis(); grid();
+chart('c1', (r) => r.usd, {money: true}); chart('c2', (r) => r.usd, {money: true, cum: true}); chart('c3', (r) => r.open, {});
+sprints(); split(); table(); incidents();
+</script>

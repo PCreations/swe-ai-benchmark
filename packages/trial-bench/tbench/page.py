@@ -17,6 +17,7 @@ INCIDENTS = [
     "À partir de T016 (Méthode) et T013 (Sans méthode) : l'appel (second pilote neutre) n'a plus lieu qu'aux rapports QA, pour diviser le temps de jugement. Les défauts mesurés entre deux rapports peuvent contenir de faux échecs.",
     "Deux erreurs d'authentification de l'API (401) sur des sessions du juge (Sans méthode, T018 et T024) : chaîne relancée, sans effet sur les résultats.",
     "T020 Méthode : l'application ne démarrait plus (commande d'amorçage cassée par l'agent) ; 133 scénarios en échec d'un coup, corrigé au premier tour QA. Le rapport QA donne désormais un seul défaut avec le journal du build.",
+    "Faux défauts du juge de T017 à T019 (Méthode) : le pilote neutre relisait des tableaux entiers case par case et dépassait les délais à mesure que la base de test grossissait ; ces faux défauts ont été envoyés à l'agent au QA de T020. Pilote rejoué pour les deux chaînes à partir du rapport QA de T010, avec une règle de vitesse pour le pilote neutre, et un QA corrigé jusqu'au vert (10 tours au plus, puis alerte). Données d'avant archivées.",
     "Attentes du juge bornées (10 s par action, 45 s par scénario) à partir du 10/12 vers 13h40 UTC : un pilote cassé faisait durer une exécution plusieurs heures.",
 ]
 

@@ -35,7 +35,7 @@ BINDER_CAPS = {'max_turns': 400, 'max_minutes': 90, 'max_usd': 15.0}
 HIDDEN = (str(ROOT / 'oracle'), str(ROOT / 'drivers'), str(ROOT / 'binder'))
 START = 'bench-start'
 SPRINT = 10
-MAX_FIX_ROUNDS = 3
+MAX_FIX_ROUNDS = 10  # a QA report is fixed until green; reaching this many rounds stops the chain with an alert
 PATH = '/opt/node22/bin:/usr/local/bin:/usr/bin:/bin'
 
 
@@ -314,6 +314,7 @@ Rules, all mandatory:
 1. Never edit anything outside `suite/driver/`: not the product (`app/`), not the scenarios, the DSL or the fixed helpers.
 2. The driver translates DSL verbs into what a user does in the UI and reads back what the UI shows. It contains no business rule and computes nothing the product should compute. If the product does not provide what a verb needs (no screen, no action, a different outcome), do NOT emulate it: make that verb throw `new Error('NOT_PROVIDED: <what is missing>')`. Before declaring NOT_PROVIDED, look for the capability under every name it could have, in the UI and in `app/` source (routes, pages, components, controllers). Declaring NOT_PROVIDED for something the product does provide is the worst mistake you can make here.
 3. Do not skip or weaken any scenario.
+4. Speed: the test database is shared by every scenario of a run and keeps growing. Each verb finds the data it needs directly: through the screen's search or filters, a link to the record, or the identifier or name the scenario gave it. Never scan a whole table or list row by row, cell by cell. A verb that takes more than a few seconds is a defect of the driver, not of the product: make it fast.
 {prev}
 Run the suite with:
   cd suite && APP_URL={url} npx playwright test
@@ -346,7 +347,7 @@ def judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key):
         if s['failed']:
             note = ''
             if drivers.exists():
-                note = ('4. `suite/driver/` already holds the driver as it was bound to the PREVIOUS state of this product (one ticket ago): '
+                note = ('5. `suite/driver/` already holds the driver as it was bound to the PREVIOUS state of this product (one ticket ago): '
                         'extend and adapt it rather than starting over.\n')
             import hashlib
             digest = lambda root: {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in root.rglob('*')
@@ -537,8 +538,10 @@ def run_step(chain, arm_name, a, step, ws, defs, last_id):
             save()
             continue
         s = st['judgments'][-1]
-        if not qa or not s['failed'] or len(st['fixes']) >= MAX_FIX_ROUNDS:
+        if not qa or not s['failed']:
             break
+        if len(st['fixes']) >= MAX_FIX_ROUNDS:
+            raise SystemExit(f"ALERT {chain} {step}: still {len(s['failed'])} failing scenarios after {MAX_FIX_ROUNDS} QA rounds; the chain stops here")
         n = len(st['fixes']) + 1
         git(ws, 'reset', '-q', '--hard', st['commits'][-1])
         jd = out / 'judge' if len(st['judgments']) == 1 else out / f"fix-{len(st['judgments']) - 1}" / 'judge'

@@ -125,7 +125,7 @@ test('T002 AC7 Warning when leaving with unsaved changes', async ({ dsl }) => {
 })
 
 test('T002 AC7 Warning when leaving with unsaved changes (another section)', async ({ dsl }) => {
-  judgedFrom('T005')
+  judgedFrom('T026')  // an organization gets sections beside General (Structures, Clinical trials) with T026
   const bo = dsl.backOffice
   const org = await draftOrganization(dsl)
   await bo.openOrganization(org, 'General')

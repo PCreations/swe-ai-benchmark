@@ -18,6 +18,8 @@ INCIDENTS = [
     "Deux erreurs d'authentification de l'API (401) sur des sessions du juge (Sans méthode, T018 et T024) : chaîne relancée, sans effet sur les résultats.",
     "T020 Méthode : l'application ne démarrait plus (commande d'amorçage cassée par l'agent) ; 133 scénarios en échec d'un coup, corrigé au premier tour QA. Le rapport QA donne désormais un seul défaut avec le journal du build.",
     "Faux défauts du juge de T017 à T019 (Méthode) : le pilote neutre relisait des tableaux entiers case par case et dépassait les délais à mesure que la base de test grossissait ; ces faux défauts ont été envoyés à l'agent au QA de T020. Pilote rejoué pour les deux chaînes à partir du rapport QA de T010, avec une règle de vitesse pour le pilote neutre, et un QA corrigé jusqu'au vert (10 tours au plus, puis alerte). Données d'avant archivées.",
+    "Méthode, T012 : migration de base livrée qui ne s'applique pas sur une base neuve, application arrêtée ; le protocole ne le signalait qu'au QA de T020. Nouvelle règle pour les deux bras, comme une intégration continue : une application qui ne construit ou ne démarre pas est signalée tout de suite avec son journal, corrigée jusqu'à ce qu'elle démarre. Chaîne Méthode rejouée depuis T012 ; données d'avant archivées.",
+    "Faux défaut du scénario T002 AC7 (« autre section », qui n'existe qu'à partir de T026) : jugé à partir de T026. Quelques tours de correction QA de T010 ont été payés pour lui.",
     "Attentes du juge bornées (10 s par action, 45 s par scénario) à partir du 10/12 vers 13h40 UTC : un pilote cassé faisait durer une exécution plusieurs heures.",
 ]
 
@@ -32,7 +34,7 @@ def rows():
         o, d = r['oracle'], r.get('oracle_delivery', r['oracle'])
         out.append({'chain': r['chain'], 'arm': r['arm'], 'rank': r['rank'], 'step': r['step'], 'usd': r['usd_total'], 'impl': r['impl']['usd'],
                     'revUsd': rev, 'revFixUsd': revfix, 'qaUsd': qa, 'fix': len(r.get('fixes', [])), 'judge': r['binder']['usd'],
-                    'open': len(o['failed']), 'delivered': len(d['failed']), 'newP': o['new_passed'], 'newT': o['new_total'],
+                    'open': len(o['failed']), 'ko': not o.get('build_ok', True), 'delivered': len(d['failed']), 'newP': o['new_passed'], 'newT': o['new_total'],
                     'regP': o['regression_passed'], 'regT': o['regression_total'], 'prod': r['prod_lines_added'], 'test': r['test_lines_added']})
     return out
 

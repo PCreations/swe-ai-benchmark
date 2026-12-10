@@ -433,6 +433,15 @@ def defects_text(failed, build_log=None):
     return '\n'.join(parts)
 
 
+CI_PROMPT = """The continuous integration could not build or start the product after your last delivery, with the commands the README documents (`pnpm build && pnpm db:migrate && pnpm db:seed && pnpm start` on a fresh database). Fix it in this repository, so that the product builds and starts from scratch, without changing what it does.
+
+## Log
+
+```
+{log}
+```"""
+
+
 REVIEW_FIX_PROMPT = """Two reviewers read the code of the ticket you just delivered (quoted below) and reported findings. Address every finding listed under "Blocking" and "Should fix" in this repository; suggestions are optional. Keep the ticket's behaviour intact and the checks green.
 
 {reports}
@@ -538,16 +547,18 @@ def run_step(chain, arm_name, a, step, ws, defs, last_id):
             save()
             continue
         s = st['judgments'][-1]
-        if not qa or not s['failed']:
+        broken = not s['build_ok']  # like a CI: a product that does not start is reported at once, whatever the sprint
+        if not s['failed'] or (not qa and not broken):
             break
         if len(st['fixes']) >= MAX_FIX_ROUNDS:
-            raise SystemExit(f"ALERT {chain} {step}: still {len(s['failed'])} failing scenarios after {MAX_FIX_ROUNDS} QA rounds; the chain stops here")
+            raise SystemExit(f"ALERT {chain} {step}: still {len(s['failed'])} failing scenarios (build ok: {s['build_ok']}) after {MAX_FIX_ROUNDS} rounds; the chain stops here")
         n = len(st['fixes']) + 1
         git(ws, 'reset', '-q', '--hard', st['commits'][-1])
         jd = out / 'judge' if len(st['judgments']) == 1 else out / f"fix-{len(st['judgments']) - 1}" / 'judge'
         log = (jd / 'app-build.log').read_text() if not s['build_ok'] and (jd / 'app-build.log').exists() else None
-        c, sha = session([FIX_PROMPT.format(defects=defects_text(s['failed'], log))], f'{chain}-{step}-qa{n}', out / f'fix-{n}' / 'impl',
-                         f'{step}: QA fixes, round {n}')
+        prompt = FIX_PROMPT.format(defects=defects_text(s['failed'], log)) if qa else CI_PROMPT.format(log=(log or '')[-3000:])
+        c, sha = session([prompt], f'{chain}-{step}-qa{n}', out / f'fix-{n}' / 'impl',
+                         f'{step}: {"QA" if qa else "CI"} fixes, round {n}')
         st['fixes'].append(c)
         st['commits'].append(sha)
         save()

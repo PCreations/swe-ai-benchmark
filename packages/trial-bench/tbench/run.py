@@ -491,7 +491,7 @@ def run_step(chain, arm_name, a, step, ws, defs, last_id):
             parts.append(a['instruction'])
         parts.append(defs['closing'])
         o = launch(Spec(run_id=run_id, workspace=ws, prompt='\n\n'.join(parts), tools=tools, model=MODEL, effort=EFFORT,
-                        out_dir=d, extra_deny=HIDDEN, **CAPS))
+                        out_dir=d, extra_deny=HIDDEN, allowed_domains=('localhost',), **CAPS))  # its own server on localhost, nothing else
         c = cost(o)
         if o.error:
             git(ws, 'reset', '-q', '--hard')

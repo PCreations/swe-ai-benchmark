@@ -387,7 +387,9 @@ def judged(chain, step, ws, rev, d, confirmed, launch, Spec, model, effort, appe
     s, b, drv = judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key=chain)
     binders = [b] if b else []
     names = {x['title'] for x in s['failed']}
-    if appeal and s['build_ok'] and names - confirmed and b:
+    # beyond QA reports, a burst of regressions is the mark of a binding that did not follow a UI change: appeal it too
+    burst = sum(x['kind'] == 'regression' for x in s['failed'] if x['title'] not in confirmed) >= 3
+    if (appeal or burst) and s['build_ok'] and names - confirmed and b:
         (d / 'appeal').mkdir(exist_ok=True)
         s2, b2, drv2 = judge_once(chain, step, ws, rev, d / 'appeal', launch, Spec, model, effort, key=chain + '-ap')
         if b2:

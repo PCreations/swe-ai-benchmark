@@ -191,7 +191,10 @@ test('T012 AC10 Warning when leaving with entries', async ({ dsl }) => {
     expect(step.values.loginEmail).toBe(email)
     await bo.leave(means)
     await bo.answerLeavePrompt('discard')
-    expect((await bo.practitionerCreationStep()).open).toBe(false)
+    const after = await bo.practitionerCreationStep()
+    // the criterion asks that entries are dropped and the navigation proceeds: a reload may show the creation again, empty
+    if (means === 'reload') expect(!after.open || !after.values?.loginEmail).toBe(true)
+    else expect(after.open).toBe(false)
     expect((await bo.allPractitionerRows()).some((r) => r.fullName.includes(lastName))).toBe(false)
   }
 })

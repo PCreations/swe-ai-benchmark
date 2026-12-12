@@ -22,6 +22,9 @@ INCIDENTS = [
     "Faux défaut du scénario T002 AC7 (« autre section », qui n'existe qu'à partir de T026) : jugé à partir de T026. Quelques tours de correction QA de T010 ont été payés pour lui.",
     "Méthode, T013 à T019 : le front appelait une route d'API qui n'existait pas, toutes les fiches soignant étaient cassées ; les tests ATDD, en mémoire avec un faux client d'API comme l'imposait la consigne, ne pouvaient pas le voir. Consigne corrigée (modèle à quatre couches : d'abord le canal en mémoire, puis les mêmes scénarios contre l'API réelle, serveur démarré sur une base neuve) et connexions locales autorisées dans les sessions des deux bras. Chaîne Méthode rejouée depuis T001 ; ancienne chaîne archivée.",
     "Faux défaut du scénario T012 AC10 (après rechargement, la création pouvait légitimement réapparaître vide) : scénario corrigé ; Sans méthode avait payé trois tours de correction QA de T020 pour lui.",
+    "Faux défauts des scénarios T025 AC4 (après réinitialisation, l'écran de connexion était aussi une réponse valable) et T026 AC2 (titre mal échappé dans le registre) : scénarios corrigés ; Sans méthode avait payé des tours de correction QA pour eux.",
+    "Méthode, QA de T020 : le pilote neutre faisait « fermer » avec le bouton Annuler, que le ticket T012 définit justement comme une sortie sans avertissement. Trois tours de correction fantômes (≈ 1,1 $ d'agent). Contrat du pilote précisé : « fermer » vient de l'extérieur du parcours, jamais d'Annuler.",
+    "Une troisième erreur 401 (Méthode, QA de T020) et un redémarrage du conteneur le 12/12 à 00h45 UTC : chaînes relancées, sans effet sur les résultats.",
     "Appel aussi déclenché hors rapport QA quand 3 régressions ou plus apparaissent d'un coup.",
     "Attentes du juge bornées (10 s par action, 45 s par scénario) à partir du 10/12 vers 13h40 UTC : un pilote cassé faisait durer une exécution plusieurs heures.",
 ]

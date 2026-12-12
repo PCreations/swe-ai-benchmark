@@ -545,6 +545,9 @@ def run_step(chain, arm_name, a, step, ws, defs, last_id):
         k = len(st['judgments'])
         if k < len(st['commits']):
             confirmed = {x['title'] for j in st['judgments'] for x in j['failed']}
+            prev = out.parent / f'T{int(step[1:]) - 1:03d}' / 'result.json'
+            if prev.exists():  # failures the previous ticket's judgment already confirmed are not a new burst
+                confirmed |= {x['title'] for x in json.loads(prev.read_text())['oracle']['failed']}
             s, binders = judged(chain, step, ws, st['commits'][k], out / 'judge' if k == 0 else out / f'fix-{k}' / 'judge', confirmed, launch, Spec, MODEL, EFFORT,
                                appeal=qa)  # an appeal only where the judgment reaches the agent: a QA report
             st['judgments'].append(s)

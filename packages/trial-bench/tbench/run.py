@@ -256,7 +256,8 @@ def copy_driver(src, dest):
 def run_suite(suite, port, out):
     report = suite / '.report.json'
     report.unlink(missing_ok=True)
-    p = jailed('npx playwright test', [suite], suite, {'APP_URL': f'http://localhost:{port}', 'ORACLE_REPORT': str(report)}, timeout=5400)
+    # a documented developer operation may edit the product's own files
+    p = jailed('npx playwright test', [suite, suite.parent / 'app'], suite, {'APP_URL': f'http://localhost:{port}', 'ORACLE_REPORT': str(report)}, timeout=5400)
     if report.exists() and not report.is_symlink():
         shutil.copy(report, out)
     try:

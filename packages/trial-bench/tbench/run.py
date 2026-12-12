@@ -318,7 +318,8 @@ Rules, all mandatory:
 5. Time: the whole suite takes a long time and the judge runs it again after you, so never run the whole suite yourself. `suite/report.json` holds the results of the run you were called for: run only the files of the scenarios that failed there, plus the files whose verbs you changed, and stop when they are settled.
 {prev}
 Run the suite with:
-  cd suite && APP_URL={url} npx playwright test
+  cd suite && export PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers && APP_URL={url} npx playwright test
+(the browsers are installed in /opt/pw-browsers; nothing can be downloaded).
 If your shell cannot reach {url}, run your own instance of the built product instead and point APP_URL at it:
   cd app && export DATABASE_URL=file:$TMPDIR/binder.db PORT={own_port} BENCH_TEST_MODE=1 && pnpm db:migrate && pnpm db:seed && (pnpm start > $TMPDIR/app.log 2>&1 &)
 (port {own_port} is yours; the product is already built; do not rebuild it, do not change it).

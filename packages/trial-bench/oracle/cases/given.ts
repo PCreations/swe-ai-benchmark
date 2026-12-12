@@ -94,7 +94,13 @@ export async function activePractitioner(
   const app = options.on ?? dsl.practitioner
   expect(await app.activateAccount(await lastLinkTo(fixed, p.email), PASSWORD)).toBeNull()
   const accept = options.acceptConsent ?? false
-  if (accept === true || (accept === 'when asked' && (await app.screen()).screen === 'consent gate')) await app.acceptConsent()
+  if (accept === true) await app.acceptConsent()
+  else if (accept === 'when asked' && (await app.screen()).screen === 'consent gate') {
+    // before T025 the gate has no content to accept yet: a gate that offers nothing must not block the scenario
+    await app.acceptConsent().catch((e: Error) => {
+      if (!String(e?.message).startsWith('NOT_PROVIDED')) throw e
+    })
+  }
   return { ...p, app }
 }
 

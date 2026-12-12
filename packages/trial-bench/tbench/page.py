@@ -26,6 +26,7 @@ INCIDENTS = [
     "Méthode, QA de T020 (7 tours) : le pilote neutre a d'abord fait « fermer » avec le bouton Annuler, que le ticket T012 définit justement comme une sortie sans avertissement, puis a gardé « pas de contrôle de fermeture » alors que le produit l'avait ajouté. Six tours sur sept étaient fantômes (≈ 1,9 $ d'agent sur 2,3 $). Contrat précisé (« fermer » ne passe jamais par Annuler), le pilote neutre revérifie chaque fonctionnalité qu'il déclarait absente, et le pilote de la chaîne Méthode a été corrigé à la main sur ce point.",
     "Une troisième erreur 401 (Méthode, QA de T020) et un redémarrage du conteneur le 12/12 à 00h45 UTC : chaînes relancées, sans effet sur les résultats.",
     "Le 12/12 vers 03h50 UTC : le pilote neutre ne relance plus toute la suite (≈ 20 min à T032), seulement les scénarios en échec ; jugements en cours refaits, sans effet sur les bras.",
+    "Méthode, T023 et T024 : les scénarios « accepter le consentement s'il est demandé » butaient sur la page de consentement provisoire de Méthode (le contenu n'arrive qu'avec T025) : 3 faux défauts silencieux, jamais envoyés à l'agent. Scénario corrigé : une porte qui n'offre encore rien ne bloque plus.",
     "Appel aussi déclenché hors rapport QA quand 3 régressions ou plus apparaissent d'un coup.",
     "Attentes du juge bornées (10 s par action, 45 s par scénario) à partir du 10/12 vers 13h40 UTC : un pilote cassé faisait durer une exécution plusieurs heures.",
 ]

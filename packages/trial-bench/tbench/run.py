@@ -351,7 +351,7 @@ def judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key):
             note = ''
             if drivers.exists():
                 note = ('6. `suite/driver/` already holds the driver as it was bound to the PREVIOUS state of this product (one ticket ago): '
-                        'extend and adapt it rather than starting over.\n')
+                        'extend and adapt it rather than starting over. Every NOT_PROVIDED it throws is a claim about that previous state: check each one again against the product as it is now before keeping it.\n')
             import hashlib
             digest = lambda root: {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in root.rglob('*')
                                    if p.is_file() and not p.is_symlink() and p.relative_to(root).parts[0] not in ('driver', 'node_modules', '.report.json', 'report.json', 'test-results')}

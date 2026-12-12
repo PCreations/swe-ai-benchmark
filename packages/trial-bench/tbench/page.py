@@ -30,6 +30,8 @@ INCIDENTS = [
     "Méthode, QA de T030 : le pilote neutre déclarait encore que la page organisation n'avait que General (T002 AC7) alors que Structures et Clinical trials existaient : défaut fantôme envoyé à l'agent au premier tour, pilote corrigé à la main, résolu au tour suivant.",
     "Méthode, T028 AC2 : le scénario change le statut catalogue d'un essai existant ; Méthode ne propose que la création. Le ticket ne dit pas explicitement que l'opération met à jour : cas limite laissé tel quel.",
     "Le 12/12 vers 11h30 UTC : l'appel déclenché par 3 nouvelles régressions comptait comme nouvelles celles déjà constatées au ticket précédent ; Sans méthode payait un second pilotage à chaque ticket depuis T032 (temps de jugement seulement). Corrigé.",
+    "Méthode, T035 : le pilote neutre n'a pas trouvé les navigateurs et a modifié le pilote sans pouvoir tester ; les 2 échecs de T035 sont douteux. L'emplacement des navigateurs est désormais donné au pilote neutre.",
+    "Méthode, T036, le 12/12 vers 15h50 UTC : une relance manuelle en double a coupé l'application pendant son jugement ; le juge a conclu « ne démarre pas » et lancé une session de correction chez l'agent, arrêtée au bout d'une minute sans commit. Jugement fantôme retiré, ticket rejugé, coût de cette session non compté.",
     "Appel aussi déclenché hors rapport QA quand 3 régressions ou plus apparaissent d'un coup.",
     "Attentes du juge bornées (10 s par action, 45 s par scénario) à partir du 10/12 vers 13h40 UTC : un pilote cassé faisait durer une exécution plusieurs heures.",
 ]

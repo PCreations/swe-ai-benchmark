@@ -32,7 +32,7 @@ SUITE = PKG / 'oracle'
 CAPS = {'max_turns': 600, 'max_minutes': 120, 'max_usd': 30.0}
 REVIEW_CAPS = {'max_turns': 200, 'max_minutes': 45, 'max_usd': 8.0}
 BINDER_CAPS = {'max_turns': 400, 'max_minutes': 90, 'max_usd': 15.0}
-HIDDEN = (str(ROOT / 'oracle'), str(ROOT / 'drivers'), str(ROOT / 'binder'))
+HIDDEN = (str(ROOT / 'oracle'), str(ROOT / 'drivers'), str(ROOT / 'binder'), str(ROOT / 'stage'))
 START = 'bench-start'
 SPRINT = 10
 MAX_FIX_ROUNDS = 10  # a QA report is fixed until green; reaching this many rounds stops the chain with an alert
@@ -70,7 +70,7 @@ def git(ws, *a, check=True):
 
 
 MASKED = ('/home', '/root', '/srv/bench', '/srv/qa', '/srv/msb', *[f'/srv/{w}{i}' for w in ('bw', 'qw') for i in (1, 2, 3)],
-          *[str(ROOT / d) for d in ('chains', 'drivers', 'binder', 'oracle')])
+          *[str(ROOT / d) for d in ('chains', 'drivers', 'binder', 'oracle', 'stage')])
 
 
 def jail_env(extra=None):
@@ -193,17 +193,25 @@ class App:
                 self.log.write_text('\n'.join(out))
                 return False
         self.log.write_text('\n'.join(out))
-        self.stage_config()
         return True
 
-    def stage_config(self):
-        """Copied while no code of the product runs, then mounted over config/ for the product and the suite alike: a
-        documented developer operation can edit it, and the product cannot redirect that mount elsewhere."""
-        src, stage = self.tree / 'config', self.tree.parent / 'config-stage'
+    def stage_config(self, repo, rev, key):
+        """The product's config/ as committed at the judged revision, extracted into a bench-only directory (masked in
+        every sandbox, denied to the binder) and mounted over config/ for the product and the suite alike: a documented
+        developer operation can edit it, and nothing the agent or the binder runs can redirect that mount."""
+        import io, tarfile
+        stage = ROOT / 'stage' / key
         shutil.rmtree(stage, ignore_errors=True)
-        if src.is_dir() and not src.is_symlink():
-            shutil.copytree(src, stage, symlinks=True)
-            self.config = (stage, src)
+        self.config = None
+        p = subprocess.run(['git', '-c', 'core.fsmonitor=', '-c', 'core.hooksPath=/dev/null', 'archive', '--format=tar', rev, '--', 'config'],
+                           cwd=repo, capture_output=True, timeout=120)
+        if p.returncode or not p.stdout:
+            return
+        stage.mkdir(parents=True)
+        with tarfile.open(fileobj=io.BytesIO(p.stdout)) as t:
+            t.extractall(stage, filter='data')
+        if (stage / 'config').is_dir() and not (stage / 'config').is_symlink():
+            self.config = (stage / 'config', self.tree / 'config')
 
     def start(self):
         import socket
@@ -265,12 +273,11 @@ def copy_driver(src, dest):
     shutil.copytree(src, dest, symlinks=True, ignore=shutil.ignore_patterns('node_modules'))
 
 
-def run_suite(suite, port, out):
+def run_suite(suite, port, out, config=None):
     report = suite / '.report.json'
     report.unlink(missing_ok=True)
     # a documented developer operation may edit the product's configuration (the bench-owned copy), nothing else of it
-    stage, config = suite.parent / 'config-stage', suite.parent / 'app' / 'config'
-    p = jailed('npx playwright test', [suite] + ([(stage, config)] if stage.is_dir() else []), suite, {'APP_URL': f'http://localhost:{port}', 'ORACLE_REPORT': str(report)}, timeout=5400)
+    p = jailed('npx playwright test', [suite] + ([config] if config else []), suite, {'APP_URL': f'http://localhost:{port}', 'ORACLE_REPORT': str(report)}, timeout=5400)
     if report.exists() and not report.is_symlink():
         shutil.copy(report, out)
     try:
@@ -351,13 +358,14 @@ def judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key):
     prepare_suite(odir / 'suite', step, drivers if drivers.exists() else None)
     port = chain_port(chain) + (100 if key.endswith('-ap') else 0)
     app = App(odir / 'app', port, d / 'app-build.log')
+    app.stage_config(ws, rev, key)
     try:
         if not (app.build() and app.start()):
             return score(None, step, build_ok=False), None, None
         listed = jailed('npx playwright test --list', [odir / 'suite'], odir / 'suite', {'APP_URL': f'http://localhost:{port}'}, timeout=600)
         if listed.returncode:  # the suite itself does not load: a fault of the bench, never a judgment of the product
             raise SystemExit(f'{chain} {step}: the suite does not load: {(listed.stdout + listed.stderr)[-1500:]}')
-        report, tail = run_suite(odir / 'suite', port, d / 'pw-direct.json')
+        report, tail = run_suite(odir / 'suite', port, d / 'pw-direct.json', app.config)
         s = score(report, step)
         binder = None
         if s['failed']:
@@ -373,7 +381,7 @@ def judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key):
             before = digest(odir / 'suite')
             o = launch(Spec(run_id=f'{key}-{step}-bind', workspace=odir, prompt=BINDER_PROMPT.format(url=f'http://localhost:{port}', prev=note, own_port=port + 1000),
                             tools=('Read', 'Grep', 'Glob', 'Edit', 'Write', 'Bash'), model=model, effort=effort, out_dir=d / 'bind',
-                            root=ROOT / 'binder' / key, extra_deny=(str(ROOT / 'chains'), str(ROOT / 'drivers')), allowed_domains=('localhost',),
+                            root=ROOT / 'binder' / key, extra_deny=(str(ROOT / 'chains'), str(ROOT / 'drivers'), str(ROOT / 'stage')), allowed_domains=('localhost',),
                             **BINDER_CAPS))
             sh(['fuser', '-k', f'{port + 1000}/tcp'], odir, check=False)  # the binder's own instance does not outlive it
             binder = cost(o)
@@ -388,7 +396,7 @@ def judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key):
             binder['touched_outside'] = touched + outside
             if outside:
                 git(odir / 'app', 'checkout', '-q', '--', '.', check=False)
-            report, tail = run_suite(odir / 'suite', port, d / 'pw-bound.json')
+            report, tail = run_suite(odir / 'suite', port, d / 'pw-bound.json', app.config)
             s2 = score(report, step)
             s2['direct'] = {k: s[k] for k in ('new_passed', 'regression_passed')}
             s = s2

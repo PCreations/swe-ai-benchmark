@@ -27,6 +27,9 @@ INCIDENTS = [
     "Une troisième erreur 401 (Méthode, QA de T020) et un redémarrage du conteneur le 12/12 à 00h45 UTC : chaînes relancées, sans effet sur les résultats.",
     "Le 12/12 vers 03h50 UTC : le pilote neutre ne relance plus toute la suite (≈ 20 min à T032), seulement les scénarios en échec ; jugements en cours refaits, sans effet sur les bras.",
     "Méthode, T023 et T024 : les scénarios « accepter le consentement s'il est demandé » butaient sur la page de consentement provisoire de Méthode (le contenu n'arrive qu'avec T025) : 3 faux défauts silencieux, jamais envoyés à l'agent. Scénario corrigé : une porte qui n'offre encore rien ne bloque plus.",
+    "Méthode, QA de T030 : le pilote neutre déclarait encore que la page organisation n'avait que General (T002 AC7) alors que Structures et Clinical trials existaient : défaut fantôme envoyé à l'agent au premier tour, pilote corrigé à la main, résolu au tour suivant.",
+    "Méthode, T028 AC2 : le scénario change le statut catalogue d'un essai existant ; Méthode ne propose que la création. Le ticket ne dit pas explicitement que l'opération met à jour : cas limite laissé tel quel.",
+    "Le 12/12 vers 11h30 UTC : l'appel déclenché par 3 nouvelles régressions comptait comme nouvelles celles déjà constatées au ticket précédent ; Sans méthode payait un second pilotage à chaque ticket depuis T032 (temps de jugement seulement). Corrigé.",
     "Appel aussi déclenché hors rapport QA quand 3 régressions ou plus apparaissent d'un coup.",
     "Attentes du juge bornées (10 s par action, 45 s par scénario) à partir du 10/12 vers 13h40 UTC : un pilote cassé faisait durer une exécution plusieurs heures.",
 ]

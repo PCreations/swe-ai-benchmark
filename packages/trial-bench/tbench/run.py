@@ -81,7 +81,7 @@ def jail_env(extra=None):
 def jail_argv(cmd, rw, cwd, env):
     """Runs code written by an agent (the product, a driver): the system read-only, nothing hidden visible, only `rw`
     writable, a private /tmp, the host network (the suite reaches the product on localhost)."""
-    argv = ['bwrap', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--die-with-parent', '--new-session']
+    argv = ['bwrap', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--die-with-parent', '--new-session', '--unshare-pid']  # nothing a run leaves behind outlives it
     for m in MASKED:
         if Path(m).exists():
             argv += ['--tmpfs', m]

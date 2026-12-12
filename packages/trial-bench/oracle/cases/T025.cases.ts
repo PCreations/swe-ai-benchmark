@@ -62,7 +62,9 @@ test('T025 AC4 Gate reappears while consent is not recorded', async ({ dsl, fixe
   await reset.followLink(await lastLinkTo(fixed, p.email))
   expect(await reset.setNewPassword('Res3t!Password#7', { signOutOtherDevices: false })).toBeNull()
   // the reset ticket does not say whether a reset signs the practitioner in: either way, the app stays out of reach
-  expect(['consent gate', 'sign-in']).toContain((await reset.screen()).screen)
+  const afterSetting = await reset.screen()
+  expect(['consent gate', 'sign-in'].includes(afterSetting.screen),
+    `right after setting the new password the practitioner sees ${JSON.stringify(afterSetting)}, expected the consent gate (signed in transparently) or the sign-in screen`).toBe(true)
   const afterReset = dsl.device('after-reset').practitioner
   expect(await afterReset.signIn(p.email, 'Res3t!Password#7')).toBeNull()
   expect((await afterReset.screen()).screen).toBe('consent gate')

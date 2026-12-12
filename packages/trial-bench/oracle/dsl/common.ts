@@ -67,7 +67,9 @@ export type LeaveMeans =
   | 'back'
   /** Reloading the page. */
   | 'reload'
-  /** Closing the dialog or flow by its close control or an outside click. */
+  /** Closing the dialog or flow from outside it: its close control, Escape or an outside click. Never the flow's own Cancel action,
+   * which discards on purpose without a warning. When the flow is a full page with no close control, closing the browser tab:
+   * the driver reports the browser's own prompt (title null) and, once it is answered with discard, opens the application again at its home. */
   | 'close'
   /** Navigating to another page of the application (e.g. another item of the main navigation). */
   | 'navigate away'

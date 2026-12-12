@@ -181,7 +181,8 @@ test('T012 AC10 Warning when leaving with entries', async ({ dsl }) => {
     await bo.fillPractitionerCreation({ loginEmail: email })
     const prompt = await bo.leave(means)
     expect(prompt.prompted).toBe(true)
-    if (means !== 'reload') {
+    // the browser's own prompt (reload, closing the tab) has no wording of the product to check
+    if (prompt.title !== null) {
       expect(prompt.choices.some((c) => /discard/i.test(c))).toBe(true)
       expect(prompt.choices.some((c) => /stay/i.test(c))).toBe(true)
     }

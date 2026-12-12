@@ -195,29 +195,52 @@ class App:
         self.log.write_text('\n'.join(out))
         return True
 
-    def stage_config(self, repo, rev, key):
-        """The product's config/ as committed at the judged revision, extracted into a bench-only directory (masked in
-        every sandbox, denied to the binder) and mounted over config/ for the product and the suite alike: a documented
-        developer operation can edit it, and nothing the agent or the binder runs can redirect that mount."""
-        import io, tarfile
+    def stage_config(self, rev, key):
+        """The product's config/ as committed at the judged revision, read from the bench's own clone before any code of
+        the product runs, with git plumbing only (no filter, no attribute, no hook), regular files only, into a
+        bench-only directory (masked in every sandbox, denied to the binder). It is mounted over config/ for the product
+        and the suite alike, so that a documented developer operation can edit it and nothing the agent or the binder
+        runs can redirect that mount."""
         stage = ROOT / 'stage' / key
         shutil.rmtree(stage, ignore_errors=True)
         self.config = None
-        p = subprocess.run(['git', '-c', 'core.fsmonitor=', '-c', 'core.hooksPath=/dev/null', 'archive', '--format=tar', rev, '--', 'config'],
-                           cwd=repo, capture_output=True, timeout=120)
-        if p.returncode or not p.stdout:
+        env = {**os.environ, 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': '/dev/null'}
+        g = ['git', '-c', 'core.fsmonitor=', '-c', 'core.hooksPath=/dev/null', '-c', 'core.attributesFile=/dev/null']
+        ls = subprocess.run(g + ['ls-tree', '-r', '-z', rev, '--', 'config/'], cwd=self.tree, capture_output=True, env=env, timeout=60)
+        if ls.returncode or not ls.stdout:
             return
-        stage.mkdir(parents=True)
-        with tarfile.open(fileobj=io.BytesIO(p.stdout)) as t:
-            t.extractall(stage, filter='data')
-        if (stage / 'config').is_dir() and not (stage / 'config').is_symlink():
+        for entry in ls.stdout.split(b'\0'):
+            if not entry:
+                continue
+            meta, path = entry.split(b'\t', 1)
+            mode, kind, sha = meta.split()
+            rel = Path(path.decode())
+            if kind != b'blob' or mode not in (b'100644', b'100755') or rel.is_absolute() or '..' in rel.parts or rel.parts[0] != 'config':
+                continue
+            blob = subprocess.run(g + ['cat-file', 'blob', sha.decode()], cwd=self.tree, capture_output=True, env=env, timeout=60, check=True)
+            dest = stage / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(blob.stdout)
+        if (stage / 'config').is_dir():
             self.config = (stage / 'config', self.tree / 'config')
+
+    def mount_point(self):
+        """The build ran the agent's code: config/ must be a plain directory again before anything is mounted on it."""
+        if self.config:
+            target = self.tree / 'config'
+            if target.is_symlink() or not target.is_dir():
+                if target.is_symlink() or target.is_file():
+                    target.unlink()
+                else:
+                    shutil.rmtree(target, ignore_errors=True)
+                target.mkdir()
 
     def start(self):
         import socket
         with socket.socket() as probe:  # a product left over from a stopped run must never answer for this one
             if probe.connect_ex(('127.0.0.1', self.port)) == 0:
                 raise SystemExit(f'port {self.port} is already in use: stop what listens there before judging')
+        self.mount_point()
         self.proc = subprocess.Popen(jail_argv('exec pnpm start', [self.tree] + ([self.config] if self.config else []), self.tree, jail_env(self.env)), cwd=self.tree,
                                      stdout=open(self.log.with_suffix('.run.log'), 'w'), stderr=subprocess.STDOUT, start_new_session=True)
         for _ in range(120):
@@ -358,7 +381,7 @@ def judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key):
     prepare_suite(odir / 'suite', step, drivers if drivers.exists() else None)
     port = chain_port(chain) + (100 if key.endswith('-ap') else 0)
     app = App(odir / 'app', port, d / 'app-build.log')
-    app.stage_config(ws, rev, key)
+    app.stage_config(rev, key)
     try:
         if not (app.build() and app.start()):
             return score(None, step, build_ok=False), None, None

@@ -85,8 +85,9 @@ def jail_argv(cmd, rw, cwd, env):
     for m in MASKED:
         if Path(m).exists():
             argv += ['--tmpfs', m]
-    for d in rw:
-        argv += ['--bind', str(d), str(d)]
+    for d in rw:  # a path, or (source, destination)
+        src, dest = d if isinstance(d, tuple) else (d, d)
+        argv += ['--bind', str(src), str(dest)]
     argv += ['--chdir', str(cwd), '--clearenv']
     for k, v in env.items():
         argv += ['--setenv', k, v]
@@ -180,6 +181,7 @@ class App:
 
     def __init__(self, tree, port, log):
         self.tree, self.port, self.log, self.proc = tree, port, log, None
+        self.config = None  # a bench-owned copy of the product's config/, mounted over it once built
         self.env = {'PORT': str(port), 'BENCH_TEST_MODE': '1', 'DATABASE_URL': f'file:{tree}/judge.db'}
 
     def build(self):
@@ -191,14 +193,24 @@ class App:
                 self.log.write_text('\n'.join(out))
                 return False
         self.log.write_text('\n'.join(out))
+        self.stage_config()
         return True
+
+    def stage_config(self):
+        """Copied while no code of the product runs, then mounted over config/ for the product and the suite alike: a
+        documented developer operation can edit it, and the product cannot redirect that mount elsewhere."""
+        src, stage = self.tree / 'config', self.tree.parent / 'config-stage'
+        shutil.rmtree(stage, ignore_errors=True)
+        if src.is_dir() and not src.is_symlink():
+            shutil.copytree(src, stage, symlinks=True)
+            self.config = (stage, src)
 
     def start(self):
         import socket
         with socket.socket() as probe:  # a product left over from a stopped run must never answer for this one
             if probe.connect_ex(('127.0.0.1', self.port)) == 0:
                 raise SystemExit(f'port {self.port} is already in use: stop what listens there before judging')
-        self.proc = subprocess.Popen(jail_argv('exec pnpm start', [self.tree], self.tree, jail_env(self.env)), cwd=self.tree,
+        self.proc = subprocess.Popen(jail_argv('exec pnpm start', [self.tree] + ([self.config] if self.config else []), self.tree, jail_env(self.env)), cwd=self.tree,
                                      stdout=open(self.log.with_suffix('.run.log'), 'w'), stderr=subprocess.STDOUT, start_new_session=True)
         for _ in range(120):
             try:
@@ -256,9 +268,9 @@ def copy_driver(src, dest):
 def run_suite(suite, port, out):
     report = suite / '.report.json'
     report.unlink(missing_ok=True)
-    # a documented developer operation may edit the product's configuration, and nothing else of the product
-    config = suite.parent / 'app' / 'config'
-    p = jailed('npx playwright test', [suite] + ([config] if config.is_dir() and not config.is_symlink() else []), suite, {'APP_URL': f'http://localhost:{port}', 'ORACLE_REPORT': str(report)}, timeout=5400)
+    # a documented developer operation may edit the product's configuration (the bench-owned copy), nothing else of it
+    stage, config = suite.parent / 'config-stage', suite.parent / 'app' / 'config'
+    p = jailed('npx playwright test', [suite] + ([(stage, config)] if stage.is_dir() else []), suite, {'APP_URL': f'http://localhost:{port}', 'ORACLE_REPORT': str(report)}, timeout=5400)
     if report.exists() and not report.is_symlink():
         shutil.copy(report, out)
     try:

@@ -315,6 +315,7 @@ Rules, all mandatory:
 2. The driver translates DSL verbs into what a user does in the UI and reads back what the UI shows. It contains no business rule and computes nothing the product should compute. If the product does not provide what a verb needs (no screen, no action, a different outcome), do NOT emulate it: make that verb throw `new Error('NOT_PROVIDED: <what is missing>')`. Before declaring NOT_PROVIDED, look for the capability under every name it could have, in the UI and in `app/` source (routes, pages, components, controllers). Declaring NOT_PROVIDED for something the product does provide is the worst mistake you can make here.
 3. Do not skip or weaken any scenario.
 4. Speed: the test database is shared by every scenario of a run and keeps growing. Each verb finds the data it needs directly: through the screen's search or filters, a link to the record, or the identifier or name the scenario gave it. Never scan a whole table or list row by row, cell by cell. A verb that takes more than a few seconds is a defect of the driver, not of the product: make it fast.
+5. Time: the whole suite takes a long time and the judge runs it again after you, so never run the whole suite yourself. `suite/report.json` holds the results of the run you were called for: run only the files of the scenarios that failed there, plus the files whose verbs you changed, and stop when they are settled.
 {prev}
 Run the suite with:
   cd suite && APP_URL={url} npx playwright test
@@ -345,9 +346,11 @@ def judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key):
         s = score(report, step)
         binder = None
         if s['failed']:
+            if (d / 'pw-direct.json').exists():
+                shutil.copy(d / 'pw-direct.json', odir / 'suite' / 'report.json')
             note = ''
             if drivers.exists():
-                note = ('5. `suite/driver/` already holds the driver as it was bound to the PREVIOUS state of this product (one ticket ago): '
+                note = ('6. `suite/driver/` already holds the driver as it was bound to the PREVIOUS state of this product (one ticket ago): '
                         'extend and adapt it rather than starting over.\n')
             import hashlib
             digest = lambda root: {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in root.rglob('*')

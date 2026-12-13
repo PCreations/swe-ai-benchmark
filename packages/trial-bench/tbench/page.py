@@ -8,7 +8,7 @@ from pathlib import Path
 PKG = Path(__file__).resolve().parent.parent
 DATA = Path('/home/user/bench-data/tb')
 PLAN = ['N-r1', 'M-r1']
-STEPS = 40
+STEPS = 140
 
 INCIDENTS = [
     "Premier lancement invalide : le juge ne copiait pas le fichier de préparation commun aux scénarios, toute la suite plantait au chargement. Chaînes relancées de zéro (≈ 29 $ perdus) ; le juge refuse désormais une suite qui ne se charge pas.",

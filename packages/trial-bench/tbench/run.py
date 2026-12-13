@@ -28,7 +28,7 @@ PKG = Path(__file__).resolve().parent.parent
 ROOT = Path('/srv/tb')
 STARTER = Path('/home/user/work/trialbench/base')
 TICKETS = PKG / 'material' / 'tickets'
-SUITE = PKG / 'oracle'
+SUITE = ROOT / 'suite-src'  # a frozen copy of the committed oracle (python3 -m tbench.sync_suite), never the tree being authored
 CAPS = {'max_turns': 600, 'max_minutes': 120, 'max_usd': 30.0}
 REVIEW_CAPS = {'max_turns': 200, 'max_minutes': 45, 'max_usd': 8.0}
 BINDER_CAPS = {'max_turns': 400, 'max_minutes': 90, 'max_usd': 15.0}
@@ -195,9 +195,11 @@ class App:
         """One more instance of the same build, on its own port and its own copy of the seeded database, so that a
         share of the suite runs against it in parallel (the clock and the outbox are per instance)."""
         db = f'judge-{k}.db'
-        for ext in ('', '-wal', '-shm'):
-            if (self.tree / f'judge.db{ext}').exists():
-                shutil.copy(self.tree / f'judge.db{ext}', self.tree / f'{db}{ext}')
+        # inside the sandbox: the tree is the agent's, a link it left there can only lead back into the tree
+        copy = ' && '.join(f'rm -f {db}{ext} && if [ -e judge.db{ext} ]; then cp judge.db{ext} {db}{ext}; fi' for ext in ('', '-wal', '-shm'))
+        p = jailed(copy, [self.tree], self.tree)
+        if p.returncode:
+            raise SystemExit(f'could not copy the seeded database for replica {k}: {p.stderr[-500:]}')
         r = App(self.tree, shard_port(self.port, k), log, db)
         r.config = self.config
         return r

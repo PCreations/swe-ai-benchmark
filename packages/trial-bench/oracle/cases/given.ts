@@ -1,4 +1,4 @@
-import type { AreaPlace, Dsl, NewPatient, PatientEnrollmentInput, PatientIdentityInput, Practitioner, PractitionerScreenKind, Role } from '../dsl'
+import type { AreaPlace, Dsl, NewPatient, Patient, PatientEnrollmentInput, PatientIdentityInput, Practitioner, PractitionerScreenKind, Role } from '../dsl'
 import { alias, aliasEmail, expect, type Fixed } from '../fixed'
 
 export const PASSWORD = 'Str0ng!Passw0rd#1'
@@ -235,4 +235,101 @@ export async function enrol(app: Practitioner, patient: NewPatient): Promise<New
 export function holds(text: string | null | undefined, message: string): boolean {
   const n = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase()
   return n(text ?? '').includes(n(message))
+}
+
+/** A trial identifier made of letters only (no digit a date, an IPP or a numeric query could match): `label` followed by a run-unique letter suffix. */
+export function letterIdentifier(label = 'AUR'): string {
+  return nameAlias(label)
+}
+
+/** An ACTIVE practitioner, consent accepted, attached to clinical trials only (each deployment given), no structure at all. */
+export async function trialAttachedPractitioner(
+  dsl: Dsl,
+  fixed: Fixed,
+  trials: { trial: string; organization: string }[],
+  on?: Practitioner,
+): Promise<GivenPractitioner & { app: Practitioner }> {
+  const p = await newPractitioner(dsl)
+  await affiliateToTrials(dsl, p.email, trials.map((t) => ({ ...t, roles: ['Telemonitoring operator' as const] })))
+  await dsl.backOffice.invitePractitioner(p.email)
+  const app = on ?? dsl.practitioner
+  expect(await app.activateAccount(await lastLinkTo(fixed, p.email), PASSWORD)).toBeNull()
+  await app.acceptConsent()
+  return { ...p, app }
+}
+
+/** Removes the practitioner's affiliation to `trial` in `organization` from the back-office (T036). */
+export async function dissociateTrial(dsl: Dsl, email: string, organization: string, trial: string): Promise<void> {
+  await dsl.backOffice.openPractitioner(email, 'Associated trials')
+  await dsl.backOffice.pickAffiliationRowAction({ view: 'practitioner trials', trial, organization }, 'Dissociate')
+  expect(await dsl.backOffice.confirm()).toBeNull()
+}
+
+/** Suspends an ACTIVE organization from the back-office (T010), which suspends its structures and deployments in cascade. */
+export async function suspendOrganization(dsl: Dsl, organization: string): Promise<void> {
+  await dsl.backOffice.openOrganization(organization)
+  await dsl.backOffice.triggerOrganizationLifecycle('suspend')
+  expect(await dsl.backOffice.confirm()).toBeNull()
+}
+
+export interface InvitedPatient {
+  /** The practitioner who enrolled and invited the patient. */
+  by: Enroller
+  trial: string
+  patient: NewPatient
+  /** The e-mail address recorded on the patient at invitation. */
+  email: string
+  phone: { national: string; e164: string }
+  /** The invitation link, as received on the first channel used. */
+  link: string
+}
+
+/**
+ * A patient enrolled (whole identity) and invited (T050) with a unique e-mail address and phone number, on `channels` (e-mail by default).
+ * Enrolled by `by` under its `trial` when given, otherwise by a new enroller (in a browser of its own) on its own organization and trial.
+ */
+export async function invitedPatient(
+  dsl: Dsl,
+  fixed: Fixed,
+  options: { by?: { practitioner: Enroller; trial: string }; channels?: ('e-mail' | 'SMS')[] } = {},
+): Promise<InvitedPatient> {
+  const by = options.by?.practitioner ?? (await enroller(dsl, fixed, { on: dsl.device(alias('care team')).practitioner }))
+  const trial = options.by?.trial ?? (await openTrial(dsl, by.organizations, 'AURORA-2'))
+  await by.app.useApp()
+  const patient = await enrol(by.app, wholePatient(trial))
+  const email = aliasEmail('jane.doe')
+  const phone = aliasPhone()
+  const channels = options.channels ?? ['e-mail']
+  expect(await by.app.invitePatient(patient.trialIdentifier, { email, phoneNumber: phone.national }, channels)).toBeNull()
+  const link = await lastLinkTo(fixed, channels[0] === 'e-mail' ? email : phone.e164)
+  return { by, trial, patient, email, phone, link }
+}
+
+/**
+ * An invited patient who followed the invitation link on `on` (the default patient browser): ACTIVE and signed in (T053); then, unless
+ * told otherwise, sets PASSWORD (T054); and, when asked, accepts the consent (T056).
+ */
+export async function activatedPatient(
+  dsl: Dsl,
+  fixed: Fixed,
+  options: { on?: Patient; setPassword?: boolean; acceptConsent?: boolean; by?: { practitioner: Enroller; trial: string } } = {},
+): Promise<InvitedPatient & { app: Patient }> {
+  const invited = await invitedPatient(dsl, fixed, { by: options.by })
+  const app = options.on ?? dsl.patient
+  await app.followLink(invited.link)
+  if (options.setPassword ?? true) expect(await app.setPassword(PASSWORD, PASSWORD)).toBeNull()
+  if (options.acceptConsent) await app.acceptConsent()
+  return { ...invited, app }
+}
+
+/** A link of the same form as `link` that matches no invitation: its longest token-like part (letters and digits) is altered. */
+export function tampered(link: string): string {
+  const runs = [...link.matchAll(/[A-Za-z0-9_-]{12,}/g)]
+  const tokenLike = runs.filter((r) => /\d/.test(r[0]) && /[A-Za-z]/.test(r[0]))
+  const pool = tokenLike.length ? tokenLike : runs
+  if (!pool.length) return `${link}x`
+  const longest = pool.reduce((a, b) => (b[0].length > a[0].length ? b : a))
+  const token = longest[0]
+  const tail = token.slice(-4) === 'zzzz' ? 'yyyy' : 'zzzz'
+  return link.slice(0, longest.index) + token.slice(0, -4) + tail + link.slice((longest.index ?? 0) + token.length)
 }

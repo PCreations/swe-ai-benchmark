@@ -1,5 +1,6 @@
 import type { BackOffice } from './back-office'
 import type { Developer } from './developer'
+import type { PatientAccess } from './patient'
 import type { Practitioner } from './practitioner'
 
 export * from './common'
@@ -14,9 +15,11 @@ export * from './practitioner'
 export * from './practitioner-patients'
 export * from './practitioner-patient-record'
 export * from './developer'
+export * from './practitioner-patient-search'
+export * from './patient'
 
 /** The patient web app, in one browser (device). Its verbs arrive with the patient tickets (T053 onward). */
-export interface Patient {}
+export interface Patient extends PatientAccess {}
 
 /** The applications as used from one more browser (another device): its own cookies and session. */
 export interface Device {

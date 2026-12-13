@@ -34,6 +34,8 @@ INCIDENTS = [
     "Méthode, T036, le 12/12 vers 15h50 UTC : une relance manuelle en double a coupé l'application pendant son jugement ; le juge a conclu « ne démarre pas » et lancé une session de correction chez l'agent, arrêtée au bout d'une minute sans commit. Jugement fantôme retiré, ticket rejugé, coût de cette session non compté.",
     "Sans méthode, QA de T040 : un défaut venait du juge (le bac à sable de la suite ne voyait pas le fichier de configuration que l'opération développeur documentée par l'agent modifie). Le banc monte désormais une copie de config/, prise du commit jugé, pour le produit et la suite ; chaque bac à sable a aussi son propre espace de processus.",
     "Limite de sécurité connue : le banc lance git add et git commit sur l'hôte dans le dépôt de l'agent, ce qui peut appliquer des filtres git que l'agent aurait déclarés.",
+    "Prolongement T041–T140 : scénarios cachés écrits par lots de 10 pendant la course, figés pour le juge seulement une fois commités. Une vérification de refus faite par requête directe compte désormais comme réussie quand le produit n'offre pas du tout l'opération (rien ne peut alors faire ce qui doit être refusé) ; c'était un faux défaut de Méthode à T042.",
+    "Le 13/12 vers 18h10 UTC : redémarrage du conteneur, chaînes relancées sans effet sur les résultats.",
     "Appel aussi déclenché hors rapport QA quand 3 régressions ou plus apparaissent d'un coup.",
     "Attentes du juge bornées (10 s par action, 45 s par scénario) à partir du 10/12 vers 13h40 UTC : un pilote cassé faisait durer une exécution plusieurs heures.",
 ]

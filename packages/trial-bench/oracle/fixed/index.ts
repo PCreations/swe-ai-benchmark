@@ -43,11 +43,37 @@ export function fixedHelpers(request: APIRequestContext) {
 
 export type Fixed = ReturnType<typeof fixedHelpers>
 
+/**
+ * A `request…` verb sends the system a request that bypasses the screens, to check a refusal the ticket states. When the
+ * product offers no such operation at all (the driver throws NOT_PROVIDED), nothing can do what the request asks: the
+ * rule holds, so the verb answers with a refusal instead of failing the scenario. Nothing changes when the operation exists.
+ */
+function refusingAbsentRequests<T extends object>(target: T): T {
+  return new Proxy(target, {
+    get(obj, key, receiver) {
+      const value = Reflect.get(obj, key, receiver)
+      if (typeof value === 'function') {
+        const name = String(key)
+        return (...args: unknown[]) => {
+          const result = value.apply(obj, args)
+          if (/^request[A-Z]/.test(name))
+            return Promise.resolve(result).catch((e: Error) => {
+              if (String(e?.message).startsWith('NOT_PROVIDED')) return `${e.message} (no such operation: counts as refused)`
+              throw e
+            })
+          return result && typeof result === 'object' && !(result instanceof Promise) ? refusingAbsentRequests(result) : result
+        }
+      }
+      return value && typeof value === 'object' ? refusingAbsentRequests(value) : value
+    },
+  })
+}
+
 export const test = base.extend<{ dsl: Dsl; fixed: Fixed }>({
   fixed: async ({ request }, use) => use(fixedHelpers(request)),
   dsl: async ({ page, request }, use) => {
     const { createDsl } = await import('../driver/index')
-    await use(await createDsl({ page, request }))
+    await use(refusingAbsentRequests(await createDsl({ page, request })))
   },
 })
 

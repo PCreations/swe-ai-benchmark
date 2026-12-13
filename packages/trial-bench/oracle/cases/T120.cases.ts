@@ -23,6 +23,7 @@ import {
   ruleOn,
   scoredSensor,
   signalsRowWhen,
+  teamOnNewDevice,
   wholeSignalsList,
 } from './given'
 
@@ -30,6 +31,7 @@ import {
 // templates of its own (Europe/Paris, windows opening at 10:00 on the control point day). A module is missed once its window closed with
 // no answer, satisfied once answered (T117); a patient whose infusion was never posed has nothing expected. The data collection and the
 // signals follow the clock and the answers with no gesture: each scenario first waits until the rows it relies on read as expected.
+// The set-up runs on X - 3: once the clock moved on, the list is read on a device signed in afresh (24-hour idle limit, T023).
 const X = '2027-01-11'
 const at = (n: number, time = '10:05') => parisAt(plusDays(X, n), time)
 
@@ -94,6 +96,7 @@ async function collections(dsl: Dsl, fixed: Fixed): Promise<{ g: Programs; a: Mo
   await fixed.clock.set(at(0))
   expect(await (await patientOnNewDevice(dsl, b.email!)).answerQuestionnaire(g.modules[0][0]), 'Patient B answers the module expected').toBeNull()
   await fixed.clock.set(at(2, '08:00'))
+  await teamOnNewDevice(dsl, g.team)
   await settled(g, [
     [a, 'missed'],
     [b, 'satisfied'],
@@ -126,6 +129,7 @@ test('T120 AC3 Filter on the next event', async ({ dsl, fixed }) => {
   const a = await patientOf(dsl, fixed, g, 0, { posed: false })
   const b = await patientOf(dsl, fixed, g, 0, { posed: false })
   await fixed.clock.set(at(0, '09:00'))
+  await teamOnNewDevice(dsl, g.team)
   await pose(g.team.app, a.id, plusDays(X, 1))
   await g.team.app.openSignalsList()
   await g.team.app.filterSignalsList({ kind: 'next event', values: ['tomorrow'] })
@@ -142,6 +146,7 @@ test('T120 AC4 Several criteria combine, values within one are alternatives', as
   const b1 = await patientOf(dsl, fixed, g, 1)
   const c1 = await patientOf(dsl, fixed, g, 2)
   await fixed.clock.set(at(2, '08:00'))
+  await teamOnNewDevice(dsl, g.team)
   await settled(g, [
     [a1, 'missed'],
     [b1, 'missed'],
@@ -164,6 +169,7 @@ test('T120 AC5 Remove the criteria', async ({ dsl, fixed }) => {
   const other = await patientOf(dsl, fixed, g, 0, { identity: { birthName: nameAlias('Bernard') } })
   const all = [p1, p2, p3, other]
   await fixed.clock.set(at(2, '08:00'))
+  await teamOnNewDevice(dsl, g.team)
   await settled(g, [
     [p1, 'missed'],
     [p2, 'missed'],
@@ -188,6 +194,7 @@ test('T120 AC6 Sort on a property', async ({ dsl, fixed }) => {
   const none = await patientOf(dsl, fixed, g, 0, { posed: false })
   const sooner = await patientOf(dsl, fixed, g, 0, { posed: false })
   await fixed.clock.set(at(0, '09:00'))
+  await teamOnNewDevice(dsl, g.team)
   await pose(g.team.app, sooner.id, plusDays(X, 2))
   await pose(g.team.app, later.id, plusDays(X, 5))
   await g.team.app.openSignalsList()
@@ -212,6 +219,7 @@ test('T120 AC7 Sort on the signals and on the data collection (signals)', async 
   const moderate = await patientOf(dsl, fixed, g, 0, { signedIn: true })
   const severe = await patientOf(dsl, fixed, g, 0, { signedIn: true })
   await fixed.clock.set(at(0))
+  await teamOnNewDevice(dsl, g.team)
   for (const [p, choice] of [[moderate, 'Sometimes'], [severe, 'Often']] as const) {
     expect(await answerWith(await patientOnNewDevice(dsl, p.email!), module, [{ choose: choice }]), `the patient answers ${choice}`).toBeNull()
     await signalsRowWhen(g.team.app, p.id, (r) => r.signals.signals.length > 0, `precondition: the signal of the answer ${choice} is shown`)
@@ -230,6 +238,7 @@ test('T120 AC7 Sort on the signals and on the data collection (data collection)'
   const none = await patientOf(dsl, fixed, g, 0)
   const one = await patientOf(dsl, fixed, g, 0, { signedIn: true })
   await fixed.clock.set(at(0))
+  await teamOnNewDevice(dsl, g.team)
   for (const m of [ma, mb]) expect(await (await patientOnNewDevice(dsl, both.email!)).answerQuestionnaire(m), `the first patient answers ${m}`).toBeNull()
   expect(await (await patientOnNewDevice(dsl, one.email!)).answerQuestionnaire(ma), `the second patient answers ${ma} only`).toBeNull()
   for (const [p, count] of [[both, 2], [one, 1], [none, 0]] as const) {
@@ -245,6 +254,7 @@ test('T120 AC8 No patient matches the criteria', async ({ dsl, fixed }) => {
   const g = await teamWith(dsl, fixed, [['Module A']])
   const a = await patientOf(dsl, fixed, g, 0)
   await fixed.clock.set(at(2, '08:00'))
+  await teamOnNewDevice(dsl, g.team)
   await settled(g, [[a, 'missed']])
   await g.team.app.openSignalsList()
   await g.team.app.filterSignalsList({ kind: 'data collection', values: ['everything satisfied'] })

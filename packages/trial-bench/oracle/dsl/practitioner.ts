@@ -14,6 +14,9 @@ import type { PractitionerSignalsListCriteria } from './practitioner-signals-lis
 import type { PractitionerSignalsListGrades } from './practitioner-signals-list-grades'
 import type { PractitionerLinkArrival, PractitionerReviewStatus, PractitionerSignalsListIppSort } from './practitioner-review-status'
 import type { PractitionerEvaluationPanel } from './practitioner-evaluation-panel'
+import type { PractitionerEvaluationResults } from './practitioner-evaluation-results'
+import type { PractitionerNotes } from './practitioner-notes'
+import type { PractitionerAgendaEmissions } from './practitioner-agenda-emissions'
 
 /** The screens of the practitioner web app, as recognised by what they show. */
 export type PractitionerScreenKind =
@@ -59,7 +62,7 @@ export interface AreaPlace {
 }
 
 /** The practitioner web app, in one browser (device). */
-export interface Practitioner extends PractitionerPatients, PractitionerPatientRecord, PractitionerPatientSearch, PractitionerPatientAccount, PractitionerAgenda, PractitionerAgendaEvents, PractitionerPrograms, PractitionerMonitoring, PractitionerEventFollowUp, PractitionerEvaluations, PractitionerEventDeletion, PractitionerSignalsList, PractitionerSignalsListCriteria, PractitionerSignalsListGrades, PractitionerReviewStatus, PractitionerSignalsListIppSort, PractitionerLinkArrival, PractitionerEvaluationPanel {
+export interface Practitioner extends PractitionerPatients, PractitionerPatientRecord, PractitionerPatientSearch, PractitionerPatientAccount, PractitionerAgenda, PractitionerAgendaEvents, PractitionerPrograms, PractitionerMonitoring, PractitionerEventFollowUp, PractitionerEvaluations, PractitionerEventDeletion, PractitionerSignalsList, PractitionerSignalsListCriteria, PractitionerSignalsListGrades, PractitionerReviewStatus, PractitionerSignalsListIppSort, PractitionerLinkArrival, PractitionerEvaluationPanel, PractitionerEvaluationResults, PractitionerNotes, PractitionerAgendaEmissions {
   /** What the practitioner currently sees. */
   screen(): Promise<PractitionerScreen>
   /** Opens a link received by e-mail. */

@@ -20,12 +20,14 @@ import {
   pose,
   programModule,
   signalsRowWhen,
+  teamOnNewDevice,
 } from './given'
 
 // The Signals list (T115) of a practitioner of its own shows, on each patient's row, the data collection of the current follow-up moment
 // of each program scenario (T117), read from the module's capture (T086 as T101 states it). Each module is a Module of its own (one numeric
 // question); the template's control points sit on days of the treatment infusion posed on X, each window opening at 10:00 (Europe/Paris)
 // that day and closing as given. The data collection follows the clock with no gesture, so rows are read again until settled.
+// The set-up runs on X - 3: once the clock moved on, the list is read on a device signed in afresh (24-hour idle limit, T023).
 const X = '2027-01-11'
 const at = (n: number, time = '10:05') => parisAt(plusDays(X, n), time)
 
@@ -65,6 +67,7 @@ test('T117 AC1 Show the modules of the current follow-up moment', async ({ dsl, 
   const [a, b] = g.modules
   const p = await patientOf(dsl, fixed, g, true)
   await fixed.clock.set(at(0))
+  await teamOnNewDevice(dsl, g.team)
   expect(await (await patientOnNewDevice(dsl, p.email!)).answerQuestionnaire(a), 'the patient answers Module A').toBeNull()
   const c = await collectionWhen(g, p, (x) => cell(x, a)?.state === 'satisfied', 'Module A is satisfied')
   expect(names(c), `the modules of the current moment, in program time, read ${JSON.stringify(c)}`).toEqual([fold(a), fold(b)])
@@ -79,6 +82,7 @@ test('T117 AC2 A missed module is a monitoring gap', async ({ dsl, fixed }) => {
   const g = await moments(dsl, fixed, ['Module A'], ([m]) => [{ offset: 0, requests: [engineRequest(m, { close: closeAfter(1) })] }])
   const p = await patientOf(dsl, fixed, g)
   await fixed.clock.set(at(2, '08:00'))
+  await teamOnNewDevice(dsl, g.team)
   const c = await collectionWhen(g, p, (x) => cell(x, g.modules[0])?.state === 'missed', 'Module A is missed')
   expect(cell(c, g.modules[0])!.shownAs, 'it is shown as missed, apart from the satisfied, awaited and late ones').toBe('missed')
 })
@@ -88,6 +92,7 @@ test('T117 AC3 A late module is shown as late', async ({ dsl, fixed }) => {
   const g = await moments(dsl, fixed, ['Module B'], ([m]) => [{ offset: 0, requests: [engineRequest(m, { close: closeAfter(2) })] }])
   const p = await patientOf(dsl, fixed, g)
   await fixed.clock.set(at(1))
+  await teamOnNewDevice(dsl, g.team)
   const c = await collectionWhen(g, p, (x) => cell(x, g.modules[0])?.state === 'late', 'Module B reads late on demand')
   expect(cell(c, g.modules[0])!.shownAs, 'it is shown the same way as an awaited one').toBe('awaited')
 })
@@ -100,6 +105,7 @@ test('T117 AC4 A later moment makes the earlier one obsolete', async ({ dsl, fix
   ])
   const p = await patientOf(dsl, fixed, g)
   await fixed.clock.set(at(3))
+  await teamOnNewDevice(dsl, g.team)
   const c = await collectionWhen(g, p, (x) => cell(x, g.modules[1]) !== undefined, 'the next moment is shown')
   expect(names(c), `only the modules of the next moment are shown, read ${JSON.stringify(c)}`).toEqual([fold(g.modules[1])])
 })
@@ -112,6 +118,7 @@ test('T117 AC5 Two moments shown at once', async ({ dsl, fixed }) => {
   ])
   const p = await patientOf(dsl, fixed, g)
   await fixed.clock.set(at(3))
+  await teamOnNewDevice(dsl, g.team)
   const c = await collectionWhen(g, p, (x) => cell(x, g.modules[1]) !== undefined, 'the next moment is shown')
   expect(names(c), `Module A of the earlier moment and Module B of the next one, in program time, read ${JSON.stringify(c)}`).toEqual(g.modules.map(fold))
   expect(c.count?.expected, 'the count covers the modules of both moments').toBe(2)
@@ -125,6 +132,7 @@ test('T117 AC6 A moment not yet opened is not shown', async ({ dsl, fixed }) => 
   ])
   const p = await patientOf(dsl, fixed, g)
   await fixed.clock.set(at(1))
+  await teamOnNewDevice(dsl, g.team)
   const c = await collectionWhen(g, p, (x) => cell(x, g.modules[0]) !== undefined, 'the current moment is shown')
   expect(cell(c, g.modules[1]), `none of the modules of the moment opening next week is shown, read ${JSON.stringify(c)}`).toBeUndefined()
 })
@@ -148,6 +156,7 @@ test('T117 AC7 A cancelled expectation is not shown', async ({ dsl, fixed }) => 
   await pose(g.team.app, p.id, X)
   await pose(g.team.app, p.id, X, 'cure', 'lymphodepletion')
   await fixed.clock.set(at(0))
+  await teamOnNewDevice(dsl, g.team)
   await collectionWhen(g, p, (x) => cell(x, b) !== undefined, 'precondition: Module B is expected')
   await g.team.app.openPatient(p.id)
   await g.team.app.openAgenda()

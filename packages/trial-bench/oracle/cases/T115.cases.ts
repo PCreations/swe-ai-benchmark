@@ -35,6 +35,7 @@ import {
   ruleOn,
   scoredSensor,
   namedChoice,
+  teamOnNewDevice,
   typedOrganization,
   wholePatient,
   wholeSignalsList,
@@ -93,6 +94,7 @@ test('T115 AC1 List the patients under remote monitoring (most recent signal fir
   const orderOnceSettled = async (expected: string[], message: string) =>
     expect.poll(async () => idsShown(await rowsOf(g.team.app), ids), { message, timeout: 30_000 }).toEqual(expected)
   await fixed.clock.set(at(0))
+  await teamOnNewDevice(dsl, g.team)
   expect(await answerWith(await patientOnNewDevice(dsl, yankee.email!), module, [{ choose: 'Often' }]), 'Yankee answers first, raising a signal').toBeNull()
   await orderOnceSettled([yankee.id, alpha.id, bravo.id, zulu.id], 'the patient with a signal first, then the others by last name')
   await fixed.clock.set(at(0, '11:05'))
@@ -284,6 +286,7 @@ test('T115 AC13 Show the next event', async ({ dsl, fixed }) => {
   const a = await monitoredPatient(dsl, fixed, g, g.program)
   const b = await monitoredPatient(dsl, fixed, g, g.program)
   await fixed.clock.set(at(0, '09:00'))
+  await teamOnNewDevice(dsl, g.team)
   const tomorrow = plusDays(X, 1)
   await pose(g.team.app, a.id, tomorrow)
   // Patient B's only event is cancelled

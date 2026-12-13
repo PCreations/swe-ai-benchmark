@@ -1536,3 +1536,109 @@ export async function afterSignals(fixed: Fixed, app: Practitioner, id: string, 
   await pause(5)
   await fixed.clock.advance(5)
 }
+
+/**
+ * Signs the practitioner of `team` in on a new device, which the scenario uses as the team's app from then on: after the test clock moved
+ * more than 24 hours past the team app's last use, its session there has ended (idle limit, T023).
+ */
+export async function teamOnNewDevice(dsl: Dsl, team: { email: string; app: Practitioner }): Promise<Practitioner> {
+  team.app = await practitionerOnNewDevice(dsl, team.email)
+  return team.app
+}
+
+/**
+ * An ACTIVE practitioner (consent accepted, in `on` or the default browser) whose profession is `profession` (T013), affiliated to the
+ * ACTIVE structure `structure` of `organization` when given, otherwise to a new ACTIVE Oncology structure of a new ACTIVE organization.
+ */
+export async function professional(
+  dsl: Dsl,
+  fixed: Fixed,
+  profession: string,
+  options: { organization?: string; structure?: string; on?: Practitioner; last?: string; first?: string } = {},
+): Promise<Enroller> {
+  const organization = options.organization ?? (await activeOrganization(dsl))
+  const structure = options.structure ?? (await activeStructure(dsl, organization, 'Day hospital', 'Oncology'))
+  const p = await newPractitioner(dsl, options.last, options.first)
+  await editPractitioner(dsl, p.email, { profession })
+  await dsl.backOffice.associateStructures(p.email, [{ organization, structure, roles: ['Telemonitoring operator'] }])
+  await dsl.backOffice.invitePractitioner(p.email)
+  const app = options.on ?? dsl.practitioner
+  expect(await app.activateAccount(await lastLinkTo(fixed, p.email), PASSWORD)).toBeNull()
+  await app.acceptConsent()
+  return { ...p, app, organizations: [organization], structures: [structure] }
+}
+
+export interface NotedPatient {
+  /** The practitioner writing in the record: profession "Nurse" unless told otherwise (default browser). */
+  me: Enroller
+  /** A colleague of the same structure (profession "Physician"), in a browser of its own, reaching the same patient. */
+  colleague: Enroller
+  trial: string
+  patient: NewPatient
+  /** The patient's clinical trial identifier. */
+  id: string
+}
+
+/**
+ * A patient (whole identity) enrolled under a trial of its own deployed and ACTIVE in the organization of a practitioner of its own
+ * (`professional`, profession `profession`), and a colleague of the same structure (profession "Physician"); the record of the patient is
+ * open in my app.
+ */
+export async function notedPatient(dsl: Dsl, fixed: Fixed, profession = 'Nurse'): Promise<NotedPatient> {
+  const me = await professional(dsl, fixed, profession)
+  const colleague = await professional(dsl, fixed, 'Physician', {
+    organization: me.organizations[0],
+    structure: me.structures[0],
+    on: dsl.device(alias('colleague')).practitioner,
+    last: 'Martin',
+    first: 'Paul',
+  })
+  const trial = await openTrial(dsl, me.organizations, 'AURORA-2')
+  await me.app.useApp()
+  const patient = await enrol(me.app, wholePatient(trial))
+  await me.app.openPatient(patient.trialIdentifier)
+  return { me, colleague, trial, patient, id: patient.trialIdentifier }
+}
+
+/** Opens the record of the patient `id` on `app` and returns the note whose text holds `text` (folded comparison), or undefined. */
+export async function noteOf(app: Practitioner, id: string, text: string): Promise<import('../dsl').NoteView | undefined> {
+  await app.openPatient(id)
+  return (await app.recordNotes()).find((n) => fold(n.text).includes(fold(text)))
+}
+
+/** Opens the record of the patient `id` on `app` and adds a note with this text from it (T135); expects it saved. */
+export async function noteOn(app: Practitioner, id: string, text: string): Promise<void> {
+  await app.openPatient(id)
+  expect(await app.addNote(text), `the note "${text}" is saved`).toBeNull()
+}
+
+/** Opens the record of the patient `id` on `app` and changes the note whose text holds `from` to `to` (T136); expects it saved. */
+export async function editNoteOn(app: Practitioner, id: string, from: string, to: string): Promise<void> {
+  await app.openPatient(id)
+  await app.startEditingNote(from)
+  await app.writeNote(to)
+  expect((await app.saveNoteEdit()).refusal, `the note "${from}" is changed to "${to}"`).toBeNull()
+}
+
+/**
+ * As `signalTeam`, with a Sensor of its own whose choice questions are named `names` (q1, q2...; "Nausea" then "Appetite" by default),
+ * each scored Never 0, Sometimes 1, Often 2 and carrying one rule of its own raising MODERATE on "Sometimes" and SEVERE on "Often"; the
+ * rule (its name as the engine names it) and the Sensor are returned too.
+ */
+export async function emissionTeam(
+  dsl: Dsl,
+  fixed: Fixed,
+  offsets: number[],
+  options: { names?: string[]; count?: number; on?: Practitioner } = {},
+): Promise<SignalTeam & { sensor: string; rule: SignalRuleInput }> {
+  const names = options.names ?? ['Nausea', 'Appetite']
+  const sensor = await scoredSensor(dsl, names.map((name, i) => namedChoice(`q${i + 1}`, name)))
+  const rule = ownSignalRule('Graded check', 'question', answerScoreIs('1'), 'MODERATE')
+  rule.clauses.push({ conditions: [answerScoreIs('2')], raise: 'SEVERE' })
+  await ruleOn(dsl, rule, names.map((_, i) => ({ kind: 'question' as const, sensor, question: `q${i + 1}` })))
+  const modules: string[] = []
+  for (let i = 0; i < (options.count ?? 1); i += 1) modules.push(await ownModule(dsl, [{ kind: 'question', sensor, required: true }], { label: 'Graded check' }))
+  const template = engineTemplate('Emission follow-up', offsets.map((offset) => ({ offset, requests: modules.map((m) => engineRequest(m, { close: closeAfter(1) })) })))
+  const given = await listTeam(dsl, fixed, [template], { on: options.on })
+  return { ...given, module: modules[0], modules, program: template.name, template, sensor, rule }
+}

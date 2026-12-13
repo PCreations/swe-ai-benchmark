@@ -213,5 +213,6 @@ test('T104 AC8 A question not posed carries no score unless its rule declares on
   const g = await ownQuestionnaire(dsl, fixed, [PAIN_24H], { anchorDay: X, at: NOW, label: 'Pain check' })
   const view = await answerOf(dsl, g, [{ choose: 'Never' }], painQuestion('severity'), (v) => v.unanswered !== null)
   expect(view.unanswered, `severity, hidden because frequency is "Never", is recorded as not asked, read ${JSON.stringify(view)}`).toBe('not asked')
-  expect(view.score, 'it carries the score 0 that published-number-score declares for not asked').toBe(0)
+  // not observable: the score 0 it carries - the view of an answer (T132) reads "Not asked" for it and states no score for a question
+  // without an answer (T131 reads none for a skipped one); the sensor score of T103 is the only reading of it, and T103 AC2 checks it
 })

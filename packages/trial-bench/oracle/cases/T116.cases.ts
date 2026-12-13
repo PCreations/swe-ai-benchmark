@@ -26,6 +26,7 @@ import {
   ruleOn,
   scoredSensor,
   signalsRowWhen,
+  teamOnNewDevice,
   wholeSignalsList,
 } from './given'
 
@@ -33,6 +34,7 @@ import {
 // of each module (T116). Signals come from rules of its own on Sensors of their own (choices scored Never 0, Sometimes 1, Often 2, T104),
 // or from the seeded rules of the seeded Sensors (T111, T112) composed in Modules of their own. The patient answers on the control point
 // day X, inside the window (opening at 10:00, Europe/Paris); the engine evaluates with no gesture, so rows are read again until settled.
+// The set-up runs on X - 3: once the clock moved to an answer, the list is read on a device signed in afresh (24-hour idle limit, T023).
 const X = '2027-01-11'
 const at = (n: number, time = '10:05') => parisAt(plusDays(X, n), time)
 
@@ -68,6 +70,7 @@ test('T116 AC1 Show the signals of the latest answers, the highest grade first',
   const g = await teamOn(dsl, fixed, [[module]])
   const a = await answeringPatient(dsl, fixed, g)
   await answerOn(dsl, fixed, a, 0, module, [{ choose: 'Often' }, { choose: 'Often' }])
+  await teamOnNewDevice(dsl, g.team)
   const row = await signalsRowWhen(g.team.app, a.id, (r) => answerSignals(r).length >= 2, 'both signals of the latest answer are shown')
   const signals = answerSignals(row)
   expect(signals.map((s) => s.grade), `both signals, the higher grade first, each reading its grade, read ${JSON.stringify(row.signals)}`).toEqual(['SEVERE', 'MODERATE'])
@@ -85,6 +88,7 @@ test('T116 AC2 Two graded questions on one symptom are two signals', async ({ ds
   const g = await teamOn(dsl, fixed, [[module]])
   const a = await answeringPatient(dsl, fixed, g)
   await answerOn(dsl, fixed, a, 0, module, [{ choose: 'Frequently' }, { choose: 'None' }, { choose: 'Somewhat' }])
+  await teamOnNewDevice(dsl, g.team)
   const row = await signalsRowWhen(g.team.app, a.id, (r) => answerSignals(r).length >= 2, 'the signals of the frequency and the interference are shown')
   expect(answerSignals(row).map((s) => s.grade), `two signals, each with its own grade, not merged into one for the symptom, read ${JSON.stringify(row.signals)}`).toEqual(['SEVERE', 'MODERATE'])
 })
@@ -97,8 +101,10 @@ test('T116 AC3 Only the latest answer of each module counts', async ({ dsl, fixe
   const g = await teamOn(dsl, fixed, [[module], [module]])
   const a = await answeringPatient(dsl, fixed, g)
   await answerOn(dsl, fixed, a, 0, module, [{ choose: 'Often' }])
+  await teamOnNewDevice(dsl, g.team)
   await signalsRowWhen(g.team.app, a.id, (r) => answerSignals(r).length > 0, 'precondition: the earlier answer emitted a signal, shown')
   await answerOn(dsl, fixed, a, 3, module, [{ choose: 'Never' }])
+  await teamOnNewDevice(dsl, g.team)
   const row = await signalsRowWhen(g.team.app, a.id, (r) => answerSignals(r).length === 0, 'the latest answer emitted none: no signal from Module A is shown')
   expect(answerSignals(row)).toEqual([])
 })
@@ -110,6 +116,7 @@ test('T116 AC4 A free-text message is shown among the signals', async ({ dsl, fi
   const g = await teamOn(dsl, fixed, [[module]])
   const b = await answeringPatient(dsl, fixed, g)
   await answerOn(dsl, fixed, b, 0, module, [{ text: 'Dizzy after lunch' }])
+  await teamOnNewDevice(dsl, g.team)
   const row = await signalsRowWhen(g.team.app, b.id, (r) => answerSignals(r).length > 0, 'the free-text message is shown among the signals')
   const signal = answerSignals(row)[0]
   expect(signal.grade, `it reads its grade, read ${JSON.stringify(row.signals)}`).toBe('INFO')
@@ -124,6 +131,7 @@ test('T116 AC5 Nothing to report', async ({ dsl, fixed }) => {
   const b = await answeringPatient(dsl, fixed, g)
   await fixed.clock.set(at(0))
   expect(await (await patientOnNewDevice(dsl, b.email!)).answerQuestionnaire(answered), 'the patient answers one of the two modules, raising no signal').toBeNull()
+  await teamOnNewDevice(dsl, g.team)
   const row = await signalsRowWhen(g.team.app, b.id, (r) => r.signals.state !== 'no result collected', 'the answer is taken into account')
   expect(row.signals.state, `I am told there is nothing to report, read ${JSON.stringify(row.signals)}`).toBe('nothing to report')
   expect(row.signals.signals, 'the module still expected is not read among the signals').toEqual([])
@@ -154,6 +162,7 @@ test('T116 AC9 The list does not interpret the grade', async ({ dsl, fixed }) =>
   const g = await teamOn(dsl, fixed, [[module]])
   const a = await answeringPatient(dsl, fixed, g)
   await answerOn(dsl, fixed, a, 0, module, [{ choose: 'Almost constantly' }, { choose: 'None' }, { choose: 'Not at all' }])
+  await teamOnNewDevice(dsl, g.team)
   const row = await signalsRowWhen(g.team.app, a.id, (r) => answerSignals(r).length > 0, 'the signal is shown')
   expect(answerSignals(row).map((s) => s.grade), `the signal reads the grade the engine gave it, read ${JSON.stringify(row.signals)}`).toEqual(['EXTREME'])
   const said = [row.text, ...answerSignals(row).map((s) => s.detail?.label ?? '')].join(' ').toLowerCase()

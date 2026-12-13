@@ -14,6 +14,7 @@ import {
   pose,
   programModule,
   signalsRowWhen,
+  teamOnNewDevice,
 } from './given'
 
 // The Signals list (T115) of a practitioner of its own shows on a patient's row the late and missed signals of a module (T113, T114), told
@@ -21,6 +22,7 @@ import {
 // through the Module operation of the library (developer operation); the patients are not invited (a capture exists whatever the
 // notification, T101) and never answer. One control point on the treatment infusion posed on X, its window opening at 10:00
 // (Europe/Paris) that day and closing as given.
+// The set-up runs on X - 3: once the clock moved on, the list is read on a device signed in afresh (24-hour idle limit, T023).
 const X = '2027-01-11'
 const at = (n: number, time = '10:05') => parisAt(plusDays(X, n), time)
 
@@ -47,6 +49,7 @@ test('T118 AC1 A missed module shows its signal', async ({ dsl, fixed }) => {
   const g = await teamWith(dsl, fixed, [{ levels: { missed: 'SEVERE' }, close: 1 }])
   const a = await patientOf(dsl, fixed, g, g.programs[0])
   await fixed.clock.set(at(2, '08:00'))
+  await teamOnNewDevice(dsl, g.team)
   const row = await signalsRowWhen(g.team.app, a.id, (r) => gradesOf(r, 'missed').length > 0, "the row of Patient A shows the module's missed signal")
   expect(gradesOf(row, 'missed'), `with its level, read ${JSON.stringify(row.signals)}`).toEqual(['SEVERE'])
 })
@@ -56,6 +59,7 @@ test('T118 AC2 A late module shows its signal', async ({ dsl, fixed }) => {
   const g = await teamWith(dsl, fixed, [{ levels: { late: 'MODERATE' }, close: 2 }])
   const a = await patientOf(dsl, fixed, g, g.programs[0])
   await fixed.clock.set(at(1))
+  await teamOnNewDevice(dsl, g.team)
   const row = await signalsRowWhen(g.team.app, a.id, (r) => gradesOf(r, 'late').length > 0, "the row of Patient A shows the module's late signal")
   expect(gradesOf(row, 'late'), `with its level, read ${JSON.stringify(row.signals)}`).toEqual(['MODERATE'])
 })
@@ -70,6 +74,7 @@ test('T118 AC3 A module that raises no late or missed signal shows nothing', asy
   const b = await patientOf(dsl, fixed, g, g.programs[0])
   const c = await patientOf(dsl, fixed, g, g.programs[1])
   await fixed.clock.set(at(2, '08:00'))
+  await teamOnNewDevice(dsl, g.team)
   await signalsRowWhen(g.team.app, c.id, (r) => gradesOf(r, 'missed').length > 0, "precondition: the row of Patient C shows its module's missed signal")
   const row = await signalsRowWhen(g.team.app, b.id, () => true, 'the row of Patient B is shown')
   expect(gradesOf(row, 'missed'), `the row of Patient B shows no missed signal, read ${JSON.stringify(row.signals)}`).toEqual([])

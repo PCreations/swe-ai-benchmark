@@ -1,4 +1,6 @@
 import type { Refusal } from './common'
+import type { PractitionerPatientRecord } from './practitioner-patient-record'
+import type { PractitionerPatients } from './practitioner-patients'
 
 /** The screens of the practitioner web app, as recognised by what they show. */
 export type PractitionerScreenKind =
@@ -44,7 +46,7 @@ export interface AreaPlace {
 }
 
 /** The practitioner web app, in one browser (device). */
-export interface Practitioner {
+export interface Practitioner extends PractitionerPatients, PractitionerPatientRecord {
   /** What the practitioner currently sees. */
   screen(): Promise<PractitionerScreen>
   /** Opens a link received by e-mail. */

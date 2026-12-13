@@ -1,5 +1,5 @@
-import { test, expect, alias } from '../fixed'
-import { activeOrganization, catalogTrial, deployedTrial, draftOrganization, fold } from './given'
+import { test, expect, alias, judgedFrom } from '../fixed'
+import { activeOrganization, catalogTrial, deployedTrial, draftOrganization, enroller, fold, openTrial } from './given'
 
 test('T027 AC1 Add a trial, which lands in DRAFT', async ({ dsl }) => {
   const bo = dsl.backOffice
@@ -91,4 +91,19 @@ test('T027 AC6 No match', async ({ dsl, fixed }) => {
   const dialog = await bo.trialChoice()
   expect(dialog.options).toEqual([])
   fixed.text.same(dialog.emptyMessage, 'No clinical trial found for these criteria')
+})
+
+test('T027 AC1 Add a trial, which lands in DRAFT (nothing open to enrollment)', async ({ dsl, fixed }) => {
+  judgedFrom('T041')
+  const lake = await activeOrganization(dsl, 'Lakeside Clinic')
+  const north = await activeOrganization(dsl, 'Northfield Hospital')
+  const p = await enroller(dsl, fixed, { organizations: [lake, north] })
+  await openTrial(dsl, [north], 'AURORA-2')
+  const halcyon = await catalogTrial(dsl, 'HALCYON-1')
+  await deployedTrial(dsl, lake, halcyon)
+  await p.app.useApp()
+  await p.app.startAddingPatient()
+  const step = await p.app.additionContext()
+  expect(step.organizationOptions).not.toContain(lake)
+  expect(step.trialOptions).not.toContain(halcyon)
 })

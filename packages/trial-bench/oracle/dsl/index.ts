@@ -11,6 +11,8 @@ export * from './back-office-affiliations'
 export * from './back-office-association'
 export * from './back-office-trials'
 export * from './practitioner'
+export * from './practitioner-patients'
+export * from './practitioner-patient-record'
 export * from './developer'
 
 /** The patient web app, in one browser (device). Its verbs arrive with the patient tickets (T053 onward). */

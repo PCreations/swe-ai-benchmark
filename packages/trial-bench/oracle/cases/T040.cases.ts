@@ -1,7 +1,7 @@
-import { test, expect, retiredBy } from '../fixed'
+import { test, expect, judgedFrom, retiredBy } from '../fixed'
 import type { Dsl, Practitioner } from '../dsl'
 import type { Fixed } from '../fixed'
-import { activeOrganization, activeStructure, affiliateToTrials, APP_SCREENS, catalogTrial, deployedTrial, draftStructure, lastLinkTo, newPractitioner, PASSWORD } from './given'
+import { activeOrganization, activeStructure, affiliateToTrials, APP_SCREENS, catalogTrial, deployedTrial, draftStructure, lastLinkTo, newPractitioner, PASSWORD, enrol, openTrial, wholePatient } from './given'
 
 const NO_AREA = 'None of your structures is active, so no therapeutic area is open to you. An administrator can restore your access.'
 
@@ -195,4 +195,21 @@ test('T040 AC12 A clinical trial affiliation opens no area', async ({ dsl, fixed
   const none = await app.areaPlace()
   expect(none.activeArea).toBeNull()
   expect(none.message ?? '').toMatch(/No active affiliation/i)
+})
+
+test('T040 AC1 Move from one therapeutic area to another (the patients view follows)', async ({ dsl, fixed }) => {
+  judgedFrom('T043')
+  const p = await practitionerIn(dsl, fixed, [{ area: 'Oncology', active: true }, { area: 'Psychiatry', active: true }])
+  const oncology = await openTrial(dsl, [p.org], 'AURORA-2')
+  const psychiatry = await openTrial(dsl, [p.org], 'MINDSCAPE-1', { therapeuticArea: 'Psychiatry' })
+  await p.app.useApp()
+  if ((await p.app.areaPlace()).activeArea !== 'Oncology') await p.app.switchArea('Oncology')
+  const here = await enrol(p.app, wholePatient(oncology))
+  await p.app.switchArea('Psychiatry')
+  const there = await enrol(p.app, wholePatient(psychiatry))
+  await p.app.openPatientsView()
+  expect((await p.app.patientsView()).rows.map((r) => r.trialIdentifier)).toEqual([there.trialIdentifier])
+  await p.app.switchArea('Oncology')
+  await p.app.openPatientsView()
+  expect((await p.app.patientsView()).rows.map((r) => r.trialIdentifier)).toEqual([here.trialIdentifier])
 })

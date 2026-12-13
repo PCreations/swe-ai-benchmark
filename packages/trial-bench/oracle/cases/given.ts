@@ -1,4 +1,4 @@
-import type { AreaPlace, Dsl, Practitioner, PractitionerScreenKind, Role } from '../dsl'
+import type { AreaPlace, Dsl, NewPatient, PatientEnrollmentInput, PatientIdentityInput, Practitioner, PractitionerScreenKind, Role } from '../dsl'
 import { alias, aliasEmail, expect, type Fixed } from '../fixed'
 
 export const PASSWORD = 'Str0ng!Passw0rd#1'
@@ -138,4 +138,101 @@ export async function areaPlaceAtSignIn(dsl: Dsl, email: string, device: string)
   const app = dsl.device(device).practitioner
   expect(await app.signIn(email, PASSWORD)).toBeNull()
   return app.areaPlace()
+}
+
+/** A unique alias made of letters only (patient names): `label` followed by a run-unique letter suffix. */
+export function nameAlias(label: string): string {
+  const suffix = alias('').trim()
+  return `${label} ${suffix.replace(/\d/g, (d) => 'abcdefghij'[Number(d)])}`
+}
+
+/** A random French mobile number, as typed (national) and as an SMS reaches it (E.164). */
+export function aliasPhone(): { national: string; e164: string } {
+  const digits = String(Math.floor(Math.random() * 1e8)).padStart(8, '0')
+  return { national: `06${digits}`, e164: `+336${digits}` }
+}
+
+/** The day (dd/mm/yyyy) of the instant `iso` in `timeZone` (organizations default to Europe/Paris). */
+export function dayIn(iso: string, timeZone = 'Europe/Paris'): string {
+  return new Intl.DateTimeFormat('en-GB', { timeZone, day: '2-digit', month: '2-digit', year: 'numeric' }).format(new Date(iso))
+}
+
+/** An ACTIVE organization whose Establishment Type is `establishmentType` (e.g. "CHU", "Private Practice"). */
+export async function typedOrganization(dsl: Dsl, establishmentType: string, label = 'Northfield Hospital'): Promise<string> {
+  const name = await draftOrganization(dsl, label)
+  await dsl.backOffice.openOrganization(name)
+  await dsl.backOffice.editOrganizationGeneral({ establishmentType })
+  expect(await dsl.backOffice.saveOrganizationGeneral()).toBeNull()
+  await dsl.backOffice.activateOrganization(name)
+  return name
+}
+
+/** A catalog trial (aliased `label`, Oncology, arms "Arm A" and "Arm B" unless overridden) deployed and ACTIVE in each of `organizations`. */
+export async function openTrial(
+  dsl: Dsl,
+  organizations: string[],
+  label = 'AURORA-2',
+  overrides: Partial<import('../dsl').CatalogTrial> = {},
+): Promise<string> {
+  const trial = await catalogTrial(dsl, label, overrides)
+  for (const organization of organizations) await deployedTrial(dsl, organization, trial, true)
+  return trial
+}
+
+export interface Enroller extends GivenPractitioner {
+  app: Practitioner
+  organizations: string[]
+  structures: string[]
+}
+
+/** An ACTIVE practitioner, consent accepted, affiliated to one ACTIVE structure of `area` (Oncology) in each organization (one new ACTIVE organization when none is given). */
+export async function enroller(dsl: Dsl, fixed: Fixed, options: { organizations?: string[]; area?: string; on?: Practitioner } = {}): Promise<Enroller> {
+  const area = options.area ?? 'Oncology'
+  const organizations = options.organizations ?? [await activeOrganization(dsl)]
+  const structures: string[] = []
+  for (const organization of organizations) structures.push(await activeStructure(dsl, organization, 'Day hospital', area))
+  const p = await newPractitioner(dsl)
+  await dsl.backOffice.associateStructures(
+    p.email,
+    organizations.map((organization, i) => ({ organization, structure: structures[i], roles: ['Telemonitoring operator' as const] })),
+  )
+  await dsl.backOffice.invitePractitioner(p.email)
+  const app = options.on ?? dsl.practitioner
+  expect(await app.activateAccount(await lastLinkTo(fixed, p.email), PASSWORD)).toBeNull()
+  await app.acceptConsent()
+  return { ...p, app, organizations, structures }
+}
+
+/** A patient with a whole identity (unique names, born 15/03/1962, Female, born in Paris, no NIR), enrolled under `trial` with a unique identifier and "Arm A" when an arm is asked. */
+export function wholePatient(trial: string, identity: Partial<PatientIdentityInput> = {}, enrollment: Partial<PatientEnrollmentInput> = {}): NewPatient {
+  return {
+    trial,
+    trialIdentifier: alias('AUR-014'),
+    arm: 'Arm A',
+    ...enrollment,
+    identity: { birthName: nameAlias('Dalmasso'), birthFirstName: nameAlias('Anne'), dateOfBirth: '15/03/1962', sex: 'Female', birthPlace: '75056', noNir: true, ...identity },
+  }
+}
+
+/** A patient with a reduced identity (D, M, 04/1970, Female), enrolled under `trial` with a unique identifier and "Arm A" when an arm is asked. */
+export function reducedPatient(trial: string, identity: Partial<PatientIdentityInput> = {}, enrollment: Partial<PatientEnrollmentInput> = {}): NewPatient {
+  return {
+    trial,
+    trialIdentifier: alias('AUR-014'),
+    arm: 'Arm A',
+    ...enrollment,
+    identity: { birthNameInitial: 'D', birthFirstNameInitial: 'M', monthOfBirth: '04/1970', sex: 'Female', ...identity },
+  }
+}
+
+/** Adds the patient through the add-patient dialog (T041, T042) and expects it created. */
+export async function enrol(app: Practitioner, patient: NewPatient): Promise<NewPatient> {
+  expect(await app.addPatient(patient)).toBeNull()
+  return patient
+}
+
+/** Whether `text` holds `message`, compared case-insensitively with collapsed whitespace. */
+export function holds(text: string | null | undefined, message: string): boolean {
+  const n = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase()
+  return n(text ?? '').includes(n(message))
 }

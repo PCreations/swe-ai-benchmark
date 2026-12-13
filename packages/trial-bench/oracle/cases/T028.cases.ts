@@ -1,5 +1,5 @@
-import { test, expect } from '../fixed'
-import { activeOrganization, catalogTrial, deployedTrial, draftOrganization } from './given'
+import { test, expect, judgedFrom } from '../fixed'
+import { activeOrganization, catalogTrial, deployedTrial, draftOrganization, enroller } from './given'
 
 test('T028 AC1 Activate when both conditions are met', async ({ dsl }) => {
   const bo = dsl.backOffice
@@ -49,4 +49,19 @@ test('T028 AC4 No return to DRAFT', async ({ dsl }) => {
   expect(await bo.requestDeployedTrialStatus(org, trial, 'DRAFT')).toBeTruthy()
   await bo.openDeployedTrial(org, trial)
   expect((await bo.deployedTrialContext()).status).toBe('ACTIVE')
+})
+
+test('T028 AC1 Activate when both conditions are met (its patients become enrollable)', async ({ dsl, fixed }) => {
+  judgedFrom('T041')
+  const bo = dsl.backOffice
+  const riverside = await activeOrganization(dsl, 'Riverside Cancer Centre')
+  const p = await enroller(dsl, fixed, { organizations: [riverside] })
+  const cardinal = await catalogTrial(dsl, 'CARDINAL-3')
+  await deployedTrial(dsl, riverside, cardinal)
+  await bo.openDeployedTrial(riverside, cardinal)
+  expect(await bo.triggerDeployedTrialLifecycle('activate')).not.toBeNull()
+  expect(await bo.confirm()).toBeNull()
+  await p.app.useApp()
+  await p.app.startAddingPatient()
+  expect((await p.app.additionContext()).trialOptions).toEqual([cardinal])
 })

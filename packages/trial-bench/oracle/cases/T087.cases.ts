@@ -1,5 +1,5 @@
 import type { Dsl } from '../dsl'
-import { test, expect, judgedFrom, type Fixed } from '../fixed'
+import { test, retiredBy, expect, judgedFrom, type Fixed } from '../fixed'
 import {
   type EngineControlPoint,
   engineRequest,
@@ -106,6 +106,7 @@ test('T087 AC4 No phone number, no SMS', async ({ dsl, fixed }) => {
 })
 
 test('T087 AC4 No phone number, no SMS (the capture stays pending, then missed)', async ({ dsl, fixed }) => {
+  retiredBy('T101')
   judgedFrom('T092')
   test.setTimeout(180_000)
   const g = await withoutPhone(dsl, fixed)
@@ -113,4 +114,12 @@ test('T087 AC4 No phone number, no SMS (the capture stays pending, then missed)'
   expect(countOf(listed, g.modules[0]), `the capture stays PENDING: not listed in the Journal, read ${JSON.stringify(listed)}`).toBe(0)
   await fixed.clock.set(at(2, '08:00'))
   await expectAgendaStatus(await practitionerOnNewDevice(dsl, g.team.email), g.id, X, 'missed', 'once its window closed, the capture is MISSED: its control point reads missed')
+})
+
+test('T087 AC4 No phone number, no SMS (its control point reads missed once its window closed)', async ({ dsl, fixed }) => {
+  judgedFrom('T090')
+  test.setTimeout(180_000)
+  const g = await withoutPhone(dsl, fixed)
+  await fixed.clock.set(at(2, '08:00'))
+  await expectAgendaStatus(await practitionerOnNewDevice(dsl, g.team.email), g.id, X, 'missed', 'once its window closed with nothing received, its control point reads missed')
 })

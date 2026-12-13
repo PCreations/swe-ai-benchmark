@@ -1,3 +1,4 @@
+import type { AnswerEvaluationView, EvaluationEntry, EvaluationSignal, EvaluationSignalsView, Grade, ModuleEvaluationView, QuestionAnswer, Refusal, SignalCondition, SignalElement, SignalRuleInput } from '../dsl'
 import type { AreaPlace, Channel, Dsl, Duration, EventActionKind, EventDetailView, EventInput, EventRef, ProgramTemplateInput, ScenarioInput, LibrarySensor, ModuleBlockInput, NewPatient, Offset, QuestionInput, RequestInput, Reminders, SensorInput, Patient, WindowClose, AgendaControlPoint, PatientEnrollmentInput, PatientIdentityInput, Practitioner, PractitionerScreenKind, Role } from '../dsl'
 import { alias, aliasEmail, expect, type Fixed, type SentMessage } from '../fixed'
 import { QOL_FOLLOWUP } from './catalogue'
@@ -1097,4 +1098,185 @@ export async function answeringPatient(
 /** A counter or a fraction as read, lower-cased with every whitespace removed (to compare "Question 1/3" with "Question 1 / 3"). */
 export function compact(text: string | null | undefined): string {
   return (text ?? '').replace(/\s+/g, '').toLowerCase()
+}
+
+/** One step of answering the question shown: an answer (several gestures on it, e.g. two options toggled), a "Skip", or nothing given. */
+export type AnswerStep = QuestionAnswer | QuestionAnswer[] | 'skip' | 'nothing'
+
+/**
+ * On `patient`, opens the Journal card of `module`, starts it (T093) and goes through its questions with `steps`, one per question presented:
+ * each step's answer (its gestures in order) then "Next" ('skip' triggers "Skip" instead; 'nothing' gives no answer); on the last step, gives its answer (or
+ * nothing) and sends ("Send my answers", T095). Returns as `sendPreparedAnswers`.
+ */
+export async function answerWith(patient: Patient, module: string, steps: AnswerStep[]): Promise<Refusal> {
+  await patient.openJournalCard(module)
+  await patient.startFromIntroduction()
+  for (const [i, step] of steps.entries()) {
+    const last = i === steps.length - 1
+    if (step === 'skip') {
+      await patient.skipQuestion()
+      continue
+    }
+    if (step !== 'nothing') for (const gesture of Array.isArray(step) ? step : [step]) await patient.answerQuestion(gesture)
+    if (!last) await patient.nextQuestion()
+  }
+  return patient.sendPreparedAnswers()
+}
+
+/** The seeded Sensor `pain-24h` (catalogue §3.2), its three question ids and their patient wordings. */
+export const PAIN_24H = 'General pain · 24 hours'
+export const PAIN_WORDINGS = {
+  frequency: 'In the last 24 hours, how frequently did you have pain?',
+  severity: 'In the last 24 hours, how severe was your pain at its worst?',
+  interference: 'In the last 24 hours, how much did your pain get in the way of your usual daily activities?',
+}
+
+/** The names a line of the evaluation views may read for a question of the seeded `pain-24h` (its internal name, or its patient wording). */
+export function painQuestion(id: 'frequency' | 'severity' | 'interference'): string[] {
+  return [id[0].toUpperCase() + id.slice(1), PAIN_WORDINGS[id]]
+}
+
+/** The seeded reusable response scales (catalogue §2) the questions of `pain-24h` link, by question id. */
+const PAIN_SCALES = { frequency: 'Graded symptom · Frequency', severity: 'Graded symptom · Severity', interference: 'Graded symptom · Interference' } as const
+
+/**
+ * A Sensor of its own (unique name, T062) reproducing the seeded `pain-24h` (catalogue §3.2): measuring General pain, questions `frequency`,
+ * `severity` and `interference`, each linking its seeded graded scale (whose options, published numbers and score rule
+ * `published-number-score` it copies, catalogue §2 and §6), the last two shown only when `frequency` is not `never`. The shared seeded
+ * Sensor itself is never given a rule, so that no other scenario sees one on it.
+ */
+export async function painReplica(dsl: Dsl): Promise<string> {
+  const question = (id: keyof typeof PAIN_SCALES): QuestionInput => ({
+    id,
+    internalName: id[0].toUpperCase() + id.slice(1),
+    wording: PAIN_WORDINGS[id],
+    format: { kind: 'single choice', options: [], presentation: 'vertical list' },
+    scale: PAIN_SCALES[id],
+    ...(id === 'frequency' ? {} : { condition: { source: 'frequency', operator: 'not equals' as const, values: ['never'] } }),
+  })
+  const sensor = await ownSensor(dsl, { label: PAIN_24H, observable: 'General pain', questions: [question('frequency'), question('severity'), question('interference')] })
+  return sensor.name
+}
+
+/**
+ * Opens the record of the patient on `app`, its "Evaluation" tab (T128) and the `index`-th entry of `module` (T129), and returns that
+ * module's evaluation once `ready` holds for it, polled for up to 30 seconds (the record reopened each time: the engine evaluates a capture
+ * with no user gesture).
+ */
+export async function moduleEvaluationOf(
+  app: Practitioner,
+  trialIdentifier: string,
+  module: string,
+  ready: (view: ModuleEvaluationView) => boolean = () => true,
+  index = 0,
+): Promise<ModuleEvaluationView> {
+  let last: ModuleEvaluationView | null = null
+  await expect
+    .poll(
+      async () => {
+        await app.openPatient(trialIdentifier)
+        await app.openEvaluations()
+        await app.openModuleEvaluation(module, index)
+        last = await app.moduleEvaluation()
+        return last !== null && ready(last)
+      },
+      { message: `the evaluation of ${module} is shown as expected`, timeout: 30_000 },
+    )
+    .toBe(true)
+  return last!
+}
+
+/** As `moduleEvaluationOf`, then opens the answer of the question reading one of `names` (T132) and returns it once `ready` holds for it. */
+export async function answerEvaluationOf(
+  app: Practitioner,
+  trialIdentifier: string,
+  module: string,
+  names: string[],
+  ready: (view: AnswerEvaluationView) => boolean = () => true,
+): Promise<AnswerEvaluationView> {
+  let last: AnswerEvaluationView | null = null
+  await expect
+    .poll(
+      async () => {
+        await app.openPatient(trialIdentifier)
+        await app.openEvaluations()
+        await app.openModuleEvaluation(module)
+        await app.openAnswerEvaluation(names)
+        last = await app.answerEvaluation()
+        return last !== null && ready(last)
+      },
+      { message: `the answer to ${names[0]} in ${module} is shown as expected`, timeout: 30_000 },
+    )
+    .toBe(true)
+  return last!
+}
+
+/** The entries of the open evaluation list (T128) of the patient, read on `app` from the record. */
+export async function evaluationEntriesOf(app: Practitioner, trialIdentifier: string): Promise<EvaluationEntry[]> {
+  await app.openPatient(trialIdentifier)
+  await app.openEvaluations()
+  return app.evaluationEntries()
+}
+
+/** The signals of an evaluation section raised on the element whose name `raisedBy` holds (folded comparison), with their grades. */
+export function signalsNaming(view: EvaluationSignalsView, name: string): EvaluationSignal[] {
+  return view.signals.filter((s) => fold(s.raisedBy).includes(fold(name)))
+}
+
+/** A single-choice question of its own (Never / Sometimes / Often, stored as such) whose name for the practitioner is `name`. */
+export function namedChoice(id: string, name: string, overrides: Partial<QuestionInput> = {}): QuestionInput {
+  return choiceQuestion(id, { practitionerName: name, wording: `How often did you notice ${name.toLowerCase()}?`, ...overrides })
+}
+
+/** Scores the options of the choice question `question` of `sensor` Never 0, Sometimes 1, Often 2 (T104); expects it accepted. */
+export async function scoreChoice(dsl: Dsl, sensor: string, question: string): Promise<void> {
+  const scores = [
+    { value: 'never', score: 0 },
+    { value: 'sometimes', score: 1 },
+    { value: 'often', score: 2 },
+  ]
+  expect(await dsl.developer.setOptionScores(sensor, question, scores), `the options of ${question} are scored 0, 1 and 2`).toBeNull()
+}
+
+/**
+ * A Module of its own composing these Sensors (each block required), and a signed-in patient whose questionnaire it is (`answeringPatient`):
+ * its one control point is on `anchorDay` (the treatment infusion), its window opening at 10:00 that day and closing `close` days after it
+ * (2 by default); the patient signed in on a new device at `at`.
+ */
+export async function ownQuestionnaire(
+  dsl: Dsl,
+  fixed: Fixed,
+  sensors: string[],
+  options: { anchorDay: string; at: string; close?: number; label?: string },
+): Promise<Answering> {
+  const module = await ownModule(dsl, sensors.map((sensor) => ({ kind: 'question' as const, sensor, required: true })), { label: options.label ?? 'Scored check' })
+  return answeringPatient(dsl, fixed, { module }, { anchorDay: options.anchorDay, at: options.at, close: options.close })
+}
+
+/** A condition on the answer's score at the current capture: "Answer · score · current capture · Is `score`" (T108 grammar). */
+export function answerScoreIs(score: string): SignalCondition {
+  return { source: 'Answer', attribute: 'score', period: 'current capture', operator: 'Is', value: score }
+}
+
+/** A condition on the collection status at the current capture: "Collection · status · current capture · Is `status`" (T108 grammar). */
+export function collectionStatusIs(status: string): SignalCondition {
+  return { source: 'Collection', attribute: 'status', period: 'current capture', operator: 'Is', value: status }
+}
+
+/** A signal rule of its own (unique key and name, aliased `label`) written for `writtenFor`, raising `raise` when `condition` holds. */
+export function ownSignalRule(label: string, writtenFor: SignalRuleInput['writtenFor'], condition: SignalCondition, raise: Grade): SignalRuleInput {
+  return { key: libraryKey(label), name: alias(label), writtenFor, clauses: [{ conditions: [condition], raise }] }
+}
+
+/** Defines `rule` (T108) and associates it with each of `elements`; expects every operation accepted. */
+export async function ruleOn(dsl: Dsl, rule: SignalRuleInput, elements: SignalElement[]): Promise<void> {
+  expect(await dsl.developer.defineSignalRule(rule), `the rule ${rule.name} is defined`).toBeNull()
+  for (const element of elements) expect(await dsl.developer.associateSignalRule(rule.key, element), `the rule ${rule.name} is associated with ${JSON.stringify(element)}`).toBeNull()
+}
+
+/** A Sensor of its own (aliased `label`) with these choice questions, each scored Never 0, Sometimes 1, Often 2 (T104). */
+export async function scoredSensor(dsl: Dsl, questions: QuestionInput[], label = 'Signal check'): Promise<string> {
+  const sensor = (await ownSensor(dsl, { label, questions })).name
+  for (const q of questions) await scoreChoice(dsl, sensor, q.id)
+  return sensor
 }

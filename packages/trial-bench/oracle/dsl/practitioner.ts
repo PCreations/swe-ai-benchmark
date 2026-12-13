@@ -7,6 +7,8 @@ import type { PractitionerPatientAccount, PractitionerPatientSearch } from './pr
 import type { PractitionerPrograms } from './practitioner-programs'
 import type { PractitionerMonitoring } from './practitioner-monitoring'
 import type { PractitionerEventFollowUp } from './practitioner-event-follow-up'
+import type { PractitionerEvaluations } from './practitioner-evaluations'
+import type { PractitionerEventDeletion } from './practitioner-event-deletion'
 
 /** The screens of the practitioner web app, as recognised by what they show. */
 export type PractitionerScreenKind =
@@ -52,7 +54,7 @@ export interface AreaPlace {
 }
 
 /** The practitioner web app, in one browser (device). */
-export interface Practitioner extends PractitionerPatients, PractitionerPatientRecord, PractitionerPatientSearch, PractitionerPatientAccount, PractitionerAgenda, PractitionerAgendaEvents, PractitionerPrograms, PractitionerMonitoring, PractitionerEventFollowUp {
+export interface Practitioner extends PractitionerPatients, PractitionerPatientRecord, PractitionerPatientSearch, PractitionerPatientAccount, PractitionerAgenda, PractitionerAgendaEvents, PractitionerPrograms, PractitionerMonitoring, PractitionerEventFollowUp, PractitionerEvaluations, PractitionerEventDeletion {
   /** What the practitioner currently sees. */
   screen(): Promise<PractitionerScreen>
   /** Opens a link received by e-mail. */

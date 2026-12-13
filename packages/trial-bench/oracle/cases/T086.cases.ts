@@ -1,5 +1,5 @@
 import type { Dsl, Practitioner } from '../dsl'
-import { test, expect, judgedFrom, type Fixed } from '../fixed'
+import { test, retiredBy, expect, judgedFrom, type Fixed } from '../fixed'
 import {
   agendaControlPointsIn,
   agendaCounts,
@@ -199,6 +199,7 @@ test('T086 AC8 Cancelling an event cancels what was not sent yet', async ({ dsl,
 })
 
 test('T086 AC8 Cancelling an event cancels what was not sent yet (the SENT capture can still be answered)', async ({ dsl, fixed }) => {
+  retiredBy('T101')
   judgedFrom('T095')
   test.setTimeout(150_000)
   const g = await engine(dsl, fixed, pendingAndSent, { signedIn: true })
@@ -233,6 +234,7 @@ async function notifiedEachDay(fixed: Fixed, g: Engine, days: number[], from: st
 }
 
 test('T086 AC9 Rescheduling an event', async ({ dsl, fixed }) => {
+  retiredBy('T101')
   test.setTimeout(180_000)
   const g = await engine(dsl, fixed, threeSlots, { count: 2 })
   await fixed.clock.set(at(1, '10:05'))
@@ -245,7 +247,18 @@ test('T086 AC9 Rescheduling an event', async ({ dsl, fixed }) => {
   ).toEqual([0, 0, 0, 0, 1])
 })
 
+test('T086 AC9 Rescheduling an event (a slot not open yet moves to the new day)', async ({ dsl, fixed }) => {
+  test.setTimeout(180_000)
+  const g = await engine(dsl, fixed, threeSlots, { count: 2 })
+  await fixed.clock.set(at(1, '10:05'))
+  const app = await agendaOf(dsl, g)
+  expect(await app.requestEventRescheduling(g.id, eventRef(X), { day: day(2) }), 'the infusion is rescheduled two days later').toBeNull()
+  // the slot of day 4, not open yet, moves to day 6: nothing reaches the patient on day 4 or 5 for it, it opens on day 6
+  expect(await notifiedEachDay(fixed, g, [3, 4, 5, 6], at(1, '10:05')).then((c) => c.slice(1)), 'nothing on days 4 and 5, the slot of the new day 6 is sent').toEqual([0, 0, 1])
+})
+
 test('T086 AC9 Rescheduling an event (the SENT captures follow the new closing)', async ({ dsl, fixed }) => {
+  retiredBy('T101')
   judgedFrom('T092')
   test.setTimeout(180_000)
   const g = await engine(dsl, fixed, threeSlots, { count: 2, signedIn: true })
@@ -259,6 +272,7 @@ test('T086 AC9 Rescheduling an event (the SENT captures follow the new closing)'
 })
 
 test('T086 AC9 Rescheduling an event (a RECEIVED capture)', async ({ dsl, fixed }) => {
+  retiredBy('T101')
   judgedFrom('T095')
   test.setTimeout(180_000)
   const g = await engine(dsl, fixed, threeSlots, { count: 2, signedIn: true })

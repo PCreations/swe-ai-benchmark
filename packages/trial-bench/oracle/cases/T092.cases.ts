@@ -1,5 +1,5 @@
 import type { Dsl } from '../dsl'
-import { test, expect, alias, type Fixed } from '../fixed'
+import { test, retiredBy, expect, alias, type Fixed } from '../fixed'
 import {
   closeAfter,
   countOf,
@@ -37,6 +37,7 @@ test('T092 AC1 The Journal lists my pending questionnaires', async ({ dsl, fixed
 })
 
 test('T092 AC2 Only sent questionnaires are listed', async ({ dsl, fixed }) => {
+  retiredBy('T101')
   test.setTimeout(180_000)
   // Module A: open from day 0 but not sent before its first reminder, on day 3 (T088); Module B: sent on day 0, closing on day 1;
   // Module C: opening on day 5
@@ -58,6 +59,17 @@ test('T092 AC2 Only sent questionnaires are listed', async ({ dsl, fixed }) => {
     [countOf(day2, a), countOf(day2, b), countOf(day2, c)],
     `day 2: the PENDING capture, the expired one and the one not open yet are not listed, read ${JSON.stringify(day2)}`,
   ).toEqual([0, 0, 0])
+})
+
+test('T092 AC2 Only sent questionnaires are listed (none before its window opens, none once it closed)', async ({ dsl, fixed }) => {
+  test.setTimeout(180_000)
+  // Module B: open on day 0, closing on day 1; Module C: opening on day 5
+  const g = await journalPatient(dsl, fixed, ([b, c]) => [{ offset: 0, requests: [engineRequest(b)] }, { offset: 5, requests: [engineRequest(c)] }], 2)
+  const [b, c] = g.modules
+  const day0 = await journalAt(dsl, fixed, g.email!, at(0))
+  expect([countOf(day0, b), countOf(day0, c)], `day 0: the questionnaire open is listed, the one not open yet is not, read ${JSON.stringify(day0)}`).toEqual([1, 0])
+  const day2 = await journalAt(dsl, fixed, g.email!, at(2))
+  expect([countOf(day2, b), countOf(day2, c)], `day 2: the expired one and the one not open yet are not listed, read ${JSON.stringify(day2)}`).toEqual([0, 0])
 })
 
 test('T092 AC3 An answered questionnaire leaves the pending list', async ({ dsl, fixed }) => {

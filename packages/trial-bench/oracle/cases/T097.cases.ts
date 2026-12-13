@@ -1,5 +1,5 @@
 import type { Dsl, EventDeletionRefusalView, Practitioner } from '../dsl'
-import { test, expect, type Fixed } from '../fixed'
+import { test, retiredBy, expect, type Fixed } from '../fixed'
 import {
   agendaControlPointsIn,
   agendaCounts,
@@ -88,6 +88,7 @@ async function answered(dsl: Dsl, fixed: Fixed): Promise<{ g: Engine; app: Pract
 }
 
 test('T097 AC3 A deletion is refused when the patient already answered for the event', async ({ dsl, fixed }) => {
+  retiredBy('T102')
   test.setTimeout(180_000)
   const { app } = await answered(dsl, fixed)
   await openEventOn(app, X)
@@ -201,6 +202,7 @@ test('T097 AC9 An answered control point still takes the event\'s status when th
 })
 
 test('T097 AC10 An event holding an answered control point is not deleted', async ({ dsl, fixed }) => {
+  retiredBy('T102')
   test.setTimeout(180_000)
   const { g, app } = await answered(dsl, fixed)
   await openEventOn(app, X)

@@ -1,5 +1,5 @@
 import type { Dsl, Practitioner } from '../dsl'
-import { test, expect, type Fixed } from '../fixed'
+import { test, retiredBy, expect, type Fixed } from '../fixed'
 import {
   closeAfter,
   countOf,
@@ -73,6 +73,7 @@ test('T098 AC2 A questionnaire of a deleted event never opens', async ({ dsl, fi
 })
 
 test('T098 AC3 An answered event is not deleted, so no answer is withdrawn', async ({ dsl, fixed }) => {
+  retiredBy('T102')
   test.setTimeout(180_000)
   // Module A and Module B both requested on day X: she answers A, B stays open to her
   await fixed.clock.set(T0)

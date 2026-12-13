@@ -1,5 +1,5 @@
 import type { Duration, Dsl, Reminders } from '../dsl'
-import { test, expect, judgedFrom, type Fixed, type SentMessage } from '../fixed'
+import { test, retiredBy, expect, judgedFrom, type Fixed, type SentMessage } from '../fixed'
 import {
   closeAfter,
   type EngineControlPoint,
@@ -73,6 +73,7 @@ test('T088 AC1 A reminder chain fires from the opening', async ({ dsl, fixed }) 
 })
 
 test('T088 AC1 A reminder chain fires from the opening (not listed before the first notification)', async ({ dsl, fixed }) => {
+  retiredBy('T101')
   judgedFrom('T092')
   test.setTimeout(180_000)
   const g = await chased(dsl, fixed, chainOf3And5, { signedIn: true })

@@ -29,6 +29,10 @@ export * from './practitioner-monitoring'
 export * from './patient-questionnaires'
 export * from './patient-questionnaire-session'
 export * from './practitioner-event-follow-up'
+export * from './developer-scoring'
+export * from './developer-signal-rules'
+export * from './practitioner-evaluations'
+export * from './practitioner-event-deletion'
 
 /** The patient web app, in one browser (device). Its verbs arrive with the patient tickets (T053 onward). */
 export interface Patient extends PatientAccess, PatientQuestionnaires, PatientQuestionnaireSession {}

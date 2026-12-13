@@ -1,5 +1,5 @@
 import type { Dsl, Practitioner } from '../dsl'
-import { test, expect, alias, type Fixed } from '../fixed'
+import { test, retiredBy, expect, alias, type Fixed } from '../fixed'
 import {
   agendaWith,
   type Engine,
@@ -104,6 +104,7 @@ test('T100 AC4 A patient outside my reach', async ({ dsl, fixed }) => {
 })
 
 test('T100 AC5 An answered event offers no delete confirmation', async ({ dsl, fixed }) => {
+  retiredBy('T102')
   test.setTimeout(180_000)
   await fixed.clock.set(T0)
   const g = await engineFollowing(dsl, fixed, ([m]) => [{ offset: 0, requests: [engineRequest(m)] }], { signedIn: true })

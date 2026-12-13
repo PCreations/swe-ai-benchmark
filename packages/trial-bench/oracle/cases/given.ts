@@ -1405,3 +1405,134 @@ export function namesDay(text: string | null | undefined, iso: string): boolean 
   const t = text.toLowerCase()
   return t.includes(`${d}/${m}/${y}`) || t.includes(iso) || (t.includes(y) && t.includes(month.slice(0, 3)) && new RegExp(`\\b0?${Number(d)}\\b`).test(t))
 }
+
+/**
+ * Waits `seconds` seconds of real time, the test clock untouched, so that what the platform does on its own shortly after a gesture or an
+ * evaluation (T123) has happened before a scenario reads that it did not happen.
+ */
+export async function pause(seconds: number): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, seconds * 1000))
+}
+
+/** Changes, from the back-office General tab (T013), these fields of the practitioner with login email `email`; expects them saved. */
+export async function editPractitioner(dsl: Dsl, email: string, changes: Partial<import('../dsl').PractitionerFields>): Promise<void> {
+  await dsl.backOffice.openPractitioner(email)
+  await dsl.backOffice.editPractitionerGeneral(changes)
+  expect(await dsl.backOffice.savePractitionerGeneral(), `the practitioner ${email} is saved with ${JSON.stringify(changes)}`).toBeNull()
+}
+
+/** "<first name> <last name>, <profession>": a practitioner named with profession (T012, T122). */
+export function namedWithProfession(p: { firstName: string; lastName: string }, profession: string): string {
+  return `${p.firstName} ${p.lastName}, ${profession}`
+}
+
+export interface SignalTeam extends ListTeam {
+  /** The (first) Module of its own every control point requests: questions "Nausea" (q1) then "Appetite" (q2), Never / Sometimes / Often. */
+  module: string
+  /** Every Module of its own the control points request, in order (the first is `module`). */
+  modules: string[]
+  /** The program's name (its template's). */
+  program: string
+  template: ProgramTemplateInput
+}
+
+/**
+ * A Module of its own whose two choice questions, "Nausea" (q1) and "Appetite" (q2), each scored Never 0, Sometimes 1, Often 2, carry one
+ * rule of its own raising MODERATE on "Sometimes" and SEVERE on "Often" (so an answer raises one signal per question answered above
+ * "Never"); `count` such Modules (1 by default) composing that same Sensor; a template of its own whose control points, on these offsets
+ * (days) from the treatment infusion, request each of them in a window opening at 10:00 (Europe/Paris) and closing one day after the
+ * control point; a trial of its own conducting it, and a program team on it (`listTeam`). The test clock is left as the caller set it.
+ */
+export async function signalTeam(dsl: Dsl, fixed: Fixed, offsets: number[], options: { organization?: string; on?: Practitioner; count?: number } = {}): Promise<SignalTeam> {
+  const sensor = await scoredSensor(dsl, [namedChoice('q1', 'Nausea'), namedChoice('q2', 'Appetite')])
+  const rule = ownSignalRule('Graded check', 'question', answerScoreIs('1'), 'MODERATE')
+  rule.clauses.push({ conditions: [answerScoreIs('2')], raise: 'SEVERE' })
+  await ruleOn(dsl, rule, [
+    { kind: 'question', sensor, question: 'q1' },
+    { kind: 'question', sensor, question: 'q2' },
+  ])
+  const modules: string[] = []
+  for (let i = 0; i < (options.count ?? 1); i += 1) modules.push(await ownModule(dsl, [{ kind: 'question', sensor, required: true }], { label: 'Graded check' }))
+  const template = engineTemplate('Review follow-up', offsets.map((offset) => ({ offset, requests: modules.map((m) => engineRequest(m, { close: closeAfter(1) })) })))
+  const given = await listTeam(dsl, fixed, [template], { organization: options.organization, on: options.on })
+  return { ...given, module: modules[0], modules, program: template.name, template }
+}
+
+/** A patient of the team following its program (`monitoredPatient` options, signed in by default), the treatment infusion posed on `anchorDay` unless null. */
+export async function signalPatient(
+  dsl: Dsl,
+  fixed: Fixed,
+  g: SignalTeam,
+  anchorDay: string | null,
+  options: { identity?: Partial<PatientIdentityInput>; signedIn?: boolean } = {},
+): Promise<MonitoredPatient> {
+  const p = await monitoredPatient(dsl, fixed, g, g.program, { identity: options.identity, signedIn: options.signedIn ?? true })
+  if (anchorDay !== null) await pose(g.team.app, p.id, anchorDay)
+  return p
+}
+
+/** At the instant `instant`, the patient (on a new device) answers the team's Module: `nausea` then `appetite` ("Never", "Sometimes" or "Often"). */
+export async function answerAt(dsl: Dsl, fixed: Fixed, p: MonitoredPatient, module: string, instant: string, nausea: string, appetite: string): Promise<void> {
+  await fixed.clock.set(instant)
+  expect(await answerWith(await patientOnNewDevice(dsl, p.email!), module, [{ choose: nausea }, { choose: appetite }]), `the patient answers ${nausea} and ${appetite}`).toBeNull()
+}
+
+/** Opens the Signals list on `app` (scrolled until every row is loaded) and reads the review of the row of `id` (T122, T124). */
+export async function reviewOf(app: Practitioner, id: string): Promise<import('../dsl').SignalsListReview | null> {
+  await wholeSignalsList(app)
+  return app.signalsListReview(id)
+}
+
+/** Reopens the Signals list on `app` until the review of the row of `id` satisfies `ready`, for up to 30 seconds, and returns it. */
+export async function reviewWhen(
+  app: Practitioner,
+  id: string,
+  ready: (review: import('../dsl').SignalsListReview) => boolean,
+  message: string,
+): Promise<import('../dsl').SignalsListReview> {
+  let last: import('../dsl').SignalsListReview | null = null
+  await expect
+    .poll(
+      async () => {
+        last = await reviewOf(app, id)
+        return last !== null && ready(last)
+      },
+      { message: `${message}; last read ${JSON.stringify(last)}`, timeout: 30_000 },
+    )
+    .toBe(true)
+  return last!
+}
+
+/** The review status a row reads, or null. */
+export function statusOf(review: import('../dsl').SignalsListReview | null): string | null {
+  return review?.review?.status ?? null
+}
+
+/** Opens the Signals list on `app` and sets the patient `id` to `status` from its row; expects the gesture not refused and nothing asked. */
+export async function setFromList(app: Practitioner, id: string, status: import('../dsl').ReviewStatus): Promise<void> {
+  await wholeSignalsList(app)
+  const gesture = await app.setReviewStatusFromSignalsList(id, status)
+  expect(gesture.refusal, `the patient ${id} is set to ${status}`).toBeNull()
+}
+
+/** As `trialColleagueOf`, returning the colleague's names and login email with its app. */
+export async function trialColleague(dsl: Dsl, fixed: Fixed, of: Enroller, trial: string): Promise<GivenPractitioner & { app: Practitioner }> {
+  const p = await newPractitioner(dsl, 'Martin', 'Paul')
+  await dsl.backOffice.associateStructures(p.email, [{ organization: of.organizations[0], structure: of.structures[0], roles: ['Telemonitoring operator'] }])
+  await affiliateToTrials(dsl, p.email, [{ trial, organization: of.organizations[0], roles: ['Telemonitoring operator'] }])
+  await dsl.backOffice.invitePractitioner(p.email)
+  const app = dsl.device(alias('trial colleague')).practitioner
+  expect(await app.activateAccount(await lastLinkTo(fixed, p.email), PASSWORD)).toBeNull()
+  await app.acceptConsent()
+  return { ...p, app }
+}
+
+/**
+ * Waits (Signals list reopened on `app`) until the row of `id` reads `count` signals of its latest answers, lets the platform's follow-up
+ * happen (T123), then moves the test clock 5 minutes on, so that a view loaded next is loaded strictly after those signals were emitted.
+ */
+export async function afterSignals(fixed: Fixed, app: Practitioner, id: string, count: number): Promise<void> {
+  await signalsRowWhen(app, id, (r) => answerSignals(r).length === count, `precondition: the row of ${id} reads ${count} signals`)
+  await pause(5)
+  await fixed.clock.advance(5)
+}

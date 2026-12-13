@@ -11,6 +11,9 @@ import type { PractitionerEvaluations } from './practitioner-evaluations'
 import type { PractitionerEventDeletion } from './practitioner-event-deletion'
 import type { PractitionerSignalsList } from './practitioner-signals-list'
 import type { PractitionerSignalsListCriteria } from './practitioner-signals-list-criteria'
+import type { PractitionerSignalsListGrades } from './practitioner-signals-list-grades'
+import type { PractitionerLinkArrival, PractitionerReviewStatus, PractitionerSignalsListIppSort } from './practitioner-review-status'
+import type { PractitionerEvaluationPanel } from './practitioner-evaluation-panel'
 
 /** The screens of the practitioner web app, as recognised by what they show. */
 export type PractitionerScreenKind =
@@ -56,7 +59,7 @@ export interface AreaPlace {
 }
 
 /** The practitioner web app, in one browser (device). */
-export interface Practitioner extends PractitionerPatients, PractitionerPatientRecord, PractitionerPatientSearch, PractitionerPatientAccount, PractitionerAgenda, PractitionerAgendaEvents, PractitionerPrograms, PractitionerMonitoring, PractitionerEventFollowUp, PractitionerEvaluations, PractitionerEventDeletion, PractitionerSignalsList, PractitionerSignalsListCriteria {
+export interface Practitioner extends PractitionerPatients, PractitionerPatientRecord, PractitionerPatientSearch, PractitionerPatientAccount, PractitionerAgenda, PractitionerAgendaEvents, PractitionerPrograms, PractitionerMonitoring, PractitionerEventFollowUp, PractitionerEvaluations, PractitionerEventDeletion, PractitionerSignalsList, PractitionerSignalsListCriteria, PractitionerSignalsListGrades, PractitionerReviewStatus, PractitionerSignalsListIppSort, PractitionerLinkArrival, PractitionerEvaluationPanel {
   /** What the practitioner currently sees. */
   screen(): Promise<PractitionerScreen>
   /** Opens a link received by e-mail. */

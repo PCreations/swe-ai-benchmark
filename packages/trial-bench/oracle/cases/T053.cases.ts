@@ -1,4 +1,4 @@
-import { test, expect, judgedFrom } from '../fixed'
+import { test, expect, judgedFrom, retiredBy } from '../fixed'
 import { enroller, fold, invitedPatient, openTrial, PASSWORD, tampered } from './given'
 
 const SIGNED_OUT = ['sign-in', 'link no longer valid']
@@ -112,6 +112,7 @@ test('T053 AC5 A link followed where another patient is signed in opens no sessi
 })
 
 test('T053 AC6 The practitioner reads an activated account', async ({ dsl, fixed }) => {
+  retiredBy('T122')
   const jane = await invitedPatient(dsl, fixed)
   await dsl.patient.followLink(jane.link)
   await jane.by.app.openPatient(jane.patient.trialIdentifier)
@@ -128,10 +129,17 @@ test('T053 AC7 An activated patient is past inviting', async ({ dsl, fixed }) =>
   await dsl.patient.followLink(jane.link)
   const app = jane.by.app
   await app.openPatient(jane.patient.trialIdentifier)
-  expect((await app.openAccountStatus()).actions, 'no send is offered from the account status').toEqual([])
   const record = (await app.patientRecord())!
   expect(record.actions.filter((a) => /invit/i.test(a)), `actions on the record: ${JSON.stringify(record.actions)}`).toEqual([])
   const sent = (await fixed.outbox.to(jane.email)).length
   expect(await app.requestPatientInvitation(jane.patient.trialIdentifier, { email: jane.email, phoneNumber: jane.phone.national }, ['e-mail']), 'a send reaching the system is refused').toBeTruthy()
   expect(await fixed.outbox.to(jane.email), 'nothing is dispatched').toHaveLength(sent)
+})
+
+test('T053 AC7 An activated patient is past inviting (no send from the account status)', async ({ dsl, fixed }) => {
+  retiredBy('T122')
+  const jane = await invitedPatient(dsl, fixed)
+  await dsl.patient.followLink(jane.link)
+  await jane.by.app.openPatient(jane.patient.trialIdentifier)
+  expect((await jane.by.app.openAccountStatus()).actions, 'no send is offered from the account status').toEqual([])
 })

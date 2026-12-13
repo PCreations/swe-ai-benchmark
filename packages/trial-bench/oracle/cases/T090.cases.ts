@@ -18,7 +18,8 @@ import {
   practitionerOnNewDevice,
   programModule,
   programTeam,
-  statusOn,
+  agendaCounts,
+  expectAgendaStatus,
   TREATMENT_INFUSION,
   trialConducting,
 } from './given'
@@ -52,14 +53,9 @@ async function controlPointsOn(app: Practitioner, date: string): Promise<AgendaC
   return shown!.filter((p) => p.day === date)
 }
 
-/** The status the agenda shows for the one control point of `date`, read on a new device signed in as the practitioner (after clock moves). */
-async function agendaStatus(dsl: Dsl, g: Monitored, date: string): Promise<string | null> {
-  const app = await practitionerOnNewDevice(dsl, g.team.email)
-  await app.openPatient(g.id)
-  await app.openAgenda()
-  const points = await controlPointsOn(app, date)
-  expect(points.length, `one control point on ${date}, read ${JSON.stringify(points)}`).toBe(1)
-  return points[0].status
+/** Expects the status the agenda shows for the one control point of `date`, read on a new device signed in as the practitioner (the clock moved). */
+async function agendaStatus(dsl: Dsl, g: Monitored, date: string, expected: string, message: string): Promise<void> {
+  await expectAgendaStatus(await practitionerOnNewDevice(dsl, g.team.email), g.id, date, expected, message)
 }
 
 test('T090 AC1 Control points of a followed program', async ({ dsl, fixed }) => {
@@ -75,9 +71,7 @@ test('T090 AC1 Control points of a followed program', async ({ dsl, fixed }) => 
     { count: 2 },
   )
   await pose(g.team.app, g.id, X)
-  expect((await dsl.developer.patientControlPoints(g.id)).length, 'precondition: its control points are computed').toBe(2)
-  await g.team.app.openPatient(g.id)
-  await g.team.app.openAgenda()
+  expect(await agendaCounts(g.team.app, g.id, [X.slice(0, 7)], day(3)), 'once computed, each control point reads once on its due day').toEqual({ [X]: 1, [day(3)]: 1 })
   for (const date of [X, day(3)]) {
     const points = await controlPointsOn(g.team.app, date)
     expect(points.length, `the control point of ${date} reads once on its due day, read ${JSON.stringify(points)}`).toBe(1)
@@ -125,10 +119,8 @@ test('T090 AC5 Status computed from the owed captures (missed and canceled)', as
   await fixed.clock.set(at(0, '10:05'))
   // the clock then jumps over the whole window of the second capture: it opens and closes with nothing sent
   await fixed.clock.set(at(3, '08:00'))
-  const statuses = (await dsl.developer.patientCaptures(g.id)).filter((c) => c.controlPointDate === X).map((c) => c.status.toUpperCase()).sort()
-  expect(statuses, 'precondition: one capture EXPIRED and one MISSED').toEqual(['EXPIRED', 'MISSED'])
-  expect(await agendaStatus(dsl, g, X), 'a control point owing one EXPIRED and one MISSED capture reads missed').toBe('missed')
-  expect(await agendaStatus(dsl, g, day(7)), 'a control point whose anchoring event is cancelled reads canceled').toBe('canceled')
+  await agendaStatus(dsl, g, X, 'missed', 'a control point owing one EXPIRED and one MISSED capture reads missed')
+  await agendaStatus(dsl, g, day(7), 'canceled', 'a control point whose anchoring event is cancelled reads canceled')
 })
 
 test('T090 AC5 Status computed from the owed captures (open, partial and complete)', async ({ dsl, fixed }) => {
@@ -147,20 +139,16 @@ test('T090 AC5 Status computed from the owed captures (open, partial and complet
 
   await fixed.clock.set(at(0, '10:05'))
   expect(await (await patientOnNewDevice(dsl, g.email!)).answerQuestionnaire(a)).toBeNull()
-  expect([await statusOn(dsl, g.id, X, a), await statusOn(dsl, g.id, X, b)], 'precondition: one RECEIVED, one PENDING').toEqual(['RECEIVED', 'PENDING'])
-  expect(await agendaStatus(dsl, g, X), 'one RECEIVED and one PENDING: open').toBe('open')
+  await agendaStatus(dsl, g, X, 'open', 'one RECEIVED and one PENDING: open')
 
   await fixed.clock.set(at(1, '10:05'))
-  expect([await statusOn(dsl, g.id, X, a), await statusOn(dsl, g.id, X, b)], 'precondition: one RECEIVED, one SENT').toEqual(['RECEIVED', 'SENT'])
-  expect(await agendaStatus(dsl, g, X), 'one RECEIVED and one SENT: open').toBe('open')
+  await agendaStatus(dsl, g, X, 'open', 'one RECEIVED and one SENT: open')
   expect(await (await patientOnNewDevice(dsl, g.email!)).answerQuestionnaire(a), 'Module A of the second control point is answered').toBeNull()
 
   await fixed.clock.set(at(2, '10:05'))
-  expect(await statusOn(dsl, g.id, X, b), 'precondition: the second capture became EXPIRED').toBe('EXPIRED')
-  expect(await agendaStatus(dsl, g, X), 'one RECEIVED and one EXPIRED: partial').toBe('partial')
+  await agendaStatus(dsl, g, X, 'partial', 'one RECEIVED and one EXPIRED: partial')
   expect(await (await patientOnNewDevice(dsl, g.email!)).answerQuestionnaire(b), 'Module B of the second control point is answered').toBeNull()
-  expect([await statusOn(dsl, g.id, day(1), a), await statusOn(dsl, g.id, day(1), b)], 'precondition: both RECEIVED').toEqual(['RECEIVED', 'RECEIVED'])
-  expect(await agendaStatus(dsl, g, day(1)), 'both RECEIVED: complete').toBe('complete')
+  await agendaStatus(dsl, g, day(1), 'complete', 'both RECEIVED: complete')
 })
 
 test('T090 AC6 Patient outside my reach', async ({ dsl, fixed }) => {

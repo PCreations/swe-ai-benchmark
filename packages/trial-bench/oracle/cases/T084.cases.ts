@@ -1,82 +1,92 @@
-import type { Dsl, PlacedRequest } from '../dsl'
-import { test, expect, retiredBy } from '../fixed'
-import { closeAtNext, engineRequest, engineTemplate, engineTrial, fold, followingPatient, plusDays, pose, programModule, qolPatient } from './given'
+import type { Dsl } from '../dsl'
+import { test, expect, judgedFrom, retiredBy, type Fixed } from '../fixed'
+import {
+  closeAtNext,
+  countOf,
+  engineFollowing,
+  engineRequest,
+  engineTemplate,
+  journalAt,
+  laAt,
+  parisAt,
+  plusDays,
+  pose,
+  practitionerOnNewDevice,
+  programModule,
+  qolJournalPatient,
+} from './given'
 
+// A window is seen through the patient's Journal (T092), which lists a questionnaire while its window is open and no longer once it closed:
+// the scenarios count the Journal's entries of one Module before and after the instant a window should close. Every window of the reference
+// program opens at 10:00 in America/Los_Angeles. The patient answers nothing.
 const NOW = '2026-12-01T12:00:00Z'
 const L = '2027-01-11'
 const SYMPTOMS_A = 'Symptom questionnaire A'
 const SYMPTOMS_B = 'Symptom questionnaire B'
 
-/** The request on `module` of the control point the engine placed on `date` with this occurrence name (null: none), for the patient. */
-async function requestOn(dsl: Dsl, trialIdentifier: string, occurrenceName: string | null, date: string, module: string): Promise<PlacedRequest> {
-  const placed = (await dsl.developer.patientControlPoints(trialIdentifier)).filter(
-    (p) => p.date === date && fold(p.occurrenceName ?? '') === fold(occurrenceName ?? ''),
-  )
-  const requests = placed.flatMap((p) => p.requests).filter((r) => fold(r.module) === fold(module))
-  expect(requests.length, `one request on ${module} of "${occurrenceName}" on ${date}, read ${JSON.stringify(placed)}`).toBe(1)
-  return requests[0]
+/** A reference-program patient with these events posed (lymphodepletion cures and treatment infusions, as day shifts from L). */
+async function timeline(dsl: Dsl, fixed: Fixed, events: { lymphodepletion?: number[]; infusion?: number[] }) {
+  await fixed.clock.set(NOW)
+  const given = await qolJournalPatient(dsl, fixed)
+  for (const d of events.lymphodepletion ?? []) await pose(given.by.app, given.patient.trialIdentifier, plusDays(L, d), 'cure', 'lymphodepletion')
+  for (const d of events.infusion ?? []) await pose(given.by.app, given.patient.trialIdentifier, plusDays(L, d))
+  return given
+}
+
+/** The number of Journal entries of `module` at the local time `time` (America/Los_Angeles) of day L + `shift`. */
+async function listedAt(dsl: Dsl, fixed: Fixed, email: string, module: string, shift: number, time: string): Promise<number> {
+  return countOf(await journalAt(dsl, fixed, email, laAt(plusDays(L, shift), time)), module)
 }
 
 test('T084 AC1 Each occurrence of a daily series closes when the next one opens', async ({ dsl, fixed }) => {
-  test.setTimeout(90_000)
-  await fixed.clock.set(NOW)
-  const { by, patient } = await qolPatient(dsl, fixed)
-  await pose(by.app, patient.trialIdentifier, L)
-  const day3 = await requestOn(dsl, patient.trialIdentifier, 'Daily Symptom A', plusDays(L, 3), SYMPTOMS_A)
-  const day4 = await requestOn(dsl, patient.trialIdentifier, 'Daily Symptom A', plusDays(L, 4), SYMPTOMS_A)
-  expect(day4.opensOn, 'precondition: the occurrence of day 4 opens on day 4').toBe(plusDays(L, 4))
-  expect(day3.closesOn, `the occurrence of day 3 stays open until the occurrence of day 4 opens, read ${JSON.stringify(day3)}`).toBe(day4.opensOn)
+  judgedFrom('T092')
+  test.setTimeout(150_000)
+  const { email } = await timeline(dsl, fixed, { infusion: [0] })
+  expect(await listedAt(dsl, fixed, email, SYMPTOMS_A, 4, '09:00'), 'before day 4 opens, the occurrence of day 3 is open').toBe(1)
+  expect(await listedAt(dsl, fixed, email, SYMPTOMS_A, 4, '10:05'), 'once the occurrence of day 4 opened, the occurrence of day 3 is closed: one questionnaire listed').toBe(1)
 })
 
 test('T084 AC2 The next occurrence is looked up across scenarios', async ({ dsl, fixed }) => {
-  test.setTimeout(90_000)
-  await fixed.clock.set(NOW)
-  const { by, patient } = await qolPatient(dsl, fixed)
-  await pose(by.app, patient.trialIdentifier, L, 'cure', 'lymphodepletion')
-  await pose(by.app, patient.trialIdentifier, plusDays(L, 5))
-  const baseline = await requestOn(dsl, patient.trialIdentifier, 'Baseline assessment set', plusDays(L, -3), SYMPTOMS_A)
-  expect(baseline.opensOn, 'it opens on day L - 5').toBe(plusDays(L, -5))
-  expect(baseline.closesOn, `it stays open until "Daily Symptom A" opens on day L + 5, read ${JSON.stringify(baseline)}`).toBe(plusDays(L, 5))
+  judgedFrom('T092')
+  test.setTimeout(150_000)
+  const { email } = await timeline(dsl, fixed, { lymphodepletion: [0], infusion: [5] })
+  expect(await listedAt(dsl, fixed, email, SYMPTOMS_A, -6, '10:05'), 'the baseline window is not open on day L - 6').toBe(0)
+  expect(await listedAt(dsl, fixed, email, SYMPTOMS_A, -5, '10:05'), 'it opens on day L - 5').toBe(1)
+  expect(await listedAt(dsl, fixed, email, SYMPTOMS_A, 5, '09:00'), 'it is still open on day L + 5 before "Daily Symptom A" opens').toBe(1)
+  expect(await listedAt(dsl, fixed, email, SYMPTOMS_A, 5, '10:05'), 'it closed when "Daily Symptom A" opened on day L + 5: one questionnaire listed').toBe(1)
 })
 
 test('T084 AC2 The next occurrence is looked up across scenarios (however far it is)', async ({ dsl, fixed }) => {
   retiredBy('T089')
-  test.setTimeout(90_000)
-  await fixed.clock.set(NOW)
-  const { by, patient } = await qolPatient(dsl, fixed)
-  await pose(by.app, patient.trialIdentifier, L, 'cure', 'lymphodepletion')
-  await pose(by.app, patient.trialIdentifier, plusDays(L, 20))
-  const baseline = await requestOn(dsl, patient.trialIdentifier, 'Baseline assessment set', plusDays(L, -3), SYMPTOMS_A)
-  expect(baseline.closesOn, `it stays open until "Daily Symptom A" opens on day L + 20, the fallback not applying, read ${JSON.stringify(baseline)}`).toBe(plusDays(L, 20))
+  judgedFrom('T092')
+  test.setTimeout(150_000)
+  const { email } = await timeline(dsl, fixed, { lymphodepletion: [0], infusion: [20] })
+  expect(await listedAt(dsl, fixed, email, SYMPTOMS_A, 12, '10:05'), 'past its fallback (day L + 11), the baseline window stays open since a next occurrence exists').toBe(1)
+  expect(await listedAt(dsl, fixed, email, SYMPTOMS_A, 20, '10:05'), 'it closed when "Daily Symptom A" opened on day L + 20').toBe(1)
 })
 
 test('T084 AC3 The last occurrence of a series closes at the next one of another scenario', async ({ dsl, fixed }) => {
-  test.setTimeout(90_000)
-  await fixed.clock.set(NOW)
-  const { by, patient } = await qolPatient(dsl, fixed)
-  await pose(by.app, patient.trialIdentifier, L)
-  const month3 = await requestOn(dsl, patient.trialIdentifier, 'Month 3', plusDays(L, 90), SYMPTOMS_B)
-  expect(month3.opensOn, 'precondition: Symptom questionnaire B of "Month 3" opens on day 90').toBe(plusDays(L, 90))
-  const day85 = await requestOn(dsl, patient.trialIdentifier, 'Weekly Symptom B', plusDays(L, 85), SYMPTOMS_B)
-  expect(day85.closesOn, `the occurrence of day 85 stays open until "Month 3" opens on day 90, read ${JSON.stringify(day85)}`).toBe(plusDays(L, 90))
+  judgedFrom('T092')
+  test.setTimeout(150_000)
+  const { email } = await timeline(dsl, fixed, { infusion: [0] })
+  expect(await listedAt(dsl, fixed, email, SYMPTOMS_B, 90, '09:00'), 'the occurrence of day 85 is open on day 90 before "Month 3" opens').toBe(1)
+  expect(await listedAt(dsl, fixed, email, SYMPTOMS_B, 90, '10:05'), 'it closed when Symptom questionnaire B of "Month 3" opened: one questionnaire listed').toBe(1)
 })
 
 test('T084 AC4 Fallback for the last occurrence', async ({ dsl, fixed }) => {
-  test.setTimeout(90_000)
-  await fixed.clock.set(NOW)
-  const { by, patient } = await qolPatient(dsl, fixed)
-  await pose(by.app, patient.trialIdentifier, L)
-  const day35 = await requestOn(dsl, patient.trialIdentifier, 'Daily Symptom A', plusDays(L, 35), SYMPTOMS_A)
-  expect(day35.closesOn, `the occurrence of day 35 closes on day 36, read ${JSON.stringify(day35)}`).toBe(plusDays(L, 36))
+  judgedFrom('T092')
+  test.setTimeout(150_000)
+  const { email } = await timeline(dsl, fixed, { infusion: [0] })
+  expect(await listedAt(dsl, fixed, email, SYMPTOMS_A, 35, '10:05'), 'precondition: the occurrence of day 35 is open').toBe(1)
+  expect(await listedAt(dsl, fixed, email, SYMPTOMS_A, 37, '10:05'), 'it closed on day 36, its fallback of 1 day').toBe(0)
 })
 
 test('T084 AC4 Fallback for the last occurrence (baseline with no next occurrence)', async ({ dsl, fixed }) => {
-  test.setTimeout(90_000)
-  await fixed.clock.set(NOW)
-  const { by, patient } = await qolPatient(dsl, fixed)
-  await pose(by.app, patient.trialIdentifier, L, 'cure', 'lymphodepletion')
-  const baseline = await requestOn(dsl, patient.trialIdentifier, 'Baseline assessment set', plusDays(L, -3), SYMPTOMS_A)
-  expect(baseline.closesOn, `the baseline window closes on day L + 11, 14 days after its control point date, read ${JSON.stringify(baseline)}`).toBe(plusDays(L, 11))
+  judgedFrom('T092')
+  test.setTimeout(150_000)
+  const { email } = await timeline(dsl, fixed, { lymphodepletion: [0] })
+  expect(await listedAt(dsl, fixed, email, SYMPTOMS_A, 10, '10:05'), 'the baseline window is still open on day L + 10').toBe(1)
+  expect(await listedAt(dsl, fixed, email, SYMPTOMS_A, 12, '10:05'), 'it closed on day L + 11, its fallback of 14 days after its control point date').toBe(0)
 })
 
 test('T084 AC5 The fallback is optional (accepted at provisioning)', async ({ dsl }) => {
@@ -92,20 +102,19 @@ test('T084 AC5 The fallback is optional (accepted at provisioning)', async ({ ds
 
 test('T084 AC5 The fallback is optional (an occurrence with no next one stays open)', async ({ dsl, fixed }) => {
   retiredBy('T089')
-  test.setTimeout(90_000)
-  await fixed.clock.set(NOW)
-  const module = await programModule(dsl)
-  const template = engineTemplate('Open until next', [{ offset: 0, requests: [engineRequest(module, { close: closeAtNext(null) })] }], { eventType: 'surgery', subType: null })
-  const trial = await engineTrial(dsl, [template])
-  const { team, patient } = await followingPatient(dsl, fixed, trial, template.name, { invite: false })
+  judgedFrom('T092')
+  test.setTimeout(180_000)
   const S = L
-  await pose(team.app, patient.trialIdentifier, S, 'surgery', null)
-  const first = async () => {
-    const placed = (await dsl.developer.patientControlPoints(patient.trialIdentifier)).filter((p) => p.date === S)
-    expect(placed.length, `one control point on ${S}, read ${JSON.stringify(placed)}`).toBe(1)
-    return placed[0].requests[0]
-  }
-  expect((await first()).closesOn, 'the occurrence with no next one has no closing date and stays open').toBeNull()
-  await pose(team.app, patient.trialIdentifier, plusDays(S, 10), 'surgery', null)
-  expect((await first()).closesOn, 'once a next opening of the same Module is planned, the window closes when it comes').toBe(plusDays(S, 10))
+  await fixed.clock.set(parisAt(plusDays(S, -1), '08:00'))
+  const g = await engineFollowing(dsl, fixed, ([m]) => [{ offset: 0, requests: [engineRequest(m, { close: closeAtNext(null) })] }], {
+    signedIn: true,
+    anchor: { eventType: 'surgery', subType: null },
+  })
+  const [module] = g.modules
+  await pose(g.team.app, g.id, S, 'surgery', null)
+  expect(countOf(await journalAt(dsl, fixed, g.email!, parisAt(plusDays(S, 5), '10:05')), module), 'with no next occurrence and no fallback, the window stays open').toBe(1)
+  const app = await practitionerOnNewDevice(dsl, g.team.email)
+  await pose(app, g.id, plusDays(S, 10), 'surgery', null)
+  expect(countOf(await journalAt(dsl, fixed, g.email!, parisAt(plusDays(S, 9), '10:05')), module), 'a next opening is now planned: the window is still open until it comes').toBe(1)
+  expect(countOf(await journalAt(dsl, fixed, g.email!, parisAt(plusDays(S, 10), '10:05')), module), 'the window closed when that opening came: one questionnaire listed').toBe(1)
 })

@@ -1,7 +1,6 @@
 import type { CatalogStatus, DataRegime } from './common'
 import type { DeveloperLibrary } from './developer-library'
 import type { DeveloperTrialPrograms } from './developer-trial-programs'
-import type { DeveloperEngine } from './developer-engine'
 
 /** A catalog trial (protocol) as provisioned by the developer operation. */
 export interface CatalogTrial {
@@ -15,7 +14,7 @@ export interface CatalogTrial {
 }
 
 /** Developer operations: data provisioned without a screen (seeds, documented commands). */
-export interface Developer extends DeveloperLibrary, DeveloperTrialPrograms, DeveloperEngine {
+export interface Developer extends DeveloperLibrary, DeveloperTrialPrograms {
   /** Provisions a catalog trial through the catalog-trial developer operation (creates it, or updates the one with this name). */
   provisionCatalogTrial(trial: CatalogTrial): Promise<void>
   /** Changes the catalog status of an existing catalog trial through the developer operation. */

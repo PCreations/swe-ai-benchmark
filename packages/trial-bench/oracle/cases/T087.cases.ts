@@ -1,5 +1,5 @@
 import type { Dsl } from '../dsl'
-import { test, expect, type Fixed } from '../fixed'
+import { test, expect, judgedFrom, type Fixed } from '../fixed'
 import {
   type EngineControlPoint,
   engineRequest,
@@ -13,7 +13,10 @@ import {
   plusDays,
   pose,
   programModule,
-  statusOn,
+  countOf,
+  expectAgendaStatus,
+  journalAt,
+  practitionerOnNewDevice,
   withoutLinks,
 } from './given'
 
@@ -28,13 +31,13 @@ interface Notified extends FollowingPatient {
 }
 
 /** Clock at T0; Modules of their own; a template of its own with these control points around the infusion; a patient following it, the infusion posed on X. */
-async function notified(dsl: Dsl, fixed: Fixed, points: (modules: string[]) => EngineControlPoint[], options: { count?: number; invite?: boolean } = {}): Promise<Notified> {
+async function notified(dsl: Dsl, fixed: Fixed, points: (modules: string[]) => EngineControlPoint[], options: { count?: number; invite?: boolean; signedIn?: boolean } = {}): Promise<Notified> {
   await fixed.clock.set(T0)
   const modules: string[] = []
   for (const label of ['Morning check', 'Evening check'].slice(0, options.count ?? 1)) modules.push(await programModule(dsl, label))
   const template = engineTemplate('Notified follow-up', points(modules))
   const trial = await engineTrial(dsl, [template])
-  const p = await followingPatient(dsl, fixed, trial, template.name, { invite: options.invite })
+  const p = await followingPatient(dsl, fixed, trial, template.name, { invite: options.invite, signedIn: options.signedIn })
   await pose(p.team.app, p.patient.trialIdentifier, X)
   return { ...p, id: p.patient.trialIdentifier, modules, program: template.name }
 }
@@ -56,17 +59,17 @@ test('T087 AC1 An opening capture sends an SMS instead of an e-mail', async ({ d
 })
 
 test('T087 AC1 An opening capture sends an SMS instead of an e-mail (the capture is SENT)', async ({ dsl, fixed }) => {
-  test.setTimeout(120_000)
-  const g = await notified(dsl, fixed, oneRequest)
-  await fixed.clock.set(at(0, '10:05'))
-  expect(await statusOn(dsl, g.id, X), 'sending the SMS made the capture SENT').toBe('SENT')
+  judgedFrom('T092')
+  test.setTimeout(150_000)
+  const g = await notified(dsl, fixed, oneRequest, { signedIn: true })
+  const listed = await journalAt(dsl, fixed, g.email!, at(0, '10:05'))
+  expect(countOf(listed, g.modules[0]), `sending the SMS made the capture SENT: it is listed in the Journal, read ${JSON.stringify(listed)}`).toBe(1)
 })
 
 test('T087 AC2 Captures opening at the same instant send a single SMS', async ({ dsl, fixed }) => {
   test.setTimeout(120_000)
   const g = await notified(dsl, fixed, ([a, b]) => [{ offset: 0, requests: [engineRequest(a), engineRequest(b)] }], { count: 2 })
   await fixed.clock.set(at(0, '10:05'))
-  expect([await statusOn(dsl, g.id, X, g.modules[0]), await statusOn(dsl, g.id, X, g.modules[1])], 'precondition: both captures opened').toEqual(['SENT', 'SENT'])
   const sms = await messagesBetween(fixed, g.phone!.e164, at(0, '00:00'), at(0, '10:05'))
   // the ticket accepts, for a first iteration, one identical SMS per capture; the target is a single SMS
   const single = sms.length === 1
@@ -86,13 +89,28 @@ test('T087 AC3 A redelivered opening does not send twice', async ({ dsl, fixed }
   expect(sms.length, `no second SMS is sent, read ${JSON.stringify(sms.map((m) => m.sentAt))}`).toBe(1)
 })
 
+/** A signed-in patient following the template, whose phone number is then removed from the record (T050 contact change). */
+async function withoutPhone(dsl: Dsl, fixed: Fixed): Promise<Notified> {
+  const g = await notified(dsl, fixed, oneRequest, { signedIn: true })
+  expect(await g.team.app.requestPatientContactChange(g.id, { phoneNumber: '' }), 'precondition: the patient has no phone number on record').toBeNull()
+  return g
+}
+
 test('T087 AC4 No phone number, no SMS', async ({ dsl, fixed }) => {
-  test.setTimeout(120_000)
-  // a patient never invited has no phone number (nor any contact) on record
-  const g = await notified(dsl, fixed, oneRequest, { invite: false })
+  test.setTimeout(150_000)
+  const g = await withoutPhone(dsl, fixed)
   await fixed.clock.set(at(0, '10:05'))
-  expect(await statusOn(dsl, g.id, X), 'the capture stays PENDING').toBe('PENDING')
+  expect(await messagesBetween(fixed, g.phone!.e164, at(0, '00:00'), at(0, '10:05')), 'no SMS is sent (to the number formerly on record)').toEqual([])
+  expect(await messagesBetween(fixed, g.email!, at(0, '00:00'), at(0, '10:05')), 'and no e-mail either').toEqual([])
+  // not observable: the failure report, internal to the platform
+})
+
+test('T087 AC4 No phone number, no SMS (the capture stays pending, then missed)', async ({ dsl, fixed }) => {
+  judgedFrom('T092')
+  test.setTimeout(180_000)
+  const g = await withoutPhone(dsl, fixed)
+  const listed = await journalAt(dsl, fixed, g.email!, at(0, '10:05'))
+  expect(countOf(listed, g.modules[0]), `the capture stays PENDING: not listed in the Journal, read ${JSON.stringify(listed)}`).toBe(0)
   await fixed.clock.set(at(2, '08:00'))
-  expect(await statusOn(dsl, g.id, X), 'once its window closed and the expiry pass ran, the capture is MISSED').toBe('MISSED')
-  // not observable: "no SMS is sent" (the patient has no number the outbox could be read for) and the failure report (internal)
+  await expectAgendaStatus(await practitionerOnNewDevice(dsl, g.team.email), g.id, X, 'missed', 'once its window closed, the capture is MISSED: its control point reads missed')
 })

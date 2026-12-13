@@ -18,7 +18,8 @@ import {
   pose,
   practitionerOnNewDevice,
   programModule,
-  statusOn,
+  countOf,
+  journalAt,
   withoutLinks,
 } from './given'
 
@@ -62,24 +63,25 @@ async function smsAt(fixed: Fixed, g: Chased, instants: string[], from = T0): Pr
 
 const counts = (received: SentMessage[][]) => received.map((r) => r.length)
 
+const chainOf3And5 = ([m]: string[]) => [{ offset: 0, requests: [engineRequest(m, { close: closeAfter(10), reminders: chain(days(3), days(2), 2) })] }]
+
 test('T088 AC1 A reminder chain fires from the opening', async ({ dsl, fixed }) => {
   test.setTimeout(150_000)
-  const g = await chased(dsl, fixed, ([m]) => [{ offset: 0, requests: [engineRequest(m, { close: closeAfter(10), reminders: chain(days(3), days(2), 2) })] }])
-  const [opening] = await smsAt(fixed, g, [at(0)])
-  expect(opening.length, 'no notification leaves at the opening').toBe(0)
-  expect(await statusOn(dsl, g.id, X), 'the capture stays PENDING after the opening').toBe('PENDING')
-  const steps = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => at(n))
-  const read: number[] = []
-  const statuses: string[] = []
-  let previous = at(0)
-  for (const instant of steps) {
-    await fixed.clock.set(instant)
-    read.push((await messagesBetween(fixed, g.phone!.e164, previous, instant)).length)
-    statuses.push(await statusOn(dsl, g.id, X))
-    previous = instant
+  const g = await chased(dsl, fixed, chainOf3And5)
+  const read = await smsAt(fixed, g, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => at(n)))
+  expect(counts(read), 'none at the opening, one three days after it, another five days after it, no third one (days 0 to 9)').toEqual([0, 0, 0, 1, 0, 1, 0, 0, 0, 0])
+})
+
+test('T088 AC1 A reminder chain fires from the opening (not listed before the first notification)', async ({ dsl, fixed }) => {
+  judgedFrom('T092')
+  test.setTimeout(180_000)
+  const g = await chased(dsl, fixed, chainOf3And5, { signedIn: true })
+  for (const n of [0, 2]) {
+    const listed = await journalAt(dsl, fixed, g.email!, at(n))
+    expect(countOf(listed, g.modules[0]), `day ${n}: the capture stays PENDING, not listed in the Journal, read ${JSON.stringify(listed)}`).toBe(0)
   }
-  expect(read, 'one notification three days after the opening, another five days after it, no third one (days 1 to 9)').toEqual([0, 0, 1, 0, 1, 0, 0, 0, 0])
-  expect(statuses.slice(0, 3), 'PENDING until the notification of three days after the opening makes it SENT').toEqual(['PENDING', 'PENDING', 'SENT'])
+  const listed = await journalAt(dsl, fixed, g.email!, at(3))
+  expect(countOf(listed, g.modules[0]), `the notification of three days after the opening made it SENT: listed, read ${JSON.stringify(listed)}`).toBe(1)
 })
 
 test('T088 AC2 An answer stops the chain', async ({ dsl, fixed }) => {
@@ -87,10 +89,8 @@ test('T088 AC2 An answer stops the chain', async ({ dsl, fixed }) => {
   test.setTimeout(180_000)
   const g = await chased(dsl, fixed, ([m]) => [{ offset: 0, requests: [engineRequest(m, { close: closeAfter(6), reminders: chain(days(1), days(1), 4) })] }], { signedIn: true })
   expect(counts(await smsAt(fixed, g, [at(1)])), 'precondition: the first notification left').toEqual([1])
-  expect(await statusOn(dsl, g.id, X), 'precondition: the capture is SENT with reminders pending').toBe('SENT')
   const patient = await patientOnNewDevice(dsl, g.email!)
-  expect(await patient.answerQuestionnaire(g.modules[0])).toBeNull()
-  expect(await statusOn(dsl, g.id, X), 'precondition: the capture is RECEIVED').toBe('RECEIVED')
+  expect(await patient.answerQuestionnaire(g.modules[0]), 'the patient answers: the capture is RECEIVED').toBeNull()
   expect(counts(await smsAt(fixed, g, [at(2), at(3), at(4), at(5)], at(1))), 'no further reminder leaves').toEqual([0, 0, 0, 0])
 })
 
@@ -143,7 +143,6 @@ test('T088 AC5 Reminders are per request, not per control point', async ({ dsl, 
   )
   const read = await smsAt(fixed, g, [0, 1, 2, 3, 4, 5].map((n) => at(n)))
   expect(counts(read), 'each request is chased on its own schedule: days 1 and 3 for one, days 2 and 4 for the other').toEqual([0, 1, 1, 1, 1, 0])
-  expect([await statusOn(dsl, g.id, X, g.modules[0]), await statusOn(dsl, g.id, X, g.modules[1])], 'both captures were sent').toEqual(['SENT', 'SENT'])
 })
 
 test('T088 AC6 Without a count, the chain runs until the closing', async ({ dsl, fixed }) => {

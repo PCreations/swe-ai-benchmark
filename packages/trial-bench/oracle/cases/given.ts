@@ -1,5 +1,6 @@
-import type { AreaPlace, Channel, Dsl, Duration, EventActionKind, EventDetailView, EventInput, EventRef, ProgramTemplateInput, ScenarioInput, LibrarySensor, ModuleBlockInput, NewPatient, Offset, QuestionInput, RequestInput, Reminders, SensorInput, Patient, WindowClose, EngineCapture, PatientEnrollmentInput, PatientIdentityInput, Practitioner, PractitionerScreenKind, Role } from '../dsl'
+import type { AreaPlace, Channel, Dsl, Duration, EventActionKind, EventDetailView, EventInput, EventRef, ProgramTemplateInput, ScenarioInput, LibrarySensor, ModuleBlockInput, NewPatient, Offset, QuestionInput, RequestInput, Reminders, SensorInput, Patient, WindowClose, AgendaControlPoint, PatientEnrollmentInput, PatientIdentityInput, Practitioner, PractitionerScreenKind, Role } from '../dsl'
 import { alias, aliasEmail, expect, type Fixed, type SentMessage } from '../fixed'
+import { QOL_FOLLOWUP } from './catalogue'
 
 export const PASSWORD = 'Str0ng!Passw0rd#1'
 export const NEW_PASSWORD = 'An0ther!Secret#2'
@@ -837,18 +838,6 @@ export async function practitionerOnNewDevice(dsl: Dsl, email: string): Promise<
   return app
 }
 
-/** The captures of the patient owed for `controlPointDate` (and on `module` when given), as the engine holds them. */
-export async function capturesOn(dsl: Dsl, trialIdentifier: string, controlPointDate: string, module?: string): Promise<EngineCapture[]> {
-  return (await dsl.developer.patientCaptures(trialIdentifier)).filter((c) => c.controlPointDate === controlPointDate && (module === undefined || c.module === module))
-}
-
-/** The status of the one capture owed for `controlPointDate` (on `module` when given), upper-cased; fails readably when there is not exactly one. */
-export async function statusOn(dsl: Dsl, trialIdentifier: string, controlPointDate: string, module?: string): Promise<string> {
-  const captures = await capturesOn(dsl, trialIdentifier, controlPointDate, module)
-  expect(captures.length, `one capture owed for ${controlPointDate}${module ? ` on ${module}` : ''}, read ${JSON.stringify(captures)}`).toBe(1)
-  return captures[0].status.toUpperCase()
-}
-
 /** A second ACTIVE practitioner (consent accepted, in a browser of its own) of the same structure as `of` and of the deployment of `trial` there (T031). */
 export async function trialColleagueOf(dsl: Dsl, fixed: Fixed, of: Enroller, trial: string): Promise<Practitioner> {
   const p = await newPractitioner(dsl, 'Martin', 'Paul')
@@ -859,4 +848,171 @@ export async function trialColleagueOf(dsl: Dsl, fixed: Fixed, of: Enroller, tri
   expect(await app.activateAccount(await lastLinkTo(fixed, p.email), PASSWORD)).toBeNull()
   await app.acceptConsent()
   return app
+}
+
+/** Every message sent to the patient (its e-mail address and its phone number, when on record) after `from` and up to `to`. */
+export async function messagesToPatient(fixed: Fixed, patient: { email: string | null; phone: { e164: string } | null }, from: string, to: string): Promise<SentMessage[]> {
+  return [
+    ...(patient.email ? await messagesBetween(fixed, patient.email, from, to) : []),
+    ...(patient.phone ? await messagesBetween(fixed, patient.phone.e164, from, to) : []),
+  ]
+}
+
+export interface Engine extends FollowingPatient {
+  /** The patient's clinical trial identifier. */
+  id: string
+  /** The Modules of its own the template requests, in the order given to `points`. */
+  modules: string[]
+  template: ProgramTemplateInput
+  /** The program's name (the template's). */
+  program: string
+}
+
+/**
+ * `count` Modules of their own (one numeric question each), a template of its own (Europe/Paris, windows at 10:00) whose scenario, anchored
+ * on `anchor` (the treatment infusion by default), holds these control points, a trial of its own conducting it, and a patient following it
+ * (`followingPatient` options). The test clock is left as the caller set it.
+ */
+export async function engineFollowing(
+  dsl: Dsl,
+  fixed: Fixed,
+  points: (modules: string[]) => EngineControlPoint[],
+  options: { count?: number; invite?: boolean; signedIn?: boolean; anchor?: { eventType: string; subType: string | null } } = {},
+): Promise<Engine> {
+  const modules: string[] = []
+  for (const label of ['Morning check', 'Evening check', 'Night check'].slice(0, options.count ?? 1)) modules.push(await programModule(dsl, label))
+  const template = engineTemplate('Engine follow-up', points(modules), options.anchor)
+  const trial = await engineTrial(dsl, [template])
+  const p = await followingPatient(dsl, fixed, trial, template.name, { invite: options.invite, signedIn: options.signedIn })
+  return { ...p, id: p.patient.trialIdentifier, modules, template, program: template.name }
+}
+
+/** How many entries of `list` read `name` (folded comparison). */
+export function countOf(list: string[], name: string): number {
+  return list.filter((entry) => fold(entry) === fold(name)).length
+}
+
+/** Moves the test clock to `instant`, signs the patient in on a new device and reads the questionnaires its Journal lists as pending (T092). */
+export async function journalAt(dsl: Dsl, fixed: Fixed, email: string, instant: string): Promise<string[]> {
+  await fixed.clock.set(instant)
+  return (await patientOnNewDevice(dsl, email)).pendingQuestionnaires()
+}
+
+/** Opens the patient's record and agenda on `app`, browses to `month` (yyyy-mm) and reads the control points shown on days of that month (T090). */
+export async function agendaControlPointsIn(app: Practitioner, trialIdentifier: string, month: string): Promise<AgendaControlPoint[]> {
+  await app.openPatient(trialIdentifier)
+  await app.openAgenda()
+  await app.showAgendaMonth(month)
+  const shown = await app.agendaControlPoints()
+  expect(shown, 'a calendar is in view').not.toBeNull()
+  return shown!.filter((p) => p.day.startsWith(month))
+}
+
+/**
+ * The number of control points the patient's agenda shows on each day of `months` (days without any omitted), read on `app`, once the
+ * agenda shows at least one control point on `settledOn` (polled for up to 30 seconds, the agenda reopened each time: the monitoring may
+ * still be being computed).
+ */
+export async function agendaCounts(app: Practitioner, trialIdentifier: string, months: string[], settledOn: string): Promise<Record<string, number>> {
+  await expect
+    .poll(async () => (await agendaControlPointsIn(app, trialIdentifier, settledOn.slice(0, 7))).filter((p) => p.day === settledOn).length, {
+      message: `the agenda shows a control point on ${settledOn} once the monitoring is computed`,
+      timeout: 30_000,
+    })
+    .toBeGreaterThan(0)
+  const counts: Record<string, number> = {}
+  for (const month of months) for (const p of await agendaControlPointsIn(app, trialIdentifier, month)) counts[p.day] = (counts[p.day] ?? 0) + 1
+  return counts
+}
+
+/** Polls (up to 30 seconds, the agenda reopened each time) the status the agenda shows for the one control point of `day`, until it reads `expected`. */
+export async function expectAgendaStatus(app: Practitioner, trialIdentifier: string, day: string, expected: string, message: string): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        const points = (await agendaControlPointsIn(app, trialIdentifier, day.slice(0, 7))).filter((p) => p.day === day)
+        return points.length === 1 ? points[0].status : `${points.length} control points on ${day}: ${JSON.stringify(points)}`
+      },
+      { message, timeout: 30_000 },
+    )
+    .toBe(expected)
+}
+
+/** The months (yyyy-mm) from the month of `from` to the month of `to`, both included. */
+export function monthsBetween(from: string, to: string): string[] {
+  const months: string[] = []
+  let [y, m] = from.slice(0, 7).split('-').map(Number)
+  const end = to.slice(0, 7)
+  for (;;) {
+    const month = `${y}-${String(m).padStart(2, '0')}`
+    months.push(month)
+    if (month >= end) return months
+    m += 1
+    if (m === 13) {
+      m = 1
+      y += 1
+    }
+  }
+}
+
+/**
+ * The number of control points the reference program (catalogue §8.2) places on each day, for a patient whose timeline holds these
+ * lymphodepletion cures and treatment infusions (days yyyy-mm-dd): one per control point, its scenario placed once per anchoring event.
+ */
+export function qolCountsFor(events: { lymphodepletion?: string[]; infusion?: string[] }): Record<string, number> {
+  const counts: Record<string, number> = {}
+  for (const scenario of QOL_FOLLOWUP.scenarios) {
+    const anchors = scenario.anchor.subType === 'lymphodepletion' ? (events.lymphodepletion ?? []) : (events.infusion ?? [])
+    for (const anchor of anchors) {
+      let origin = anchor
+      for (const step of scenario.steps) {
+        if (step.kind === 'explicit') {
+          for (const p of step.controlPoints) {
+            const date = plusDays(origin, p.offset)
+            counts[date] = (counts[date] ?? 0) + 1
+          }
+          origin = plusDays(origin, step.controlPoints[step.controlPoints.length - 1].offset)
+        } else {
+          for (let k = 0; k * step.every < step.lasts; k += 1) {
+            const date = plusDays(origin, k * step.every)
+            counts[date] = (counts[date] ?? 0) + 1
+          }
+          origin = plusDays(origin, step.lasts)
+        }
+      }
+    }
+  }
+  return counts
+}
+
+/** The entries of `counts` whose day falls in `months` (to compare with what the agenda shows for those months). */
+export function countsIn(counts: Record<string, number>, months: string[]): Record<string, number> {
+  return Object.fromEntries(Object.entries(counts).filter(([day]) => months.includes(day.slice(0, 7))))
+}
+
+export interface QolJournalPatient extends AgendaPatient {
+  email: string
+  phone: { national: string; e164: string }
+}
+
+/**
+ * A patient (reduced identity, Cohort 1) of a new program team on AURORA-2, invited with a unique e-mail address and phone number, whose
+ * patient app is activated on the default patient browser (password set, consent accepted), following the Quality of Life follow-up program.
+ */
+export async function qolJournalPatient(dsl: Dsl, fixed: Fixed): Promise<QolJournalPatient> {
+  const by = await programTeam(dsl, fixed, 'AURORA-2')
+  const patient = await enrol(by.app, reducedPatient('AURORA-2', {}, { arm: 'Cohort 1' }))
+  const email = aliasEmail('jane.doe')
+  const phone = aliasPhone()
+  expect(await by.app.invitePatient(patient.trialIdentifier, { email, phoneNumber: phone.national }, ['e-mail'])).toBeNull()
+  await dsl.patient.followLink(await lastLinkTo(fixed, email))
+  expect(await dsl.patient.setPassword(PASSWORD, PASSWORD)).toBeNull()
+  await dsl.patient.acceptConsent()
+  expect(await by.app.activateProgram(patient.trialIdentifier, QOL_PROGRAM), 'the patient follows the Quality of Life follow-up program').toBeNull()
+  return { by, trial: 'AURORA-2', patient, email, phone }
+}
+
+/** The instant of the local time `time` on `day` in America/Los_Angeles, the reference program's time zone. */
+export function laAt(day: string, time: string): string {
+  return zonedInstant(day, time, 'America/Los_Angeles')
 }

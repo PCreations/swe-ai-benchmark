@@ -1016,3 +1016,85 @@ export async function qolJournalPatient(dsl: Dsl, fixed: Fixed): Promise<QolJour
 export function laAt(day: string, time: string): string {
   return zonedInstant(day, time, 'America/Los_Angeles')
 }
+
+/**
+ * A template of its own (aliased "Engine follow-up", Europe/Paris, windows as `points` gives them) requesting these existing Modules at
+ * these control points around `anchor` (the treatment infusion by default), a trial of its own conducting it, and a patient following it
+ * (`followingPatient` options). The test clock is left as the caller set it.
+ */
+export async function engineFollowingModules(
+  dsl: Dsl,
+  fixed: Fixed,
+  modules: string[],
+  points: (modules: string[]) => EngineControlPoint[],
+  options: { invite?: boolean; signedIn?: boolean; anchor?: { eventType: string; subType: string | null } } = {},
+): Promise<Engine> {
+  const template = engineTemplate('Engine follow-up', points(modules), options.anchor)
+  const trial = await engineTrial(dsl, [template])
+  const p = await followingPatient(dsl, fixed, trial, template.name, { invite: options.invite, signedIn: options.signedIn })
+  return { ...p, id: p.patient.trialIdentifier, modules, template, program: template.name }
+}
+
+/**
+ * As `engineFollowing` with a signed-in patient, but with every browser of its own: the program team on a device of its own and the patient
+ * activated (password set, consent accepted) on another one, so that a second patient can be set up beside the default browsers' one.
+ */
+export async function engineFollowingElsewhere(dsl: Dsl, fixed: Fixed, points: (modules: string[]) => EngineControlPoint[], options: { count?: number } = {}): Promise<Engine> {
+  const modules: string[] = []
+  for (const label of ['Morning check', 'Evening check', 'Night check'].slice(0, options.count ?? 1)) modules.push(await programModule(dsl, label))
+  const template = engineTemplate('Engine follow-up', points(modules))
+  const trial = await engineTrial(dsl, [template])
+  const team = await programTeam(dsl, fixed, trial, { on: dsl.device(alias('other team')).practitioner })
+  const p = await activatedPatient(dsl, fixed, { by: { practitioner: team, trial }, acceptConsent: true, on: dsl.device(alias('other patient')).patient })
+  await team.app.useApp()
+  expect(await team.app.activateProgram(p.patient.trialIdentifier, template.name), `the patient follows ${template.name}`).toBeNull()
+  return { team, trial, patient: p.patient, email: p.email, phone: p.phone, app: p.app, id: p.patient.trialIdentifier, modules, template, program: template.name }
+}
+
+/** A Module of its own (aliased `label`) composing one Sensor of its own per entry of `sensors` (its questions, in order), each block required unless its index is in `optionalBlocks`. */
+export async function questionnaireModule(dsl: Dsl, label: string, sensors: QuestionInput[][], optionalBlocks: number[] = []): Promise<string> {
+  const blocks: ModuleBlockInput[] = []
+  for (const [i, questions] of sensors.entries()) {
+    const sensor = await ownSensor(dsl, { label: `${label} part ${i + 1}`, questions })
+    blocks.push({ kind: 'question', sensor: sensor.name, required: !optionalBlocks.includes(i) })
+  }
+  return ownModule(dsl, blocks, { label })
+}
+
+export interface Answering extends Engine {
+  /** The patient app, signed in on a new device at the instant `at`. */
+  patientApp: Patient
+  /** The Module the questionnaire requests (its name, as the Journal shows it). */
+  module: string
+}
+
+/**
+ * A signed-in patient following a template of its own whose one control point, on the treatment infusion posed on `anchorDay`, requests
+ * `module` (a Module of its own built from these Sensors' questions, or the existing Module named) in a window opening at 10:00
+ * (Europe/Paris) that day and closing `close` days after it (2 by default). The test clock is set to 08:00 three days before `anchorDay` for
+ * the set-up, then to `at`, where the patient signs in on a new device; when `start`, the patient opens the questionnaire's card in the
+ * Journal and starts it (T093).
+ */
+export async function answeringPatient(
+  dsl: Dsl,
+  fixed: Fixed,
+  content: QuestionInput[][] | { module: string },
+  options: { anchorDay: string; at: string; close?: number; start?: boolean },
+): Promise<Answering> {
+  await fixed.clock.set(parisAt(plusDays(options.anchorDay, -3), '08:00'))
+  const module = Array.isArray(content) ? await questionnaireModule(dsl, 'Daily check', content) : content.module
+  const g = await engineFollowingModules(dsl, fixed, [module], ([m]) => [{ offset: 0, requests: [engineRequest(m, { close: closeAfter(options.close ?? 2) })] }], { signedIn: true })
+  await pose(g.team.app, g.id, options.anchorDay)
+  await fixed.clock.set(options.at)
+  const patient = await patientOnNewDevice(dsl, g.email!)
+  if (options.start) {
+    await patient.openJournalCard(module)
+    await patient.startFromIntroduction()
+  }
+  return { ...g, patientApp: patient, module }
+}
+
+/** A counter or a fraction as read, lower-cased with every whitespace removed (to compare "Question 1/3" with "Question 1 / 3"). */
+export function compact(text: string | null | undefined): string {
+  return (text ?? '').replace(/\s+/g, '').toLowerCase()
+}

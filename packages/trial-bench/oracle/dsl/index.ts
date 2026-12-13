@@ -2,6 +2,7 @@ import type { BackOffice } from './back-office'
 import type { Developer } from './developer'
 import type { PatientAccess } from './patient'
 import type { PatientQuestionnaires } from './patient-questionnaires'
+import type { PatientQuestionnaireSession } from './patient-questionnaire-session'
 import type { Practitioner } from './practitioner'
 
 export * from './common'
@@ -26,9 +27,11 @@ export * from './back-office-trial-programs'
 export * from './developer-trial-programs'
 export * from './practitioner-monitoring'
 export * from './patient-questionnaires'
+export * from './patient-questionnaire-session'
+export * from './practitioner-event-follow-up'
 
 /** The patient web app, in one browser (device). Its verbs arrive with the patient tickets (T053 onward). */
-export interface Patient extends PatientAccess, PatientQuestionnaires {}
+export interface Patient extends PatientAccess, PatientQuestionnaires, PatientQuestionnaireSession {}
 
 /** The applications as used from one more browser (another device): its own cookies and session. */
 export interface Device {

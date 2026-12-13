@@ -1,5 +1,5 @@
-import type { AreaPlace, Channel, Dsl, Duration, EventActionKind, EventDetailView, EventInput, EventRef, ProgramTemplateInput, ScenarioInput, LibrarySensor, ModuleBlockInput, NewPatient, Offset, QuestionInput, RequestInput, SensorInput, Patient, PatientEnrollmentInput, PatientIdentityInput, Practitioner, PractitionerScreenKind, Role } from '../dsl'
-import { alias, aliasEmail, expect, type Fixed } from '../fixed'
+import type { AreaPlace, Channel, Dsl, Duration, EventActionKind, EventDetailView, EventInput, EventRef, ProgramTemplateInput, ScenarioInput, LibrarySensor, ModuleBlockInput, NewPatient, Offset, QuestionInput, RequestInput, Reminders, SensorInput, Patient, WindowClose, EngineCapture, PatientEnrollmentInput, PatientIdentityInput, Practitioner, PractitionerScreenKind, Role } from '../dsl'
+import { alias, aliasEmail, expect, type Fixed, type SentMessage } from '../fixed'
 
 export const PASSWORD = 'Str0ng!Passw0rd#1'
 export const NEW_PASSWORD = 'An0ther!Secret#2'
@@ -656,5 +656,207 @@ export async function agendaOnNewDevice(dsl: Dsl, email: string, trialIdentifier
   expect(await app.signIn(email, PASSWORD)).toBeNull()
   await app.openPatient(trialIdentifier)
   await app.openAgenda()
+  return app
+}
+
+/** The time zone the engine scenarios' own Program Templates declare (the default Timezone of an organization too). */
+export const ENGINE_ZONE = 'Europe/Paris'
+
+/** The instant (ISO 8601, UTC) of the local time `time` (HH:MM) on `day` (yyyy-mm-dd) in `timeZone`. */
+export function zonedInstant(day: string, time: string, timeZone: string): string {
+  const [y, m, d] = day.split('-').map(Number)
+  const [hh, mm] = time.split(':').map(Number)
+  const wall = Date.UTC(y, m - 1, d, hh, mm)
+  const offsetAt = (at: number) => {
+    const parts = Object.fromEntries(
+      new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+        .formatToParts(new Date(at))
+        .map((p) => [p.type, p.value]),
+    )
+    return Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), Number(parts.hour), Number(parts.minute)) - at
+  }
+  const first = wall - offsetAt(wall)
+  return new Date(wall - offsetAt(first)).toISOString()
+}
+
+/** The instant of the local time `time` on `day` in Europe/Paris. */
+export function parisAt(day: string, time: string): string {
+  return zonedInstant(day, time, ENGINE_ZONE)
+}
+
+/** Whether two instants (ISO 8601, any offset) are the same moment. */
+export function sameInstant(a: string | null | undefined, b: string): boolean {
+  return !!a && Date.parse(a) === Date.parse(b)
+}
+
+/**
+ * A request on `module` whose window opens `open` days from the control point date at 10:00 (the Program Template's time zone) and closes
+ * as `close` says (by default one day after the control point date, a day with no time of day), with these reminders (none by default).
+ */
+export function engineRequest(module: string, options: { open?: number; close?: WindowClose; reminders?: Reminders } = {}): RequestInput {
+  return {
+    module,
+    window: { open: daysOffset(options.open ?? 0), close: options.close ?? closeAfter(1), openingTime: '10:00', closingTime: null },
+    ...(options.reminders ? { reminders: options.reminders } : {}),
+  }
+}
+
+/** A window closing `days` days after the control point date. */
+export function closeAfter(days: number): WindowClose {
+  return { kind: 'offset', offset: daysOffset(days) }
+}
+
+/** A window closing at the next occurrence, at most `atMost` days after the control point date (null: no bound). */
+export function closeAtNext(atMost: number | null): WindowClose {
+  return { kind: 'at next', atMost: atMost === null ? null : daysOffset(atMost) }
+}
+
+/** A control point of an engine scenario's explicit step: its offset from the anchor date (days) and its requests. */
+export interface EngineControlPoint {
+  offset: number
+  requests: RequestInput[]
+  occurrenceName?: string
+}
+
+/**
+ * A Program Template of its own (aliased `label`, time zone Europe/Paris, manual triggers) with one scenario anchored on `anchor` (the
+ * treatment infusion by default) holding one explicit step with these control points.
+ */
+export function engineTemplate(
+  label: string,
+  controlPoints: EngineControlPoint[],
+  anchor: { eventType: string; subType: string | null } = { eventType: 'cure', subType: 'treatment-infusion' },
+): ProgramTemplateInput {
+  return {
+    key: libraryKey(label),
+    name: alias(label),
+    description: 'Follow-up around a patient event.',
+    technicalIdentifier: libraryKey(label),
+    timeZone: ENGINE_ZONE,
+    triggers: { activation: 'manual practitioner action', deactivation: 'manual practitioner action' },
+    scenarios: [
+      {
+        name: alias('Around the event'),
+        anchor: { kind: 'patient event', eventType: anchor.eventType, subType: anchor.subType, catchUp: false },
+        steps: [
+          {
+            kind: 'explicit',
+            label: null,
+            sourceEvent: null,
+            controlPoints: controlPoints.map((p, i) => ({ id: libraryKey(`cp-${i}`), offset: daysOffset(p.offset), occurrenceName: p.occurrenceName ?? null, requests: p.requests })),
+          },
+        ],
+      },
+    ],
+  }
+}
+
+/** A catalog trial of its own (aliased `label`, ACTIVE, Oncology, arms "Arm A" and "Arm B") conducting these Program Templates, provisioned here (T067, T078). */
+export async function engineTrial(dsl: Dsl, templates: ProgramTemplateInput[], label = 'AURORA-2'): Promise<string> {
+  for (const template of templates) expect(await dsl.developer.provisionProgramTemplate(template), `template ${template.name} is provisioned`).toBeNull()
+  const trial = await catalogTrial(dsl, label)
+  expect(await dsl.developer.associateProgramTemplates(trial, templates.map((t) => t.name))).toBeNull()
+  return trial
+}
+
+export interface FollowingPatient {
+  /** The practitioner affiliated to the ACTIVE deployment who enrolled the patient and activated the program (default browser). */
+  team: Enroller
+  trial: string
+  patient: NewPatient
+  /** The patient's e-mail address and phone number on record, or null when not invited (no contact on record). */
+  email: string | null
+  phone: { national: string; e164: string } | null
+  /** The patient app signed in as the patient (default patient browser), when asked. */
+  app: Patient | null
+}
+
+/**
+ * A patient (whole identity, organization in Europe/Paris) of a new program team (T079) on `trial`, following `program`: invited (e-mail
+ * and phone number on record) unless `invite` is false, signed in to the patient app with the consent accepted when `signedIn`.
+ */
+export async function followingPatient(
+  dsl: Dsl,
+  fixed: Fixed,
+  trial: string,
+  program: string,
+  options: { invite?: boolean; signedIn?: boolean } = {},
+): Promise<FollowingPatient> {
+  const team = await programTeam(dsl, fixed, trial)
+  let given: FollowingPatient
+  if (options.signedIn) {
+    const p = await activatedPatient(dsl, fixed, { by: { practitioner: team, trial }, acceptConsent: true })
+    given = { team, trial, patient: p.patient, email: p.email, phone: p.phone, app: p.app }
+  } else if (options.invite ?? true) {
+    const p = await invitedPatient(dsl, fixed, { by: { practitioner: team, trial } })
+    given = { team, trial, patient: p.patient, email: p.email, phone: p.phone, app: null }
+  } else {
+    given = { team, trial, patient: await enrol(team.app, wholePatient(trial)), email: null, phone: null, app: null }
+  }
+  await team.app.useApp()
+  expect(await team.app.activateProgram(given.patient.trialIdentifier, program), `the patient follows ${program}`).toBeNull()
+  return given
+}
+
+/** A patient (reduced identity, Cohort 1) of a new program team on AURORA-2, following the Quality of Life follow-up program (T068, T079). */
+export async function qolPatient(dsl: Dsl, fixed: Fixed): Promise<AgendaPatient> {
+  const by = await programTeam(dsl, fixed, 'AURORA-2')
+  const patient = await enrol(by.app, reducedPatient('AURORA-2', {}, { arm: 'Cohort 1' }))
+  expect(await by.app.activateProgram(patient.trialIdentifier, QOL_PROGRAM), 'the patient follows the Quality of Life follow-up program').toBeNull()
+  return { by, trial: 'AURORA-2', patient }
+}
+
+/** Poses, bypassing the screens (T069, T070), an event on `day` for the patient: a treatment infusion by default. */
+export async function pose(app: Practitioner, trialIdentifier: string, day: string, type = 'cure', subType: string | null = 'treatment-infusion'): Promise<void> {
+  expect(await app.requestEventAddition(trialIdentifier, { type, subType, day }), `the ${subType ?? type} of ${day} is posed`).toBeNull()
+}
+
+/** The messages sent to `address` after `from` and up to `to` (instants), in the order sent. */
+export async function messagesBetween(fixed: Fixed, address: string, from: string, to: string): Promise<SentMessage[]> {
+  const low = Date.parse(from)
+  const high = Date.parse(to)
+  return (await fixed.outbox.to(address)).filter((m) => Date.parse(m.sentAt) > low && Date.parse(m.sentAt) <= high)
+}
+
+/** A message body without its links, whitespace collapsed (to compare two messages of the same kind). */
+export function withoutLinks(body: string): string {
+  return body.replace(/https?:\/\/\S+|\/[\w/?=&.-]+/g, '').replace(/\s+/g, ' ').trim()
+}
+
+/** The patient app on a new device, signed in as `email` (T057), e.g. after the test clock moved past the session's limits. */
+export async function patientOnNewDevice(dsl: Dsl, email: string): Promise<Patient> {
+  const app = dsl.device(alias('patient phone')).patient
+  expect(await app.signIn(email, PASSWORD)).toBeNull()
+  return app
+}
+
+/** The practitioner app on a new device, signed in as `email`, e.g. after the test clock moved past the session's limits. */
+export async function practitionerOnNewDevice(dsl: Dsl, email: string): Promise<Practitioner> {
+  const app = dsl.device(alias('practitioner browser')).practitioner
+  expect(await app.signIn(email, PASSWORD)).toBeNull()
+  return app
+}
+
+/** The captures of the patient owed for `controlPointDate` (and on `module` when given), as the engine holds them. */
+export async function capturesOn(dsl: Dsl, trialIdentifier: string, controlPointDate: string, module?: string): Promise<EngineCapture[]> {
+  return (await dsl.developer.patientCaptures(trialIdentifier)).filter((c) => c.controlPointDate === controlPointDate && (module === undefined || c.module === module))
+}
+
+/** The status of the one capture owed for `controlPointDate` (on `module` when given), upper-cased; fails readably when there is not exactly one. */
+export async function statusOn(dsl: Dsl, trialIdentifier: string, controlPointDate: string, module?: string): Promise<string> {
+  const captures = await capturesOn(dsl, trialIdentifier, controlPointDate, module)
+  expect(captures.length, `one capture owed for ${controlPointDate}${module ? ` on ${module}` : ''}, read ${JSON.stringify(captures)}`).toBe(1)
+  return captures[0].status.toUpperCase()
+}
+
+/** A second ACTIVE practitioner (consent accepted, in a browser of its own) of the same structure as `of` and of the deployment of `trial` there (T031). */
+export async function trialColleagueOf(dsl: Dsl, fixed: Fixed, of: Enroller, trial: string): Promise<Practitioner> {
+  const p = await newPractitioner(dsl, 'Martin', 'Paul')
+  await dsl.backOffice.associateStructures(p.email, [{ organization: of.organizations[0], structure: of.structures[0], roles: ['Telemonitoring operator'] }])
+  await affiliateToTrials(dsl, p.email, [{ trial, organization: of.organizations[0], roles: ['Telemonitoring operator'] }])
+  await dsl.backOffice.invitePractitioner(p.email)
+  const app = dsl.device(alias('trial colleague')).practitioner
+  expect(await app.activateAccount(await lastLinkTo(fixed, p.email), PASSWORD)).toBeNull()
+  await app.acceptConsent()
   return app
 }

@@ -9,7 +9,6 @@ import {
   engineRequest,
   fold,
   moduleEvaluationOf,
-  namedChoice,
   ownModule,
   ownQuestionnaire,
   ownSensor,

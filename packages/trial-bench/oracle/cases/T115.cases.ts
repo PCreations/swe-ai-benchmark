@@ -10,7 +10,6 @@ import {
   deployedTrial,
   engineRequest,
   engineTemplate,
-  enroller,
   enrol,
   eventTypeLabels,
   fold,
@@ -36,7 +35,6 @@ import {
   ruleOn,
   scoredSensor,
   namedChoice,
-  signalsRowWhen,
   typedOrganization,
   wholePatient,
   wholeSignalsList,
@@ -257,7 +255,7 @@ test('T115 AC9 Load the following patients by scrolling', async ({ dsl, fixed })
   expect(view.rows).toHaveLength(26)
 })
 
-test('T115 AC10 Open a patient record from the list', async ({ dsl, fixed }) => {
+test("T115 AC10 Open a patient's record from the list", async ({ dsl, fixed }) => {
   test.setTimeout(240_000)
   const g = await team(dsl, fixed)
   const a = await monitoredPatient(dsl, fixed, g, g.program)

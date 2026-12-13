@@ -17,6 +17,8 @@ export * from './practitioner-patient-record'
 export * from './developer'
 export * from './practitioner-patient-search'
 export * from './patient'
+export * from './developer-library'
+export * from './practitioner-agenda'
 
 /** The patient web app, in one browser (device). Its verbs arrive with the patient tickets (T053 onward). */
 export interface Patient extends PatientAccess {}

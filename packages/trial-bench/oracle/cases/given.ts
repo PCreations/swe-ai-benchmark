@@ -1,4 +1,4 @@
-import type { AreaPlace, Dsl, NewPatient, Patient, PatientEnrollmentInput, PatientIdentityInput, Practitioner, PractitionerScreenKind, Role } from '../dsl'
+import type { AreaPlace, Channel, Dsl, Duration, LibrarySensor, ModuleBlockInput, NewPatient, Offset, QuestionInput, RequestInput, SensorInput, Patient, PatientEnrollmentInput, PatientIdentityInput, Practitioner, PractitionerScreenKind, Role } from '../dsl'
 import { alias, aliasEmail, expect, type Fixed } from '../fixed'
 
 export const PASSWORD = 'Str0ng!Passw0rd#1'
@@ -332,4 +332,160 @@ export function tampered(link: string): string {
   const token = longest[0]
   const tail = token.slice(-4) === 'zzzz' ? 'yyyy' : 'zzzz'
   return link.slice(0, longest.index) + token.slice(0, -4) + tail + link.slice((longest.index ?? 0) + token.length)
+}
+
+/** A unique provisioning key (letters, digits and hyphens) for a library row. */
+export function libraryKey(label: string): string {
+  return alias(label).toLowerCase().replace(/[^a-z0-9]+/g, '-')
+}
+
+/** A local Observable (no coding) with a unique name, provisioned through the developer operation (T061). */
+export async function ownObservable(dsl: Dsl, label = 'Body weight'): Promise<string> {
+  const name = alias(label)
+  expect(await dsl.developer.provisionObservable({ key: libraryKey(label), name, codings: [] })).toBeNull()
+  return name
+}
+
+/** A numeric question (kg, 1 decimal, 20 to 300, free entry). */
+export function numericQuestion(id = 'q1', overrides: Partial<QuestionInput> = {}): QuestionInput {
+  return {
+    id,
+    internalName: `Weight ${id}`,
+    wording: 'What is your weight?',
+    format: { kind: 'numeric value', field: { label: null, unit: 'kg', decimals: 1, min: 20, max: 300 }, presentation: 'free entry' },
+    ...overrides,
+  }
+}
+
+/** A single-choice question on three options (never / sometimes / often, stored as such). */
+export function choiceQuestion(id = 'q1', overrides: Partial<QuestionInput> = {}): QuestionInput {
+  return {
+    id,
+    internalName: `Frequency ${id}`,
+    wording: 'How often did it happen?',
+    format: {
+      kind: 'single choice',
+      options: [
+        { label: 'Never', value: 'never' },
+        { label: 'Sometimes', value: 'sometimes' },
+        { label: 'Often', value: 'often' },
+      ],
+      presentation: 'vertical list',
+    },
+    ...overrides,
+  }
+}
+
+/**
+ * A Sensor with a unique name provisioned on `channel` (PRO by default) through the developer operation (T062), measuring `observable`
+ * (a new local one when absent), on the first source the channel offers; PRO: `questions` (one numeric question by default);
+ * otherwise no question and a payload description.
+ */
+export async function ownSensor(
+  dsl: Dsl,
+  options: { label?: string; channel?: Channel; observable?: string; questions?: QuestionInput[]; overrides?: Partial<SensorInput> } = {},
+): Promise<LibrarySensor> {
+  const channel = options.channel ?? 'pro'
+  const label = options.label ?? 'Weight sensor'
+  const name = alias(label)
+  const sources = await dsl.developer.sensorSources(channel)
+  expect(sources.length, `the ${channel} channel offers a source`).toBeGreaterThan(0)
+  const sensor: SensorInput = {
+    key: libraryKey(label),
+    name,
+    technicalIdentifier: libraryKey(label),
+    observable: options.observable ?? (await ownObservable(dsl)),
+    channel,
+    source: sources[0],
+    questions: channel === 'pro' ? (options.questions ?? [numericQuestion()]) : [],
+    ...(channel === 'pro' ? {} : { payloadDescription: 'Laboratory result envelope: value, unit, reference range' }),
+    ...options.overrides,
+  }
+  expect(await dsl.developer.provisionSensor(sensor)).toBeNull()
+  const read = await dsl.developer.sensor(name)
+  expect(read, `sensor ${name} is readable from the library`).not.toBeNull()
+  return read as LibrarySensor
+}
+
+/** A Module with a unique name provisioned through the developer operation (T064) on `channel` with these blocks. */
+export async function ownModule(
+  dsl: Dsl,
+  blocks: ModuleBlockInput[],
+  options: { label?: string; channel?: Channel; recallPeriod?: { value: number; unit: 'hours' | 'days' } } = {},
+): Promise<string> {
+  const label = options.label ?? 'Symptom check'
+  const name = alias(label)
+  expect(
+    await dsl.developer.provisionModule({
+      key: libraryKey(label),
+      name,
+      technicalIdentifier: libraryKey(label),
+      channel: options.channel ?? 'pro',
+      ...(options.recallPeriod ? { recallPeriod: options.recallPeriod } : {}),
+      blocks,
+    }),
+  ).toBeNull()
+  return name
+}
+
+/** A whole-day offset. */
+export function daysOffset(amount: number): Offset {
+  return { amount, unit: 'days' }
+}
+
+/** A whole-day duration. */
+export function daysLong(value: number): Duration {
+  return { value, unit: 'days' }
+}
+
+/** An offset or a duration in days (weeks counted as 7 days), or null when its unit is not a whole number of days (months, hours). */
+export function inDays(value: Offset | Duration | null): number | null {
+  if (!value) return null
+  const n = 'amount' in value ? value.amount : value.value
+  if (value.unit === 'days') return n
+  if (value.unit === 'weeks') return n * 7
+  return null
+}
+
+/** A request on `module` opening `open` days from the control point at no time of day, closing `close` days after it. */
+export function dayRequest(module: string, open = 0, close = 1): RequestInput {
+  return { module, window: { open: daysOffset(open), close: { kind: 'offset', offset: daysOffset(close) }, openingTime: null, closingTime: null } }
+}
+
+/** The day `days` after the day `iso` (yyyy-mm-dd), as yyyy-mm-dd. */
+export function plusDays(iso: string, days: number): string {
+  const d = new Date(`${iso}T00:00:00Z`)
+  d.setUTCDate(d.getUTCDate() + days)
+  return d.toISOString().slice(0, 10)
+}
+
+/** The labels of the referential's types (T066), read through the developer operation. */
+export async function eventTypeLabels(dsl: Dsl): Promise<{ cure: string; surgery: string; radiotherapy: string }> {
+  const entries = await dsl.developer.eventTypeReferential()
+  const label = (type: string) => {
+    const entry = entries.find((e) => e.type === type)
+    expect(entry, `the referential holds ${type}`).toBeTruthy()
+    return entry!.label
+  }
+  return { cure: label('cure'), surgery: label('surgery'), radiotherapy: label('radiotherapy-session') }
+}
+
+/** The sub-type labels the referential holds for cure (T066). */
+export const LYMPHODEPLETION = 'Lymphodepletion cure'
+export const TREATMENT_INFUSION = 'Treatment infusion'
+
+export interface AgendaPatient {
+  by: Enroller
+  trial: string
+  patient: NewPatient
+}
+
+/** A patient enrolled by a new enroller (default browser) in an ACTIVE trial, its record open on its agenda (T069). */
+export async function patientAgenda(dsl: Dsl, fixed: Fixed): Promise<AgendaPatient> {
+  const by = await enroller(dsl, fixed)
+  const trial = await openTrial(dsl, by.organizations, 'AURORA-2')
+  const patient = await enrol(by.app, wholePatient(trial))
+  await by.app.openPatient(patient.trialIdentifier)
+  await by.app.openAgenda()
+  return { by, trial, patient }
 }

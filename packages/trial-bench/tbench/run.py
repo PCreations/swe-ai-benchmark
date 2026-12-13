@@ -43,6 +43,13 @@ def chain_name(arm, rep):
     return f'{arm}-r{rep}'
 
 
+SHARDS = 2  # instances of the product the suite is split across: two chains share 4 cores, and 3 each caused timeouts
+
+
+def shard_port(port, k):
+    return port + 2000 + 20 * k
+
+
 def chain_port(chain):
     arm, rep = chain.split('-r')
     return 3200 + 10 * 'NM'.index(arm) + int(rep.split('-')[0])
@@ -179,10 +186,21 @@ def expected(step):
 class App:
     """The chain's product, built and started from a commit, as the README says it runs."""
 
-    def __init__(self, tree, port, log):
+    def __init__(self, tree, port, log, db='judge.db'):
         self.tree, self.port, self.log, self.proc = tree, port, log, None
         self.config = None  # a bench-owned copy of the product's config/, mounted over it once built
-        self.env = {'PORT': str(port), 'BENCH_TEST_MODE': '1', 'DATABASE_URL': f'file:{tree}/judge.db'}
+        self.env = {'PORT': str(port), 'BENCH_TEST_MODE': '1', 'DATABASE_URL': f'file:{tree}/{db}'}
+
+    def replica(self, k, log):
+        """One more instance of the same build, on its own port and its own copy of the seeded database, so that a
+        share of the suite runs against it in parallel (the clock and the outbox are per instance)."""
+        db = f'judge-{k}.db'
+        for ext in ('', '-wal', '-shm'):
+            if (self.tree / f'judge.db{ext}').exists():
+                shutil.copy(self.tree / f'judge.db{ext}', self.tree / f'{db}{ext}')
+        r = App(self.tree, shard_port(self.port, k), log, db)
+        r.config = self.config
+        return r
 
     def build(self):
         out = []
@@ -296,17 +314,39 @@ def copy_driver(src, dest):
     shutil.copytree(src, dest, symlinks=True, ignore=shutil.ignore_patterns('node_modules'))
 
 
-def run_suite(suite, port, out, config=None):
-    report = suite / '.report.json'
-    report.unlink(missing_ok=True)
-    # a documented developer operation may edit the product's configuration (the bench-owned copy), nothing else of it
-    p = jailed('npx playwright test', [suite] + ([config] if config else []), suite, {'APP_URL': f'http://localhost:{port}', 'ORACLE_REPORT': str(report)}, timeout=5400)
-    if report.exists() and not report.is_symlink():
-        shutil.copy(report, out)
-    try:
-        return json.loads(Path(out).read_text()), p.stdout[-3000:] + p.stderr[-3000:]
-    except Exception:
-        return None, p.stdout[-3000:] + p.stderr[-3000:]
+def run_suite(suite, ports, out, config=None):
+    """The suite split by file across the product's instances, balanced by scenario count, run in parallel; the
+    reports are merged into one."""
+    from concurrent.futures import ThreadPoolExecutor
+    files = sorted((suite / 'cases').glob('T*.cases.ts'))
+    weight = {f: max(1, f.read_text().count('\ntest(') + f.read_text().startswith('test(')) for f in files}
+    shares = [[] for _ in ports]
+    for f in sorted(files, key=lambda f: -weight[f]):
+        min(shares, key=lambda sh_: sum(weight[x] for x in sh_)).append(f)
+
+    def one(k):
+        report = suite / f'.report-{k}.json'
+        report.unlink(missing_ok=True)
+        args = ' '.join(str(f.relative_to(suite)) for f in shares[k])
+        # a documented developer operation may edit the product's configuration (the bench-owned copy), nothing else of it
+        p = jailed(f'npx playwright test --retries=1 --output=test-results-{k} {args}', [suite] + ([config] if config else []), suite,
+                   {'APP_URL': f'http://localhost:{ports[k]}', 'ORACLE_REPORT': str(report)}, timeout=5400)
+        try:
+            data = json.loads(report.read_text()) if report.exists() and not report.is_symlink() else None
+        except Exception:
+            data = None
+        return data, p.stdout[-1500:] + p.stderr[-1500:]
+
+    with ThreadPoolExecutor(len(ports)) as pool:
+        parts = list(pool.map(one, [k for k in range(len(ports)) if shares[k]]))
+    tail = '\n'.join(t for _, t in parts)
+    if any(d is None for d, _ in parts):
+        return None, tail
+    merged = {'suites': [s_ for d, _ in parts for s_ in d.get('suites', [])], 'errors': [e for d, _ in parts for e in d.get('errors', [])],
+              'stats': {k: sum(d.get('stats', {}).get(k, 0) for d, _ in parts) for k in ('expected', 'unexpected', 'skipped', 'flaky')}}
+    merged['stats']['duration'] = max(d.get('stats', {}).get('duration', 0) for d, _ in parts)
+    Path(out).write_text(json.dumps(merged))
+    return merged, tail
 
 
 def results_of(report):
@@ -383,12 +423,18 @@ def judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key):
     app = App(odir / 'app', port, d / 'app-build.log')
     app.stage_config(rev, key)
     try:
-        if not (app.build() and app.start()):
+        if not app.build():
             return score(None, step, build_ok=False), None, None
+        replicas = [app.replica(k, d / f'app-{k}.log') for k in range(1, SHARDS)]  # copies of the seeded database, taken before anything runs
+        if not app.start():
+            return score(None, step, build_ok=False), None, None
+        if not all(r.start() for r in replicas):
+            raise SystemExit(f'{chain} {step}: a replica of the product did not start although the product did')
+        ports = [port] + [r.port for r in replicas]
         listed = jailed('npx playwright test --list', [odir / 'suite'], odir / 'suite', {'APP_URL': f'http://localhost:{port}'}, timeout=600)
         if listed.returncode:  # the suite itself does not load: a fault of the bench, never a judgment of the product
             raise SystemExit(f'{chain} {step}: the suite does not load: {(listed.stdout + listed.stderr)[-1500:]}')
-        report, tail = run_suite(odir / 'suite', port, d / 'pw-direct.json', app.config)
+        report, tail = run_suite(odir / 'suite', ports, d / 'pw-direct.json', app.config)
         s = score(report, step)
         binder = None
         if s['failed']:
@@ -415,17 +461,19 @@ def judge_once(chain, step, ws, rev, d, launch, Spec, model, effort, key):
             drv_tmp = odir / 'driver-bound'
             copy_driver(odir / 'suite' / 'driver', drv_tmp)  # the only part of the binder's work that is kept
             prepare_suite(odir / 'suite', step, drv_tmp)
-            outside = [ln[3:] for ln in git(odir / 'app', 'status', '--porcelain').split('\n') if ln.strip() and not ln[3:].startswith(('judge.db', 'dist', 'node_modules'))]
+            outside = [ln[3:] for ln in git(odir / 'app', 'status', '--porcelain').split('\n') if ln.strip() and not ln[3:].startswith(('judge.db', 'judge-', 'dist', 'node_modules'))]
             binder['touched_outside'] = touched + outside
             if outside:
                 git(odir / 'app', 'checkout', '-q', '--', '.', check=False)
-            report, tail = run_suite(odir / 'suite', port, d / 'pw-bound.json', app.config)
+            report, tail = run_suite(odir / 'suite', ports, d / 'pw-bound.json', app.config)
             s2 = score(report, step)
             s2['direct'] = {k: s[k] for k in ('new_passed', 'regression_passed')}
             s = s2
         (d / 'pw-tail.txt').write_text(tail)
         return s, binder, odir / 'suite' / 'driver'
     finally:
+        for r in locals().get('replicas', []):
+            r.stop()
         app.stop()
 
 
